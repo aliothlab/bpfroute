@@ -98,8 +98,11 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		set_identity(info, bpf_get_netns_cookie(ctx));
 		info->subflow = tcp;
 	} else if (info->kind == SOCK_NETNS_SELF && !info->process) {
-		/* older than these programs: it is of who uses it first */
-		set_program(info);
+		/* older than these programs, and no process had it then: it
+		 * is of who uses it first
+		 */
+		set_program(info, bpf_get_current_task_btf());
+		info->bits = identity_bits(info);
 	}
 	refresh(info);
 	if (connecting)

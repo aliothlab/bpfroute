@@ -361,7 +361,7 @@ journalctl -t bpfroute
 bpfroute v0.1.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)
 load: recovered links from previous run, programs still attached
 config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53
-load: loaded 25 programs
+load: loaded 28 programs
 net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added
 net: wlan0 (6): attached (lan)
 ready
@@ -419,7 +419,7 @@ sudo systemctl stop bpfroute
 - 代理不能是 MPTCP 监听；本机程序用 MPTCP 往外连没有限制。
 - TCP、UDP 之外的协议（ICMP、SCTP）和原始套接字：本机的直连，LAN 主机的不打标记。
 - 内核自己建的套接字（比如 WireGuard）不分流。
-- 程序加载之前就开着的 UDP 套接字，只知道它的用户和组，直到它再一次 `connect()` 或者指明目的地发送，那时算作发送的那个进程的。在此之前 `proc()`、`unit()` 对它不成立，监测页面上连到它的，目标写“未知进程”和端口。服务排在网络之前启动，正常开机没有这样的套接字；`bpfroute unload` 之后再启动、或者升级后旧版本留下的表被清空时会有，重启那个服务或者机器就没有了。
+- 程序加载之前就开着的套接字，加载时补认：算作开着它的进程里最早开始的那个的，名字是那个进程现在运行的文件。那一刻不在任何进程手里的（正在经 unix 套接字交给别人）只知道用户和组：UDP 从它再一次 `connect()` 或者指明目的地发送起，算作发送的那个进程的；监听的写“未知进程”，直到那个服务重启。
 - `proc()` 看的是可执行文件的名字：改 `argv[0]`、线程名不影响；脚本看到的是解释器（`python3.14`）；同名的另一个文件也匹配。它是方便，不是隔离。
 - `unit()` 看的是进程所在 cgroup 的路径里有没有一层叫这个名字，系统的单元、用户会话里同名的单元、手工建的同名 cgroup 都算。系统单元的 cgroup 只有 root 能动；用户会话里的由用户自己决定，和组一样。单元没在运行就什么都不匹配。
 - `unit()` 在 cgroup 建立时认它，在它对外可见之前，所以单元里第一个进程的第一个套接字就已经按规则走；程序启动时已经存在的，启动时找一遍。路径超过 1022 字节的 cgroup 不认；同时记得住的至多 65536 个。
@@ -430,8 +430,8 @@ sudo systemctl stop bpfroute
 
 | | 用到的 | 内核升级时 |
 | --- | --- | --- |
-| 给用户态的稳定接口 | 挂载点（cgroup 的套接字钩子、tcx、sk_lookup、sockops、套接字迭代器、LSM、tracepoint）、helper、表的类型、`struct sockaddr_un` | 不变 |
-| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket.file`；`sock.sk_socket`；`sock_common` 的地址、端口、族、状态；套接字迭代器上下文的 `udp_sk` `sk_common` `uid` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
+| 给用户态的稳定接口 | 挂载点（cgroup 的套接字钩子、tcx、sk_lookup、sockops、迭代器（`tcp` `udp` `task_file` `bpf_sk_storage_map`）、LSM、tracepoint）、helper、表的类型、`struct sockaddr_un` | 不变 |
+| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy` `cgroups`；`css_set.dfl_cgrp`；`cgroup.kn`；`kernfs_node.id`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket` 的 `file` `sk`；`sock` 的 `sk_socket` `sk_type`；`sock_common` 的地址、端口、族、状态、网络命名空间；迭代器上下文的 `udp_sk` `sk_common` `uid` `task` `file` `sk` `value` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
 | tracepoint `cgroup_mkdir` `cgroup_rmdir` 的参数；`cgroup` 的 `kn` `root`，`kernfs_node.id`，`cgroup_root.hierarchy_id` | `(struct cgroup *, const char *)`。只在写了 `unit()` 时用 | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 | LSM 钩子 `socket_connect` 的参数 | `(struct socket *, struct sockaddr *, int)` | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 

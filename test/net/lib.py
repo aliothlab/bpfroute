@@ -43,6 +43,12 @@ def tcp(dst, port, hello=b""):
         return "ERR " + name(e)
 
 
+def touch(dst, port):
+    """A connection that is made and closed."""
+    socket.create_connection((dst, port), T).close()
+    return "touched"
+
+
 def burst(dst, port, n):
     """n connections begun and dropped at once."""
     for _ in range(n):

@@ -32,14 +32,23 @@ static __always_inline __u64 process_id(struct task_struct *task)
 	return PROCESS_ID(task->tgid, began);
 }
 
-static __always_inline void set_program(struct sock_info *info)
+static __always_inline void set_program(struct sock_info *info,
+					struct task_struct *task)
 {
-	struct task_struct *task = bpf_get_current_task_btf();
-
 	read_proc(task, info->program.proc);
-	info->program.cgroup = bpf_get_current_cgroup_id();
+	info->program.cgroup = task->cgroups->dfl_cgrp->kn->id;
 	info->process = process_id(task);
-	info->bits = identity_bits(info);
+	info->pid = task->tgid;
+}
+
+/* Of a socket of this network namespace, by the file that it has. */
+static __always_inline void set_owner(struct sock_info *info,
+				      const struct cred *cred)
+{
+	info->uid = cred->fsuid.val;
+	info->gid = cred->fsgid.val;
+	info->kind = SOCK_NETNS_SELF;
+	info->config = cfg.id;
 }
 
 /* The identity a socket's file gets: the creating thread's fsuid and fsgid. */
@@ -54,13 +63,13 @@ static __noinline __maybe_unused int set_identity(struct sock_info *info,
 		info->gid = cred->fsgid.val;
 	}
 	info->config = cfg.id;
-	info->pid = task->tgid;
 	if (netns != cfg.netns) {
 		info->kind = SOCK_NETNS_OTHER;
 		return 0;
 	}
 	info->kind = SOCK_NETNS_SELF;
-	set_program(info);
+	set_program(info, task);
+	info->bits = identity_bits(info);
 	return 0;
 }
 
@@ -74,6 +83,15 @@ static __always_inline void refresh(struct sock_info *info)
 		return;
 	info->bits = identity_bits(info);
 	info->config = cfg.id;
+}
+
+static __always_inline void local_address(struct ip *ip,
+					  const struct sock_common *skc)
+{
+	if (skc->skc_family == AF_INET)
+		map4(ip, skc->skc_rcv_saddr);
+	else
+		__builtin_memcpy(ip, &skc->skc_v6_rcv_saddr, sizeof(*ip));
 }
 
 /* The proxy's own sockets are the ones bound to any address or to one of this

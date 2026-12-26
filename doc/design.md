@@ -57,7 +57,7 @@ src/bpf/
   reject.h     回给 LAN 主机的 RST 和 ICMP
   events.h     告诉监测
   data.bpf.c   配置所在的全局变量
-  socket.bpf.c host.bpf.c lan.bpf.c proxy.bpf.c unix.bpf.c unit.bpf.c query.bpf.c
+  socket.bpf.c host.bpf.c lan.bpf.c proxy.bpf.c older.bpf.c unix.bpf.c unit.bpf.c query.bpf.c
   not_ready.bpf.c   单独的一个对象：什么都没就绪时用
 src/
   main.c   命令、信号、事件循环
@@ -187,6 +187,18 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 
 守护进程不在时，钉住的程序继续工作。需要守护进程的只有：回答 DNS、登记新起来的代理的 UDP 套接字、认识新接口和新地址、补回被删掉的路由规则。
 
+### 比程序先有的套接字
+
+`sock_create` 只看得到它挂上之后建的套接字。第一次启动、停掉再启动、换了 ABI 号的升级，那时已经开着的都没有身份，所以装入时补上（`older.bpf.c`）：
+
+1. 先认出 `unit()` 的 cgroup，再挂 `sock_create`：从这一刻起，新的套接字都有身份，还没有的只会越来越少。
+2. `socket_files` 走一遍每个进程打开的每个文件。内核不记得一个套接字是谁建的，只知道谁开着它；别人开着的都是从建它的进程那里来的，多半是 `fork()`，所以取其中最早开始的进程。不取进程号最小的，进程号会轮回。
+3. 走完才知道是谁，而这时可能已经有人在用这个套接字。所以先记在旁边的 `found` 里，再由 `socket_owners` 带着完整的内容一次建好 `sock_info`；已经有了的不动。没有人会看到写了一半的身份。
+4. 不在任何进程手里的 UDP（正在经 unix 套接字传递），`udp_sockets` 按套接字文件的凭据记下用户和组；谁先用它连接或发送，就算谁的。
+5. 这之后才挂判定的程序。全部挂好再走一遍，补上第 1 步的那一刻正在建、还没有交到进程手里的。
+
+只在启动时走这一遍；重启时所有的套接字都已经有身份，只是看一眼。没有选的：读 `/proc/*/fd` 要 `CAP_SYS_PTRACE`，而且读到的是 inode 号，不是套接字；等套接字下一次被使用，监听的和只用 `send()` 的永远等不到。
+
 ## 停和重启
 
 `systemctl restart` 对守护进程来说就是停一次再启动一次，收到的是同一个 SIGTERM，它分不出来，也不该猜。分得出来的是 systemd，所以把内核里的那一份交给另一个单元 `bpfroute-attached.service`：它没有进程，停的时候运行 `bpfroute unload`；`bpfroute.service` 需要它，而它写着 `StopWhenUnneeded=yes`。需要它的单元停了，没有任务在排队，也不等着自动重启，systemd 才停它（`unit_is_unneeded()`）。重启是一个任务，停下的那一半做完时它还在；崩溃之后等着重试的 5 秒也不算停。
@@ -217,7 +229,7 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 | 接口 | 类别 | 内核升级时 |
 | --- | --- | --- |
 | cgroup 的套接字钩子、`cgroup_skb`、`sockops`、`tcx`、`sk_lookup`、`bpf_link`、`bpffs`、各种表、helper | uapi | 不变 |
-| `iter/udp`、`iter/tcp`、LSM `socket_connect`、`tp_btf/cgroup_mkdir`、`cgroup_rmdir` | 参数来自内核类型信息 | 装入前对照运行中的内核检查；不一致就报错，不会悄悄失效 |
+| `iter/udp`、`iter/tcp`、`iter/task_file`、`iter/bpf_sk_storage_map`、LSM `socket_connect`、`tp_btf/cgroup_mkdir`、`cgroup_rmdir` | 参数来自内核类型信息 | 装入前对照运行中的内核检查；不一致就报错，不会悄悄失效 |
 | `task_struct`、`cred`、`sock_common` 等的字段，全部列在 `kernel.h` | CO-RE | 挪位置自动适应；改名或删除时装入失败并说明 |
 
 没有用、以及为什么：

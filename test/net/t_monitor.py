@@ -399,8 +399,8 @@ def tests_monitor():
     case("MON-09")
     stop(); sh("systemctl start bpfroute"); time.sleep(3)
     st = Stream(); st.read(1.5)
-    seen("loaded afresh: a client of a server that was listening before is shown, the server's process unknown",
-         lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": None, "pid": None}, 1.5)
+    seen("loaded afresh: a client of a server that was listening before is shown, with the server's process",
+         lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": "ssserver", "pid": number}, 1.5)
     at(C1, dns, "8.8.8.8", unique("example.com")); at(C1, dns, "8.8.8.8", unique("example.com"), 1, "tcp")
     rows = st.read(1.5)
     check("loaded afresh: a hijacked query is shown as a query", any(e["t"] == "dns" and e["dir"] == "lan" for e in rows), rows[:2])

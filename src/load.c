@@ -610,18 +610,38 @@ void prog_load(void)
 	exchange_maps();
 }
 
-static void run(struct bpf_link *iter)
+static bool run(struct bpf_link *iter)
 {
 	int fd = iter ? bpf_iter_create(bpf_link__fd(iter)) : -1;
 	char buf[64];
 
 	if (fd < 0) {
 		pr_warn_ratelimited("socket iterator: %s", strerror(errno));
-		return;
+		return false;
 	}
 	while (read(fd, buf, sizeof(buf)) > 0)
 		;
 	close(fd);
+	return true;
+}
+
+/* Once. map: whose sockets it goes through, if it does not go through all. */
+static bool run_once(struct bpf_program *prog, struct bpf_map *map)
+{
+	union bpf_iter_link_info info = {};
+	LIBBPF_OPTS(bpf_iter_attach_opts, opts);
+	struct bpf_link *iter;
+	bool ran;
+
+	if (map) {
+		info.map.map_fd = bpf_map__fd(map);
+		opts.link_info = &info;
+		opts.link_info_len = sizeof(info);
+	}
+	iter = bpf_program__attach_iter(prog, &opts);
+	ran = run(iter);
+	bpf_link__destroy(iter);
+	return ran;
 }
 
 static int on_bind(void *ctx, void *data, size_t size)
@@ -642,28 +662,25 @@ static void on_binds_ready(struct source *src)
 	bound = false;
 }
 
-/* The listeners: a proxy's is registered, and the monitor hears of each. */
+/* The monitor hears of every socket that listens. */
 bool prog_find_listeners(void)
 {
-	struct bpf_link *tcp =
-		bpf_program__attach_iter(skel->progs.tcp_listeners, NULL);
-
-	run(tcp);
-	bpf_link__destroy(tcp);
-	return tcp;
+	return run_once(skel->progs.listeners, skel->maps.sock_info);
 }
 
-/* The sockets that were there before these programs: every UDP socket gets
- * its identity, the proxies' are registered.
+/* The sockets that were there before these programs get their identity, the
+ * proxies' are registered.
  */
 static void find_sockets(void)
 {
 	if (!udp_iter)
 		udp_iter =
 			bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
-	if (!udp_iter || !prog_find_listeners())
+	if (!run_once(skel->progs.socket_files, NULL) ||
+	    !run_once(skel->progs.socket_owners, skel->maps.found) ||
+	    !run(udp_iter) || !run_once(skel->progs.tcp_sockets, NULL) ||
+	    !prog_find_listeners())
 		die("socket iterator: %s", strerror(errno));
-	run(udp_iter);
 }
 
 void prog_attach_all(void)
@@ -675,13 +692,16 @@ void prog_attach_all(void)
 	if (cgroup < 0 || ns < 0)
 		die(CGROUP ": %s", strerror(errno));
 	net_addrs();
-	/* before the first program needs a proxy's socket, and again for what
-	 * was bound while they were being attached
+	/* unit() has to be known when a socket gets its identity. From
+	 * sock_create on every new one does, so what is found next is all that
+	 * is older. The other programs need that, and the proxies' sockets;
+	 * once more afterwards for what was bound, and what was being made,
+	 * meanwhile
 	 */
-	find_sockets();
 	if (conf.nunits)
 		units_find(cgroup);
 	prog_attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
+	find_sockets();
 	net_links();
 	bpf_object__for_each_program(prog, skel->obj) {
 		if (prog == skel->progs.sock_create ||

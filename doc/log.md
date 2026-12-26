@@ -52,7 +52,7 @@ LogLevelMax=debug
 | `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |
 | `notice` | `load: couldn't reuse pinned maps: layout mismatch, flushing flows and addresses` | 升级后表的结构变了 |
 | `info` | `load: outbound hk changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者变了 |
-| `info` | `load: loaded 25 programs` | 全部通过校验器 |
+| `info` | `load: loaded 28 programs` | 全部通过校验器 |
 | `info` | `dns: listening on port 42306 (UDP and TCP), cache size 4096` | 配置接管 DNS 查询 |
 | `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 原来不是 1 |
 | `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 原来没有这条规则。路由同样；换了编号时旧的写 `removed` |
