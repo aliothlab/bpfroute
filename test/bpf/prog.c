@@ -34,7 +34,7 @@
 #include "../../src/entry.h"
 #include "../../src/publish.h"
 #include "../../src/bpfroute.skel.h"
-#include "../../src/shut.skel.h"
+#include "../../src/not_ready.skel.h"
 #include "../../src/stats.h"
 #include "../../src/table.h"
 #include "race.h"
@@ -60,7 +60,7 @@ enum {
 	B_CN = 1 << 2,
 	B_DOT = 1 << 3,
 	B_MAC2 = 1 << 4,
-	B_GUEST = 1 << 5,
+	B_LAN = 1 << 5,
 	B_DOMAIN = 1 << 6,
 	B_DNS = 1 << 7,
 	B_SRC = 1 << 8,
@@ -70,8 +70,8 @@ enum {
 enum { MAIN, HK, DIRECT };
 
 static struct bpfroute_bpf *skel;
-static struct shut_bpf *shut;
-static __u32 guest, uplink;
+static struct not_ready_bpf *not_ready;
+static __u32 lan, uplink;
 static __u8 gate_mac[6], mac1[6] = { 2, 0, 0, 0, 0, 1 },
 			 mac2[6] = { 2, 0, 0, 0, 0, 2 };
 static int failures, ntests, nchecks;
@@ -384,7 +384,7 @@ static struct result run(struct bpf_program *prog, const struct pkt *p,
 
 static struct result from_guest(const struct pkt *p)
 {
-	return run(skel->progs.guest_ingress, p, guest);
+	return run(skel->progs.lan_ingress, p, lan);
 }
 
 /* the checksums of what came back */
@@ -431,11 +431,11 @@ static struct flow *guest_flow(const struct pkt *p)
 			      .sport = htons(p->sport),
 			      .dport = htons(p->dport),
 			      .proto = p->proto,
-			      .ifindex = guest };
+			      .ifindex = lan };
 	static struct flow f;
 
-	return entry_read(bpf_map__fd(skel->maps.guest_flows), &k, &f) ? &f :
-									 NULL;
+	return entry_read(bpf_map__fd(skel->maps.lan_flows), &k, &f) ? &f :
+								       NULL;
 }
 
 static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
@@ -464,18 +464,18 @@ static __u32 seconds(void)
 
 static void forget_flows(void)
 {
-	empty(skel->maps.guest_flows);
+	empty(skel->maps.lan_flows);
 	empty(skel->maps.host_flows);
-	empty(skel->maps.dns_back);
-	empty(skel->maps.asks);
-	empty(skel->maps.frags);
+	empty(skel->maps.dns_nat);
+	empty(skel->maps.dns_query_src);
+	empty(skel->maps.frag_verdicts);
 }
 
 /* ---- the policy that all of this runs under */
 
-static void rule(struct rule *r, __u64 need, __u8 out)
+static void rule(struct rule *r, __u64 match, __u8 out)
 {
-	*r = (struct rule){ .need = need, .out = out };
+	*r = (struct rule){ .match = match, .out = out };
 }
 
 static void set_gen(__u8 out, __u16 port, __u32 gen)
@@ -595,27 +595,27 @@ static void write_policy(void)
 	__u32 i;
 
 	table_build(nets, NETS(nets), t);
-	bpf_map__set_max_entries(skel->maps.pages, t->npages);
-	bpf_map__set_max_entries(skel->maps.nets4, t->nnets4 + 1);
-	bpf_map__set_max_entries(skel->maps.nets6, t->nnets6 + 1);
+	bpf_map__set_max_entries(skel->maps.lpm4_pages, t->nlpm4_pages);
+	bpf_map__set_max_entries(skel->maps.lpm4, t->nlpm4 + 1);
+	bpf_map__set_max_entries(skel->maps.lpm6, t->nlpm6 + 1);
 	bpf_map__set_max_entries(skel->maps.by_port, 16);
 	bpf_map__set_max_entries(skel->maps.by_mac, 16);
-	bpf_map__set_max_entries(skel->maps.seen, SEEN_RING);
+	bpf_map__set_max_entries(skel->maps.flow_events, EVENT_RING);
 	if (bpfroute_bpf__load(skel))
 		die("load: %s", strerror(errno));
-	memcpy(skel->bss->tops, t->tops, sizeof(t->tops));
+	memcpy(skel->bss->lpm4_top, t->lpm4_top, sizeof(t->lpm4_top));
 	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
-	for (i = 0; i < t->npages; i++)
-		put(skel->maps.pages, &i, &t->pages[i]);
-	for (i = 0; i < t->nnets4; i++) {
-		k4 = (struct lpm4){ t->nets4[i].net.len,
-				    t->nets4[i].net.ip.a[3] };
-		put(skel->maps.nets4, &k4, &t->nets4[i].bits);
+	for (i = 0; i < t->nlpm4_pages; i++)
+		put(skel->maps.lpm4_pages, &i, &t->lpm4_pages[i]);
+	for (i = 0; i < t->nlpm4; i++) {
+		k4 = (struct lpm4){ t->lpm4[i].net.len,
+				    t->lpm4[i].net.ip.a[3] };
+		put(skel->maps.lpm4, &k4, &t->lpm4[i].bits);
 	}
-	for (i = 0; i < t->nnets6; i++) {
-		k6.len = t->nets6[i].net.len;
-		memcpy(k6.addr, &t->nets6[i].net.ip, sizeof(k6.addr));
-		put(skel->maps.nets6, &k6, &t->nets6[i].bits);
+	for (i = 0; i < t->nlpm6; i++) {
+		k6.len = t->lpm6[i].net.len;
+		memcpy(k6.addr, &t->lpm6[i].net.ip, sizeof(k6.addr));
+		put(skel->maps.lpm6, &k6, &t->lpm6[i].bits);
 	}
 	*cfg = (struct config){ .netns = netns_cookie(),
 				.tcp_bits = B_TCP,
@@ -630,9 +630,9 @@ static void write_policy(void)
 				.ndns = 1,
 				.monitor = 1 };
 	rule(&skel->bss->dns_rules[0], B_DNS, DNS_HIJACK);
-	rule(r++, B_GUEST | B_MAC2, HK);
+	rule(r++, B_LAN | B_MAC2, HK);
 	rule(r++, B_SRC, HK);
-	rule(r++, B_GUEST | B_DOT, OUT_REJECT);
+	rule(r++, B_LAN | B_DOT, OUT_REJECT);
 	rule(r++, B_STUN, OUT_REJECT);
 	rule(r++, B_DOMAIN, HK);
 	rule(r++, B_CN, DIRECT);
@@ -648,8 +648,8 @@ static void write_policy(void)
 	put(skel->maps.proxy_ports, &(__u16){ 3001 }, &(__u8){ HK });
 	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
 	    &(__u64){ B_MAC2 });
-	put_data(skel->maps.by_iif, &guest, &(__u64){ B_GUEST });
-	put_data(skel->maps.dev_addrs, &guest,
+	put_data(skel->maps.by_iif, &lan, &(__u64){ B_LAN });
+	put_data(skel->maps.dev_addrs, &lan,
 		 &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
 	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
 		 &(__u8){ 1 });
@@ -739,10 +739,10 @@ static void who_asked(void)
 		program_answered(own, "prog", s->foreign, 0);
 		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
 		      "%s: it asked itself, then another process", s->name);
-		put(skel->maps.forgets, &(__u32){ 0 }, &(__u32){ 1 });
+		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 1 });
 		check(route_to(s->foreign, 443) == MAIN, "%s: after a flush",
 		      s->name);
-		put(skel->maps.forgets, &(__u32){ 0 }, &(__u32){ 0 });
+		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 0 });
 	}
 	forget_flows();
 	forget_domains();
@@ -845,8 +845,8 @@ static void judged(void)
 		};
 
 		begin(s == sides ?
-			      "[GI-01] v4: a guest's first packet is judged and noted" :
-			      "[GI-01] v6: a guest's first packet is judged and noted");
+			      "[LI-01] v4: a LAN host's first packet is judged and noted" :
+			      "[LI-01] v6: a LAN host's first packet is judged and noted");
 		forget_flows();
 		for (int i = 0; i < NETS(t); i++) {
 			r = from_guest(&t[i].p);
@@ -864,7 +864,7 @@ static void judged(void)
 			      "%d: noted as %d", i, f ? f->out : -1);
 		}
 	}
-	begin("[GI-02] the address a guest speaks from is a condition");
+	begin("[LI-02] the address a LAN host speaks from is a condition");
 	r = from_guest(&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1,
 				      80, TH_SYN });
 	check(r.verdict == -1 && r.mark == MARK_TPROXY, "%d %u", r.verdict,
@@ -892,11 +892,11 @@ static void constant(void)
 		struct flow old = held;
 
 		begin(s == sides ?
-			      "[GI-03] v4: a flow keeps its outbound whatever the rules say" :
-			      "[GI-03] v6: a flow keeps its outbound whatever the rules say");
+			      "[LI-03] v4: a flow keeps its outbound whatever the rules say" :
+			      "[LI-03] v6: a flow keeps its outbound whatever the rules say");
 		forget_flows();
-		put_flow(skel->maps.guest_flows, &ack, guest, held);
-		put_flow(skel->maps.guest_flows, &udp, guest, held);
+		put_flow(skel->maps.lan_flows, &ack, lan, held);
+		put_flow(skel->maps.lan_flows, &udp, lan, held);
 		r = from_guest(&ack);
 		check(r.verdict == -1 && r.mark == MARK_DIRECT, "tcp: %d %u",
 		      r.verdict, r.mark);
@@ -908,17 +908,17 @@ static void constant(void)
 		      "a new SYN is judged afresh: %d %u", r.verdict, r.mark);
 
 		begin(s == sides ?
-			      "[GI-04] v4: a UDP flow silent for 120 s is judged afresh, a TCP one is not" :
-			      "[GI-04] v6: a UDP flow silent for 120 s is judged afresh, a TCP one is not");
+			      "[LI-04] v4: a UDP flow silent for 120 s is judged afresh, a TCP one is not" :
+			      "[LI-04] v6: a UDP flow silent for 120 s is judged afresh, a TCP one is not");
 		old.state = FLOW_STATE(0, 0, now - 121);
-		put_flow(skel->maps.guest_flows, &ack, guest, old);
-		put_flow(skel->maps.guest_flows, &udp, guest, old);
+		put_flow(skel->maps.lan_flows, &ack, lan, old);
+		put_flow(skel->maps.lan_flows, &udp, lan, old);
 		r = from_guest(&ack);
 		check(r.mark == MARK_DIRECT, "tcp: %u", r.mark);
 		r = from_guest(&udp);
 		check(r.mark == MARK_TPROXY, "udp: %u", r.mark);
 		old.state = FLOW_STATE(0, 0, now - 100);
-		put_flow(skel->maps.guest_flows, &udp, guest, old);
+		put_flow(skel->maps.lan_flows, &udp, lan, old);
 		r = from_guest(&udp);
 		f = guest_flow(&udp);
 		check(r.mark == MARK_DIRECT && f &&
@@ -926,10 +926,10 @@ static void constant(void)
 		      "udp after 100 s: %u", r.mark);
 
 		begin(s == sides ?
-			      "[GI-05] v4: another sender does not take over a flow" :
-			      "[GI-05] v6: another sender does not take over a flow");
-		put_flow(skel->maps.guest_flows, &ack, guest, held);
-		put_flow(skel->maps.guest_flows, &udp, guest, held);
+			      "[LI-05] v4: another sender does not take over a flow" :
+			      "[LI-05] v6: another sender does not take over a flow");
+		put_flow(skel->maps.lan_flows, &ack, lan, held);
+		put_flow(skel->maps.lan_flows, &udp, lan, held);
 		ack.smac = udp.smac = mac2;
 		r = from_guest(&ack);
 		check(r.verdict == REDIRECT, "tcp of no connection: %d",
@@ -940,10 +940,10 @@ static void constant(void)
 		ack.smac = udp.smac = NULL;
 
 		begin(s == sides ?
-			      "[GI-06] v4: an outbound that gave its place to another ends its flows" :
-			      "[GI-06] v6: an outbound that gave its place to another ends its flows");
-		put_flow(skel->maps.guest_flows, &ack, guest, held);
-		put_flow(skel->maps.guest_flows, &udp, guest, held);
+			      "[LI-06] v4: an outbound that gave its place to another ends its flows" :
+			      "[LI-06] v6: an outbound that gave its place to another ends its flows");
+		put_flow(skel->maps.lan_flows, &ack, lan, held);
+		put_flow(skel->maps.lan_flows, &udp, lan, held);
 		set_gen(DIRECT, 0, 2);
 		r = from_guest(&ack);
 		check(r.verdict == REDIRECT, "tcp: %d", r.verdict);
@@ -958,7 +958,7 @@ static void whose(void)
 	struct result r;
 	int i;
 
-	begin("[GI-07] an address that is not routed to the guest's interface goes nowhere");
+	begin("[LI-07] an address that is not routed to the LAN host's interface goes nowhere");
 	forget_flows();
 	{
 		const struct pkt t[] = {
@@ -985,28 +985,28 @@ static void whose(void)
 		}
 	}
 
-	begin("[GI-10] an interface that forwards nothing lets nothing in from its guests");
-	sh("sysctl -qw net.ipv4.conf.guest0.forwarding=0 net.ipv6.conf.guest0.forwarding=0");
+	begin("[LI-10] an interface that forwards nothing lets nothing in from its LAN hosts");
+	sh("sysctl -qw net.ipv4.conf.lan0.forwarding=0 net.ipv6.conf.lan0.forwarding=0");
 	SIDES(s)
 	{
 		r = from_guest(
 			&(struct pkt){ s->src, s->foreign, 6, 2, 80, TH_SYN });
 		check(r.verdict == TCX_DROP, "%s: %d", s->name, r.verdict);
 	}
-	sh("sysctl -qw net.ipv4.conf.guest0.forwarding=1 net.ipv6.conf.guest0.forwarding=1");
+	sh("sysctl -qw net.ipv4.conf.lan0.forwarding=1 net.ipv6.conf.lan0.forwarding=1");
 
-	begin("[GI-08] what is not from a guest is left alone");
+	begin("[LI-08] what is not from a LAN host is left alone");
 	{
 		struct pkt p = {
 			"192.168.50.10", "8.8.8.8", 6, 1, 3478, TH_SYN
 		};
 
-		r = run(skel->progs.guest_ingress, &p, uplink);
+		r = run(skel->progs.lan_ingress, &p, uplink);
 		check(r.verdict == TCX_NEXT && !r.mark, "%d %u", r.verdict,
 		      r.mark);
 	}
 
-	begin("[GI-09] neither TCP nor UDP is left to the firewall, unmarked");
+	begin("[LI-09] neither TCP nor UDP is left to the firewall, unmarked");
 	SIDES(s)
 	{
 		struct pkt p = { s->src, s->foreign,
@@ -1020,8 +1020,8 @@ static void whose(void)
 		__u8 arp[60] = { [12] = 0x08, [13] = 0x06, [15] = 1 };
 
 		memcpy(arp + 6, mac1, 6);
-		r = run_frame(skel->progs.guest_ingress, arp, sizeof(arp),
-			      guest, 0, 0, 0);
+		r = run_frame(skel->progs.lan_ingress, arp, sizeof(arp), lan, 0,
+			      0, 0);
 		check(r.verdict == TCX_NEXT && !r.mark, "arp: %d", r.verdict);
 	}
 }
@@ -1106,19 +1106,19 @@ static void no_connection(void)
 			p.dmac = NULL;
 			n = build(f, &p);
 			f[ETH_HLEN + hl + 12] = 0x40;
-			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
-				      0, 0);
+			r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0,
+				      0);
 			check(r.verdict == TCX_DROP,
 			      "a header length below 20: %d", r.verdict);
 			f[ETH_HLEN + hl + 12] = 0xf0;
-			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
-				      0, 0);
+			r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0,
+				      0);
 			check(r.verdict == TCX_DROP,
 			      "a header longer than the packet: %d", r.verdict);
 			n = build(f, &p);
 			f[ETH_HLEN + (hl == 20 ? 2 : 4)] = 0x7f;
-			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
-				      0, 0);
+			r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0,
+				      0);
 			check(r.verdict == TCX_DROP,
 			      "a length beyond the frame: %d", r.verdict);
 		}
@@ -1229,8 +1229,8 @@ static void hijacked(void)
 			  { s->gate, 6 } };
 
 		begin(s == sides ?
-			      "[DNSG-01] v4: a guest's query goes to the relay and its answer comes from where it was sent" :
-			      "[DNSG-01] v6: a guest's query goes to the relay and its answer comes from where it was sent");
+			      "[DNSL-01] v4: a LAN host's query goes to the relay and its answer comes from where it was sent" :
+			      "[DNSL-01] v6: a LAN host's query goes to the relay and its answer comes from where it was sent");
 		forget_flows();
 		for (int i = 0; i < NETS(t); i++) {
 			struct pkt p = { s->src, t[i].dst, t[i].proto, 4500 + i,
@@ -1239,7 +1239,7 @@ static void hijacked(void)
 					   RELAY,   4500 + i, TH_SYN | TH_ACK,
 					   40 };
 			struct dns_query_key who = { .proto = t[i].proto };
-			struct ask query = {};
+			struct dns_query_src query = {};
 			const __u8 *l4;
 
 			r = from_guest(&p);
@@ -1260,13 +1260,13 @@ static void hijacked(void)
 			f = guest_flow(&p);
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
 			      "%d: noted wrong", i);
-			check(entry_read(bpf_map__fd(skel->maps.asks), &who,
-					 &query) &&
-				      query.bits & B_GUEST &&
-				      query.ifindex == guest &&
+			check(entry_read(bpf_map__fd(skel->maps.dns_query_src),
+					 &who, &query) &&
+				      query.bits & B_LAN &&
+				      query.ifindex == lan &&
 				      query.who == mac_id(mac1),
 			      "%d: the relay does not know who asks", i);
-			back = run(skel->progs.guest_egress, &ans, guest);
+			back = run(skel->progs.lan_egress, &ans, lan);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
 			check(back.verdict == TCX_NEXT &&
 				      sums_hold(&back, &a, &b) &&
@@ -1276,8 +1276,8 @@ static void hijacked(void)
 		}
 
 		begin(s == sides ?
-			      "[DNSG-02] v4: a query in fragments, and one that finds no address to go to, go nowhere" :
-			      "[DNSG-02] v6: a query in fragments, and one that finds no address to go to, go nowhere");
+			      "[DNSL-02] v4: a query in fragments, and one that finds no address to go to, go nowhere" :
+			      "[DNSL-02] v6: a query in fragments, and one that finds no address to go to, go nowhere");
 		{
 			struct pkt p = { s->src,       s->foreign,
 					 17,	       4600,
@@ -1295,24 +1295,24 @@ static void hijacked(void)
 			r = from_guest(&p);
 			check(r.verdict == TCX_DROP, "later fragment: %d",
 			      r.verdict);
-			put_data(skel->maps.dev_addrs, &guest, &none);
+			put_data(skel->maps.dev_addrs, &lan, &none);
 			r = from_guest(&(struct pkt){ s->src, s->foreign, 17,
 						      4601, 53, .size = 16 });
 			check(r.verdict != TCX_NEXT && !r.mark,
 			      "no address: %d", r.verdict);
-			put_data(skel->maps.dev_addrs, &guest, &had);
+			put_data(skel->maps.dev_addrs, &lan, &had);
 		}
 
 		begin(s == sides ?
-			      "[DNSG-06] v4: two LAN hosts that ask from the same address and port are told apart" :
-			      "[DNSG-06] v6: two LAN hosts that ask from the same address and port are told apart");
+			      "[DNSL-06] v4: two LAN hosts that ask from the same address and port are told apart" :
+			      "[DNSL-06] v6: two LAN hosts that ask from the same address and port are told apart");
 		{
 			struct pkt p = { s->src, s->foreign, 17,
 					 4650,	 53,	     .size = 16 };
 			struct dns_query_key first = { .proto = 17 },
 					     second = first;
-			struct ask query = {};
-			int fd = bpf_map__fd(skel->maps.asks);
+			struct dns_query_src query = {};
+			int fd = bpf_map__fd(skel->maps.dns_query_src);
 
 			first.number = from_guest(&p).priority;
 			p.smac = mac2;
@@ -1329,8 +1329,8 @@ static void hijacked(void)
 		}
 
 		begin(s == sides ?
-			      "[DNSG-03] v4: a flow that went to the relay's earlier port is judged afresh" :
-			      "[DNSG-03] v6: a flow that went to the relay's earlier port is judged afresh");
+			      "[DNSL-03] v4: a flow that went to the relay's earlier port is judged afresh" :
+			      "[DNSL-03] v6: a flow that went to the relay's earlier port is judged afresh");
 		{
 			struct pkt p = { s->src, s->foreign, 17,
 					 4700,	 53,	     .size = 16 };
@@ -1341,7 +1341,7 @@ static void hijacked(void)
 					    .to = { ip(s->gate), htons(5299),
 						    0 } };
 
-			put_flow(skel->maps.guest_flows, &p, guest, old);
+			put_flow(skel->maps.lan_flows, &p, lan, old);
 			r = from_guest(&p);
 			f = guest_flow(&p);
 			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK &&
@@ -1349,7 +1349,7 @@ static void hijacked(void)
 			      "%d %u", r.verdict, r.mark);
 		}
 	}
-	begin("[DNSG-04] a datagram without a checksum keeps none");
+	begin("[DNSL-04] a datagram without a checksum keeps none");
 	{
 		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 4800, 53,
 				 .size = 20 };
@@ -1357,13 +1357,13 @@ static void hijacked(void)
 		size_t n = build(f, &p);
 
 		f[ETH_HLEN + 26] = f[ETH_HLEN + 27] = 0;
-		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0, 0);
 		check(r.verdict == TCX_NEXT && !r.f[ETH_HLEN + 26] &&
 			      !r.f[ETH_HLEN + 27],
 		      "%d %02x%02x", r.verdict, r.f[ETH_HLEN + 26],
 		      r.f[ETH_HLEN + 27]);
 	}
-	begin("[DNSG-05] a checksum the device took of the whole packet stays right");
+	begin("[DNSL-05] a checksum the device took of the whole packet stays right");
 	SIDES(s)
 	{
 		for (int proto = 6; proto <= 17; proto += 11) {
@@ -1372,8 +1372,8 @@ static void hijacked(void)
 			__u8 f[4096];
 			size_t n = build(f, &p);
 
-			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
-				      0, BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
+			r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0,
+				      BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
 			check(!r.err && r.mark == MARK_HIJACK,
 			      "%s proto %d: %s", s->name, proto,
 			      strerror(-r.err));
@@ -1552,7 +1552,7 @@ static void headers(void)
 		size_t n = build(f, &p);
 
 		f[ETH_HLEN] = 0x44;
-		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0, 0);
 		check(r.verdict == TCX_DROP, "ihl 4: %d", r.verdict);
 	}
 	begin("[HDR-04] a tag left in the frame goes nowhere");
@@ -1571,14 +1571,14 @@ static void closing(void)
 			  5500,	     TH_FIN | TH_ACK };
 	struct flow *f;
 
-	begin("[GE-01] a guest's connection is over when both ends have finished, or one resets it");
+	begin("[LE-01] a LAN host's connection is over when both ends have finished, or one resets it");
 	forget_flows();
 	from_guest(&out);
 	f = guest_flow(&out);
 	check(f && !FLOW_DONE(f->state), "after the SYN");
-	run(skel->progs.guest_egress, &in, guest);
+	run(skel->progs.lan_egress, &in, lan);
 	f = guest_flow(&out);
-	check(f && FLOW_DONE(f->state) == FLOW_PEER_DONE,
+	check(f && FLOW_DONE(f->state) == FLOW_FIN_REPLY,
 	      "after the peer's FIN");
 	out.flags = TH_FIN | TH_ACK;
 	from_guest(&out);
@@ -1589,14 +1589,14 @@ static void closing(void)
 	f = guest_flow(&out);
 	check(f && !FLOW_DONE(f->state), "opened again");
 	in.flags = TH_RST;
-	run(skel->progs.guest_egress, &in, guest);
+	run(skel->progs.lan_egress, &in, lan);
 	f = guest_flow(&out);
 	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after the peer's reset");
-	begin("[GE-02] what goes to a LAN host is not judged");
+	begin("[LE-02] what goes to a LAN host is not judged");
 	{
 		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
 				 5501,	    .size = 20 };
-		struct result r = run(skel->progs.guest_egress, &p, guest);
+		struct result r = run(skel->progs.lan_egress, &p, lan);
 		__u8 f4[4096];
 		size_t n = build(f4, &p);
 
@@ -1619,15 +1619,15 @@ static void uplinks(void)
 		      0);
 	check(r.verdict == TCX_DROP, "an interface nobody prepared: %d",
 	      r.verdict);
-	put_data(skel->maps.armed, &uplink, &(__u32){ ARMED_ETHER });
+	put_data(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
 		      0);
 	check(r.verdict == REDIRECT && r.n == n && r.f[12] == 8 &&
 		      !memcmp(r.f + ETH_HLEN, f + ETH_HLEN, n - ETH_HLEN),
 	      "prepared: %d", r.verdict);
-	begin("[UP-02] a guest's packet with the proxy's mark never leaves");
-	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY,
-		      guest, 0);
+	begin("[UP-02] a LAN host's packet with the proxy's mark never leaves");
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan,
+		      0);
 	check(r.verdict == TCX_DROP, "%d", r.verdict);
 	begin("[UP-03] without a proxy no mark means anything");
 	skel->bss->cfg.mark_tproxy = 0;
@@ -1636,7 +1636,7 @@ static void uplinks(void)
 	skel->bss->cfg.mark_tproxy = MARK_TPROXY;
 }
 
-static void kept_shut(void)
+static void kept_blocked(void)
 {
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
 	const struct {
@@ -1697,13 +1697,13 @@ static void kept_shut(void)
 	struct result r;
 	int i;
 
-	begin("[SHUT-01] while nothing decides, this host starts nothing");
+	begin("[READY-01] while nothing decides, this host starts nothing");
 	for (i = 0; i < NETS(t); i++) {
-		r = run(shut->progs.shut, &t[i].p, uplink);
+		r = run(not_ready->progs.not_ready, &t[i].p, uplink);
 		check(!r.err && r.verdict == t[i].want, "%s: %d", t[i].what,
 		      r.verdict);
 	}
-	r = run(shut->progs.shut,
+	r = run(not_ready->progs.not_ready,
 		&(struct pkt){ "127.0.0.1", "127.0.0.1", 6, 1, 80, TH_SYN }, 1);
 	check(r.verdict == 1, "within this host: %d", r.verdict);
 }
@@ -1750,7 +1750,8 @@ static int look(__u8 proto, const char *src, __u16 sport, const char *dst,
 		c.remote_ip4 = s.a[3];
 		c.local_ip4 = d.a[3];
 	}
-	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.deliver), &o))
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.proxy_sk_lookup),
+				   &o))
 		return -errno;
 	*cookie = c.cookie;
 	return o.retval;
@@ -1772,13 +1773,13 @@ static struct sockaddr_in6 name_of(const char *addr, __u16 port, socklen_t *len)
 	return a;
 }
 
-/* Sends what p says from this host with the proxy's mark, or as a guest, and
+/* Sends what p says from this host with the proxy's mark, or as a LAN host, and
  * tells which of the sockets got it; -1 when none did.
  */
 static int arrives(const struct pkt *p, bool as_guest, const int *fds, int nfds)
 {
 	struct sockaddr_ll ll = { .sll_family = AF_PACKET,
-				  .sll_ifindex = if_nametoindex("guest1"),
+				  .sll_ifindex = if_nametoindex("lan1"),
 				  .sll_halen = 6 };
 	struct sockaddr_in6 from, to;
 	int fd, i, got = -1, c, on = 1;
@@ -1790,7 +1791,7 @@ static int arrives(const struct pkt *p, bool as_guest, const int *fds, int nfds)
 		n = build(f, p);
 		fd = socket(AF_PACKET, SOCK_RAW, 0);
 		if (sendto(fd, f, n, 0, (struct sockaddr *)&ll, sizeof(ll)) < 0)
-			die("guest1: %s", strerror(errno));
+			die("lan1: %s", strerror(errno));
 	} else {
 		from = name_of(p->src, p->sport, &len);
 		to = name_of(p->dst, p->dport, &len);
@@ -1826,9 +1827,9 @@ static void delivered(void)
 {
 	int fds[4], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
 	struct bpf_link *lookup =
-		bpf_program__attach_netns(skel->progs.deliver, ns);
+		bpf_program__attach_netns(skel->progs.proxy_sk_lookup, ns);
 	struct bpf_link *in =
-		bpf_program__attach_tcx(skel->progs.guest_ingress, guest, NULL);
+		bpf_program__attach_tcx(skel->progs.lan_ingress, lan, NULL);
 	__u64 want[2][2], got;
 
 	if (!lookup || !in)
@@ -1840,7 +1841,7 @@ static void delivered(void)
 		fds[i] = listener((i & 1 ? SOCK_DGRAM : SOCK_STREAM) |
 					  SOCK_NONBLOCK,
 				  3000 + i / 2, &want[i / 2][i & 1]);
-		put(skel->maps.proxies, &(__u32){ i }, &(__u64){ fds[i] });
+		put(skel->maps.proxy_socks, &(__u32){ i }, &(__u64){ fds[i] });
 	}
 	SIDES(s)
 	{
@@ -1875,11 +1876,11 @@ static void delivered(void)
 		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6100, 443,
 					   .size = 1 },
 			    true, fds, 4);
-		check(r == 1, "guest: %d", r);
+		check(r == 1, "LAN host: %d", r);
 		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6101, 443,
 					   .size = 1, .smac = mac2 },
 			    true, fds, 4);
-		check(r == 3, "the other guest: %d", r);
+		check(r == 3, "the other LAN host: %d", r);
 
 		begin(s == sides ?
 			      "[SKL-02] v4: what no flow accounts for is dropped, or left alone when it is not ours" :
@@ -1929,7 +1930,7 @@ static void delivered(void)
 			if (i == 17) {
 				r = arrives(&p, true, fd, 2);
 				check(r < 0, "not sent: %d", r);
-				put_flow(skel->maps.dns_back, &p, guest, nat);
+				put_flow(skel->maps.dns_nat, &p, lan, nat);
 				r = arrives(&p, true, fd, 2);
 				check(r == 1, "sent: %d", r);
 			}
@@ -1950,7 +1951,7 @@ static void delivered(void)
 		r = arrives(&(struct pkt){ s->src, s->gate, 17, 7201, 3000,
 					   .size = 1 },
 			    true, fds, 4);
-		check(r < 0, "guest: %d", r);
+		check(r < 0, "LAN host: %d", r);
 	}
 	begin("[SKL-05] without the proxy's socket nothing gets what was meant for it");
 	{
@@ -1964,7 +1965,7 @@ static void delivered(void)
 		two[0] = listener(SOCK_STREAM | SOCK_NONBLOCK, 3000, &other);
 		two[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, 3000, &other);
 		r = arrives(&p, true, two, 2);
-		check(r < 0, "somebody else on the port, guest: %d", r);
+		check(r < 0, "somebody else on the port, LAN host: %d", r);
 		r = look(6, "10.99.0.2", 7301, "10.99.0.2", 3000, &got);
 		check(r == SK_DROP && !got, "tcp to the port: %d", r);
 		close(two[0]);
@@ -2015,7 +2016,7 @@ static void random_frames(void)
 		if (rnd() & 1)
 			n = ETH_HLEN + (i & 1 ? 20 : 40) +
 			    rnd() % (n - ETH_HLEN - (i & 1 ? 20 : 40) + 1);
-		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0, 0);
 		if (r.err)
 			continue;
 		l4 = f + ETH_HLEN + ((f[ETH_HLEN] & 15) * 4);
@@ -2130,7 +2131,7 @@ static void full_table(void)
 	static const char *const dirs[] = { CGROUP "/stat-01.slice",
 					    CGROUP "/stat-01.slice/a" };
 	struct unit_name unit = { "stat-01.slice" };
-	struct bpf_link *made = bpf_program__attach(skel->progs.cgroup_made);
+	struct bpf_link *made = bpf_program__attach(skel->progs.cgroup_mkdir);
 	__u32 i;
 
 	if (!made)
@@ -2157,8 +2158,8 @@ static void counted(void)
 			     .size = 16,      .more = true, .id = 8101 };
 	struct dev_addrs none = {}, had = { ip("192.168.50.1"), ip("fd50::1") };
 	struct ring_buffer *ring = ring_buffer__new(
-		bpf_map__fd(skel->maps.seen), on_seen, NULL, NULL);
-	int i, sent = SEEN_RING / sizeof(struct seen) + 100;
+		bpf_map__fd(skel->maps.flow_events), on_seen, NULL, NULL);
+	int i, sent = EVENT_RING / sizeof(struct flow_event) + 100;
 	__u64 cookie;
 	__u8 f[4096];
 	size_t n;
@@ -2195,15 +2196,14 @@ static void counted(void)
 	raised("a fragment on its own", STAT_FRAG_NO_FIRST, 1);
 	from_guest(&query);
 	raised("a query in fragments", STAT_QUERY_DROPPED, 1);
-	put_data(skel->maps.dev_addrs, &guest, &none);
+	put_data(skel->maps.dev_addrs, &lan, &none);
 	query.more = false;
 	query.sport++;
 	from_guest(&query);
-	put_data(skel->maps.dev_addrs, &guest, &had);
+	put_data(skel->maps.dev_addrs, &lan, &had);
 	raised("a query with no address to go to", STAT_QUERY_DROPPED, 1);
 	n = build(f, &udp);
-	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, guest,
-		  0);
+	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan, 0);
 	raised("a LAN host's packet with the proxy's mark", STAT_NO_RULE, 1);
 	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
 	      "delivered without a proxy");
@@ -2340,28 +2340,28 @@ static void published_reads(void)
 
 static void place(void)
 {
-	struct ifreq ifr = { .ifr_name = "guest0" };
+	struct ifreq ifr = { .ifr_name = "lan0" };
 	int fd;
 
 	if (unshare(CLONE_NEWNET))
 		die("a network namespace: %s", strerror(errno));
 	sh("ip link set lo up;"
-	   "ip link add guest0 type veth peer name guest1;"
+	   "ip link add lan0 type veth peer name lan1;"
 	   "ip link add up0 type veth peer name up1;"
-	   "ip addr add 192.168.50.1/24 dev guest0;"
-	   "ip addr add fd50::1/64 dev guest0 nodad;"
+	   "ip addr add 192.168.50.1/24 dev lan0;"
+	   "ip addr add fd50::1/64 dev lan0 nodad;"
 	   "ip addr add 10.99.0.2/24 dev up0;"
 	   "ip addr add fd99::2/64 dev up0 nodad;"
-	   "ip link set guest0 up; ip link set guest1 up;"
+	   "ip link set lan0 up; ip link set lan1 up;"
 	   "ip link set up0 up; ip link set up1 up;"
 	   "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1;"
 	   "ip route add default via 10.99.0.1;"
 	   "ip -6 route add default via fd99::1");
-	guest = if_nametoindex("guest0");
+	lan = if_nametoindex("lan0");
 	uplink = if_nametoindex("up0");
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0 || ioctl(fd, SIOCGIFHWADDR, &ifr))
-		die("guest0: %s", strerror(errno));
+		die("lan0: %s", strerror(errno));
 	memcpy(gate_mac, ifr.ifr_hwaddr.sa_data, 6);
 	close(fd);
 }
@@ -2373,8 +2373,8 @@ int main(void)
 	printf("TAP version 13\n");
 	place();
 	skel = bpfroute_bpf__open();
-	shut = shut_bpf__open_and_load();
-	if (!skel || !shut)
+	not_ready = not_ready_bpf__open_and_load();
+	if (!skel || !not_ready)
 		die("open: %s", strerror(errno));
 	bpf_object__for_each_map(map, skel->obj)
 		bpf_map__set_pin_path(map, NULL);
@@ -2394,7 +2394,7 @@ int main(void)
 	headers();
 	closing();
 	uplinks();
-	kept_shut();
+	kept_blocked();
 	delivered();
 	random_frames();
 	races();

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* What the files of the daemon offer each other. */
 #ifndef DAEMON_H
 #define DAEMON_H
 
@@ -24,12 +25,12 @@ struct source {
 	int fd;
 };
 
-void watch(struct source *src);
-void unwatch(struct source *src);
+void loop_add(struct source *src);
+void loop_del(struct source *src);
 time_t now(void);
 
-void watch_init(void);
-void wait_for_events(int timeout);
+void loop_init(void);
+void loop_wait(int timeout);
 
 bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
@@ -38,13 +39,13 @@ const char *ip_str(const struct ip *ip);
 extern struct conf conf;
 
 /* What a run of this program, of any version, left in the system. */
-struct about about(__u32 which);
+struct load_info load_info_read(__u32 which);
 
 /* the descriptor of what is pinned under this name */
-int pinned(const char *name);
+int pin_open(const char *name);
 
 void show_stat(void);
-void show_forget(void);
+void show_flush(void);
 void show_route(char *arg);
 
 #define DNS_NOTE_IPS 6
@@ -52,7 +53,7 @@ void show_route(char *arg);
 /* an answer that the relay gave */
 struct dns_note {
 	struct ip client;
-	struct ask query;
+	struct dns_query_src query;
 	__u16 qtype;
 	__u8 out;
 	__u8 rcode;
@@ -63,7 +64,7 @@ struct dns_note {
 	char name[DNS_NAME];
 };
 
-__u16 dns_start(__u16 before, int socks, int asks, int forgets);
+__u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes);
 void dns_share_port(void);
 bool dns_waiting(void);
 void dns_expire(void);

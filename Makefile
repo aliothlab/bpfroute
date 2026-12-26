@@ -15,9 +15,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 SOURCES = $(wildcard src/*.c)
 HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
-BPF = data socket host guest proxy unix unit query
+BPF = data socket host lan proxy unix unit query
 
-bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/shut.skel.h \
+bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 	  src/monitor.html
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
 		-fPIE $(SOURCES) -o $@ \
@@ -27,9 +27,9 @@ src/bpfroute.skel.h: $(BPF:%=src/bpf/%.o)
 	$(BPFTOOL) gen object src/bpfroute.o $^
 	$(BPFTOOL) gen skeleton src/bpfroute.o name bpfroute_bpf > $@
 
-src/shut.skel.h: src/bpf/shut.o
-	$(BPFTOOL) gen object src/shut.o $^
-	$(BPFTOOL) gen skeleton src/shut.o name shut_bpf > $@
+src/not_ready.skel.h: src/bpf/not_ready.o
+	$(BPFTOOL) gen object src/not_ready.o $^
+	$(BPFTOOL) gen skeleton src/not_ready.o name not_ready_bpf > $@
 
 # BTF needs -g. The file names it records are made relative, and the DWARF
 # sections, which gen object leaves out, never reach the installed program.
@@ -95,7 +95,7 @@ test/bpf/race.o: test/bpf/race.bpf.c test/bpf/race.h $(wildcard src/bpf/*.h)
 
 test/bpf/prog: test/bpf/prog.c src/table.c src/entry.c src/publish.c \
 	       src/stats.c \
-	       src/bpfroute.skel.h src/shut.skel.h test/bpf/race.skel.h \
+	       src/bpfroute.skel.h src/not_ready.skel.h test/bpf/race.skel.h \
 	       $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
 		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf

@@ -43,7 +43,7 @@ try:
     for v in (4, 6):
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             got = at(G, fn, FOREIGN[v], 80)
-            check(f"a device on an interface that is not a guest: {proto} {FOREIGN[v]} fails", got.startswith("ERR"), got)
+            check(f"a device on an interface that is not in lan: {proto} {FOREIGN[v]} fails", got.startswith("ERR"), got)
     leaked = [e for e in rig.world.new() if e.get("src") in HOST.values() and e.get("dst", "").rsplit(":", 1)[0] in FOREIGN.values()]
     check("nothing for a foreign address left this host directly", not leaked, leaked[:2])
 

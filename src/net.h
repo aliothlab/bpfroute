@@ -5,12 +5,12 @@
 #include "daemon.h"
 
 /* the routing rule and the routes as they are to be */
-extern struct about routing;
+extern struct load_info routing;
 
-void remove_routing(const struct about *a);
+void net_remove_routing(const struct load_info *a);
 void net_watch(void);
 void net_addrs(void);
 void net_links(void);
-bool net_mend(void);
+bool net_repair(void);
 
 #endif

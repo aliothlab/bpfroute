@@ -9,15 +9,15 @@
  * conditions of every prefix it lies in.
  */
 struct table {
-	__u16 tops[1 << 16];
-	struct page *pages;
-	size_t npages;
+	__u16 lpm4_top[1 << 16];
+	struct lpm4_page *lpm4_pages;
+	size_t nlpm4_pages;
 	__u64 class_bits[256];
 	int nclasses;
-	struct net_bits *nets4;
-	size_t nnets4;
-	struct net_bits *nets6;
-	size_t nnets6;
+	struct net_bits *lpm4;
+	size_t nlpm4;
+	struct net_bits *lpm6;
+	size_t nlpm6;
 };
 
 void table_build(const struct net_bits *nets, size_t n, struct table *t);

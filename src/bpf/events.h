@@ -1,26 +1,27 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* What the monitor is told of. */
 #ifndef BPF_EVENTS_H
 #define BPF_EVENTS_H
 
 #include "policy.h"
 
-extern __u64 seen_woke;
+extern __u64 event_woken;
 
 /* Nothing is told while nobody watches. */
-static __always_inline struct seen *see(__u8 what)
+static __always_inline struct flow_event *event_reserve(__u8 what)
 {
-	struct seen *s;
+	struct flow_event *event;
 
 	if (!cfg.monitor)
 		return NULL;
-	s = bpf_ringbuf_reserve(&seen, sizeof(*s), 0);
-	if (!s) {
+	event = bpf_ringbuf_reserve(&flow_events, sizeof(*event), 0);
+	if (!event) {
 		count(STAT_EVENT_LOST);
 		return NULL;
 	}
-	__builtin_memset(s, 0, sizeof(*s));
-	s->what = what;
-	return s;
+	__builtin_memset(event, 0, sizeof(*event));
+	event->what = what;
+	return event;
 }
 
 /*
@@ -29,30 +30,31 @@ static __always_inline struct seen *see(__u8 what)
  * a quarter of the ring is waiting, and then once in SEEN_WAKE_NS, not once
  * per event.
  */
-static __always_inline void tell(struct seen *s)
+static __always_inline void event_submit(struct flow_event *event)
 {
 	__u64 flags = BPF_RB_NO_WAKEUP, now;
 
-	if (bpf_ringbuf_query(&seen, BPF_RB_AVAIL_DATA) > SEEN_RING / 4) {
+	if (bpf_ringbuf_query(&flow_events, BPF_RB_AVAIL_DATA) >
+	    EVENT_RING / 4) {
 		now = bpf_ktime_get_ns();
-		if (now - seen_woke > SEEN_WAKE_NS) {
-			seen_woke = now;
+		if (now - event_woken > EVENT_WAKE_NS) {
+			event_woken = now;
 			flags = BPF_RB_FORCE_WAKEUP;
 		}
 	}
-	bpf_ringbuf_submit(s, flags);
+	bpf_ringbuf_submit(event, flags);
 }
 
-static __always_inline void seen_by(struct seen *s, struct sock_info *info,
-				    __u64 bits)
+static __always_inline void event_set_sock(struct flow_event *event,
+					   struct sock_info *info, __u64 bits)
 {
-	s->bits = bits;
-	s->process = info->process;
-	s->program = info->program;
-	s->pid = info->pid;
-	s->uid = info->uid;
-	s->flags = (info->forced ? SEEN_FORCED : 0) |
-		   (is_proxy(info->uid) ? SEEN_PROXY : 0);
+	event->bits = bits;
+	event->process = info->process;
+	event->program = info->program;
+	event->pid = info->pid;
+	event->uid = info->uid;
+	event->flags = (info->forced ? EVENT_FORCED : 0) |
+		       (is_proxy(info->uid) ? EVENT_PROXY : 0);
 	info->watched = 1;
 }
 

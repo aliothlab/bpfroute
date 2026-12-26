@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The address sets as the tables that the programs look them up in. */
 #define pr_fmt(fmt) "config: " fmt
 #include <arpa/inet.h>
 #include <stdlib.h>
@@ -92,15 +93,17 @@ static __u8 class_of(struct table *t, __u64 bits)
 
 static size_t new_page(struct table *t)
 {
-	if (t->npages == 1 << 16)
+	if (t->nlpm4_pages == 1 << 16)
 		die("too many pages of addresses");
-	if (!(t->npages & (t->npages - 1))) {
-		t->pages = realloc(t->pages, (t->npages ? t->npages * 2 : 1) *
-						     sizeof(*t->pages));
-		if (!t->pages)
+	if (!(t->nlpm4_pages & (t->nlpm4_pages - 1))) {
+		t->lpm4_pages =
+			realloc(t->lpm4_pages,
+				(t->nlpm4_pages ? t->nlpm4_pages * 2 : 1) *
+					sizeof(*t->lpm4_pages));
+		if (!t->lpm4_pages)
 			die("out of memory");
 	}
-	return t->npages++;
+	return t->nlpm4_pages++;
 }
 
 static void build4(const struct net_bits *nets, size_t n, struct table *t)
@@ -112,7 +115,7 @@ static void build4(const struct net_bits *nets, size_t n, struct table *t)
 	size_t k, page;
 
 	detail = alloc(1 << 16, sizeof(*detail));
-	t->nets4 = alloc(2 * n, sizeof(*t->nets4));
+	t->lpm4 = alloc(2 * n, sizeof(*t->lpm4));
 	for (k = 0; k < n; k++) {
 		if (!nets[k].net.v4 || nets[k].net.len > 16)
 			continue;
@@ -138,23 +141,23 @@ static void build4(const struct net_bits *nets, size_t n, struct table *t)
 		host = ntohl(nets[k].net.ip.a[3]);
 		slots = detail[host >> 16];
 		if (nets[k].net.len > 24) {
-			t->nets4[t->nnets4++] = nets[k];
+			t->lpm4[t->nlpm4++] = nets[k];
 			continue;
 		}
 		count = 1u << (24 - nets[k].net.len);
 		for (j = 0; j < count; j++)
 			slots[((host >> 8) & 0xff) + j] |= nets[k].bits;
 	}
-	count = t->nnets4;
+	count = t->nlpm4;
 	for (k = 0; k < count; k++) {
-		host = ntohl(t->nets4[k].net.ip.a[3]);
-		e = &t->nets4[t->nnets4++];
-		*e = t->nets4[k];
+		host = ntohl(t->lpm4[k].net.ip.a[3]);
+		e = &t->lpm4[t->nlpm4++];
+		*e = t->lpm4[k];
 		e->net.len = 24;
 		e->net.ip.a[3] = htonl(host & ~0xffu);
 		e->bits = detail[host >> 16][(host >> 8) & 0xff];
 	}
-	t->nnets4 = enclose(t->nets4, t->nnets4);
+	t->nlpm4 = enclose(t->lpm4, t->nlpm4);
 
 	class_of(t, 0);
 	memset(uniform, -1, sizeof(uniform));
@@ -163,24 +166,25 @@ static void build4(const struct net_bits *nets, size_t n, struct table *t)
 			j = class_of(t, top[i]);
 			if (uniform[j] < 0) {
 				uniform[j] = new_page(t);
-				memset(&t->pages[uniform[j]], j,
-				       sizeof(*t->pages));
+				memset(&t->lpm4_pages[uniform[j]], j,
+				       sizeof(*t->lpm4_pages));
 			}
-			t->tops[i] = uniform[j];
+			t->lpm4_top[i] = uniform[j];
 			continue;
 		}
 		page = new_page(t);
 		for (j = 0; j < 256; j++)
-			t->pages[page].class[j] = class_of(t, detail[i][j]);
-		t->tops[i] = page;
+			t->lpm4_pages[page].class[j] =
+				class_of(t, detail[i][j]);
+		t->lpm4_top[i] = page;
 		free(detail[i]);
 	}
-	for (k = 0; k < t->nnets4; k++) {
-		if (t->nets4[k].net.len != 24)
+	for (k = 0; k < t->nlpm4; k++) {
+		if (t->lpm4[k].net.len != 24)
 			continue;
-		host = ntohl(t->nets4[k].net.ip.a[3]);
-		t->pages[t->tops[host >> 16]].class[(host >> 8) & 0xff] =
-			CLASS_SPLIT;
+		host = ntohl(t->lpm4[k].net.ip.a[3]);
+		t->lpm4_pages[t->lpm4_top[host >> 16]]
+			.class[(host >> 8) & 0xff] = CLASS_SPLIT;
 	}
 	free(detail);
 	free(top);
@@ -192,11 +196,11 @@ void table_build(const struct net_bits *nets, size_t n, struct table *t)
 
 	memset(t, 0, sizeof(*t));
 	build4(nets, n, t);
-	t->nets6 = alloc(n, sizeof(*t->nets6));
+	t->lpm6 = alloc(n, sizeof(*t->lpm6));
 	for (k = 0; k < n; k++)
 		if (!nets[k].net.v4)
-			t->nets6[t->nnets6++] = nets[k];
-	t->nnets6 = enclose(t->nets6, t->nnets6);
+			t->lpm6[t->nlpm6++] = nets[k];
+	t->nlpm6 = enclose(t->lpm6, t->nlpm6);
 }
 
 static __u64 longest(const struct net_bits *e, size_t n, const struct ip *ip,
@@ -223,9 +227,9 @@ __u64 table_lookup(const struct table *t, const struct ip *ip)
 	__u8 class;
 
 	if (ip->a[0] || ip->a[1] || ip->a[2] != MAPPED)
-		return longest(t->nets6, t->nnets6, ip, 0);
-	class = t->pages[t->tops[host >> 16]].class[(host >> 8) & 0xff];
+		return longest(t->lpm6, t->nlpm6, ip, 0);
+	class = t->lpm4_pages[t->lpm4_top[host >> 16]].class[(host >> 8) & 0xff];
 	if (class != CLASS_SPLIT)
 		return t->class_bits[class];
-	return longest(t->nets4, t->nnets4, ip, 96);
+	return longest(t->lpm4, t->nlpm4, ip, 96);
 }

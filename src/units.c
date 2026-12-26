@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* unit(): the cgroups that exist when the programs are loaded. Those made
+ * later are found by the programs of bpf/unit.bpf.c.
+ */
 #define _GNU_SOURCE
 #define pr_fmt(fmt) "units: " fmt
 #include <dirent.h>
@@ -37,7 +40,7 @@ static bool cgroup_id(const char *path, __u64 *id)
 	return true;
 }
 
-/* cgroup_gone() may have come for a cgroup before it was put in the table:
+/* cgroup_rmdir() may have come for a cgroup before it was put in the table:
  * the kernel takes the directory away first, so it is looked at once more.
  */
 static void note_cgroup(const char *path, __u64 bits)
@@ -56,7 +59,7 @@ static void note_cgroup(const char *path, __u64 bits)
 		bpf_map_delete_elem(bpf_map__fd(skel->maps.by_cgroup), &id);
 }
 
-/* As cgroup_made() judges: by the names on the path, and no path that may
+/* As cgroup_mkdir() judges: by the names on the path, and no path that may
  * have been cut short there.
  */
 static void find_cgroups(char *path, __u64 bits)
@@ -86,21 +89,20 @@ static void find_cgroups(char *path, __u64 bits)
 }
 
 /* The cgroups of the units that are already there. The kernel makes a cgroup
- * visible a moment after it calls cgroup_made() for it, and holds its cgroup
+ * visible a moment after it calls cgroup_mkdir() for it, and holds its cgroup
  * lock from before the one until after the other. The query waits for that
- * lock, so that a cgroup made too early for cgroup_made() is seen here.
+ * lock, so that a cgroup made too early for cgroup_mkdir() is found here.
  */
-void find_units(int cgroup)
+void units_find(int cgroup)
 {
 	char path[sizeof(CGROUP) + CGROUP_PATH] = CGROUP;
 	__u32 n = 0;
 
-	attach(skel->progs.cgroup_made, AT_TRACE, 0, "cgroup_made");
-	attach(skel->progs.cgroup_gone, AT_TRACE, 0, "cgroup_gone");
+	prog_attach(skel->progs.cgroup_mkdir, AT_TRACE, 0, "cgroup_mkdir");
+	prog_attach(skel->progs.cgroup_rmdir, AT_TRACE, 0, "cgroup_rmdir");
 	if (bpf_prog_query(cgroup, BPF_CGROUP_INET_SOCK_CREATE, 0, NULL, NULL,
 			   &n))
 		die(CGROUP ": %s", strerror(errno));
 	find_cgroups(path, 0);
-	pr_info("%u cgroups of the %zu units in the configuration are there already",
-		noted, conf.nunits);
+	pr_info("found %u cgroups of %zu units", noted, conf.nunits);
 }

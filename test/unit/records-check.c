@@ -133,22 +133,22 @@ __u64 conf_domain_bits(const struct conf *c, const char *name)
 	return strlen(name) * factor;
 }
 
-static struct ask process(__u64 pid, __u64 cgroup, const char *proc)
+static struct dns_query_src process(__u64 pid, __u64 cgroup, const char *proc)
 {
-	struct ask q = { .who = pid, .program.cgroup = cgroup };
+	struct dns_query_src q = { .who = pid, .program.cgroup = cgroup };
 
 	strcpy(q.program.proc, proc);
 	return q;
 }
 
-static bool answer(const struct ask *q, __u32 addr, const char *name)
+static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 {
 	return records_put(q, &(struct ip){ .a[3] = addr },
 			   conf_domain_bits(&conf, name), name);
 }
 
 /* what a table says of an address, -1 for nothing */
-static long long bits_of(int fd, const struct ask *q, __u32 addr)
+static long long bits_of(int fd, const struct dns_query_src *q, __u32 addr)
 {
 	struct domain_key key = { .ip.a[3] = addr, .who = q->who };
 	struct program_key program = { .ip.a[3] = addr, .program = q->program };
@@ -180,9 +180,10 @@ static void reset(void)
 
 static void who_asked(void)
 {
-	struct ask a = process(1, 10, "a"), b = process(2, 10, "a"),
-		   c = process(3, 10, "c"), d = process(4, 11, "a"),
-		   none = process(5, 10, ""), lan = { .who = 1, .ifindex = 3 };
+	struct dns_query_src a = process(1, 10, "a"), b = process(2, 10, "a"),
+			     c = process(3, 10, "c"), d = process(4, 11, "a"),
+			     none = process(5, 10, ""),
+			     lan = { .who = 1, .ifindex = 3 };
 
 	reset();
 	check("the first answer is no conflict", !answer(&a, 1, "x"));
@@ -208,10 +209,11 @@ static void who_asked(void)
 /* One asks for ever more; who asked for less than its share loses nothing. */
 static void fair(void)
 {
-	struct ask few = process(1, 10, "few"), some = process(2, 11, "some"),
-		   lan1 = { .who = 1, .ifindex = 3 },
-		   lan2 = { .who = 2, .ifindex = 3 };
-	struct ask many = process(0, 12, "many");
+	struct dns_query_src few = process(1, 10, "few"),
+			     some = process(2, 11, "some"),
+			     lan1 = { .who = 1, .ifindex = 3 },
+			     lan2 = { .who = 2, .ifindex = 3 };
+	struct dns_query_src many = process(0, 12, "many");
 	bool kept = true, latest = true;
 	__u32 i, j;
 
@@ -248,7 +250,7 @@ static void fair(void)
 
 static void refused(void)
 {
-	struct ask a = process(1, 10, "a");
+	struct dns_query_src a = process(1, 10, "a");
 	bool right = true;
 	__u32 i;
 
@@ -267,13 +269,13 @@ static void carried(void)
 {
 	static const struct record_maps from = { OLD_PROCESS, OLD_PROGRAM,
 						 OLD_LAN, FLUSHES };
-	struct ask a = process(1, 10, "a"), b = process(2, 11, "b"),
-		   lan = { .who = 7, .ifindex = 3 };
-	__u32 i, forgets = 1;
+	struct dns_query_src a = process(1, 10, "a"), b = process(2, 11, "b"),
+			     lan = { .who = 7, .ifindex = 3 };
+	__u32 i, flushes = 1;
 
 	reset();
 	answer(&a, 1, "x");
-	*(__u32 *)maps[FLUSHES].values[0] = forgets;
+	*(__u32 *)maps[FLUSHES].values[0] = flushes;
 	answer(&a, 2, "xy");
 	answer(&lan, 2, "xyz");
 	for (i = 0; i < SIZE - 1; i++)
@@ -290,7 +292,7 @@ static void carried(void)
 		      bits_of(LAN, &lan, 2) == 48);
 	check("the tables of before stay as they are",
 	      bits_of(OLD_PROCESS, &a, 2) == 2);
-	check("what was forgotten stays behind", bits_of(PROCESS, &a, 1) == -1);
+	check("what was flushed stays behind", bits_of(PROCESS, &a, 1) == -1);
 	for (i = 0; i < 10; i++)
 		answer(&b, 2000 + i, "b");
 	check("the oldest of the most goes first here as well",

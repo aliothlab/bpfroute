@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The daemon from start to stop: the order in which things are done, its
+ * children, its signals. The commands that need no daemon are in show.c.
+ */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -16,8 +19,8 @@
 #include "load.h"
 #include "net.h"
 
-#define USAGE                                                              \
-	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | forget |" \
+#define USAGE                                                             \
+	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
 	" unload | route ADDRESS|NAME|URL...]"
 
 struct conf conf;
@@ -28,8 +31,8 @@ static time_t watch_again;
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
  */
-static int libbpf_says(enum libbpf_print_level level, const char *fmt,
-		       va_list ap)
+static int libbpf_print(enum libbpf_print_level level, const char *fmt,
+			va_list ap)
 {
 	if (level == LIBBPF_WARN)
 		log_text(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);
@@ -39,7 +42,7 @@ static int libbpf_says(enum libbpf_print_level level, const char *fmt,
 static void on_monitor_exited(int status)
 {
 	bool again = now() - watching >= 10;
-	const char *then = again ? "started again in 5 s" : "not started again";
+	const char *then = again ? "restarting in 5s" : "not restarting";
 	int level = again ? LOG_WARNING : LOG_ERR;
 
 	dns_notes(-1);
@@ -47,10 +50,10 @@ static void on_monitor_exited(int status)
 	if (again)
 		watch_again = now() + 5;
 	if (WIFSIGNALED(status))
-		log_line(level, "monitor: killed by SIG%s, %s",
+		log_line(level, "monitor: terminated by signal SIG%s, %s",
 			 sigabbrev_np(WTERMSIG(status)), then);
 	else
-		log_line(level, "monitor: ended with status %d, %s",
+		log_line(level, "monitor: exited with exit status %d, %s",
 			 WEXITSTATUS(status), then);
 }
 
@@ -62,7 +65,7 @@ static void on_signal(struct source *src)
 	if (read(src->fd, &si, sizeof(si)) != sizeof(si))
 		return;
 	if (si.ssi_signo != SIGCHLD) {
-		pr_info("SIG%s: stopping; what is attached stays and goes on routing",
+		pr_info("received SIG%s, shutting down, programs still attached",
 			sigabbrev_np(si.ssi_signo));
 		exit(0);
 	}
@@ -105,7 +108,7 @@ static void watch_signals(void)
 	signals.fd = signalfd(-1, &mask, SFD_CLOEXEC);
 	if (signals.fd < 0)
 		die("signalfd: %s", strerror(errno));
-	watch(&signals);
+	loop_add(&signals);
 }
 
 static void run_monitor(const char *config)
@@ -113,9 +116,10 @@ static void run_monitor(const char *config)
 	if (!watch_again || now() < watch_again)
 		return;
 	watch_again = 0;
-	watcher = monitor_start(config, bpf_map__fd(skel->maps.seen), release);
+	watcher = monitor_start(config, bpf_map__fd(skel->maps.flow_events),
+				prog_release);
 	if (watching)
-		find_listeners();
+		prog_find_listeners();
 	watching = now();
 }
 
@@ -124,17 +128,17 @@ static void __attribute__((noreturn)) run(const char *config)
 	struct utsname os;
 
 	uname(&os);
-	pr_info("version " VERSION " starts on Linux %s with %s", os.release,
+	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
 	take_lock();
-	watch_init();
+	loop_init();
 	watch_signals();
-	keep_host(config);
+	prog_block_until_ready(config);
 	conf_read(config, &conf);
-	load();
+	prog_load();
 	net_watch();
-	watch_binds();
-	attach_all();
+	prog_watch_binds();
+	prog_attach_all();
 	dns_share_port();
 	starting = false;
 	watch_again = conf.monitor.port ? now() : 0;
@@ -143,8 +147,8 @@ static void __attribute__((noreturn)) run(const char *config)
 
 	for (;;) {
 		run_monitor(config);
-		wait_for_events(
-			net_mend() || dns_waiting() || watch_again ? 1000 : -1);
+		loop_wait(net_repair() || dns_waiting() || watch_again ? 1000 :
+									 -1);
 		if (dns_waiting())
 			dns_expire();
 	}
@@ -157,7 +161,7 @@ int main(int argc, char **argv)
 	int i;
 
 	log_init(!strcmp(command, "run"));
-	libbpf_set_print(libbpf_says);
+	libbpf_set_print(libbpf_print);
 	if (!strcmp(command, "route") && argc > 2) {
 		for (i = 2; i < argc; i++)
 			show_route(argv[i]);
@@ -167,10 +171,10 @@ int main(int argc, char **argv)
 		conf_read(config, &conf);
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
-	} else if (!strcmp(command, "forget") && argc == 2) {
-		show_forget();
+	} else if (!strcmp(command, "flush") && argc == 2) {
+		show_flush();
 	} else if (!strcmp(command, "unload") && argc == 2) {
-		unload();
+		prog_unload();
 	} else {
 		die(USAGE);
 	}

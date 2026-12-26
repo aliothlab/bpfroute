@@ -57,7 +57,7 @@ def tests_unix():
     named_by("hk-group", HOST_HK, "example.com", cf_dns, "hk", SITE[4])
     named_by("hk-group", HOST_HK, "baidu.com", cf_dns, "hk", CN[4])
     named_by("proton-group", HOST_PROTON, "example.com", proton_dns, "proton", SITE[4])
-    sh(rig.forget)
+    sh(rig.flush)
     named_by("host", HOST_DEFAULT, "reddit.com", proton_dns, "proton", LEARNED[4])
     reach("host, after getaddrinfo:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
     got = at(HOST_DEFAULT, lookup, socket.gethostname())
@@ -142,11 +142,11 @@ def tests_cache():
 
     case("CACHE-05")
     qname = unique("example.com")
-    at(HOST_DEFAULT, dns, "127.0.0.1", qname); sh(rig.forget); at(HOST_DEFAULT, dns, "127.0.0.1", qname); n = len(asked(qname))
-    check(f"after {rig.forget}: asked again", n == 2, f"asked {n}")
+    at(HOST_DEFAULT, dns, "127.0.0.1", qname); sh(rig.flush); at(HOST_DEFAULT, dns, "127.0.0.1", qname); n = len(asked(qname))
+    check(f"after {rig.flush}: asked again", n == 2, f"asked {n}")
 
     case("CACHE-06")
-    sh(rig.forget)
+    sh(rig.flush)
     qname = unique("reddit.com")
     at(HOST_DEFAULT, dns, "127.0.0.1", qname)
     reach("host, the name just asked:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))

@@ -40,7 +40,7 @@
 
 #define VERSION_OF_EVENTS 1
 
-enum dir { DIR_OUT, DIR_IN, DIR_GUEST };
+enum dir { DIR_OUT, DIR_IN, DIR_LAN };
 static const char *const dir_name[] = { "out", "in", "guest" };
 
 struct addr {
@@ -497,6 +497,7 @@ static void mm_open(struct mmdb *m, const char *path)
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return;
+	errno = EBADMSG;
 	if (st.st_size > 64)
 		p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd,
 			 0);
@@ -516,8 +517,10 @@ static void mm_open(struct mmdb *m, const char *path)
 	m->tree = (size_t)m->nodes * m->rec / 4;
 	m->data = m->tree + 16;
 	if (!meta || !m->nodes ||
-	    (m->rec != 24 && m->rec != 28 && m->rec != 32) || m->data >= meta)
+	    (m->rec != 24 && m->rec != 28 && m->rec != 32) || m->data >= meta) {
 		mm_close(m);
+		errno = EBADMSG;
+	}
 }
 
 static uint32_t be24(const uint8_t *r)
@@ -886,9 +889,9 @@ extern const char monitor_page[] __attribute__((visibility("hidden")));
 extern const char monitor_page_end[] __attribute__((visibility("hidden")));
 
 static struct ring_buffer *ring;
-static int notes = -1, host_flows = -1, guest_flows = -1;
+static int notes = -1, host_flows = -1, lan_flows = -1;
 static int process_domains = -1, program_domains = -1, lan_domains = -1;
-static int forgets = -1;
+static int flushes = -1;
 static int stats = -1, relay_stats = -1;
 static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
@@ -900,7 +903,7 @@ static bool known(int fd, const void *key, char *name)
 	uint32_t n, zero = 0;
 
 	if (!published(fd, key, &d) ||
-	    bpf_map_lookup_elem(forgets, &zero, &n) || n != d.known.forgotten)
+	    bpf_map_lookup_elem(flushes, &zero, &n) || n != d.known.flushed)
 		return false;
 	memcpy(name, d.name, DNS_NAME);
 	name[DNS_NAME - 1] = '\0';
@@ -910,7 +913,7 @@ static bool known(int fd, const void *key, char *name)
 /* What the address was last answered for to who connects: the programs in the
  * kernel look in the same places in the same order.
  */
-static const char *name_of(const struct seen *s)
+static const char *name_of(const struct flow_event *s)
 {
 	struct program_key program = { .ip = s->key.daddr,
 				       .program = s->program };
@@ -940,24 +943,24 @@ static bool has_ports(int proto)
 	       proto == IPPROTO_UDPLITE;
 }
 
-/* Who is at this host's end, or which guest. */
+/* Who is at this host's end, or which LAN host. */
 static void jwho(struct js *j, enum dir dir, const struct who *w,
 		 const struct addr *src)
 {
 	char dev[IF_NAMESIZE] = "", mac[18] = "";
 	const uint8_t *a = w->mac.a;
-	bool guest = dir == DIR_GUEST;
+	bool lan = dir == DIR_LAN;
 
-	if (guest) {
+	if (lan) {
 		if_indextoname(w->ifindex, dev);
 		snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
 			 a[0], a[1], a[2], a[3], a[4], a[5]);
 	}
-	jtext(j, "proc", guest ? NULL : w->proc);
-	jnum(j, "pid", !guest && w->pid, w->pid);
+	jtext(j, "proc", lan ? NULL : w->proc);
+	jnum(j, "pid", !lan && w->pid, w->pid);
 	jtext(j, "if", dev);
 	jtext(j, "mac", mac);
-	jtext(j, "machine", guest ? machine_of(src) : NULL);
+	jtext(j, "machine", lan ? machine_of(src) : NULL);
 }
 
 static void count(struct tab *t, const void *key, int by)
@@ -995,9 +998,9 @@ static void end_row(struct tab *t, const void *key)
 }
 
 /* A TCP connection of this host is its socket; anything else is the flow. */
-static struct row *begin_row(const struct seen *s, enum dir dir)
+static struct row *begin_row(const struct flow_event *s, enum dir dir)
 {
-	bool socket = s->key.proto == IPPROTO_TCP && dir != DIR_GUEST;
+	bool socket = s->key.proto == IPPROTO_TCP && dir != DIR_LAN;
 	struct tab *t = socket ? &by_cookie : &by_flow;
 	const void *key = socket ? (const void *)&s->cookie :
 				   (const void *)&s->key;
@@ -1038,17 +1041,17 @@ static void end_socket(uint64_t cookie)
 }
 
 /* a rule of the dns section lets it pass as it is */
-static bool resolver(const struct seen *s)
+static bool resolver(const struct flow_event *s)
 {
 	for (int i = 0; i < conf.ndns; i++) {
-		if (conf.dns[i].out == DNS_PASS && conf.dns[i].need &&
-		    (s->bits & conf.dns[i].need) == conf.dns[i].need)
+		if (conf.dns[i].out == DNS_PASS && conf.dns[i].match &&
+		    (s->bits & conf.dns[i].match) == conf.dns[i].match)
 			return true;
 	}
 	return false;
 }
 
-static void tell_begin(const struct seen *s, enum dir dir,
+static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
 {
 	struct addr src = addr_of(&s->key.saddr), dst = addr_of(&s->key.daddr);
@@ -1073,8 +1076,8 @@ static void tell_begin(const struct seen *s, enum dir dir,
 	jtext(&j, "rule",
 	      !in && s->rule < RULE_MAX ? rule_text[s->rule] : NULL);
 	jtext(&j, "name", in ? NULL : name_of(s));
-	jbool(&j, "proxy", s->flags & SEEN_PROXY);
-	jbool(&j, "relay", s->flags & SEEN_FORCED);
+	jbool(&j, "proxy", s->flags & EVENT_PROXY);
+	jbool(&j, "relay", s->flags & EVENT_FORCED);
 	jbool(&j, "resolver", !in && resolver(s));
 	jgeo(&j, "src_geo", &src);
 	jgeo(&j, "dst_geo", &dst);
@@ -1083,7 +1086,7 @@ static void tell_begin(const struct seen *s, enum dir dir,
 		tell_end(id);
 }
 
-static struct who who_of(const struct seen *s)
+static struct who who_of(const struct flow_event *s)
 {
 	struct who w = { .pid = s->pid,
 			 .ifindex = s->key.ifindex,
@@ -1112,7 +1115,7 @@ static const struct listener *listener_of(const struct flow_key *key)
 	return l;
 }
 
-static void begin_listening(const struct seen *s)
+static void begin_listening(const struct flow_event *s)
 {
 	struct endpoint at = { .ip = s->key.daddr, .port = s->key.dport };
 	struct listener *l = tab_get(&listeners, &at);
@@ -1137,7 +1140,7 @@ static void end_listening(uint64_t cookie)
 	tab_del(&listening, &cookie);
 }
 
-static void inbound(const struct seen *s)
+static void inbound(const struct flow_event *s)
 {
 	const struct listener *l;
 	struct who who = who_of(s);
@@ -1150,12 +1153,12 @@ static void inbound(const struct seen *s)
 			memcpy(who.proc, l->proc, sizeof(who.proc));
 		}
 	}
-	tell_begin(s, DIR_IN, &who);
+	send_begin(s, DIR_IN, &who);
 }
 
-static int on_seen(void *ctx, void *data, size_t size)
+static int on_event(void *ctx, void *data, size_t size)
 {
-	struct seen copy, *s = &copy;
+	struct flow_event copy, *s = &copy;
 	struct who who;
 
 	(void)ctx;
@@ -1165,16 +1168,16 @@ static int on_seen(void *ctx, void *data, size_t size)
 	copy.program.proc[PROC_NAME - 1] = '\0';
 	who = who_of(s);
 	switch (s->what) {
-	case SEEN_HOST:
-		tell_begin(s, DIR_OUT, &who);
+	case EVENT_HOST:
+		send_begin(s, DIR_OUT, &who);
 		break;
-	case SEEN_GUEST:
-		tell_begin(s, DIR_GUEST, &who);
+	case EVENT_LAN:
+		send_begin(s, DIR_LAN, &who);
 		break;
-	case SEEN_INBOUND:
+	case EVENT_INBOUND:
 		inbound(s);
 		break;
-	case SEEN_CLOSED:
+	case EVENT_CLOSED:
 		if (s->cookie) {
 			end_listening(s->cookie);
 			end_socket(s->cookie);
@@ -1182,7 +1185,7 @@ static int on_seen(void *ctx, void *data, size_t size)
 			end_row(&by_flow, &s->key);
 		}
 		break;
-	case SEEN_LISTEN:
+	case EVENT_LISTEN:
 		begin_listening(s);
 		break;
 	}
@@ -1194,7 +1197,7 @@ static void on_note(struct dns_note *n)
 {
 	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
 	struct who who = { .ifindex = n->query.ifindex };
-	bool guest = who.ifindex;
+	bool lan = who.ifindex;
 	struct js j = { .n = 0 };
 	char buf[INET6_ADDRSTRLEN];
 	struct addr ip;
@@ -1202,7 +1205,7 @@ static void on_note(struct dns_note *n)
 	n->name[sizeof(n->name) - 1] = '\0';
 	if (n->nips > DNS_NOTE_IPS)
 		n->nips = DNS_NOTE_IPS;
-	if (guest) {
+	if (lan) {
 		memcpy(who.mac.a, &n->query.who, sizeof(who.mac.a));
 	} else {
 		who.pid = PROCESS_PID(n->query.who);
@@ -1210,9 +1213,9 @@ static void on_note(struct dns_note *n)
 	}
 	jbegin(&j, "dns");
 	jnow(&j);
-	jtext(&j, "dir", dir_name[guest ? DIR_GUEST : DIR_OUT]);
+	jtext(&j, "dir", dir_name[lan ? DIR_LAN : DIR_OUT]);
 	jaddr(&j, "src", &client);
-	jwho(&j, guest ? DIR_GUEST : DIR_OUT, &who, &client);
+	jwho(&j, lan ? DIR_LAN : DIR_OUT, &who, &client);
 	jtext(&j, "name", n->name);
 	jnum(&j, "qtype", true, n->qtype);
 	jnum(&j, "rcode", true, n->rcode);
@@ -1255,8 +1258,7 @@ static void expire(void)
 			back.sport = key.dport;
 			back.dport = key.sport;
 		}
-		over = !entry_read(r->dir == DIR_GUEST ? guest_flows :
-							 host_flows,
+		over = !entry_read(r->dir == DIR_LAN ? lan_flows : host_flows,
 				   &back, &f) ||
 		       (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
 		       FLOW_DONE(f.state) == FLOW_OVER ||
@@ -1630,11 +1632,11 @@ static void serve(const char *config, int seen, int parent,
 		die("%s", strerror(errno));
 	notes = 4;
 	host_flows = read_only("host_flows");
-	guest_flows = read_only("guest_flows");
+	lan_flows = read_only("lan_flows");
 	process_domains = read_only("config/process_domains");
 	program_domains = read_only("config/program_domains");
 	lan_domains = read_only("config/lan_domains");
-	forgets = read_only("forgets");
+	flushes = read_only("flushes");
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");
 	lost_before = lost_ever();
@@ -1645,19 +1647,19 @@ static void serve(const char *config, int seen, int parent,
 	tab_init(&listeners, 1024, sizeof(struct endpoint),
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
-	ring = ring_buffer__new(3, on_seen, NULL, NULL);
+	ring = ring_buffer__new(3, on_event, NULL, NULL);
 	ls = http_listen();
 	if (!ring || ls < 0)
 		die("%s", strerror(errno));
 	if (conf.geoip[0]) {
 		mm_open(&geo, conf.geoip);
 		if (!geo.p)
-			pr_warn("%s cannot be read: no countries until it can",
-				conf.geoip);
+			pr_warn("failed to open %s: %s, GeoIP data unavailable",
+				conf.geoip, strerror(errno));
 	}
 	confine();
 	listen_address(at, sizeof(at));
-	pr_info("the page is at http://%s", at);
+	pr_info("listening on http://%s", at);
 
 	pf[0] = (struct pollfd){ ring_buffer__epoll_fd(ring), POLLIN, 0 };
 	pf[1] = (struct pollfd){ notes, POLLIN, 0 };

@@ -281,7 +281,7 @@ def tests_ports():
         server.kill(); server.wait()
 
 
-# ---- frames a guest makes itself
+# ---- frames a LAN host makes itself
 
 def udp_frame(src_mac, dst_mac, src, dst, dport, tags=b"", extension=b"", payload=b"frame", sport=20600):
     s, d = socket.inet_pton(fam(src), src), socket.inet_pton(fam(dst), dst)
@@ -307,7 +307,7 @@ def mac(text):
 
 
 def tests_frames():
-    section("frames: packets a guest builds itself")
+    section("frames: packets a LAN host builds itself")
     own = mac(sh("ip -n c1 -br link show host0 | awk '{print $3}'")); bridge = mac(sh("ip -br link show vz-nspawn | awk '{print $3}'"))
     addr = {4: sh("ip -n c1 -4 -o addr show host0 | awk '{print $4}' | cut -d/ -f1 | head -1"),
             6: sh("ip -n c1 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")}

@@ -80,15 +80,15 @@ bool log_allowed(struct ratelimit *limit)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	if (!limit->since || ts.tv_sec - limit->since >= LIMIT_SECONDS) {
-		if (limit->left_out)
-			log_line(LOG_NOTICE, "%u lines like the next left out",
-				 limit->left_out);
+		if (limit->missed)
+			log_line(LOG_NOTICE, "%u messages suppressed",
+				 limit->missed);
 		*limit = (struct ratelimit){ .since = ts.tv_sec };
 	}
-	if (limit->said < LIMIT_LINES) {
-		limit->said++;
+	if (limit->printed < LIMIT_LINES) {
+		limit->printed++;
 		return true;
 	}
-	limit->left_out++;
+	limit->missed++;
 	return false;
 }

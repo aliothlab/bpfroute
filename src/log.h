@@ -38,8 +38,8 @@
 
 struct ratelimit {
 	time_t since;
-	unsigned int said;
-	unsigned int left_out;
+	unsigned int printed;
+	unsigned int missed;
 };
 
 void log_init(bool service);

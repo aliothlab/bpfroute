@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* What the programs and user space both know: the layout of the tables. A
+ * change to what is pinned by name needs another ABI.
+ */
 #ifndef ABI_H
 #define ABI_H
 
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 13
+#define ABI 14
 
 #define LOOPBACK_IFINDEX 1
 
@@ -14,7 +17,7 @@
 #define OUT_REJECT 0xfe
 #define OUT_LOCAL 0xff
 
-#define ATOM_MAX 64
+#define MATCH_MAX 64
 #define RULE_MAX 256
 #define PROC_NAME 64
 #define DNS_NAME 256
@@ -24,17 +27,17 @@
 #define UNIX_PATH 108
 
 /* how a marked packet leaves an interface: behind an Ethernet header or not */
-enum { ARMED_ETHER = 1, ARMED_IP };
-enum { SOCK_UNSET, SOCK_HERE, SOCK_ELSEWHERE };
+enum { UPLINK_ETHER = 1, UPLINK_IP };
+enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
 enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND };
-/* a TCP flow of a guest: who has finished sending; a reset is both */
-enum { FLOW_GUEST_DONE = 1, FLOW_PEER_DONE = 2, FLOW_OVER = 3 };
+/* a TCP flow of a LAN host: who has finished sending; a reset is both */
+enum { FLOW_FIN_ORIG = 1, FLOW_FIN_REPLY = 2, FLOW_OVER = 3 };
 enum { DNS_PASS, DNS_HIJACK, DNS_REJECT };
 
 /* seconds without a packet after which a UDP flow is decided afresh */
 #define UDP_IDLE 120
 
-/* in a page: look the address up among the longer prefixes */
+/* in lpm4_pages: look the address up among the longer prefixes */
 #define CLASS_SPLIT 255
 
 struct ip {
@@ -47,11 +50,11 @@ struct endpoint {
 	__u16 pad;
 };
 
-/* A rule holds when every condition in need is true; out is an outbound, or
+/* A rule holds when every condition in match is true; out is an outbound, or
  * for the rules of the dns section DNS_PASS, DNS_HIJACK or DNS_REJECT.
  */
 struct rule {
-	__u64 need;
+	__u64 match;
 	__u8 out;
 	__u8 pad[7];
 };
@@ -154,13 +157,13 @@ struct mac {
 	__u16 pad;
 };
 
-struct asked_at {
+struct udp_local_key {
 	struct ip peer;
 	__be16 peer_port;
 	__be16 port;
 };
 
-struct own_addr {
+struct udp_local_addr {
 	struct ip ip;
 	__u64 id;
 };
@@ -178,13 +181,13 @@ struct program_key {
 };
 
 /* The conditions of route that name the domain that the address was last
- * answered for, if any. It counts while forgotten is what the table forgets
+ * answered for, if any. It counts while flushed is what the table flushes
  * says. order and place are the daemon's, see records.c.
  */
 struct known_domain {
 	__u64 bits;
 	__u64 order;
-	__u32 forgotten;
+	__u32 flushed;
 	__u32 place;
 };
 
@@ -198,7 +201,7 @@ struct addr_domain {
 	char name[DNS_NAME];
 };
 
-/* ifindex: the interface a guest's packets come in on, 0 for this host */
+/* ifindex: the interface a LAN host's packets come in on, 0 for this host */
 struct flow_key {
 	struct ip saddr;
 	struct ip daddr;
@@ -277,7 +280,7 @@ struct dns_query_key {
 /* Who sent a hijacked query: its conditions, who it is in a domain_key, the
  * program, if it is one of this host, and the interface it came in on if not.
  */
-struct ask {
+struct dns_query_src {
 	__u64 bits;
 	__u64 id;
 	__u64 who;
@@ -287,9 +290,9 @@ struct ask {
 };
 
 /* the one that runs, and the one whose routing rule is still to be removed */
-enum { ABOUT_NOW, ABOUT_BEFORE, ABOUT_MAX };
+enum { LOAD_INFO_NOW, LOAD_INFO_BEFORE, LOAD_INFO_MAX };
 
-struct about {
+struct load_info {
 	__u32 abi;
 	__u32 mark_tproxy;
 	__u32 rule_priority;
@@ -351,7 +354,7 @@ struct unix_path {
 	char s[UNIX_PATH];
 };
 
-struct page {
+struct lpm4_page {
 	__u8 class[256];
 };
 
@@ -372,24 +375,24 @@ struct config {
 };
 
 enum {
-	SEEN_HOST,
-	SEEN_GUEST,
-	SEEN_INBOUND,
-	SEEN_CLOSED,
-	SEEN_LISTEN,
+	EVENT_HOST,
+	EVENT_LAN,
+	EVENT_INBOUND,
+	EVENT_CLOSED,
+	EVENT_LISTEN,
 };
 
-#define SEEN_FORCED 1
-#define SEEN_PROXY 2
+#define EVENT_FORCED 1
+#define EVENT_PROXY 2
 
 /* What the monitor is told: a flow and the rule that decided it, a flow or a
  * socket that is over, who listens on an address and port. An address the kernel
  * has not chosen yet is zero.
  */
-#define SEEN_RING (1 << 18)
-#define SEEN_WAKE_NS 20000000
+#define EVENT_RING (1 << 18)
+#define EVENT_WAKE_NS 20000000
 
-struct seen {
+struct flow_event {
 	__u64 cookie;
 	__u64 bits;
 	__u64 process;

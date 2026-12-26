@@ -6,9 +6,9 @@ struct config cfg;
 struct rule routes[RULE_MAX];
 struct rule dns_rules[RULE_MAX];
 __u64 class_bits[256];
-__u16 tops[1 << 16];
+__u16 lpm4_top[1 << 16];
 
 /* when the monitor was last called early */
-__u64 seen_woke;
+__u64 event_woken;
 
 char LICENSE[] SEC("license") = "GPL";

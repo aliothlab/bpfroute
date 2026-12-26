@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* Who a socket belongs to: user, group, program, cgroup. */
 #ifndef BPF_IDENTITY_H
 #define BPF_IDENTITY_H
 
@@ -55,10 +56,10 @@ static __noinline __maybe_unused int set_identity(struct sock_info *info,
 	info->config = cfg.id;
 	info->pid = task->tgid;
 	if (netns != cfg.netns) {
-		info->kind = SOCK_ELSEWHERE;
+		info->kind = SOCK_NETNS_OTHER;
 		return 0;
 	}
-	info->kind = SOCK_HERE;
+	info->kind = SOCK_NETNS_SELF;
 	set_program(info);
 	return 0;
 }
@@ -69,7 +70,7 @@ static __noinline __maybe_unused int set_identity(struct sock_info *info,
  */
 static __always_inline void refresh(struct sock_info *info)
 {
-	if (info->config == cfg.id || info->kind != SOCK_HERE)
+	if (info->config == cfg.id || info->kind != SOCK_NETNS_SELF)
 		return;
 	info->bits = identity_bits(info);
 	info->config = cfg.id;
@@ -80,7 +81,7 @@ static __always_inline void refresh(struct sock_info *info)
  */
 static __always_inline bool bound_here(const struct ip *ip)
 {
-	return is_zero(ip) || (is_v4(ip) && !ip->a[3]) || stays_here(ip);
+	return is_zero(ip) || (is_v4(ip) && !ip->a[3]) || addr_is_local(ip);
 }
 
 static __always_inline bool sock_bound_here(struct bpf_sock *sk)

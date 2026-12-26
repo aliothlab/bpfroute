@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* What is noted of a flow, and for how long it counts. */
 #ifndef BPF_FLOW_H
 #define BPF_FLOW_H
 
@@ -18,14 +19,14 @@ flow_read(void *map, const struct flow_key *key, struct flow *f)
 }
 
 static __always_inline struct flow *
-flow_of(void *map, const struct flow_key *key, struct flow *f)
+flow_lookup(void *map, const struct flow_key *key, struct flow *f)
 {
 	struct flow *entry = flow_read(map, key, f);
 
-	return entry && current(f->out, f->gen) ? entry : NULL;
+	return entry && flow_valid(f->out, f->gen) ? entry : NULL;
 }
 
-static __always_inline bool idle(const struct flow *f, __u32 now)
+static __always_inline bool flow_idle(const struct flow *f, __u32 now)
 {
 	return (__s32)(now - FLOW_SEEN(f->state)) > UDP_IDLE;
 }
@@ -72,8 +73,8 @@ flow_change(struct flow *entry, const struct flow *f, __u32 now, __u8 done)
 	return false;
 }
 
-static __always_inline void reverse(struct flow_key *to,
-				    const struct flow_key *from)
+static __always_inline void flow_reverse(struct flow_key *to,
+					 const struct flow_key *from)
 {
 	__builtin_memset(to, 0, sizeof(*to));
 	to->saddr = from->daddr;
@@ -97,7 +98,7 @@ static __noinline __maybe_unused int note_query(struct __sk_buff *skb,
 						const struct ip *to,
 						const struct asker *asker)
 {
-	typeof(*asks.value) query = {
+	typeof(*dns_query_src.value) query = {
 		.data.bits = asker->bits,
 		.data.who = asker->who,
 		.data.ifindex = p->key.ifindex,
@@ -121,7 +122,7 @@ static __noinline __maybe_unused int note_query(struct __sk_buff *skb,
 		key->to = *to;
 	}
 	query.data.id = entry_new_id();
-	entry_put(&asks, key, &query, BPF_ANY);
+	entry_put(&dns_query_src, key, &query, BPF_ANY);
 	return 0;
 }
 

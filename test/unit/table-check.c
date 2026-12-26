@@ -89,7 +89,7 @@ int main(int argc, char **argv)
 		wrong += want != table_lookup(&t, &ip);
 	}
 	printf("%s [TABLE-01] pages %zu classes %d longer %zu v6 %zu wrong %zu\n",
-	       wrong ? "not ok" : "ok", t.npages, t.nclasses, t.nnets4,
-	       t.nnets6, wrong);
+	       wrong ? "not ok" : "ok", t.nlpm4_pages, t.nclasses, t.nlpm4,
+	       t.nlpm6, wrong);
 	return wrong != 0;
 }
