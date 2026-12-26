@@ -957,8 +957,7 @@ extern const char monitor_page_end[] __attribute__((visibility("hidden")));
 
 static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, lan_flows = -1;
-static int domains = -1, domain_names = -1;
-static int flushes = -1;
+static struct record_maps maps;
 static int stats = -1, relay_stats = -1;
 static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
@@ -968,21 +967,21 @@ static uint32_t next_id = 1;
  * the one asked for last.
  */
 static bool find_name(const struct domain_key *key, uint32_t rule,
-		      struct asked_name *a)
+		      struct asked *a)
 {
 	__u64 must = rule < RULE_MAX ? conf.routes[rule].match & conf.must : 0;
-	struct asked_name with_must;
+	struct asked with_must;
 	struct known_domain known;
 	uint32_t flushed, zero = 0, at;
 
-	if (bpf_map_lookup_elem(flushes, &zero, &flushed) ||
-	    !published(domains, key, &known) || known.flushed != flushed ||
-	    !record_name(domain_names, key, known.last, a))
+	if (bpf_map_lookup_elem(maps.flushes, &zero, &flushed) ||
+	    !published(maps.domains, key, &known) || known.flushed != flushed ||
+	    !record_read(&maps, key, known.last, a))
 		return false;
 	if (conf_domain_bits(&conf, a->name) & must)
 		return true;
 	for (at = must ? known.must : 0;
-	     at && record_name(domain_names, key, at - 1, &with_must);
+	     at && record_read(&maps, key, at - 1, &with_must);
 	     at = with_must.next) {
 		if (conf_domain_bits(&conf, with_must.name) & must) {
 			*a = with_must;
@@ -1000,17 +999,17 @@ static const char *name_of(const struct flow_event *s)
 	struct domain_key key = { .ip = s->key.daddr,
 				  .kind = s->key.ifindex ? ASKED_BY_LAN :
 							   ASKED_BY_PROCESS,
-				  .who.cgroup = s->process };
-	static struct asked_name a;
+				  .who = s->process };
+	static struct asked a;
 
 	if (s->key.ifindex)
-		memcpy(&key.who.cgroup, s->mac.a, sizeof(s->mac.a));
-	if ((s->process || s->key.ifindex) && find_name(&key, s->rule, &a))
+		memcpy(&key.who, s->mac.a, sizeof(s->mac.a));
+	if (key.who && find_name(&key, s->rule, &a))
 		return a.name;
-	if (s->key.ifindex || !s->program.proc[0])
-		return NULL;
 	key.kind = ASKED_BY_PROGRAM;
-	key.who = s->program;
+	if (s->key.ifindex || !s->program.proc[0] ||
+	    bpf_map_lookup_elem(maps.programs, &s->program, &key.who))
+		return NULL;
 	return find_name(&key, s->rule, &a) ? a.name : NULL;
 }
 
@@ -1719,9 +1718,11 @@ static void serve(const char *config, int seen, int parent,
 	notes = 4;
 	host_flows = read_only("host_flows");
 	lan_flows = read_only("lan_flows");
-	domains = read_only("config/domains");
-	domain_names = read_only("domain_names");
-	flushes = read_only("flushes");
+	maps.domains = read_only("config/domains");
+	maps.records = read_only("records");
+	maps.strings = read_only("strings");
+	maps.programs = read_only("programs");
+	maps.flushes = read_only("flushes");
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");
 	lost_before = lost_ever();

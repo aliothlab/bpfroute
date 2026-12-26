@@ -542,19 +542,28 @@ static void lan_answered(const __u8 *mac, const char *dst, __u64 bits)
 {
 	struct domain_key key = { .ip = ip(dst),
 				  .kind = ASKED_BY_LAN,
-				  .who.cgroup = mac_id(mac) };
+				  .who = mac_id(mac) };
 
 	answered(&key, bits);
 }
 
+/* The number of a program is that of its place in this list. */
 static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 			     __u64 bits)
 {
-	struct domain_key key = { .ip = ip(dst),
-				  .kind = ASKED_BY_PROGRAM,
-				  .who.cgroup = cgroup };
+	static struct program list[8];
+	struct program who = { .cgroup = cgroup };
+	struct domain_key key = { .ip = ip(dst), .kind = ASKED_BY_PROGRAM };
+	__u64 n;
 
-	strcpy(key.who.proc, proc);
+	strcpy(who.proc, proc);
+	for (n = 0; list[n].cgroup && memcmp(&list[n], &who, sizeof(who)); n++)
+		;
+	if (n == NETS(list) - 1)
+		die("too many programs");
+	list[n] = who;
+	key.who = n + 1;
+	put(skel->maps.programs, &who, &key.who);
 	answered(&key, bits);
 }
 
@@ -575,7 +584,7 @@ static void process_answered(const char *dst, __u64 bits)
 	fclose(f);
 	for (at = ticks * 10000000; at < (ticks + 1) * 10000000 + (1 << 20);
 	     at += 1 << 20) {
-		key.who.cgroup = PROCESS_ID(getpid(), at);
+		key.who = PROCESS_ID(getpid(), at);
 		answered(&key, bits);
 	}
 }

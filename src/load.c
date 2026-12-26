@@ -562,9 +562,13 @@ void prog_load(const char *config)
 	drop_stale_pins();
 	place_outbounds();
 	fill();
-	records_init(bpf_map__fd(skel->maps.domains),
-		     bpf_map__fd(skel->maps.domain_names),
-		     bpf_map__fd(skel->maps.flushes));
+	records_init(&(struct record_maps){
+		.domains = bpf_map__fd(skel->maps.domains),
+		.records = bpf_map__fd(skel->maps.records),
+		.strings = bpf_map__fd(skel->maps.strings),
+		.programs = bpf_map__fd(skel->maps.programs),
+		.numbered = bpf_map__fd(skel->maps.numbered),
+		.flushes = bpf_map__fd(skel->maps.flushes) });
 
 	cfg = &skel->bss->cfg;
 	cfg->netns = netns;

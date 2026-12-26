@@ -60,7 +60,7 @@ void state_write(const struct state *s)
 
 bool state_holds(const struct state *s)
 {
-	return s->abi == ABI && !access(PIN_DIR "/domain_names", F_OK);
+	return s->abi == ABI && !access(PIN_DIR "/records", F_OK);
 }
 
 /* the file system for pins: that of the daemon before, if systemd kept it */
