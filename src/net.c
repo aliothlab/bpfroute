@@ -522,6 +522,10 @@ static void on_addr(struct nlmsghdr *h)
 				    &ifc->addrs);
 		return;
 	}
+	/* not this host's as long as another one may have it */
+	if ((m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
+	    IFA_F_TENTATIVE)
+		return;
 	for (a = IFA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 		if (a->rta_type == IFA_ADDRESS)
 			address = RTA_DATA(a);
