@@ -120,7 +120,13 @@ def tests_listing():
           got[0] == f"{host} -> main" and len(got) == 3 and got[2].startswith("  no address: ") and len(got[2]) > 14, got)
     got = sh(f"{rig.daemon} route 127.0.0.1 ::1")
     check("two of this host's own addresses: a block for each", got == "127.0.0.1 -> local\n\n::1 -> local", got)
-
+    case("SHOW-05")
+    ask = lambda: sh(f"{rig.daemon} route {FOREIGN[4]}; {rig.daemon} route {LEARNED[4]}; {rig.daemon} route {LEARNED[6]}")
+    sh(rig.flush); before = ask(); sh(f"{rig.daemon} route {unique('reddit.com')}"); after = ask()
+    first = lambda got: [l for l in got.splitlines() if not l.startswith(" ")]
+    check("an address after its name, from the same shell: as before, the name was not asked for by a program",
+          first(after) == first(before) == [f"{ip} -> main" for ip in (FOREIGN[4], LEARNED[4], LEARNED[6])], (before, after))
+    check("nor is this command among those that asked", "names" not in after, after)
 
 UNITS = " ".join(f"shadowsocks-rust-{kind}" for kind in ("local@main", "local@hk", "local@proton", "server@main", "server@proton"))
 

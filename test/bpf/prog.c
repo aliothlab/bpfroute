@@ -679,9 +679,10 @@ static const struct side {
 
 static int route_to(const char *dst, __u16 port)
 {
-	struct endpoint to = { .ip = ip(dst), .port = htons(port) };
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &to,
-		    .data_size_in = sizeof(to));
+	struct route_query query = { .to = { ip(dst), htons(port) },
+				     .program = { own_cgroup(), "prog" } };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
+		    .data_size_in = sizeof(query));
 
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.route), &opts))
 		die("route: %s", strerror(errno));
@@ -731,14 +732,14 @@ static void who_asked(void)
 		check(route_to(s->foreign, 443) == MAIN,
 		      "%s: the same file in another unit asked", s->name);
 		program_answered(own, "prog", s->foreign, B_DOMAIN);
-		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		check(route_to(s->foreign, 443) == HK,
 		      "%s: another process of the program asked", s->name);
 		process_answered(s->foreign, 0);
 		check(route_to(s->foreign, 443) == MAIN,
 		      "%s: it asked itself for a name without a rule", s->name);
 		process_answered(s->foreign, B_DOMAIN);
 		program_answered(own, "prog", s->foreign, 0);
-		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		check(route_to(s->foreign, 443) == HK,
 		      "%s: it asked itself, then another process", s->name);
 		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 1 });
 		check(route_to(s->foreign, 443) == MAIN, "%s: after a flush",
@@ -771,7 +772,7 @@ static void route_program(void)
 		{ "240e:fff:ffff:ffff:ffff:ffff:ffff:ffff", 80, DIRECT },
 		{ "240f::", 80, MAIN },
 		{ "8.8.8.8", 3478, OUT_REJECT },
-		{ "151.101.65.140", 80, HK | ROUTE_RECORDED },
+		{ "151.101.65.140", 80, HK },
 		{ "127.0.0.1", 80, OUT_LOCAL },
 		{ "0.0.0.0", 80, OUT_LOCAL },
 		{ "224.0.0.1", 80, OUT_LOCAL },

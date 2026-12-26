@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <stdarg.h>
@@ -360,8 +361,20 @@ static void show_names(struct lines *found, int indent)
 	lines_free(&l);
 }
 
+/* the file that this process runs, as the programs in the kernel name it */
+static const char *own_proc(void)
+{
+	static char path[PATH_MAX];
+	ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
+
+	if (n < 0)
+		die("/proc/self/exe: %s", strerror(errno));
+	return basename(path);
+}
+
 /* The names that the address stands for, to a program or a LAN host: those with
- * must, and the last one if it is not one of them.
+ * must, and the last one if it is not one of them. What this command has asked
+ * for itself is left out.
  */
 static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 {
@@ -372,6 +385,7 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	struct known_domain known;
 	__u32 zero = 0, flushed, at;
 	struct asked_name a;
+	const char *own = own_proc();
 	bool more, shown;
 
 	if (bpf_map_lookup_elem(count, &zero, &flushed))
@@ -381,6 +395,7 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	for (; more; key = next) {
 		more = !bpf_map_get_next_key(domains, &key, &next);
 		if (key.kind != kind || memcmp(&key.ip, dst, sizeof(*dst)) ||
+		    (kind == ASKED_BY_PROGRAM && !strcmp(key.who.proc, own)) ||
 		    !published(domains, &key, &known) ||
 		    known.flushed != flushed)
 			continue;
@@ -397,15 +412,16 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	close(names);
 }
 
-/* The outbound of a connection to the address from this process, as if no
- * condition named it, and what is known of the address now.
+/* The outbound of a connection to the address from a process that no condition
+ * names, and what is known of the address now. The process is this one, which
+ * has asked for the name if there is one, but no other run of this command is.
  */
 static void route_address(const struct ip *dst, int indent)
 {
 	static int prog = -1, names;
-	struct endpoint to = { .ip = *dst };
-	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &to,
-		    .data_size_in = sizeof(to));
+	struct route_query query = { .to.ip = *dst };
+	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &query,
+		    .data_size_in = sizeof(query));
 	struct lines asked = {}, connections = {};
 
 	if (prog < 0) {
