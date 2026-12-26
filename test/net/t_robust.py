@@ -98,7 +98,7 @@ def tests_robust():
               got.startswith("ERR") or got == "closed" or via(got, "main", FOREIGN[v], 443), got)
     leaked = [e for e in rig.world.new() if e["dst"].endswith(":443") and e["src"] in HOST.values()]
     check(f"{rig.daemon} stopped, sslocal@main restarted: nothing came straight from this host", not leaked, leaked[:2])
-    sh(f"systemctl start {rig.daemon}")
+    back()
     for who, src, v, proto, fn in both:
         got = wait_for(lambda: at(src, fn, FOREIGN[v], 80))
         check(f"{rig.daemon} started again: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
