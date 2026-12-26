@@ -59,8 +59,14 @@ nav button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-
 nav button span small{display:block;font-size:13px;line-height:16px;font-weight:400;color:var(--var);overflow:hidden;text-overflow:ellipsis}
 nav button:has(small){height:60px}
 nav button.on small{color:inherit;opacity:.8}
-nav button.proc{height:44px;padding-left:56px;font-size:15px}
 nav button.fold{height:40px;padding-left:56px;font-size:14px;font-weight:500;color:var(--main)}
+nav .procs{display:flex;flex-direction:column;gap:2px;margin:2px 0 0 56px}
+nav .procs button{height:40px;padding-left:14px;border-radius:4px;background:var(--tile);font-size:14px}
+nav .procs button:first-child{border-top-left-radius:14px;border-top-right-radius:14px}
+nav .procs button:last-child{border-bottom-left-radius:14px;border-bottom-right-radius:14px}
+nav .procs button:hover{background:var(--tile-hover)}
+nav .procs button.on{background:var(--sel)}
+nav .procs em{font-weight:400}
 nav button u{display:flex;gap:4px;text-decoration:none}
 nav button u i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 nav button em{font-style:normal;font-size:14px;font-weight:500;min-width:1.4em;text-align:right}
@@ -127,7 +133,7 @@ button.p:hover,button.rule:hover{text-decoration:underline}
 .r-plain{--c:var(--plain);--cc:var(--plain-c);--oc:var(--plain-o)}
 
 @media (max-width:1200px){
-  body{grid-template-columns:252px 1fr}nav button u{display:none}
+  body{grid-template-columns:252px 1fr}nav button u{display:none}nav .procs{margin-left:44px}
   .bar{padding:14px 20px;gap:4px}.bar input{width:140px}.tabs button{padding:0 12px}.text{padding:0 10px}
   .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}td,th{padding-left:10px;padding-right:10px}
 }
@@ -309,7 +315,7 @@ const procHtml = host => ([proc, list]) => `<button class="proc${isSel(host, pro
 function hostHtml([id, list]) {
   const h = list[0].h, procs = h.kind === 'here' ? [...by(list, i => procOf(i.x, h))].sort((a, b) => sum(b[1]) - sum(a[1]) || order(a[0], b[0])) : [];
   return `<div class="host"><button class="${isSel(id) ? 'on' : ''}" data-sel="${pick(id)}" title="${esc(h.addrs.join('\n'))}">${icon(h.kind)}<span>${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span>${dots(list)}<em>${sum(list) || ''}</em></button>`
-    + folded('procs', procs, procHtml(id)) + '</div>';
+    + (procs.length ? `<div class="procs">${folded('procs', procs, procHtml(id))}</div>` : '') + '</div>';
 }
 function railHtml(list) {
   const hosts = by(list, i => i.h.id);
