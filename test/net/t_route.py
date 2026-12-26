@@ -177,6 +177,12 @@ def tests_domain():
         sh(rig.forget); ask(C1, ruled, v)
         for to in (4, 6):
             reach(f"c1, asked over IPv{v}:", C1, LEARNED[to], 80, "proton")
+    case("DOM-09")
+    for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
+        for proto in ("udp", "tcp"):
+            sh(rig.forget); at(src, dns, server, unique(ruled), 65, proto)
+            for v in (4, 6):
+                reach(f"{who}, only an HTTPS record asked for over {proto}:", src, LEARNED[v], 80, "proton", ("tcp",))
     case("DOM-07")
     sh(rig.forget); ask(a, ruled); ask(b, plain); ask(C1, ruled); n = conflicts()
     kept = reconfigured(lambda t: t.replace("\tdomain(hltv.org", f"\tdomain({plain}) -> hk\n\tdomain(hltv.org"))

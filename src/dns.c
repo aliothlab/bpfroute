@@ -37,6 +37,9 @@
 #define TCP_DEADLINE 15
 #define REFUSED 5
 
+enum { TYPE_A = 1, TYPE_AAAA = 28, TYPE_SVCB = 64, TYPE_HTTPS = 65 };
+enum { SVCB_IPV4HINT = 4, SVCB_IPV6HINT = 6 };
+
 struct pending {
 	struct source src;
 	struct sockaddr_in6 client;
@@ -156,25 +159,65 @@ static size_t skip_name(const __u8 *m, size_t n, size_t at)
 	return n + 1;
 }
 
-/* the addresses that a good answer holds */
+struct found {
+	struct ip *ips;
+	int n;
+};
+
+/* one address or, in a hint, several */
+static void find(struct found *f, const __u8 *a, size_t n, size_t size)
+{
+	struct ip *ip;
+
+	for (; n >= size && f->n < MAX_ANSWERS; n -= size, a += size) {
+		ip = &f->ips[f->n++];
+		*ip = (struct ip){ .a[2] = size == 4 ? MAPPED : 0 };
+		memcpy(size == 4 ? &ip->a[3] : &ip->a[0], a, size);
+	}
+}
+
+/* RFC 9460 2.2 and 7.3: a client may connect to a hint without asking for an
+ * address. The name in the data is never compressed.
+ */
+static void find_hints(struct found *f, const __u8 *a, size_t n)
+{
+	size_t at = skip_name(a, n, 2), key, len;
+
+	for (; at + 4 <= n; at += len) {
+		key = a[at] << 8 | a[at + 1];
+		len = a[at + 2] << 8 | a[at + 3];
+		at += 4;
+		if (at + len > n)
+			return;
+		if (key == SVCB_IPV4HINT)
+			find(f, a + at, len, 4);
+		else if (key == SVCB_IPV6HINT)
+			find(f, a + at, len, 16);
+	}
+}
+
+/* The addresses that a good answer holds. RFC 9460 4.2: one to a question for
+ * SVCB or HTTPS has those of the servers it names beside it.
+ */
 static int addresses(const __u8 *m, size_t n, struct ip *ips)
 {
-	unsigned int questions, answers, type, class, len;
+	unsigned int questions, records, type = 0, class, len;
+	struct found f = { .ips = ips };
 	size_t at = 12;
-	int found = 0;
 
 	if (n < 12 || !(m[2] & 0x80) || m[3] & 0x0f)
 		return 0;
 	questions = m[4] << 8 | m[5];
-	answers = m[6] << 8 | m[7];
-	if (answers > MAX_ANSWERS)
-		answers = MAX_ANSWERS;
+	records = m[6] << 8 | m[7];
 	while (questions--) {
 		at = skip_name(m, n, at) + 4;
 		if (at > n)
 			return 0;
+		type = m[at - 4] << 8 | m[at - 3];
 	}
-	while (answers--) {
+	if (type == TYPE_SVCB || type == TYPE_HTTPS)
+		records += (m[8] << 8 | m[9]) + (m[10] << 8 | m[11]);
+	while (records--) {
 		at = skip_name(m, n, at);
 		if (at + 10 > n)
 			break;
@@ -184,15 +227,16 @@ static int addresses(const __u8 *m, size_t n, struct ip *ips)
 		at += 10;
 		if (at + len > n)
 			break;
-		if (class == 1 && type == 1 && len == 4) {
-			ips[found] = (struct ip){ .a[2] = MAPPED };
-			memcpy(&ips[found++].a[3], m + at, 4);
-		} else if (class == 1 && type == 28 && len == 16) {
-			memcpy(&ips[found++], m + at, 16);
-		}
+		if (class == 1 && type == TYPE_A && len == 4)
+			find(&f, m + at, 4, 4);
+		else if (class == 1 && type == TYPE_AAAA && len == 16)
+			find(&f, m + at, 16, 16);
+		else if (class == 1 &&
+			 (type == TYPE_SVCB || type == TYPE_HTTPS))
+			find_hints(&f, m + at, len);
 		at += len;
 	}
-	return found;
+	return f.n;
 }
 
 static void put_domains(int fd, const struct domain_key *key,
