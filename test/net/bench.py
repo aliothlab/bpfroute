@@ -77,6 +77,6 @@ def memory(when):
     print(f"{when}: the service {of['MemoryCurrent']} kB, at most {of['MemoryPeak']}; of that its tables {maps} kB, but for the buckets", flush=True)
 
 
-sh("systemctl restart bpfroute; sleep 1"); memory("after a restart")
-at(C1, many, 1000, 0); memory("1000 flows of a LAN host more")
-at(C1, many, 9000, 1000); memory("10000")
+sh("systemctl stop bpfroute; systemctl start bpfroute; sleep 5"); memory("just started")
+at(C1, many, 1000, 0); time.sleep(5); memory("1000 flows of a LAN host more")
+at(C1, many, 9000, 1000); time.sleep(5); memory("10000")

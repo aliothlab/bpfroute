@@ -704,6 +704,11 @@ def tests_full():
         check(f"and {who} begins new ones", "src=" in got, got)
     left = until(lambda: len(json.loads(sh("bpftool -j map dump name lan_flows") or "[]")), 0, 185)
     check("three minutes later nothing is left of any of them", left == 0, left)
+    case("MEM-01")
+    policy = open("/sys/kernel/mm/transparent_hugepage/enabled").read().strip()
+    huge = {pid: int(re.search(r"AnonHugePages: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
+            for pid in sh(f"cat /sys/fs/cgroup/system.slice/{rig.daemon}.service/cgroup.procs").split()}
+    check("neither the daemon nor the monitor holds a huge page, on a kernel that gives them to all", "[always]" in policy and len(huge) == 2 and not any(huge.values()), (policy, huge))
 
 
 def tests_failure():
