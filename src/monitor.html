@@ -172,7 +172,7 @@ button.p:hover,button.rule:hover{text-decoration:underline}
 <script>
 const T = {
   zh: {old: '程序已经更新，请刷新页面', other: 'EN', all: '全部来源', here: '本机', active: '活动', closed: '已关闭', dns: 'DNS 查询',
-    source: '来源', target: '目标', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', name: '名称', type: '类型', answer: '应答', time: '时间',
+    source: '来源', target: '目标', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', name: '名称', type: '类型', answer: '应答', times: '次数', time: '时间',
     filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', fewer: '收起', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
     noActive: '无活动连接', noClosed: '暂无记录', noDns: '暂无查询', noMatch: '没有符合的',
     lost: n => `有 ${n} 条没有显示`, whyLost: '监测来不及取，内核里的事件环满了。原因见 bpfroute stat 的 event_lost 和 answer_lost',
@@ -180,7 +180,7 @@ const T = {
     span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
     ago: s => s < 5 ? '刚刚' : T.zh.span(s) + '前'},
   en: {old: 'The program was updated, please reload this page', other: '中文', all: 'All sources', here: 'local', active: 'Active', closed: 'Closed', dns: 'DNS queries',
-    source: 'Source', target: 'Destination', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', name: 'Name', type: 'Type', answer: 'Answer', time: 'Time',
+    source: 'Source', target: 'Destination', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', name: 'Name', type: 'Type', answer: 'Answer', times: 'Count', time: 'Time',
     filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', fewer: 'Show less', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
     noActive: 'No active connections', noClosed: 'Nothing yet', noDns: 'No queries yet', noMatch: 'Nothing matches',
     lost: n => `${n} not shown`, whyLost: 'The monitor was too slow and the ring of events in the kernel was full: see event_lost and answer_lost of bpfroute stat',
@@ -202,8 +202,8 @@ const QTYPE = {1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: '
 
 let lang = localStorage.getItem('lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'), t = T[lang];
 let outs = {}, hostname = '', lost = 0, old = false;
-/* rows: connections alike in every column are one; devices: by interface and card; byAddr: whose address it is */
-let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), queries = [];
+/* rows, queries: what is alike in every column is one; devices: by interface and card; byAddr: whose address it is */
+let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), queries = new Map();
 let tab = 'active', sel = null, fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, limit = ROWS, dirty = true, lastHtml = '';
 const sorts = {active: ['time', -1], closed: ['time', -1], dns: ['time', -1]}, unfolded = new Set();
 
@@ -239,14 +239,19 @@ function onEnd(e) {
   if (!r) return;
   byId.delete(e.id); r.live.delete(e.id); r.closed++; r.ended = e.ts;
 }
-const onDns = e => queries.push({from: sourceOf(e), name: e.name, qtype: e.qtype, rcode: e.rcode, ips: e.ips, geo: e.geo, out: e.out, cached: e.cached, last: e.ts});
+/* The one asked last stands last. Whether it came from the cache is said of the last time. */
+function onDns(e) {
+  const from = sourceOf(e), key = JSON.stringify([from, e.name, e.qtype, e.rcode, e.ips, e.out]), times = (queries.get(key)?.times || 0) + 1;
+  queries.delete(key);
+  queries.set(key, {from, name: e.name, qtype: e.qtype, rcode: e.rcode, ips: e.ips, geo: e.geo, out: e.out, cached: e.cached, times, last: e.ts});
+}
 
 /* what is over is kept up to a number, the oldest goes first */
 function forget() {
   const over = [...rows.values()].filter(r => !r.live.size).sort((a, b) => b.ended - a.ended);
   for (const r of over.slice(KEEP)) rows.delete(r.key);
-  queries = queries.slice(-KEEP);
-  const used = new Set([...rows.values(), ...queries].map(x => x.from.device));
+  for (const key of [...queries.keys()].slice(0, -KEEP)) queries.delete(key);
+  const used = new Set([...rows.values(), ...queries.values()].map(x => x.from.device));
   for (const [id, d] of devices) if (!used.has(id)) {
     devices.delete(id);
     for (const a of d.addrs) if (byAddr.get(a) === d) byAddr.delete(a);
@@ -291,15 +296,15 @@ function textOf(x, h) {
   return (x.live ? [...who, target(x), ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
 function candidates(which) {
-  const all = which === 'dns' ? queries : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
-  return all.filter(x => (fOut == null || x.out === fOut) && (fRule == null || x.rule === fRule || !x.live)).map(x => ({x, h: hostOf(x), n: which === 'active' ? x.live.size : which === 'closed' ? x.closed : 1}))
+  const all = which === 'dns' ? [...queries.values()] : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
+  return all.filter(x => (fOut == null || x.out === fOut) && (fRule == null || x.rule === fRule || !x.live)).map(x => ({x, h: hostOf(x), n: which === 'active' ? x.live.size : which === 'closed' ? x.closed : x.times}))
     .filter(({x, h}) => { if (!words.length) return true; const text = textOf(x, h); return words.every(w => text.includes(w)); });
 }
 const chosen = i => !sel || (i.h.id === sel.host && (sel.proc == null || procOf(i.x, i.h) === sel.proc));
 const sum = list => list.reduce((a, i) => a + i.n, 0);
 const timeOf = x => tab === 'active' ? x.live.values().next().value : tab === 'closed' ? x.ended : x.last;
 const VALUE = {
-  source: i => `${i.h.name} ${procOf(i.x, i.h)}`, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, time: i => timeOf(i.x),
+  source: i => `${i.h.name} ${procOf(i.x, i.h)}`, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
   name: i => i.x.name, type: i => typeOf(i.x), answer: i => answerOf(i.x),
 };
 function sorted(list) {
@@ -350,11 +355,12 @@ const ruleHtml = ({x}) => x.rule ? `<button class="rule" data-rule="${esc(x.rule
 const answerHtml = ({x}) => x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans" title="${esc(answerOf(x))}">${esc(answerOf(x)) || NONE}</span>`;
 const outHtml = ({x}) => chip(x.out, `data-out="${x.out}"`) + (x.cached ? line(t.cached) : '');
 const timeHtml = ({x}) => `<span class="time" title="${esc(new Date(timeOf(x) * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(timeOf(x))) : t.ago(since(timeOf(x)))}</span>`;
+const numHtml = i => `<span class="num">${i.n}</span>`;
 /* what is sorted by, its share of the width, its class, the cell */
 const COLS = {
-  flows: [['source', 20, 'tall', sourceHtml], ['target', 32, 'mid tall', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, 'end', outHtml], ['conns', 10, 'r end', i => `<span class="num">${i.n}</span>`], ['time', 10, 'r wide', timeHtml]],
-  dns: [['source', 22, 'tall', sourceHtml], ['name', 27, 'mid', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
-    ['answer', 21, 'mid', answerHtml], ['out', 12, 'end tall', outHtml], ['time', 10, 'r wide', timeHtml]],
+  flows: [['source', 20, 'tall', sourceHtml], ['target', 32, 'mid tall', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, 'end', outHtml], ['conns', 10, 'r end', numHtml], ['time', 10, 'r wide', timeHtml]],
+  dns: [['source', 19, 'tall', sourceHtml], ['name', 25, 'mid', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
+    ['answer', 19, 'mid', answerHtml], ['out', 11, 'end', outHtml], ['times', 8, 'r end', numHtml], ['time', 10, 'r wide', timeHtml]],
 };
 const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
 function tableHtml(list) {
@@ -393,7 +399,7 @@ function act(el) {
   else if (el.id === 'pause') { paused = !paused; chrome(); }
   else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); chrome(); }
   else if (d.fold) { if (!unfolded.delete(d.fold)) unfolded.add(d.fold); }
-  else if (d.sort) { const s = sorts[tab]; sorts[tab] = s[0] === d.sort ? [d.sort, -s[1]] : [d.sort, d.sort === 'conns' || d.sort === 'time' ? -1 : 1]; }
+  else if (d.sort) { const s = sorts[tab]; sorts[tab] = s[0] === d.sort ? [d.sort, -s[1]] : [d.sort, ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1]; }
   else {
     if (d.tab) tab = d.tab;
     else if (d.sel) sel = JSON.parse(d.sel);
@@ -417,8 +423,7 @@ function onMessage(m) {
   const e = JSON.parse(m.data);
   if (e.t === 'hello') {
     old = e.v !== VERSION; outs = e.outs || {}; lost = 0; $('host').textContent = hostname = e.host;
-    for (const m of [rows, byId, devices, byAddr]) m.clear();
-    queries = [];
+    for (const m of [rows, byId, devices, byAddr, queries]) m.clear();
   } else if (old) return;
   else if (e.t === 'begin') onBegin(e);
   else if (e.t === 'end') onEnd(e);

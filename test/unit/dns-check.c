@@ -298,6 +298,52 @@ static void own_caches(void)
 	}
 }
 
+/* what the monitor hears of n addresses that begin with the one at from */
+static struct dns_note told(int n, int from)
+{
+	struct answer a = { .n = n, .name = "www.example.com" };
+	struct dns_query_src query = {};
+	struct dns_note note = {};
+	struct ip client = {};
+	int i, fds[2];
+
+	for (i = 0; i < n; i++)
+		a.ips[i] = (struct ip){ .a[2] = MAPPED,
+					.a[3] = htonl(0x08080800 |
+						      (from + i) % n) };
+	if (pipe(fds))
+		abort();
+	notes_fd = fds[1];
+	tell_monitor(&client, &query, &a);
+	check("the monitor is told",
+	      read(fds[0], &note, sizeof(note)) == sizeof(note));
+	close(fds[0]);
+	close(fds[1]);
+	notes_fd = -1;
+	return note;
+}
+
+static void turned_round(void)
+{
+	static const int sizes[] = { 0, 1, DNS_NOTE_IPS, DNS_NOTE_IPS + 1,
+				     MAX_ANSWERS };
+	struct dns_note first, note;
+	int from, n;
+	size_t i;
+
+	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		n = sizes[i];
+		first = told(n, 0);
+		check("as many addresses as there are, up to six",
+		      first.nips == (n < DNS_NOTE_IPS ? n : DNS_NOTE_IPS));
+		for (from = 1; from < n; from++) {
+			note = told(n, from);
+			check("turned round, the monitor hears of the same",
+			      !memcmp(&note, &first, sizeof(note)));
+		}
+	}
+}
+
 static void noise(void)
 {
 	static const __u8 https[] = { 0, 1, 0, 0,  4, 0, 4, 8, 8, 8, 8,
@@ -356,5 +402,7 @@ int main(void)
 	ok = report("[DNS-30] what the relay reads from the network");
 	own_caches();
 	ok &= report("[CACHE-08] which resolvers have a cache of their own");
+	turned_round();
+	ok &= report("[MON-14] what the monitor hears of an answer");
 	return !ok;
 }

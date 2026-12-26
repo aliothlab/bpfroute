@@ -272,10 +272,19 @@ static bool read_answer(const __u8 *m, size_t n, __u8 out, bool cached,
 	return true;
 }
 
+static int by_address(const void *a, const void *b)
+{
+	return memcmp(a, b, sizeof(struct ip));
+}
+
+/* Servers turn the addresses of an answer round. The monitor hears of them in
+ * one order, so that of many it hears of the same few each time.
+ */
 static void tell_monitor(const struct ip *client,
 			 const struct dns_query_src *query,
 			 const struct answer *a)
 {
+	struct ip ips[MAX_ANSWERS];
 	struct dns_note note = {
 		.client = *client,
 		.query = *query,
@@ -286,7 +295,9 @@ static void tell_monitor(const struct ip *client,
 		.cached = a->cached,
 	};
 
-	memcpy(note.ips, a->ips, note.nips * sizeof(a->ips[0]));
+	memcpy(ips, a->ips, a->n * sizeof(ips[0]));
+	qsort(ips, a->n, sizeof(ips[0]), by_address);
+	memcpy(note.ips, ips, note.nips * sizeof(ips[0]));
 	memcpy(note.name, a->name, sizeof(note.name));
 	if (write(notes_fd, &note, sizeof(note)) == sizeof(note))
 		return;
