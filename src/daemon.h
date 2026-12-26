@@ -16,6 +16,7 @@
 #define PIN_DIR "/sys/fs/bpf/bpfroute"
 /* what belongs to the configuration in use alone */
 #define CONFIG_DIR PIN_DIR "/config"
+#define CGROUP "/sys/fs/cgroup"
 
 #define container_of(ptr, type, member) \
 	((type *)((char *)(ptr) - offsetof(type, member)))

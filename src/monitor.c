@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/capability.h>
@@ -312,6 +313,71 @@ static const char *machine_of(const struct addr *a)
 			return machines[i].name;
 	}
 	return NULL;
+}
+
+/* ---- services ---- */
+/* No more than this is looked at for one cgroup: whoever is given a cgroup may
+ * make any number in it, one inside the other.
+ */
+#define CGROUP_DEPTH 24
+#define CGROUPS_SEEN 8192
+#define CGROUP_OPEN (O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+
+struct service {
+	char name[UNIT_NAME];
+};
+
+static struct tab services;
+
+/* Whether the cgroup is below this directory, which is closed. Its number is
+ * that of its directory. The innermost service on the way there is what it is of.
+ */
+static bool find_cgroup(int fd, uint64_t cgroup, struct service *s, int depth,
+			int *left)
+{
+	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+	const struct dirent *e;
+	bool found = false;
+	size_t len;
+	int below;
+
+	while (dir && !found && *left > 0 && (e = readdir(dir))) {
+		if (e->d_type != DT_DIR || !strcmp(e->d_name, ".") ||
+		    !strcmp(e->d_name, ".."))
+			continue;
+		--*left;
+		found = e->d_ino == cgroup;
+		if (!found && depth) {
+			below = openat(dirfd(dir), e->d_name, CGROUP_OPEN);
+			found = find_cgroup(below, cgroup, s, depth - 1, left);
+		}
+		len = strlen(e->d_name);
+		if (found && !s->name[0] && len > strlen(".service") &&
+		    !strcmp(e->d_name + len - strlen(".service"), ".service"))
+			snprintf(s->name, sizeof(s->name), "%s", e->d_name);
+	}
+	if (dir)
+		closedir(dir);
+	return found;
+}
+
+/* A number is never given again and a cgroup keeps its place, so what was found
+ * once stays true, also when the cgroup is gone.
+ */
+static const char *service_of(uint64_t cgroup)
+{
+	int left = CGROUPS_SEEN;
+	struct service *s;
+
+	if (!cgroup)
+		return NULL;
+	s = tab_get(&services, &cgroup);
+	if (!s) {
+		s = tab_put(&services, &cgroup);
+		find_cgroup(open(CGROUP, CGROUP_OPEN), cgroup, s, CGROUP_DEPTH,
+			    &left);
+	}
+	return s->name;
 }
 
 /* ---- MaxMind DB ---- */
@@ -867,13 +933,13 @@ static bool same_site(const char *request)
 /* ---- what is shown ---- */
 struct listener {
 	uint32_t pid, sockets;
-	char proc[PROC_NAME];
+	struct program program;
 };
 
 struct who {
 	uint32_t pid, ifindex;
 	struct mac mac;
-	char proc[PROC_NAME];
+	struct program program;
 };
 
 /* global, or link-time optimisation loses them between its partitions */
@@ -973,8 +1039,9 @@ static void jwho(struct js *j, enum dir dir, const struct who *w,
 		snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
 			 a[0], a[1], a[2], a[3], a[4], a[5]);
 	}
-	jtext(j, "proc", lan ? NULL : w->proc);
+	jtext(j, "proc", lan ? NULL : w->program.proc);
 	jnum(j, "pid", !lan && w->pid, w->pid);
+	jtext(j, "unit", lan ? NULL : service_of(w->program.cgroup));
 	jtext(j, "if", dev);
 	jtext(j, "mac", mac);
 	jtext(j, "machine", lan ? machine_of(src) : NULL);
@@ -1105,12 +1172,10 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 
 static struct who who_of(const struct flow_event *s)
 {
-	struct who w = { .pid = s->pid,
-			 .ifindex = s->key.ifindex,
-			 .mac = s->mac };
-
-	memcpy(w.proc, s->program.proc, sizeof(w.proc));
-	return w;
+	return (struct who){ .pid = s->pid,
+			     .ifindex = s->key.ifindex,
+			     .mac = s->mac,
+			     .program = s->program };
 }
 
 /* The kernel gives a connection to the socket bound to its address before one
@@ -1144,7 +1209,7 @@ static void begin_listening(const struct flow_event *s)
 		l = tab_put(&listeners, &at);
 	l->sockets++;
 	l->pid = s->pid;
-	memcpy(l->proc, s->program.proc, sizeof(l->proc));
+	l->program = s->program;
 }
 
 static void end_listening(uint64_t cookie)
@@ -1167,7 +1232,7 @@ static void inbound(const struct flow_event *s)
 		memset(&who, 0, sizeof(who));
 		if (l) {
 			who.pid = l->pid;
-			memcpy(who.proc, l->proc, sizeof(who.proc));
+			who.program = l->program;
 		}
 	}
 	send_begin(s, DIR_IN, &who);
@@ -1226,7 +1291,8 @@ static void on_note(struct dns_note *n)
 		memcpy(who.mac.a, &n->query.who, sizeof(who.mac.a));
 	} else {
 		who.pid = PROCESS_PID(n->query.who);
-		memcpy(who.proc, n->query.program.proc, sizeof(who.proc) - 1);
+		who.program = n->query.program;
+		who.program.proc[PROC_NAME - 1] = '\0';
 	}
 	jbegin(&j, "dns");
 	jnow(&j);
@@ -1590,8 +1656,8 @@ static void allow(int ruleset, const char *path, __u64 access)
 }
 
 /* From here on: no capability, no new socket to the network, and of the file
- * system only the message bus, which names the containers, and the directory of
- * the address database to read.
+ * system only the message bus, which names the containers, the names of the
+ * cgroups, and the directory of the address database to read.
  */
 static void confine(void)
 {
@@ -1616,6 +1682,7 @@ static void confine(void)
 	if (ruleset < 0)
 		die("landlock: %s", strerror(errno));
 	allow(ruleset, "/run/dbus", read | LANDLOCK_ACCESS_FS_RESOLVE_UNIX);
+	allow(ruleset, CGROUP, LANDLOCK_ACCESS_FS_READ_DIR);
 	snprintf(dir, sizeof(dir), "%s", conf.geoip);
 	slash = strrchr(dir, '/');
 	if (slash && slash > dir) {
@@ -1663,6 +1730,7 @@ static void serve(const char *config, int seen, int parent,
 	tab_init(&listeners, 1024, sizeof(struct endpoint),
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
+	tab_init(&services, 1024, sizeof(uint64_t), sizeof(struct service));
 	ring = ring_buffer__new(3, on_event, NULL, NULL);
 	ls = http_listen();
 	if (!ring || ls < 0)

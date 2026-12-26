@@ -200,10 +200,10 @@ function sourceOf(e) {
   return {device: id};
 }
 function onBegin(e) {
-  const from = sourceOf(e), toHere = e.dir === 'in', dst = toHere ? e.proc : e.name || e.dst;
-  const key = JSON.stringify([from, dst, e.proto, e.dport, e.out, e.rule]), geo = toHere ? e.src_geo : e.dst_geo;
+  const from = sourceOf(e), toHere = e.dir === 'in', dst = toHere ? e.proc : e.name || e.dst, unit = toHere ? e.unit : null;
+  const key = JSON.stringify([from, dst, unit, e.proto, e.dport, e.out, e.rule]), geo = toHere ? e.src_geo : e.dst_geo;
   let r = rows.get(key);
-  if (!r) rows.set(key, r = {key, from, toHere, dst, name: e.name, ips: new Set(), geo, proto: e.proto, dport: e.dport, out: e.out, rule: e.rule,
+  if (!r) rows.set(key, r = {key, from, toHere, dst, unit, name: e.name, ips: new Set(), geo, proto: e.proto, dport: e.dport, out: e.out, rule: e.rule,
     live: new Map(), closed: 0, ended: 0, last: 0, internal: true});
   if (e.dst) r.ips.add(e.dst);
   r.geo = geo || r.geo; r.last = e.ts; r.internal = r.internal && (e.proxy || e.relay || e.resolver);
@@ -261,6 +261,8 @@ function hostOf(x) {
 const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
 const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
 const target = r => r.toHere ? r.dst || t.unknownProc : r.dst || '?';
+/* the service that it is in, unless that says no more than its own name */
+const unitOf = r => { const u = (r.unit || '').replace(/\.service$/, ''); return u === r.dst ? '' : u; };
 const typeOf = q => QTYPE[q.qtype] || 'TYPE' + q.qtype;
 const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join(', ') || (q.qtype === 1 || q.qtype === 28 ? 'NODATA' : '');
 
@@ -268,7 +270,7 @@ const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join
 
 function textOf(x, h) {
   const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(x.geo)];
-  return (x.live ? [...who, target(x), ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
+  return (x.live ? [...who, target(x), x.unit, ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
 function candidates(which) {
   const all = which === 'dns' ? [...queries.values()] : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
@@ -306,8 +308,8 @@ const when = ts => `<span title="${esc(new Date(ts * 1000).toLocaleString(lang))
 function whatHtml({x}) {
   if (!x.live) return cell('what', `<span class="p">${esc(x.name)}</span>`, x.name);
   const ips = [...x.ips], where = !x.toHere && !x.name && scope(ips[0] || '');
-  const more = x.toHere ? hostname : [x.name && few(ips, 1), geoText(x.geo)].filter(Boolean).join(' · ');
-  return cell('what', `<span class="p">${esc(target(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small>${esc(more)}</small>` : ''}`, [target(x), x.toHere ? hostname : ips.join(', '), geoText(x.geo)].join('\n'));
+  const more = (x.toHere ? [unitOf(x), hostname] : [x.name && few(ips, 1), geoText(x.geo)]).filter(Boolean).join(' · ');
+  return cell('what', `<span class="p">${esc(target(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small>${esc(more)}</small>` : ''}`, [target(x), ...x.toHere ? [x.unit, hostname] : [ips.join(', ')], geoText(x.geo)].filter(Boolean).join('\n'));
 }
 const ruleHtml = ({x}) => cell('q wide', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(x.rule.replace(/ ?-> ?\S+$/, ''))}</button>` : NONE, x.rule);
 const answerHtml = ({x}) => cell('q under', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x));
