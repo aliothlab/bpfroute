@@ -7,7 +7,6 @@
 
 #include "address.h"
 #include "entry.h"
-#include "lru.h"
 #include "publish.h"
 #include "maps.h"
 
@@ -55,37 +54,54 @@ static __noinline __maybe_unused __u64 addr_bits(const struct ip *ip)
 	return bits ? *bits : 0;
 }
 
-static __always_inline bool domains_of(void *map, const struct domain_key *key,
+static __always_inline bool known_bits(const struct known_domain *known,
 				       __u64 *bits)
 {
-	struct addr_domains domains;
+	__u32 zero = 0, *forgotten = bpf_map_lookup_elem(&forgets, &zero);
 
-	if (!lru_lookup(map, key, &domains))
-		return false;
-	*bits = domains.bits;
-	return true;
+	*bits = known->bits;
+	return forgotten && *forgotten == known->forgotten;
 }
 
 /* The conditions on the domain that this address was last answered for to who
- * connects now. A cgroup that never asked may have had another ask for it, so
- * the last answer to anybody of this host counts.
+ * connects now. A process that has not asked itself may be one of several that
+ * a program consists of, so the last answer to any of its own counts, and no
+ * other program's. Without a program who is a LAN host.
  */
-static __noinline __u64 domain_bits(const struct ip *ip, __u64 who, bool lan)
+static __noinline __maybe_unused __u64
+domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 {
-	struct domain_key key = { .ip = *ip, .who = who };
+	struct known_domain known;
 	__u64 bits = 0;
+	union {
+		struct domain_key domain;
+		struct program_key program;
+	} key;
 
-	if (lan) {
-		domains_of(&lan_domains, &key, &bits);
-	} else if (!domains_of(&host_domains, &key, &bits)) {
-		key.who = 0;
-		domains_of(&host_domains, &key, &bits);
+	if (!ip)
+		return 0;
+	key.domain.ip = *ip;
+	key.domain.who = who;
+	if (!program) {
+		if (published(&lan_domains, &key.domain, &known) &&
+		    known_bits(&known, &bits))
+			return bits;
+		return 0;
 	}
-	return bits;
+	if (who && published(&process_domains, &key.domain, &known) &&
+	    known_bits(&known, &bits))
+		return bits;
+	key.program.program = *program;
+	if (program->proc[0] &&
+	    published(&program_domains, &key.program, &known) &&
+	    known_bits(&known, &bits))
+		return bits;
+	return 0;
 }
 
 static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
-				      __u8 proto, __u64 who, bool lan)
+				      __u8 proto, __u64 who,
+				      const struct program *program)
 {
 	__u64 bits = addr_bits(ip) & cfg.daddr_mask, *more;
 	__u16 port = bpf_ntohs(dport);
@@ -93,7 +109,7 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 	more = bpf_map_lookup_elem(&by_port, &port);
 	if (more)
 		bits |= *more;
-	bits |= domain_bits(ip, who, lan);
+	bits |= domain_bits(ip, who, program);
 	return bits | (proto == IPPROTO_TCP ? cfg.tcp_bits : cfg.udp_bits);
 }
 
@@ -161,8 +177,8 @@ static __always_inline bool is_proxy(__u32 uid)
 
 static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 {
-	struct held held;
 	__u64 bits = 0, *more;
+	struct held held;
 
 	more = bpf_map_lookup_elem(&by_uid, &info->uid);
 	if (more)
@@ -170,12 +186,12 @@ static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 	more = bpf_map_lookup_elem(&by_gid, &info->gid);
 	if (more)
 		bits |= *more;
-	if (info->proc[0]) {
-		more = bpf_map_lookup_elem(&by_proc, info->proc);
+	if (info->program.proc[0]) {
+		more = bpf_map_lookup_elem(&by_proc, info->program.proc);
 		if (more)
 			bits |= *more;
 	}
-	if (entry_read(&by_cgroup, &info->cgroup, &held))
+	if (entry_read(&by_cgroup, &info->program.cgroup, &held))
 		bits |= held.bits;
 	return bits;
 }

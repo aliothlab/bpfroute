@@ -110,6 +110,27 @@ def tests_refused():
         refused("host", HOST_DEFAULT, dst, rig.relay, prompt=False)
 
 
+def elsewhere(python, dst, port):
+    """tcp() as another program: the same interpreter under another name."""
+    return subprocess.run([python, "-c", "import socket, sys\n"
+                           "s = socket.create_connection((sys.argv[1], int(sys.argv[2])), 6)\n"
+                           "print(s.recv(300).decode(), end='')", dst, str(port)], capture_output=True, text=True).stdout
+
+
+def from_port(proto, server, qname, wait):
+    """A query from a port of its own. Without waiting for the answer the port is free at once: a connection is reset."""
+    q = asking(qname)
+    s = socket.socket(fam(server), socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 23456)); s.settimeout(T)
+    s.connect((server, 53)); s.sendall(q if proto == "udp" else struct.pack("!H", len(q)) + q)
+    if proto == "tcp":
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    while wait and qname.split(".")[0].encode() not in s.recv(1500):
+        pass
+    s.close()
+    return "answered" if wait else "sent"
+
+
 def tests_domain():
     section("6  a domain rule decides the resolver of the name and the outbound of the addresses it resolves to")
     case("DOM-01")
@@ -168,10 +189,10 @@ def tests_domain():
     outs("a asked, then b, c never", ("proton", "main", "main"))
     seen = len(asked(qname)); ask(a, ruled, qname=qname)
     check("the same question again is answered from the cache", len(asked(qname)) == seen == 2, seen)
-    outs("a asked once more", ("proton", "main", "proton"))
+    outs("a asked once more", ("proton", "main", "main"))
     check("none of it is a conflict", conflicts() == n, conflicts() - n)
     ask(b, ruled, qname=qname)
-    outs("b got the answer of a from the cache", ("proton", "proton", "proton"))
+    outs("b got the answer of a from the cache", ("proton", "proton", "main"))
     case("DOM-06")
     for v in (4, 6):
         sh(rig.forget); ask(C1, ruled, v)
@@ -186,13 +207,52 @@ def tests_domain():
     case("DOM-07")
     sh(rig.forget); ask(a, ruled); ask(b, plain); ask(C1, ruled); n = conflicts()
     kept = reconfigured(lambda t: t.replace("\tdomain(hltv.org", f"\tdomain({plain}) -> hk\n\tdomain(hltv.org"))
-    outs("with one domain more, nobody has asked since", ("proton", "main", "main"))
+    outs("a condition more that names what b asked for, nobody has asked since", ("proton", "hk", "main"))
     for v in (4, 6):
         reach("c1, nobody has asked since", C1, LEARNED[v], 80, "proton")
     ask(b, plain)
-    outs("b asked again", ("proton", "hk", "hk"))
+    outs("b asked again", ("proton", "hk", "main"))
     check("that is no conflict: it is the configuration that changed", conflicts() == n, conflicts() - n)
     reconfigured(lambda t: kept)
+    outs("without the condition again, nobody has asked since", ("proton", "main", "main"))
+    case("DOM-11")
+    sh(rig.forget)
+    first, second = Process(a), Process(a)
+    for who, suffix in ((first, ruled), (second, plain)):
+        for qtype in (1, 28):
+            got = who.run(dns, "127.0.0.1", unique(suffix), qtype)
+            check(f"one process asks for {suffix}", LEARNED[4 if qtype == 1 else 6] in got, got)
+    other = f"{RUN}/another"
+    sh(f"cp -L /usr/bin/python3 {other}")
+    for v in (4, 6):
+        for who, run, out in (("the first process", first.run, "proton"), ("the second", second.run, "main"),
+                              ("a third of the same program", lambda *args: at(a, *args), "main"),
+                              ("another program of the unit", lambda *args: at(a, elsewhere, other, *args[1:]), "main")):
+            got = run(tcp, LEARNED[v], 80)
+            check(f"{who} tcp {LEARNED[v]}:80 -> {out}", via(got, out, LEARNED[v], 80), got)
+    for qtype in (1, 28):
+        second.run(dns, "127.0.0.1", unique(ruled), qtype)
+    for v in (4, 6):
+        reach("a third, the second asked for the other name now:", a, LEARNED[v], 80, "proton", ("tcp",))
+        got = at(a, elsewhere, other, LEARNED[v], 80)
+        check(f"another program of the unit, still not asked, tcp {LEARNED[v]}:80 -> main", via(got, "main", LEARNED[v], 80), got)
+    first.close(); second.close()
+    case("DOM-12")
+    daemon = int(sh(f"systemctl show -P MainPID {rig.daemon}"))
+    for proto in ("udp", "tcp"):
+        for then, now, outs_then, out_now in ((ruled, plain, {"udp": "proton", "tcp": "main"}, "main"), (plain, ruled, {"udp": "main", "tcp": "main"}, "proton")):
+            sh(rig.forget); next_ = Process(b)
+            os.kill(daemon, signal.SIGSTOP)
+            try:
+                got = [at(a, from_port, proto, "127.0.0.1", unique(then), False)]
+                next_.calls.send((from_port, (proto, "127.0.0.1", unique(now), True))); time.sleep(0.5)
+            finally:
+                os.kill(daemon, signal.SIGCONT)
+            got.append(next_.calls.recv()); next_.close()
+            check(f"{proto}: two cgroups ask from one port, one after the other, before the first is heard", got == ["sent", "answered"], got)
+            time.sleep(1)
+            reach(f"{proto}, who had the port first and asked for {then}:", a, LEARNED[4], 80, outs_then[proto], ("tcp",))
+            reach(f"{proto}, who had it next and asked for {now}:", b, LEARNED[4], 80, out_now, ("tcp",))
     for _, path in (a, b, c):
         os.rmdir(path)
 

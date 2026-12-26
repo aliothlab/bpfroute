@@ -25,8 +25,8 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 		nf.out = info->forced - 1;
 	} else {
 		rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
-					       IPPROTO_UDP, info->cgroup,
-					       false));
+					       IPPROTO_UDP, info->process,
+					       &info->program));
 		nf.out = out_of(rule);
 	}
 	nf.source = cookie;
@@ -44,22 +44,6 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	return nf.out;
 }
 
-/* The relay hears whose query it is before the query is there. */
-static __always_inline void note_query(struct sock_info *info,
-				       const struct pkt *p)
-{
-	__u64 bits = identity_bits(info);
-	struct seen *s;
-
-	note_asker(p, bits, info->cgroup);
-	s = see(SEEN_ASK);
-	if (s) {
-		seen_by(s, info, bits);
-		s->key = p->key;
-		tell(s);
-	}
-}
-
 SEC("cgroup_skb/egress")
 int host_egress(struct __sk_buff *skb)
 {
@@ -69,6 +53,7 @@ int host_egress(struct __sk_buff *skb)
 	struct sock_info *info;
 	struct flow *entry, f;
 	struct endpoint to;
+	struct asker asker;
 	struct pkt p;
 	__u8 out;
 
@@ -99,7 +84,11 @@ int host_egress(struct __sk_buff *skb)
 	to.pad = 0;
 	if (info->hijacked && same_addr(&to, &info->relay)) {
 		if (inside && to.port == bpf_htons(cfg.relay_port)) {
-			note_query(info, &p);
+			/* before the relay has the query itself */
+			asker.bits = identity_bits(info);
+			asker.who = info->process;
+			asker.program = &info->program;
+			note_query(skb, &p, &p.key.daddr, &asker);
 			return 1;
 		}
 		return 0;

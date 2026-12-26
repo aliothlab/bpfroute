@@ -1347,28 +1347,6 @@ bool conf_not_ready_reject(const char *file)
 	return found;
 }
 
-/* For each condition on domains, a number that is the same for the same names:
- * what was recorded under one configuration holds under the next.
- */
-void conf_domain_marks(const struct conf *c, __u64 marks[ATOM_MAX])
-{
-	const char *entry = c->domains + 1, *s;
-	size_t n, bit;
-	__u64 h, bits;
-
-	memset(marks, 0, ATOM_MAX * sizeof(*marks));
-	for (n = 0; n < c->ndomains; n++, entry += strlen(entry) + 2) {
-		h = 0xcbf29ce484222325ull;
-		for (s = entry; *s; s++)
-			h = (h ^ (__u8)*s) * 0x100000001b3ull;
-		h ^= h >> 29;
-		bits = c->domain_class[(__u8)entry[-1]];
-		for (bit = 0; bit < ATOM_MAX; bit++)
-			if (bits & 1ull << bit)
-				marks[bit] += h | 1;
-	}
-}
-
 static void finish(unsigned int seen)
 {
 	struct net_bits *net;

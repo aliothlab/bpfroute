@@ -83,19 +83,46 @@ static __always_inline void reverse(struct flow_key *to,
 	to->proto = from->proto;
 }
 
-static __always_inline void note_asker(const struct pkt *p, __u64 bits,
-				       __u64 id)
-{
-	struct asker who = {};
-	struct ask ask = {};
+struct asker {
+	__u64 bits;
+	__u64 who;
+	const struct program *program;
+};
 
-	who.ip = p->key.saddr;
-	who.port = p->key.sport;
-	who.proto = p->key.proto;
-	ask.bits = bits;
-	ask.who = id;
-	ask.ifindex = p->key.ifindex;
-	entry_write(&asks, &who, &ask, BPF_ANY);
+/* to: where the query goes instead of where it was sent. Of a connection only
+ * the first packet is noted.
+ */
+static __noinline __maybe_unused int note_query(struct __sk_buff *skb,
+						const struct pkt *p,
+						const struct ip *to,
+						const struct asker *asker)
+{
+	typeof(*asks.value) query = {
+		.data.bits = asker->bits,
+		.data.who = asker->who,
+		.data.ifindex = p->key.ifindex,
+		.key.proto = p->key.proto,
+	};
+	struct dns_query_key *key = &query.key;
+
+	if (asker->program)
+		query.data.program = *asker->program;
+	if (key->proto == IPPROTO_UDP) {
+		key->number = entry_new_id();
+		if (!key->number)
+			key->number = entry_new_id();
+		skb->priority = key->number;
+	} else {
+		if (!opens_connection(skb, p))
+			return 0;
+		key->number = tcp_seq(skb, p);
+		key->from = p->key.saddr;
+		key->port = p->key.sport;
+		key->to = *to;
+	}
+	query.data.id = entry_new_id();
+	entry_put(&asks, key, &query, BPF_ANY);
+	return 0;
 }
 
 #endif

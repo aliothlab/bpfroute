@@ -14,6 +14,7 @@
 #define NEXTHDR_DEST 60
 #define EXTHDRS_MAX 8
 
+#define TCP_SEQ 4
 #define TCP_FLAGS 13
 #define TCP_FIN 0x01
 #define TCP_SYN 0x02
@@ -142,6 +143,14 @@ static __always_inline bool opens_connection(struct __sk_buff *skb,
 					     const struct pkt *p)
 {
 	return (tcp_flags(skb, p) & (TCP_SYN | TCP_ACK)) == TCP_SYN;
+}
+
+static __always_inline __u32 tcp_seq(struct __sk_buff *skb, const struct pkt *p)
+{
+	__be32 seq = 0;
+
+	bpf_skb_load_bytes(skb, p->l4 + TCP_SEQ, &seq, sizeof(seq));
+	return bpf_ntohl(seq);
 }
 
 #endif

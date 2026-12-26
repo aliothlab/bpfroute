@@ -15,6 +15,7 @@
 #include <bpf/bpf.h>
 #include "daemon.h"
 #include "entry.h"
+#include "publish.h"
 #include "stats.h"
 
 int pinned(const char *name)
@@ -29,54 +30,15 @@ int pinned(const char *name)
 	return fd;
 }
 
-static void forget_map(int fd)
-{
-	struct domain_key key, next;
-	bool more;
-
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		bpf_map_delete_elem(fd, &key);
-		key = next;
-	}
-}
-
-void forget_domains(int host, int lan)
-{
-	forget_map(host);
-	forget_map(lan);
-}
-
-static __u32 map_id(int fd)
-{
-	struct bpf_map_info info = {};
-	__u32 len = sizeof(info);
-
-	if (bpf_obj_get_info_by_fd(fd, &info, &len))
-		die("map host_domains: %s", strerror(errno));
-	return info.id;
-}
-
-/* The addresses recorded for names, and what the relay keeps of answers. A
- * configuration that is on its way looks at the count once its records can be
- * found here.
- */
+/* From here on nothing counts that was recorded or that the relay kept. */
 void show_forget(void)
 {
-	int fd = pinned("config/host_domains"), count = pinned("forgets"),
-	    after;
+	int fd = pinned("forgets");
 	__u32 zero = 0, n;
 
-	forget_domains(fd, pinned("config/lan_domains"));
-	if (bpf_map_lookup_elem(count, &zero, &n))
+	if (bpf_map_lookup_elem(fd, &zero, &n) ||
+	    bpf_map_update_elem(fd, &zero, &(__u32){ n + 1 }, BPF_ANY))
 		die("map forgets: %s", strerror(errno));
-	n++;
-	if (bpf_map_update_elem(count, &zero, &n, BPF_ANY))
-		die("map forgets: %s", strerror(errno));
-	after = pinned("config/host_domains");
-	if (map_id(after) != map_id(fd))
-		forget_domains(after, pinned("config/lan_domains"));
 }
 
 /* what each counts, in full, is in doc/stat.md */
@@ -257,8 +219,39 @@ static void show_clients(int names, const struct ip *dst)
 	close(fd);
 }
 
-/* The outbound of a connection to the address from a process here
- * that no condition names, and the flows to it that are known now.
+/* the names that the address was last answered for, and to whom */
+static void show_names(const char *map, bool lan, const struct ip *dst)
+{
+	int fd = pinned(map), count = pinned("forgets");
+	struct program_key key, next;
+	struct addr_domain d;
+	const __u8 *a = (const __u8 *)&d.who.cgroup;
+	__u32 zero = 0, forgotten;
+	bool more;
+
+	if (bpf_map_lookup_elem(count, &zero, &forgotten))
+		die("map forgets: %s", strerror(errno));
+	close(count);
+	more = !bpf_map_get_next_key(fd, NULL, &key);
+	while (more) {
+		more = !bpf_map_get_next_key(fd, &key, &next);
+		if (!memcmp(&key.ip, dst, sizeof(*dst)) &&
+		    published(fd, &key, &d) && d.known.forgotten == forgotten) {
+			if (lan)
+				printf("      %s  asked by %02x:%02x:%02x:%02x:%02x:%02x\n",
+				       d.name, a[0], a[1], a[2], a[3], a[4],
+				       a[5]);
+			else
+				printf("      %s  asked by %s\n", d.name,
+				       d.who.proc);
+		}
+		key = next;
+	}
+	close(fd);
+}
+
+/* The outbound of a connection to the address from this process, as if no
+ * condition named it, and what is known of the address now.
  */
 static void route_address(const struct ip *dst)
 {
@@ -277,6 +270,8 @@ static void route_address(const struct ip *dst)
 	       (__u8)run.retval == OUT_LOCAL ? "" :
 	       run.retval & ROUTE_RECORDED   ? "  (recorded for a domain)" :
 					       "");
+	show_names("config/program_domains", false, dst);
+	show_names("config/lan_domains", true, dst);
 	show_clients(names, dst);
 	show_flows("host_flows", names, dst);
 	show_flows("guest_flows", names, dst);

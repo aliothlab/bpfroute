@@ -210,21 +210,6 @@ static __noinline void note_nat(const struct pkt *p, const struct endpoint *to)
 	flow_write(&dns_back, &key, &back, 0, known);
 }
 
-static __noinline void note_query(const struct pkt *p, __u64 bits,
-				  const struct mac *mac)
-{
-	struct seen *s;
-
-	note_asker(p, bits, sender(mac));
-	s = see(SEEN_ASK);
-	if (s) {
-		s->bits = bits;
-		s->key = p->key;
-		s->mac = *mac;
-		tell(s);
-	}
-}
-
 static __noinline void note_fate(const struct pkt *p, int kind,
 				 const struct mac *mac, struct fate *fate)
 {
@@ -260,6 +245,7 @@ int guest_ingress(struct __sk_buff *skb)
 	bool here, syn, stale, quiet = false;
 	struct flow f = {}, *entry;
 	struct fate fate = {};
+	struct asker asker = {};
 	__u64 bits, truth;
 	struct mac mac = {};
 	struct seen *s;
@@ -312,7 +298,7 @@ int guest_ingress(struct __sk_buff *skb)
 		}
 		bits = guest_bits(ifindex, &mac, &p);
 		truth = bits | dst_bits(&p.key.daddr, p.key.dport, p.key.proto,
-					sender(&mac), true);
+					sender(&mac), NULL);
 		__builtin_memset(&f, 0, sizeof(f));
 		if (hijacks(truth)) {
 			send_to_relay(&f, &p);
@@ -343,7 +329,9 @@ int guest_ingress(struct __sk_buff *skb)
 	if (f.kind == FLOW_NAT) {
 		if (kind != PKT_WHOLE)
 			return drop(STAT_QUERY_DROPPED);
-		note_query(&p, guest_bits(ifindex, &mac, &p), &mac);
+		asker.bits = guest_bits(ifindex, &mac, &p);
+		asker.who = sender(&mac);
+		note_query(skb, &p, &f.to.ip, &asker);
 		if (rewrite(skb, &p, false, &f.to.ip, f.to.port))
 			return drop(STAT_QUERY_DROPPED);
 		fate.mark = cfg.mark_hijack;

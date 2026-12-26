@@ -150,9 +150,10 @@ def tests_cache():
     qname = unique("reddit.com")
     at(HOST_DEFAULT, dns, "127.0.0.1", qname)
     reach("host, the name just asked:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
-    table = "/sys/fs/bpf/bpfroute/config/host_domains"
-    for e in json.loads(sh(f"bpftool -j map dump pinned {table}")):
-        sh(f"bpftool map delete pinned {table} key hex {' '.join(b[2:] for b in e['key'])}")
+    for table in ("process_domains", "program_domains"):
+        table = f"/sys/fs/bpf/bpfroute/config/{table}"
+        for e in json.loads(sh(f"bpftool -j map dump pinned {table}")):
+            sh(f"bpftool map delete pinned {table} key hex {' '.join(b[2:] for b in e['key'])}")
     reach("host, the records of the address deleted:", HOST_DEFAULT, LEARNED[4], 80, "main", ("tcp",))
     at(HOST_DEFAULT, dns, "127.0.0.1", qname); n = len(asked(qname))
     check("the name asked again: answered from what was kept", n == 1, f"asked {n}")
@@ -175,11 +176,6 @@ def flood(server, count, make):
         if n % 50 == 49:
             time.sleep(0.02)
     return "sent"
-
-
-def asking(qname):
-    return (struct.pack("!HHHHHH", 7, 0x100, 1, 0, 0, 0)
-            + b"".join(bytes([len(l)]) + l.encode() for l in qname.split(".")) + b"\0" + struct.pack("!HH", 1, 1))
 
 
 def held_streams(server, count, w):

@@ -1,7 +1,7 @@
 """What the tests are written with: clients that run as a source, judges of what
 comes back, and the record of what the outside world saw.
 """
-import argparse, ctypes, errno, fcntl, glob, grp, hashlib, json, os, re, select, signal, socket, struct, subprocess, sys, time
+import argparse, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, time
 
 RUN = "/run/bpfroute-test"
 T = 6
@@ -307,6 +307,11 @@ def tcp_bulk(dst, size=2 << 20):
     return reply.replace(hashlib.sha256(data).hexdigest(), "MATCH")
 
 
+def asking(qname):
+    return (struct.pack("!HHHHHH", 7, 0x100, 1, 0, 0, 0)
+            + b"".join(bytes([len(l)]) + l.encode() for l in qname.split(".")) + b"\0" + struct.pack("!HH", 1, 1))
+
+
 def dns(server, qname, qtype=1, proto="udp", port=53):
     q = struct.pack("!HHHHHH", os.getpid() & 0xffff, 0x0100, 1, 0, 0, 0)
     q += b"".join(bytes([len(l)]) + l.encode() for l in qname.split(".")) + b"\0" + struct.pack("!HH", qtype, 1)
@@ -363,6 +368,28 @@ def in_cgroup(name):
     path = f"/sys/fs/cgroup/asks-{name}"
     os.makedirs(path, exist_ok=True)
     return (None, path)
+
+
+class Process:
+    """One process that runs what it is given, one call after another, as at() does each in a process of its own."""
+
+    def __init__(self, src):
+        self.calls, calls = multiprocessing.Pipe(); self.pid = os.fork()
+        if self.pid == 0:
+            enter(*src)
+            while True:
+                fn, args = calls.recv()
+                try:
+                    calls.send(fn(*args))
+                except Exception as e:
+                    calls.send(f"ERR {e!r}")
+        calls.close()
+
+    def run(self, fn, *args):
+        self.calls.send((fn, args)); return self.calls.recv()
+
+    def close(self):
+        os.kill(self.pid, signal.SIGKILL); os.waitpid(self.pid, 0); self.calls.close()
 
 
 def at(src, fn, *args):
