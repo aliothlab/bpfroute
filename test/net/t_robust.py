@@ -626,14 +626,6 @@ def noted(table, port=7):
     return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
 
 
-def until(fn, want, seconds):
-    """What fn returns once it is that, or after this long."""
-    end = time.time() + seconds
-    while (got := fn()) != want and time.time() < end:
-        time.sleep(1)
-    return got
-
-
 def tests_expire():
     section("expire: what is noted goes when it is of no use any more")
     case("EXP-04")

@@ -30,6 +30,10 @@ CF_DNS = {4: "1.1.1.1", 6: "2606:4700:4700::1111"}
 
 def fam(a): return socket.AF_INET6 if ":" in a else socket.AF_INET
 def ver(a): return 6 if ":" in a else 4
+def place(a, port):
+    """The address as the socket calls take it; fe80::1%eth0 is one on that link."""
+    a, _, dev = a.partition("%")
+    return (a, port, 0, socket.if_nametoindex(dev)) if dev else (a, port)
 def name(e): return "timeout" if isinstance(e, TimeoutError) else errno.errorcode.get(e.errno, repr(e))
 
 
@@ -38,7 +42,7 @@ def name(e): return "timeout" if isinstance(e, TimeoutError) else errno.errorcod
 def tcp(dst, port, hello=b""):
     s = socket.socket(fam(dst)); s.settimeout(T)
     try:
-        s.connect((dst, port)); s.sendall(hello); return s.recv(300).decode() or "closed"
+        s.connect(place(dst, port)); s.sendall(hello); return s.recv(300).decode() or "closed"
     except OSError as e:
         return "ERR " + name(e)
 
@@ -290,7 +294,24 @@ def dns_big(server, qname):
 def udp(dst, port, size=1):
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
     try:
-        s.connect((dst, port)); s.send(b"q" * size); return s.recv(300).decode()
+        s.connect(place(dst, port)); s.send(b"q" * size); return s.recv(300).decode()
+    except OSError as e:
+        return "ERR " + name(e)
+
+
+def to_group(group, dev):
+    """Sends to the group on dev; what another socket of the same host hears."""
+    v6 = ver(group) == 6; index = socket.if_nametoindex(dev)
+    ear, s = (socket.socket(fam(group), socket.SOCK_DGRAM) for _ in range(2))
+    ear.bind(("", 5399)); ear.settimeout(3)
+    if v6:
+        ear.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, socket.inet_pton(socket.AF_INET6, group) + struct.pack("I", index))
+        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, index)
+    else:
+        ear.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, struct.pack("4s4si", socket.inet_aton(group), bytes(4), index))
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, struct.pack("4s4si", bytes(4), bytes(4), index))
+    try:
+        s.sendto(b"heard", (group, 5399)); return ear.recv(64).decode()
     except OSError as e:
         return "ERR " + name(e)
 
@@ -329,10 +350,10 @@ def dns(server, qname, qtype=1, proto="udp", port=53):
     try:
         if proto == "udp":
             s = socket.socket(fam(server), socket.SOCK_DGRAM); s.settimeout(T)
-            s.connect((server, port)); s.send(q); r = s.recv(1500)
+            s.connect(place(server, port)); s.send(q); r = s.recv(1500)
         else:
             s = socket.socket(fam(server)); s.settimeout(T)
-            s.connect((server, port)); s.sendall(struct.pack("!H", len(q)) + q)
+            s.connect(place(server, port)); s.sendall(struct.pack("!H", len(q)) + q)
             n = struct.unpack("!H", s.recv(2, socket.MSG_WAITALL))[0]; r = s.recv(n, socket.MSG_WAITALL)
     except (OSError, struct.error) as e:
         return "ERR " + (name(e) if isinstance(e, OSError) else "closed")
@@ -679,7 +700,7 @@ def case(name):
 
 
 def check(what, ok, got):
-    results.append((now_testing[0], what, ok))
+    results.append((now_testing[0], what, bool(ok)))
     if rig.verbose or not ok:
         print(f"#   {'ok  ' if ok else 'FAIL'}  [{now_testing[0]}] {what:<58} {got}", flush=True)
 
@@ -849,6 +870,14 @@ def wait_for(fn, seconds=20):
         if not got.startswith("ERR") and got != "closed":
             return got
         time.sleep(0.5)
+    return got
+
+
+def until(fn, want, seconds):
+    """What fn returns once it is that, or after this long."""
+    end = time.time() + seconds
+    while (got := fn()) != want and time.time() < end:
+        time.sleep(1)
     return got
 
 

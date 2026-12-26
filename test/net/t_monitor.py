@@ -32,8 +32,8 @@ class Stream:
         if self.head is None and b"\r\n\r\n" in self.buf:
             self.head, self.buf = self.buf.split(b"\r\n\r\n", 1)
         out = []
-        while b"\n\n" in self.buf:
-            line, self.buf = self.buf.split(b"\n\n", 1)
+        *lines, self.buf = self.buf.split(b"\n\n")
+        for line in lines:
             if line.startswith(b"data: "):
                 out.append(json.loads(line[6:]))
                 self.book.add(out[-1])
@@ -155,8 +155,35 @@ def tests_listing():
 UNITS = " ".join(f"shadowsocks-rust-{kind}" for kind in ("local@main", "local@hk", "local@proton", "server@main", "server@proton"))
 
 
+def geoip(path, bits, networks):
+    """A MaxMind DB, as the format's description of version 2.0 has it: networks: {prefix: (asn, name, country)}"""
+    def text(s):
+        b = s.encode(); return bytes([2 << 5 | min(len(b), 29)]) + (bytes([len(b) - 29]) if len(b) > 28 else b"") + b
+    def number(n): return bytes([6 << 5 | 4]) + struct.pack("!I", n)
+    tree, data = [[None, None]], b""
+    for prefix, (asn, who, country) in networks.items():
+        a, _, n = prefix.partition("/"); n = int(n) + (96 if ver(a) == 4 else 0)
+        raw = int.from_bytes(b"" .join((bytes(12 if ver(a) == 4 else 0), socket.inet_pton(fam(a), a)))); at_ = 0
+        for i in range(n):
+            side = raw >> 127 - i & 1
+            if i == n - 1:
+                tree[at_][side] = ("data", len(data))
+            else:
+                if tree[at_][side] is None:
+                    tree.append([None, None]); tree[at_][side] = len(tree) - 1
+                at_ = tree[at_][side]
+        data += bytes([7 << 5 | 3]) + text("asn") + text(f"AS{asn}") + text("as_name") + text(who) + text("country_code") + text(country)
+    out = b""
+    for l, r in ([len(tree) if x is None else len(tree) + 16 + x[1] if isinstance(x, tuple) else x for x in node] for node in tree):
+        out += {24: lambda: l.to_bytes(3) + r.to_bytes(3), 32: lambda: l.to_bytes(4) + r.to_bytes(4),
+                28: lambda: (l & 0xffffff).to_bytes(3) + bytes([l >> 24 << 4 | r >> 24]) + (r & 0xffffff).to_bytes(3)}[bits]()
+    out += bytes(16) + data + b"\xab\xcd\xefMaxMind.com" + bytes([7 << 5 | 3]) + text("node_count") + number(len(tree)) + text("record_size") + number(bits) + text("ip_version") + number(6)
+    open(path + ".new", "wb").write(out); os.rename(path + ".new", path)
+
+
 def tests_monitor():
     section("12  the monitor: what the page is told, and what the process that tells it may do")
+    sh("bpfroute flush")
     main_pid = sh("systemctl show -p MainPID --value bpfroute")
     case("MON-01")
     got = page("/")
@@ -458,6 +485,29 @@ def tests_monitor():
     sh("systemctl restart bpfroute"); time.sleep(1)
     got = wait_for(lambda: (lambda p: p if p.startswith("HTTP/1.1 200") else "ERR " + p[:30])(page("/")), 10)
     check("the monitor is back with the configuration", got.startswith("HTTP/1.1 200"), got[:60])
+
+    case("MON-16")
+    path = "/var/lib/bpfroute/test.mmdb"
+    whose = {f"{FOREIGN[4]}/24": (15169, "Example Networks of thirty and more letters", "US"), f"{FOREIGN[6]}/32": (15169, "Six", "NL"), f"{CN[4]}/16": (4134, "Four", "CN")}
+    def described(dst):
+        st = Stream(); st.read(1); at(HOST_DEFAULT, tcp, dst, 80)
+        return next((e["dst_geo"] for e in st.read(1.5) if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), "nothing")
+    def expected(asn, who, country): return {"asn": f"AS{asn}", "org": who, "cc": country}
+    geoip(path, 24, whose); kept = reconfigured(lambda t: t.replace("listen = 127.0.0.1:7799", "listen = 127.0.0.1:7799\n\t\tgeoip = test.mmdb"))
+    for prefix, who in whose.items():
+        got = described(prefix.split("/")[0]); check(f"whose {prefix} is, by the database", got == expected(*who), got)
+    for dst in (PRIVATE[4], CN[6]):
+        got = described(dst); check(f"{dst} is not in it", got is None, got)
+    flags = sh("sed -n '/test.mmdb/,/VmFlags/p' $(sed 's|.*|/proc/&/smaps|' /sys/fs/cgroup/system.slice/bpfroute.service/cgroup.procs) | grep VmFlags")
+    check("the kernel is told not to read ahead in it", " rr" in flags, flags)
+    for bits, name_ in ((28, "Other"), (32, "Another")):
+        geoip(path, bits, {f"{FOREIGN[4]}/24": (1, name_, "DE")})
+        got = until(lambda: described(FOREIGN[4]) == expected(1, name_, "DE"), True, 70)
+        check(f"another database of {bits} bits takes its place: seen within a minute", got, described(FOREIGN[4]))
+    open(path + ".new", "wb").write(os.urandom(5000)); os.rename(path + ".new", path)
+    got = until(lambda: described(FOREIGN[4]) is None, True, 70)
+    check("one that is none: nothing is said, and the monitor goes on", got, described(FOREIGN[4]))
+    reconfigured(kept)
 
     case("MON-09")
     stop(); sh("systemctl start bpfroute"); time.sleep(3)

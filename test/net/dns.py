@@ -17,6 +17,9 @@ log = open(sys.argv[1], "a", buffering=1)
 sel = selectors.DefaultSelector()
 
 def fam(a): return socket.AF_INET6 if ":" in a else socket.AF_INET
+def place(a, port):
+    a, _, dev = a.partition("%")
+    return (a, port, 0, socket.if_nametoindex(dev)) if dev else (a, port)
 def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
 
 def answer(q, here, peer, proto):
@@ -61,8 +64,8 @@ def tcp(c, here, peer):
 
 for a in sys.argv[2:]:
     t = socket.socket(fam(a)); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    t.bind((a, 53)); t.listen(1024); sel.register(t, selectors.EVENT_READ, ("tcp", a))
-    u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind((a, 53)); sel.register(u, selectors.EVENT_READ, ("udp", a))
+    t.bind(place(a, 53)); t.listen(1024); sel.register(t, selectors.EVENT_READ, ("tcp", a))
+    u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind(place(a, 53)); sel.register(u, selectors.EVENT_READ, ("udp", a))
 
 while True:
     for key, _ in sel.select():

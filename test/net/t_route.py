@@ -516,6 +516,16 @@ def tests_lan():
     check("wlan0 in lan again: the programs are back", "lan_ingress" in got, got)
     reach("hotspot", G, FOREIGN[4], 80, rig.hotspot)
 
+    case("LAN-03")
+    stat = lambda: dict(re.findall(r"^(\w+) +(\d+)", sh("bpfroute stat"), re.M)); before = stat()
+    sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport 5399 accept')
+    for group in ("239.7.7.7", "ff12::7777"):
+        got = at(HOST_DEFAULT, to_group, group, "vz-nspawn")
+        check(f"host to {group} on vz-nspawn: another program of this host that is in the group hears it", got == "heard", got)
+    got = {k: v for k, v in stat().items() if v != before[k]}
+    check("nothing is counted as dropped", not got, got)
+    sh("nft -f /etc/nftables.conf")
+
 
 def tests_answer():
     section("17  reject: the LAN host is answered by the program, at once, and nothing gets out")
@@ -584,20 +594,20 @@ while True:
 def tests_service():
     section("18  a service of this host answers a LAN host from the address it asked")
     case("SVC-01")
-    held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 40123), ("0.0.0.0", 40124))]
+    held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 20123), ("0.0.0.0", 20124))]
     time.sleep(0.5)
     # the firewall of this environment lets a container reach nothing on the host but the DNS
-    sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport { 40123, 40124 } accept')
+    sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport { 20123, 20124 } accept')
     try:
         for who, src in (("c1", C1), ("hotspot", G)):
             gw = gateways()[src[0]]
-            for port, sock in ((40123, "one socket for both"), (40124, "IPv4 socket")):
-                for v in (4, 6) if port == 40123 else (4,):
+            for port, sock in ((20123, "one socket for both"), (20124, "IPv4 socket")):
+                for v in (4, 6) if port == 20123 else (4,):
                     for name_, dst in (("the uplink's address", HOST[v]), ("the gateway's address", gw[v])):
                         got = at(src, udp_unconnected, [(dst, port)] * 2)
                         check(f"{who} udp {dst}:{port}, {name_}, {sock}: answered from there, twice",
                               got == " | ".join([f"from={dst} service"] * 2), got)
-        got = at(HOST_DEFAULT, udp_unconnected, [("127.0.0.1", 40124), (HOST[4], 40124)])
+        got = at(HOST_DEFAULT, udp_unconnected, [("127.0.0.1", 20124), (HOST[4], 20124)])
         check("host udp to its own service: as before", got == f"from=127.0.0.1 service | from={HOST[4]} service", got)
     finally:
         for h in held: h.kill()

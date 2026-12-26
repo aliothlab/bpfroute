@@ -84,7 +84,7 @@ global {
 | `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 有 `tproxy` 出站时必须写 |
 | `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出站、是哪条规则定的。`listen` 是它的地址和端口，只能是回环地址；`geoip` 是 GeoIP 数据库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
 
-标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack`，否则 LAN 主机的 DNS 查询到不了本程序。例子，LAN 主机只有程序判为直连的才转发，没经程序判过的一律出不去：
+标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack` 和 `mark.tproxy`，否则 LAN 主机的 DNS 查询到不了本程序，交给代理的包到不了代理。用 `fib daddr type unicast` 放行后者不够：上联没有 IPv6 的时候，去 IPv6 地址的包不符合它。例子，LAN 主机只有程序判为直连的才转发，没经程序判过的一律出不去：
 
 ```
 table inet filter {
@@ -117,7 +117,7 @@ outbound {
 | --- | --- |
 | `type = direct` | 不经代理 |
 | `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
-| `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答换下一个）；`none` 表示这个出站的查询一律被拒绝 |
+| `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答，或者没有路可走，换下一个；会用到只有 IPv6 的网络时，里面要有 IPv6 地址）；`none` 表示这个出站的查询一律被拒绝 |
 | `owner` | 只有这个用户的套接字能成为这个出站 |
 
 不写 `owner` 时，谁在这个端口上监听谁就是代理：代理没在运行的时候，本机任何用户都可以占住端口冒充它。
@@ -411,6 +411,8 @@ sudo systemctl stop bpfroute
 - `br_netfilter` 加载时，同一网桥上容器之间的包会经过防火墙的 forward 链；本程序和容器出网不受影响。
 - 绑定到网卡的套接字（`SO_BINDTODEVICE`）也分流。
 - 套接字绑在不属于本机的地址上时不能 `connect`（代理除外）。
+- 代理的答复只给本机和 LAN 主机。要的那一个不在了（热点关了、网桥没了、本机换了地址），路由会把它指向上联，在那里丢掉。程序关掉 UDP 套接字之后还收到代理的答复，本机和 LAN 主机的内核都会想用 ICMP 告诉对方：这样的 ICMP 错误也不出去，它带着真实的地址，还引用了内容。直连的不受影响。
+- 自己带了源路由（IPv4 的源路由选项、IPv6 的路由头）的 TCP 连接，第一个包要先去的不是 `connect()` 写的那个地址，拒绝。
 - LAN 主机的包按来源地址做严格的反向路径检查，LAN 主机接口要开着转发；内核里没有记录的 TCP 中途包被拒绝。
 - LAN 主机被拒绝的包就地改写成回包，从进来的接口发回去。RST 按 RFC 9293 3.10.7.1；ICMP 引用原包至多 548（IPv4）、1232（IPv6）字节。同一条流每秒至多回应一次。只丢弃、不回应的：发给广播或多播的、来源不是单个主机的、本身是 RST 的、本机在该接口上没有同一协议的地址时的 ICMP。
 - LAN 主机用本机的哪个地址找本机的 UDP 服务，应答就从哪个地址发出（服务自己指定了来源地址的除外）。内核对 TCP 本来如此；对 UDP 它取出接口的地址，LAN 主机找的若是本机另一个接口上的地址，应答就对不上。
@@ -434,7 +436,7 @@ sudo systemctl stop bpfroute
 | | 用到的 | 内核升级时 |
 | --- | --- | --- |
 | 给用户态的稳定接口 | 挂载点（cgroup 的套接字钩子、tcx、sk_lookup、sockops、迭代器（`tcp` `udp` `task_file` `bpf_sk_storage_map`）、LSM、tracepoint）、helper、表的类型、`struct sockaddr_un` | 不变 |
-| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy` `cgroups`；`css_set.dfl_cgrp`；`cgroup.kn`；`kernfs_node.id`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket` 的 `file` `sk`；`sock` 的 `sk_socket` `sk_type`；`sock_common` 的地址、端口、族、状态、网络命名空间；迭代器上下文的 `udp_sk` `sk_common` `uid` `task` `file` `sk` `value` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
+| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy` `cgroups`；`css_set.dfl_cgrp`；`cgroup.kn`；`kernfs_node.id`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket` 的 `file` `sk`；`sock` 的 `sk_socket` `sk_type`；`sock_common` 的地址、端口、族、状态、网络命名空间；`bpf_sock_addr_kern.uaddr`；迭代器上下文的 `udp_sk` `sk_common` `uid` `task` `file` `sk` `value` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
 | tracepoint `cgroup_mkdir` `cgroup_rmdir` 的参数；`cgroup` 的 `kn` `root`，`kernfs_node.id`，`cgroup_root.hierarchy_id` | `(struct cgroup *, const char *)`。只在写了 `unit()` 时用 | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 | LSM 钩子 `socket_connect` 的参数 | `(struct socket *, struct sockaddr *, int)` | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 
@@ -495,4 +497,4 @@ make bpfroute && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/ru
 
 已建立的本机 TCP 连接，发出一个包约 100 条，收到一个包约 140 条。除了被接管的 DNS 查询，包和连接都不经过用户态。
 
-整个服务的内存，守护进程、监测子进程和内核里的表都在内，和 `systemctl status bpfroute` 里的 `Memory` 是一个数：刚启动 5.9 MB，启动时装入程序的那一刻最高 14 MB；记着 1 千条 LAN 主机的流时 6.4 MB，1 万条时 11.6 MB。表里有多少条就占多少，没用了就还给系统。重启不清空的表记在上一次启动的账上，所以 `restart` 之后显示的会再少几百 KB。
+整个服务的内存，守护进程、监测子进程和内核里的表都在内，和 `systemctl status bpfroute` 里的 `Memory` 是一个数：刚启动 4.1 MB，启动时装入程序的那一刻最高 8.6 MB；记着 1 千条 LAN 主机的流时 4.9 MB，1 万条时 10.2 MB。域名的记录每条在守护进程和内核里一共约 0.4 KB，至多 32768 条；监测留着最近发生的事，至多 1 MB。表里有多少条就占多少，没用了就还给系统。重启不清空的表记在上一次启动的账上，所以 `restart` 之后显示的会再少几百 KB。
