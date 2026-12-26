@@ -9,7 +9,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 					 const struct pkt *p, struct flow *f,
 					 __u32 now)
 {
-	__u64 cookie = bpf_get_socket_cookie(skb);
+	__u64 cookie = bpf_get_socket_cookie(skb), bits;
 	struct flow nf = {};
 	__u32 rule = RULE_MAX;
 	struct seen *s;
@@ -19,12 +19,12 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 		touch(f, now);
 		return f->out;
 	}
+	bits = identity_bits(info);
 	if (info->forced) {
 		nf.out = info->forced - 1;
 	} else {
-		rule = rule_of(
-			info->bits |
-			dst_bits(&p->key.daddr, p->key.dport, IPPROTO_UDP));
+		rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
+					       IPPROTO_UDP));
 		nf.out = out_of(rule);
 	}
 	nf.source = cookie;
@@ -33,7 +33,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	bpf_map_update_elem(&host_flows, &p->key, &nf, BPF_ANY);
 	s = see(SEEN_HOST);
 	if (s) {
-		seen_by(s, info);
+		seen_by(s, info, bits);
 		s->cookie = cookie;
 		s->key = p->key;
 		s->rule = rule;
@@ -47,12 +47,13 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 static __always_inline void note_query(struct sock_info *info,
 				       const struct pkt *p)
 {
+	__u64 bits = identity_bits(info);
 	struct seen *s;
 
-	note_asker(p, info->bits);
+	note_asker(p, bits);
 	s = see(SEEN_ASK);
 	if (s) {
-		seen_by(s, info);
+		seen_by(s, info, bits);
 		s->key = p->key;
 		tell(s);
 	}
@@ -84,7 +85,6 @@ int host_egress(struct __sk_buff *skb)
 		return 0;
 	if (!info)
 		return 1;
-	refresh(info);
 	if (info->kind == SOCK_ELSEWHERE)
 		return 1;
 	if (tcp && !inside)
@@ -167,7 +167,7 @@ int host_ingress(struct __sk_buff *skb)
 			    see(SEEN_INBOUND) :
 			    NULL;
 		if (s) {
-			seen_by(s, info);
+			seen_by(s, info, identity_bits(info));
 			s->cookie = bpf_get_socket_cookie(skb);
 			s->key = p.key;
 			tell(s);

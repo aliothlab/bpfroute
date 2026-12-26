@@ -56,7 +56,9 @@ struct rule {
 
 /* What is known of a socket. connect() and sendmsg() write it with the socket
  * locked; a packet on its way out reads it without the lock, so nothing a
- * later call may change decides over a packet of an earlier one.
+ * later call may change decides over a packet of an earlier one. That goes for
+ * bits too, the conditions of the configuration config: a packet works them
+ * out again.
  *
  * peer: where connect() was asked to go, while redirected or relayed says that
  * it was sent elsewhere. asked: where the last query that was taken over was
