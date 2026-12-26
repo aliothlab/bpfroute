@@ -323,6 +323,9 @@ int lan_ingress(struct __sk_buff *skb)
 
 	if (!bpf_map_lookup_elem(&by_iif, &ifindex))
 		return TCX_NEXT;
+	/* this host's own to a group, given back to it without a MAC header */
+	if (skb->pkt_type == PACKET_LOOPBACK)
+		return TCX_NEXT;
 	/* a tag with a number belongs to an interface of its own; one behind
 	 * another would be taken off after this
 	 */
