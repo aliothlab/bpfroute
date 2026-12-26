@@ -220,7 +220,7 @@ static void show_clients(int names, const struct ip *dst)
 	close(fd);
 }
 
-static void show_name(const struct asked_name *a)
+static void show_name(const struct asked_name *a, bool must)
 {
 	const __u8 *mac = (const __u8 *)&a->who;
 
@@ -230,10 +230,12 @@ static void show_name(const struct asked_name *a)
 		       mac[3], mac[4], mac[5]);
 	else
 		printf("%s", a->program.proc);
-	printf("\n");
+	printf("%s\n", must ? "  (must)" : "");
 }
 
-/* The name that the address stands for, to a program or a LAN host. */
+/* The names that the address stands for, to a program or a LAN host: those with
+ * must, and the last one if it is not one of them.
+ */
 static void show_names(__u32 kind, const struct ip *dst)
 {
 	int domains = pin_open("config/domains");
@@ -241,9 +243,9 @@ static void show_names(__u32 kind, const struct ip *dst)
 	int count = pin_open("flushes");
 	struct domain_key key, next;
 	struct known_domain known;
-	__u32 zero = 0, flushed;
+	__u32 zero = 0, flushed, at;
 	struct asked_name a;
-	bool more;
+	bool more, shown;
 
 	if (bpf_map_lookup_elem(count, &zero, &flushed))
 		die("map flushes: %s", strerror(errno));
@@ -255,8 +257,14 @@ static void show_names(__u32 kind, const struct ip *dst)
 		    !published(domains, &key, &known) ||
 		    known.flushed != flushed)
 			continue;
-		if (record_name(names, &key, known.last, &a))
-			show_name(&a);
+		shown = false;
+		for (at = known.must;
+		     at && record_name(names, &key, at - 1, &a); at = a.next) {
+			show_name(&a, true);
+			shown |= at - 1 == known.last;
+		}
+		if (!shown && record_name(names, &key, known.last, &a))
+			show_name(&a, false);
 	}
 	close(domains);
 	close(names);

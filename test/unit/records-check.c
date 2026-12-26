@@ -179,12 +179,13 @@ __u64 conf_domain_bits(const struct conf *c, const char *name)
 	return meets[strlen(name)];
 }
 
-static void configure(__u64 factor)
+static void configure(__u64 factor, __u64 must)
 {
 	int i;
 
 	for (i = 0; i < DNS_NAME; i++)
 		meets[i] = i * factor;
+	conf.must = must;
 }
 
 /* The daemon starts, with a configuration of its own. */
@@ -205,7 +206,7 @@ static void reset(__u32 n)
 {
 	size = n;
 	memset(places, 0, sizeof(places));
-	configure(1);
+	configure(1, 0);
 	start();
 }
 
@@ -408,6 +409,77 @@ static void flushed_all(void)
 	      !names_kept() && !nentries);
 }
 
+/* The names with must that a program would find from this entry on, by length. */
+static __u32 must_names(const struct domain_key *key,
+			const struct known_domain *known)
+{
+	struct asked_name a;
+	__u32 at, seen = 0;
+
+	for (at = known->must; at; at = a.next) {
+		if (!record_name(NAMES, key, at - 1, &a) ||
+		    seen & 1u << strlen(a.name))
+			return -1;
+		seen |= 1u << strlen(a.name);
+	}
+	return seen;
+}
+
+/* so many that what comes before and what comes after are not pushed out at once */
+static void apart(const struct dns_query_src *q, __u32 from)
+{
+	__u32 i;
+
+	for (i = 0; i < ROOM; i++)
+		answer(q, from + i, "xyzw");
+}
+
+/* Who is pushed out counts no longer, whoever stays does. */
+static void pushed_out(void)
+{
+	static const char must1[] = "x", must2[] = "xy", plain[] = "xyzw";
+	struct dns_query_src a = process(1, 10, "a"), b = process(1, 11, "b");
+	struct domain_key key = key_by(ASKED_BY_PROCESS, &a, 1);
+	__u32 i;
+
+	reset(256);
+	conf.must = 3;
+	answer(&a, 1, must1);
+	apart(&a, 2000);
+	answer(&a, 1, plain);
+	check("must stays under a later name", BY(PROCESS, &a, 1) == 5);
+	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
+		answer(&a, i, plain);
+	check("it goes, the later name stays", BY(PROCESS, &a, 1) == 4);
+	for (; BY(PROCESS, &a, 1) == 4 && i < 1000; i++)
+		answer(&a, i, plain);
+	check("no name is left", BY(PROCESS, &a, 1) == -1);
+
+	reset(256);
+	conf.must = 3;
+	answer(&a, 1, must1);
+	apart(&a, 2000);
+	answer(&a, 1, must2);
+	answer(&a, 1, plain);
+	check("both stay",
+	      BY(PROCESS, &a, 1) == 7 &&
+		      must_names(&key, &table[find_key(&key)].known) == 6);
+	for (i = 2; BY(PROCESS, &a, 1) == 7 && i < 1000; i++)
+		answer(&a, i, plain);
+	check("one of the two stays",
+	      BY(PROCESS, &a, 1) == 6 &&
+		      must_names(&key, &table[find_key(&key)].known) == 4);
+
+	reset(256);
+	conf.must = 3;
+	answer(&a, 1, must1);
+	answer(&b, 1, plain);
+	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
+		answer(&b, i, plain);
+	check("the later name goes first, the one with must stays",
+	      BY(PROCESS, &a, 1) == 1);
+}
+
 /* The plain way to say it: what was asked, one after the other. */
 #define ASKS_MAX 4096
 #define ADDRESSES 2
@@ -443,7 +515,7 @@ static void model_ask(struct model *m, const struct domain_key *key, int length)
 /* Whether the tables are what follows from the asks, and nothing besides. */
 static bool agrees(const struct model *m)
 {
-	__u32 all;
+	__u32 all, stay;
 	int i, j, k, keys = 0, latest;
 	struct asked_name a;
 	__u64 bits;
@@ -458,7 +530,9 @@ static bool agrees(const struct model *m)
 		if (j < i)
 			continue;
 		keys++;
+		bits = 0;
 		all = 0;
+		stay = 0;
 		latest = 0;
 		for (j = i; j < m->n; j++) {
 			if (memcmp(&m->asks[j].key, &m->asks[i].key,
@@ -466,14 +540,18 @@ static bool agrees(const struct model *m)
 				continue;
 			latest = m->asks[j].length;
 			all |= 1u << latest;
+			if (meets[latest] & conf.must)
+				stay |= 1u << latest;
+			bits |= meets[latest] & conf.must;
 		}
-		bits = meets[latest];
+		bits |= meets[latest];
 		k = find_key(&m->asks[i].key);
 		if (k == nentries || table[k].known.bits != bits ||
 		    table[k].known.flushed != flushes ||
 		    !record_name(NAMES, &m->asks[i].key, table[k].known.last,
 				 &a) ||
-		    (int)strlen(a.name) != latest)
+		    (int)strlen(a.name) != latest ||
+		    must_names(&m->asks[i].key, &table[k].known) != stay)
 			return false;
 		for (j = 0; j < (int)size; j++)
 			if (record_name(NAMES, &m->asks[i].key, j, &a))
@@ -484,13 +562,14 @@ static bool agrees(const struct model *m)
 	return keys == nentries;
 }
 
-/* Another configuration: which names meet what. */
+/* Another configuration: which names meet what, and which of it stays. */
 static void reconfigure(void)
 {
 	int i;
 
 	for (i = 1; i <= LENGTHS; i++)
 		meets[i] = random() & random() & 0xff;
+	conf.must = random() & random() & 0xff;
 }
 
 /* It may be killed while it starts, any number of times. */
@@ -589,6 +668,8 @@ int main(int argc, char **argv)
 	refused();
 	flushed_all();
 	report("[DOM-10] an address stands for what its own asker was told, however much others ask");
+	pushed_out();
+	report("[DOM-21] what is pushed out counts no longer, the rest does");
 	at_random(argc > 1 ? atoi(argv[1]) : 20000);
 	report("[DOM-20] what is found follows from what was asked, whatever happens in between");
 	return failed != 0;

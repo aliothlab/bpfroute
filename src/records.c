@@ -2,7 +2,8 @@
 /* Which domains an address was answered for, and to whom. Every name is kept
  * with who asked for it, in tables that outlive the configuration and the
  * daemon. What the programs look up is worked out from them: the conditions of
- * the name asked for last.
+ * the name asked for last, and those of the rules with must that any of the
+ * names meets.
  *
  * The daemon is the only one that writes any of it, a name before what follows
  * from it. So whenever it is killed, the next one finds all that anybody was
@@ -58,11 +59,12 @@ struct owner {
 };
 
 /* What the programs look up as one: an address and who asked. names: all that
- * it was answered for, by age.
+ * it was answered for, by age. must: those of them that stay.
  */
 struct domain {
 	struct object object;
-	struct link names;
+	struct link names, must;
+	__u64 must_bits;
 	struct known_domain known;
 	struct domain_key key;
 };
@@ -70,10 +72,11 @@ struct domain {
 /* a name, at the same place as in domain_names; link: of its owner, by age */
 struct entry {
 	struct object object;
-	struct link in_names;
+	struct link in_names, in_must;
 	struct owner *owner;
 	struct domain *domain;
 	__u64 bits;
+	__u32 next;
 };
 
 /* this host or the LAN: n entries, by_count: the owners of each number of them */
@@ -287,14 +290,36 @@ static struct entry *find_entry(const struct domain *d, const char *name,
 	return NULL;
 }
 
+/* where the first with must is after this link, as known_domain has it */
+static __u32 must_after(const struct link *l, const struct domain *d)
+{
+	if (l->next == &d->must)
+		return 0;
+	return place_of(container_of(l->next, struct entry, in_must)) + 1;
+}
+
+static bool set_next(struct entry *e, __u32 next)
+{
+	__u32 at = place_of(e);
+	struct asked_name a;
+
+	if (e->next == next)
+		return true;
+	if (!published(names_fd, &at, &a))
+		return false;
+	e->next = a.next = next;
+	return publish(names_fd, &at, &a);
+}
+
 /* The programs are told what follows from the names there are. */
 static bool tell(struct domain *d)
 {
 	const struct entry *latest =
 		container_of(d->names.prev, struct entry, in_names);
-	struct known_domain known = { .bits = latest->bits,
+	struct known_domain known = { .bits = latest->bits | d->must_bits,
 				      .flushed = flushed,
-				      .last = place_of(latest) };
+				      .last = place_of(latest),
+				      .must = must_after(&d->must, d) };
 
 	if (!publish(domains_fd, &d->key, &known))
 		return false;
@@ -313,18 +338,43 @@ static struct domain *enter(struct entry *e, const struct asked_name *a,
 	if (!d) {
 		d = pool_get(&domains);
 		link_init(&d->names);
+		link_init(&d->must);
+		d->must_bits = 0;
 		d->known = (struct known_domain){};
 		d->key = key;
 		pool_add(&domains, &d->object, hash);
 	}
 	pool_add(&entries, &e->object, hash_of(a->name, strlen(a->name), hash));
 	link_init(&e->in_names);
+	link_init(&e->in_must);
 	link_add(&e->in_names, &d->names);
 	e->owner = NULL;
 	e->domain = d;
 	e->bits = bits;
+	e->next = a->next;
+	if (bits & conf.must) {
+		link_add(&e->in_must, d->must.next);
+		d->must_bits |= bits & conf.must;
+	}
 	own(e, a);
 	return d;
+}
+
+static void leave_must(struct entry *e)
+{
+	struct link *before = e->in_must.prev, *l;
+	struct domain *d = e->domain;
+	__u64 bits = 0;
+
+	link_del(&e->in_must);
+	if (before != &d->must)
+		set_next(container_of(before, struct entry, in_must),
+			 must_after(before, d));
+	for (l = d->must.next; l != &d->must && bits != d->must_bits;
+	     l = l->next)
+		bits |= container_of(l, struct entry, in_must)->bits &
+			conf.must;
+	d->must_bits = bits;
 }
 
 static void drop(struct entry *e)
@@ -333,6 +383,8 @@ static void drop(struct entry *e)
 	__u32 at = place_of(e);
 	struct domain *d = e->domain;
 
+	if (!link_empty(&e->in_must))
+		leave_must(e);
 	link_del(&e->in_names);
 	if (link_empty(&d->names)) {
 		unpublish(domains_fd, &d->key);
@@ -383,6 +435,9 @@ static bool put(struct asked_name *a, __u64 bits)
 		e = pool_get(&entries);
 	}
 	a->order = ++last;
+	a->next = known			? e->next :
+		  d && bits & conf.must ? must_after(&d->must, d) :
+					  0;
 	at = place_of(e);
 	if (!publish(names_fd, &at, a)) {
 		pr_warn_ratelimited("failed to record address: %s",
@@ -415,8 +470,9 @@ static __u32 times_flushed(void)
 	return n;
 }
 
-/* To who asked, the address stands for the name asked last. Whether it stood
- * for other conditions, to the process or to the program, is what is returned.
+/* To who asked, the address stands for the name asked last, besides those with
+ * must. Whether it stood for other conditions, to the process or to the program,
+ * is what is returned.
  */
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
 		 const char *name)
@@ -512,7 +568,7 @@ static struct aged *find_used(__u32 *n)
 void records_init(int domain_map, int names, int flushes)
 {
 	struct bpf_map_info info = {};
-	__u32 len = sizeof(info), n, i;
+	__u32 len = sizeof(info), n, i, next;
 	struct asked_name a;
 	struct aged *all;
 	struct entry *e;
@@ -538,6 +594,11 @@ void records_init(int domain_map, int names, int flushes)
 		if (!published(names_fd, &all[i].place, &a))
 			die("map domain_names: %s", strerror(errno));
 		enter(e, &a, conf_domain_bits(&conf, a.name));
+		next = e->bits & conf.must ?
+			       must_after(&e->in_must, e->domain) :
+			       0;
+		if (!set_next(e, next))
+			die("map domain_names: %s", strerror(errno));
 		last = a.order;
 	}
 	for (i = 0; i < n; i++) {
