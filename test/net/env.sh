@@ -17,7 +17,7 @@ ss_json() { # port
 
 down() {
 	systemctl stop $UNITS bpfroute 2>/dev/null; bpfroute unload 2>/dev/null
-	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$RUN/" || true
+	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$T/phone.py" || true; pkill -f "$RUN/" || true
 	nft destroy table inet KILLSWITCH
 	for n in $NS; do ip netns del $n 2>/dev/null; done
 	for l in eth0 eth1 wlan0 vz-nspawn vb-c1 vb-c2; do ip link del $l 2>/dev/null; done
@@ -140,7 +140,7 @@ host() {
 
 world() {
 	mkdir -p $RUN; : > $RUN/world.log; : > $RUN/dns.log
-	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$RUN/" || true
+	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$T/phone.py" || true; pkill -f "$RUN/" || true
 	ip netns exec w python3 $T/world.py $RUN/world.log 10.99.0.1 fd99::1 $W4 $W6 > $RUN/world.out 2>&1 &
 	ip netns exec w python3 $T/dns.py $RUN/dns.log 1.1.1.1 1.0.0.1 8.8.8.8 114.114.114.114 10.2.0.1 2606:4700:4700::1111 2001:4860:4860::8888 2a07:b944::2:1 > $RUN/dns.out 2>&1 &
 	i=0
@@ -151,17 +151,16 @@ world() {
 	done
 	ip netns exec xm python3 $T/world.py $RUN/world.log 45.76.1.2 2001:19f0:1::2 > $RUN/world-xm.out 2>&1 &
 
-	tun() { printf '{"protocol":"tunnel","local_address":"127.0.0.1","local_port":%s,"forward_address":"%s","forward_port":%s,"mode":"tcp_and_udp"}' "$@"; }
-	phone() { # name server_port tunnels...
-		local name=$1 port=$2; shift 2
-		printf '{"locals":[%s],"server":"10.99.0.2","server_port":%s,"method":"2022-blake3-aes-256-gcm","password":"%s","mode":"tcp_and_udp","no_delay":true}\n' \
-			"$(IFS=,; echo "$*")" $port "$KEY" > $RUN/phone-$name.json
+	phone() { # name server_port socks_port port,address,port...
+		local name=$1 port=$2 socks=$3; shift 3
+		printf '{"locals":[{"local_address":"127.0.0.1","local_port":%s,"mode":"tcp_and_udp"}],"server":"10.99.0.2","server_port":%s,"method":"2022-blake3-aes-256-gcm","password":"%s","mode":"tcp_and_udp","no_delay":true}\n' \
+			$socks $port "$KEY" > $RUN/phone-$name.json
 		ip netns exec p sslocal --log-without-time -c $RUN/phone-$name.json > $RUN/phone-$name.log 2>&1 &
+		ip netns exec p python3 $T/phone.py $socks "$@" > $RUN/phone-$name.out 2>&1 &
 	}
-	phone main 10000 "$(tun 7001 8.8.8.8 80)" "$(tun 7002 220.181.38.148 80)" "$(tun 7003 8.8.8.8 853)" \
-		"$(tun 7004 8.8.8.8 53)" "$(tun 7005 tun.example.com 80)" "$(tun 7006 tun.reddit.com 80)" \
-		"$(tun 7007 2001:4860:4860::8888 80)" "$(tun 7008 8.8.8.8 3478)"
-	phone proton 10001 "$(tun 7101 8.8.8.8 80)" "$(tun 7102 220.181.38.148 80)"
+	phone main 10000 1080 7001,8.8.8.8,80 7002,220.181.38.148,80 7003,8.8.8.8,853 7004,8.8.8.8,53 \
+		7005,tun.example.com,80 7006,tun.reddit.com,80 7007,2001:4860:4860::8888,80 7008,8.8.8.8,3478
+	phone proton 10001 1081 7101,8.8.8.8,80 7102,220.181.38.148,80
 	sleep 2
 }
 

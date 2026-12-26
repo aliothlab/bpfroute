@@ -365,32 +365,8 @@ def in_cgroup(name):
     return (None, path)
 
 
-def unless_padded(run):
-    """What run() returned; run once more if a connection of it was closed because of a defect of sslocal 1.25.0.
-
-    For a client that says nothing sslocal puts 0 to 900 bytes of padding into its first message, and for 0 the server
-    hangs up, as the protocol has it: one in 901 connections. The server's log says so each time (shadowsocks-rust issue 2184).
-    """
-    logs = {path: os.path.getsize(path) for path in glob.glob(f"{RUN}/exit-*.log")}
-    got = run()
-    if "closed" not in got:
-        return got
-    time.sleep(0.2)
-    for path, size in logs.items():
-        with open(path) as f:
-            f.seek(size)
-            if "padding is 0" in f.read():
-                print(f"#   again [{now_testing[0]}]: sslocal sent no padding", flush=True)
-                return run()
-    return got
-
-
 def at(src, fn, *args):
     """Run fn(*args) as source src = (netns, group or cgroup) and return what it returned."""
-    return unless_padded(lambda: once_at(src, fn, *args))
-
-
-def once_at(src, fn, *args):
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -834,7 +810,7 @@ def cgroups_known():
 
 def started(cmd):
     """what a probe printed that a command started"""
-    return unless_padded(lambda: sh(cmd))
+    return sh(cmd)
 
 
 def awaited(path):
