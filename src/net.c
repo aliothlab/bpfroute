@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#define pr_fmt(fmt) "net: " fmt
+#include <errno.h>
+#include <net/if.h>
+#include <net/if_arp.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <linux/fib_rules.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include "load.h"
+#include "net.h"
+
+#define MAX_IFACES 256
+#define RETRY 5
+
+enum { TOLD_FAILED = 1, TOLD_UNFIT = 2, TOLD_UNKNOWN = 4, TOLD_FULL = 8 };
+
+struct iface {
+	__u32 index;
+	bool seen;
+	bool lan;
+	char name[IF_NAMESIZE];
+	__u64 bits;
+	struct dev_addrs addrs;
+};
+
+/* what has been said about an interface that is not in use */
+struct told {
+	__u32 index;
+	unsigned int what;
+};
+
+struct about routing;
+static struct told told[MAX_IFACES];
+static struct iface ifaces[MAX_IFACES];
+static __u8 gen = 1;
+static time_t retry;
+static bool routing_lost;
+static bool routing_failed;
+
+static int nl_open(__u32 groups)
+{
+	struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = groups };
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+
+	if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)))
+		die("netlink: %s", strerror(errno));
+	return fd;
+}
+
+static void put(struct nlmsghdr *h, int type, const void *data, size_t len)
+{
+	struct rtattr *a = (void *)((char *)h + NLMSG_ALIGN(h->nlmsg_len));
+
+	a->rta_type = type;
+	a->rta_len = RTA_LENGTH(len);
+	memcpy(RTA_DATA(a), data, len);
+	h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
+}
+
+/* 0 or what the kernel had against it */
+static int nl_request(struct nlmsghdr *h)
+{
+	struct nlmsghdr *reply;
+	char buf[4096];
+	int fd = nl_open(0), err = EIO;
+	ssize_t n;
+
+	h->nlmsg_flags |= NLM_F_REQUEST | NLM_F_ACK;
+	if (send(fd, h, h->nlmsg_len, 0) == (ssize_t)h->nlmsg_len) {
+		n = recv(fd, buf, sizeof(buf), 0);
+		reply = (struct nlmsghdr *)buf;
+		if (n >= (ssize_t)NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
+		    reply->nlmsg_type == NLMSG_ERROR)
+			err = -((struct nlmsgerr *)NLMSG_DATA(reply))->error;
+	}
+	close(fd);
+	return err;
+}
+
+/* The rule and the routes that hand a marked packet to this host, where
+ * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
+ * removes the rules and routes of others, but not those.
+ */
+static int rule(int type, int family, const struct about *a)
+{
+	struct {
+		struct nlmsghdr h;
+		struct fib_rule_hdr r;
+		char attrs[64];
+	} req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+		       .nlmsg_type = type,
+		       .nlmsg_flags = type == RTM_NEWRULE ?
+					      NLM_F_CREATE | NLM_F_EXCL :
+					      0 },
+		.r = { .family = family, .action = FR_ACT_TO_TBL },
+	};
+	__u8 protocol = RTPROT_KERNEL;
+
+	put(&req.h, FRA_PRIORITY, &a->rule_priority, sizeof(__u32));
+	put(&req.h, FRA_FWMARK, &a->mark_tproxy, sizeof(__u32));
+	put(&req.h, FRA_TABLE, &a->rule_table, sizeof(__u32));
+	put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
+	return nl_request(&req.h);
+}
+
+static int local_route(int type, int family, const struct about *a)
+{
+	struct {
+		struct nlmsghdr h;
+		struct rtmsg r;
+		char attrs[64];
+	} req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+		       .nlmsg_type = type,
+		       .nlmsg_flags = type == RTM_NEWROUTE ?
+					      NLM_F_CREATE | NLM_F_EXCL :
+					      0 },
+		.r = { .rtm_family = family,
+		       .rtm_protocol = RTPROT_KERNEL,
+		       .rtm_scope = RT_SCOPE_HOST,
+		       .rtm_type = RTN_LOCAL },
+	};
+
+	put(&req.h, RTA_TABLE, &a->rule_table, sizeof(__u32));
+	put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
+	return nl_request(&req.h);
+}
+
+static bool absent(int err, int family)
+{
+	return err == ENOENT || err == ESRCH || err == EEXIST ||
+	       (family == AF_INET6 &&
+		(err == EAFNOSUPPORT || err == EOPNOTSUPP));
+}
+
+/* Asks for one thing and says what became of it, in the words of ip(8). */
+static bool request(int type, int family, const struct about *a)
+{
+	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
+	bool add = type == RTM_NEWRULE || type == RTM_NEWROUTE;
+	const char *ip = family == AF_INET ? "IPv4" : "IPv6";
+	int err = is_rule ? rule(type, family, a) :
+			    local_route(type, family, a);
+	char what[96];
+
+	if (is_rule)
+		snprintf(what, sizeof(what),
+			 "rule priority %u fwmark %#x lookup %u",
+			 a->rule_priority, a->mark_tproxy, a->rule_table);
+	else
+		snprintf(what, sizeof(what),
+			 "route local default dev lo table %u", a->rule_table);
+	if (absent(err, family)) {
+		pr_debug("%s %s: %s", ip, what, strerror(err));
+		return true;
+	}
+	if (err) {
+		log_line(add && routing_failed ? LOG_DEBUG : LOG_WARNING,
+			 pr_fmt("%s %s: not %s: %s"), ip, what,
+			 add ? "added" : "removed", strerror(err));
+		return false;
+	}
+	if (starting || !add)
+		pr_info("%s %s: %s", ip, what, add ? "added" : "removed");
+	else
+		pr_notice_ratelimited("%s %s: was gone, added again", ip, what);
+	return true;
+}
+
+static void ensure_routing(void)
+{
+	static const int families[] = { AF_INET, AF_INET6 };
+	bool ok = true;
+	unsigned int i;
+
+	if (!routing.rule_table)
+		return;
+	for (i = 0; i < 2; i++)
+		ok &= request(RTM_NEWRULE, families[i], &routing) &&
+		      request(RTM_NEWROUTE, families[i], &routing);
+	if (!ok)
+		retry = now() + RETRY;
+	routing_failed = !ok;
+}
+
+void remove_routing(const struct about *a)
+{
+	static const int families[] = { AF_INET, AF_INET6 };
+	unsigned int i;
+
+	if (!a->rule_table)
+		return;
+	for (i = 0; i < 2; i++) {
+		request(RTM_DELRULE, families[i], a);
+		request(RTM_DELROUTE, families[i], a);
+	}
+}
+
+static void on_rule(struct nlmsghdr *h)
+{
+	struct fib_rule_hdr *r = NLMSG_DATA(h);
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*r));
+	struct rtattr *a = (void *)((char *)r + NLMSG_ALIGN(sizeof(*r)));
+	__u32 priority = 0, mark = 0;
+
+	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type == FRA_PRIORITY)
+			memcpy(&priority, RTA_DATA(a), sizeof(priority));
+		else if (a->rta_type == FRA_FWMARK)
+			memcpy(&mark, RTA_DATA(a), sizeof(mark));
+	}
+	if (priority == routing.rule_priority && mark == routing.mark_tproxy)
+		routing_lost = true;
+}
+
+static void on_route(struct nlmsghdr *h)
+{
+	struct rtmsg *r = NLMSG_DATA(h);
+	int len = RTM_PAYLOAD(h);
+	__u32 table = r->rtm_table;
+	struct rtattr *a;
+
+	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == RTA_TABLE)
+			memcpy(&table, RTA_DATA(a), sizeof(table));
+	if (table == routing.rule_table)
+		routing_lost = true;
+}
+
+static void nl_dump(int type);
+
+static struct iface *find_iface(__u32 index)
+{
+	int i;
+
+	for (i = 0; i < MAX_IFACES; i++)
+		if (ifaces[i].index == index)
+			return &ifaces[i];
+	return NULL;
+}
+
+/* Whether this is the first time to say so since the interface appeared, or
+ * since it was last in use.
+ */
+static bool first_time(__u32 index, unsigned int what)
+{
+	struct told *t, *free = NULL;
+
+	for (t = told; t < told + MAX_IFACES; t++) {
+		if (t->index == index)
+			break;
+		if (!t->index && !free)
+			free = t;
+	}
+	if (t == told + MAX_IFACES) {
+		if (!free)
+			return true;
+		t = free;
+		t->index = index;
+	}
+	if (t->what & what)
+		return false;
+	t->what |= what;
+	return true;
+}
+
+static void forget_told(__u32 index)
+{
+	struct told *t;
+
+	for (t = told; t < told + MAX_IFACES; t++)
+		if (t->index == index)
+			memset(t, 0, sizeof(*t));
+}
+
+static void drop_guest_links(__u32 index)
+{
+	drop_link("guest_in_%u", index);
+	drop_link("guest_out_%u", index);
+}
+
+/* Without its entries an interface carries nothing that needs the programs on
+ * it, whether they are still attached or not.
+ */
+static void forget_iface(struct iface *ifc)
+{
+	bpf_map_delete_elem(bpf_map__fd(skel->maps.armed), &ifc->index);
+	bpf_map_delete_elem(bpf_map__fd(skel->maps.by_iif), &ifc->index);
+	bpf_map_delete_elem(bpf_map__fd(skel->maps.dev_addrs), &ifc->index);
+	memset(ifc, 0, sizeof(*ifc));
+}
+
+static void drop_iface(struct iface *ifc)
+{
+	drop_link("uplink_%u", ifc->index);
+	drop_guest_links(ifc->index);
+	forget_iface(ifc);
+}
+
+/* How a packet leaves an interface of this type: behind an Ethernet header,
+ * as it is, or in some other way that is not known here.
+ */
+static __u8 framing(unsigned short type)
+{
+	switch (type) {
+	case ARPHRD_ETHER:
+		return ARMED_ETHER;
+	case ARPHRD_NONE:
+	case ARPHRD_PPP:
+	case ARPHRD_RAWIP:
+	case ARPHRD_TUNNEL:
+	case ARPHRD_TUNNEL6:
+	case ARPHRD_SIT:
+		return ARMED_IP;
+	}
+	return 0;
+}
+
+static bool in_lan(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < conf.nlans; i++)
+		if (!strcmp(conf.lans[i], name))
+			return true;
+	return false;
+}
+
+static void on_link(struct nlmsghdr *h)
+{
+	struct ifinfomsg *m = NLMSG_DATA(h);
+	struct iface *ifc = find_iface(m->ifi_index);
+	int len = IFLA_PAYLOAD(h);
+	const char *name = NULL;
+	__u8 how = framing(m->ifi_type);
+	struct rtattr *a;
+	size_t i;
+	bool ok;
+	int err;
+
+	if (m->ifi_family != AF_UNSPEC)
+		return;
+	if (m->ifi_index == LOOPBACK_IFINDEX && !(h->nlmsg_flags & NLM_F_MULTI))
+		routing_lost = true;
+	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == IFLA_IFNAME)
+			name = RTA_DATA(a);
+	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name ||
+		    strcmp(name, ifc->name))) {
+		if (h->nlmsg_type == RTM_DELLINK || !name)
+			pr_info("%s (%d): gone", ifc->name, m->ifi_index);
+		else
+			pr_info("%s (%d): is called %s now", ifc->name,
+				m->ifi_index, name);
+		drop_iface(ifc);
+		ifc = NULL;
+	}
+	if (ifc)
+		ifc->seen = true;
+	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
+		drop_link("uplink_%u", m->ifi_index);
+		drop_guest_links(m->ifi_index);
+		forget_told(m->ifi_index);
+	}
+	if (h->nlmsg_type == RTM_DELLINK || ifc || !name)
+		return;
+	if (how != ARMED_ETHER && in_lan(name) &&
+	    first_time(m->ifi_index, TOLD_UNFIT))
+		pr_warn("%s (%d): in lan, but not an Ethernet interface: its guests are not routed",
+			name, m->ifi_index);
+	if (!how) {
+		if (m->ifi_type != ARPHRD_LOOPBACK &&
+		    first_time(m->ifi_index, TOLD_UNKNOWN))
+			pr_info("%s (%d): left alone, an interface of type %u",
+				name, m->ifi_index, m->ifi_type);
+		return;
+	}
+	ifc = find_iface(0);
+	if (!ifc) {
+		if (first_time(m->ifi_index, TOLD_FULL))
+			pr_warn("%s (%d): not attached to: there are more than %d interfaces",
+				name, m->ifi_index, MAX_IFACES);
+		return;
+	}
+	ifc->index = m->ifi_index;
+	ifc->seen = true;
+	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
+	for (i = 0; i < conf.nifs; i++)
+		if (!strcmp(conf.ifs[i].name, name))
+			ifc->bits = conf.ifs[i].bits;
+	ifc->lan = how == ARMED_ETHER && in_lan(name);
+	nl_dump(RTM_GETADDR);
+	ok = set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+	if (ifc->lan)
+		ok = ok && set(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
+		     attach(skel->progs.guest_ingress, AT_TCX, ifc->index,
+			    "guest_in_%u", ifc->index) &&
+		     attach(skel->progs.guest_egress, AT_TCX, ifc->index,
+			    "guest_out_%u", ifc->index);
+	else
+		drop_guest_links(ifc->index);
+	ok = ok &&
+	     attach(skel->progs.uplink_egress, AT_TCX, ifc->index, "uplink_%u",
+		    ifc->index) &&
+	     set(skel->maps.armed, &ifc->index, &how);
+	err = errno;
+	if (ok) {
+		pr_info("%s (%d): attached%s%s", name, m->ifi_index,
+			ifc->lan ? ", its guests are routed" : "",
+			how == ARMED_IP ? ", without Ethernet header" : "");
+		forget_told(m->ifi_index);
+		return;
+	}
+	forget_iface(ifc);
+	retry = now() + RETRY;
+	log_line(first_time(m->ifi_index, TOLD_FAILED) ? LOG_WARNING :
+							 LOG_DEBUG,
+		 pr_fmt("%s (%d): not attached to: %s; tried again every %d s"),
+		 name, m->ifi_index, strerror(err), RETRY);
+}
+
+static void sweep_addrs(void)
+{
+	int fd = bpf_map__fd(skel->maps.local_addrs);
+	struct ip key, next;
+	bool more;
+	__u8 seen;
+
+	more = !bpf_map_get_next_key(fd, NULL, &key);
+	while (more) {
+		more = !bpf_map_get_next_key(fd, &key, &next);
+		if (!bpf_map_lookup_elem(fd, &key, &seen) && seen != gen)
+			bpf_map_delete_elem(fd, &key);
+		key = next;
+	}
+}
+
+static void resync_addrs(void)
+{
+	gen = gen == 255 ? 1 : gen + 1;
+	nl_dump(RTM_GETADDR);
+	sweep_addrs();
+}
+
+static void resync_links(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_IFACES; i++)
+		ifaces[i].seen = false;
+	nl_dump(RTM_GETLINK);
+	for (i = 0; i < MAX_IFACES; i++)
+		if (ifaces[i].index && !ifaces[i].seen) {
+			pr_info("%s (%u): gone", ifaces[i].name,
+				ifaces[i].index);
+			drop_iface(&ifaces[i]);
+		}
+}
+
+static void on_addr(struct nlmsghdr *h)
+{
+	struct ifaddrmsg *m = NLMSG_DATA(h);
+	struct iface *ifc = find_iface(m->ifa_index);
+	void *address = NULL, *local = NULL, *broadcast = NULL;
+	int len = IFA_PAYLOAD(h);
+	struct ip ip = {}, *own;
+	struct rtattr *a;
+
+	if (h->nlmsg_type == RTM_DELADDR) {
+		if (ifc)
+			memset(&ifc->addrs, 0, sizeof(ifc->addrs));
+		resync_addrs();
+		if (ifc)
+			set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+		return;
+	}
+	for (a = IFA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type == IFA_ADDRESS)
+			address = RTA_DATA(a);
+		else if (a->rta_type == IFA_LOCAL)
+			local = RTA_DATA(a);
+		else if (a->rta_type == IFA_BROADCAST)
+			broadcast = RTA_DATA(a);
+	}
+	local = local ?: address;
+	if (!local)
+		return;
+	if (m->ifa_family == AF_INET) {
+		ip.a[2] = MAPPED;
+		if (broadcast) {
+			memcpy(&ip.a[3], broadcast, 4);
+			set(skel->maps.local_addrs, &ip, &gen);
+		}
+		memcpy(&ip.a[3], local, 4);
+	} else if (m->ifa_family == AF_INET6) {
+		memcpy(&ip, local, sizeof(ip));
+	} else {
+		return;
+	}
+	set(skel->maps.local_addrs, &ip, &gen);
+
+	if (!ifc)
+		return;
+	if (is_v4(&ip)) {
+		if ((ntohl(ip.a[3]) >> 16) == 0xa9fe)
+			return;
+		own = &ifc->addrs.v4;
+	} else {
+		if ((ntohl(ip.a[0]) >> 22) == 0x3fa)
+			return;
+		own = &ifc->addrs.v6;
+	}
+	if (!is_zero(own))
+		return;
+	*own = ip;
+	set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+}
+
+static void on_netlink(struct nlmsghdr *h)
+{
+	switch (h->nlmsg_type) {
+	case RTM_NEWLINK:
+	case RTM_DELLINK:
+		on_link(h);
+		break;
+	case RTM_NEWADDR:
+	case RTM_DELADDR:
+		on_addr(h);
+		break;
+	case RTM_DELRULE:
+		on_rule(h);
+		break;
+	case RTM_DELROUTE:
+		on_route(h);
+		break;
+	}
+}
+
+/* false when the kernel has nothing more to say about a dump */
+static bool nl_read(int fd, int flags, bool *interrupted)
+{
+	struct sockaddr_nl from;
+	socklen_t len = sizeof(from);
+	char buf[65536];
+	struct nlmsghdr *h;
+	ssize_t n;
+
+	n = recvfrom(fd, buf, sizeof(buf), flags, (struct sockaddr *)&from,
+		     &len);
+	if (n < 0 && errno == ENOBUFS) {
+		pr_notice_ratelimited(
+			"the kernel had more to tell than there was room for: everything is read again");
+		resync_addrs();
+		resync_links();
+		routing_lost = true;
+		return true;
+	}
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return true;
+	if (n <= 0)
+		die("netlink: %s", strerror(errno));
+	if (from.nl_pid)
+		return true;
+	for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
+		if (h->nlmsg_flags & NLM_F_DUMP_INTR)
+			*interrupted = true;
+		if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR)
+			return false;
+		on_netlink(h);
+	}
+	return true;
+}
+
+/* A list that changed while the kernel sent it is asked for again. */
+static void nl_dump(int type)
+{
+	struct {
+		struct nlmsghdr h;
+		struct rtgenmsg g;
+	} req = {
+		.h = { .nlmsg_len = sizeof(req),
+		       .nlmsg_type = type,
+		       .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP },
+		.g = { .rtgen_family = AF_UNSPEC },
+	};
+	bool interrupted;
+	int fd, tries = 0;
+
+	do {
+		fd = nl_open(0);
+		interrupted = false;
+		if (send(fd, &req, sizeof(req), 0) < 0)
+			die("netlink: %s", strerror(errno));
+		while (nl_read(fd, 0, &interrupted))
+			;
+		close(fd);
+	} while (interrupted && ++tries < 5);
+}
+
+static void on_netlink_ready(struct source *src)
+{
+	bool interrupted;
+
+	nl_read(src->fd, MSG_DONTWAIT, &interrupted);
+}
+
+static int nl_watch(void)
+{
+	int fd = nl_open(RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
+			 (routing.rule_table ?
+				  RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE |
+					  RTMGRP_IPV4_RULE :
+				  0));
+	int group = RTNLGRP_IPV6_RULE;
+
+	if (routing.rule_table &&
+	    setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group,
+		       sizeof(group)))
+		die("netlink: %s", strerror(errno));
+	return fd;
+}
+
+static struct source changes = { on_netlink_ready, -1 };
+
+void net_watch(void)
+{
+	changes.fd = nl_watch();
+	watch(&changes);
+	ensure_routing();
+}
+
+void net_addrs(void)
+{
+	nl_dump(RTM_GETADDR);
+}
+
+void net_links(void)
+{
+	size_t i;
+
+	nl_dump(RTM_GETLINK);
+	for (i = 0; i < conf.nlans; i++)
+		if (!if_nametoindex(conf.lans[i]))
+			pr_info("%s: in lan, not there yet: attached to when it appears",
+				conf.lans[i]);
+}
+
+/* What was not to be had at once is tried again; true while there is some. */
+bool net_mend(void)
+{
+	if (routing_lost) {
+		routing_lost = false;
+		ensure_routing();
+	}
+	if (retry && now() >= retry) {
+		retry = 0;
+		resync_links();
+		ensure_routing();
+	}
+	return retry;
+}

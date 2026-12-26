@@ -1,0 +1,8 @@
+/bpfroute
+/src/*.o
+/src/*.skel.h
+/src/bpf/*.o
+/test/unit/*-check
+/test/bpf/prog
+/test/unit/conf-fuzz
+__pycache__/

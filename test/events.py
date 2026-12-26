@@ -1,0 +1,74 @@
+"""What doc/monitor.md says of GET /events, as something to hold an event against."""
+import pathlib, re
+
+NULL = type(None)
+GEO = {"org": (str, NULL), "asn": (str, NULL), "cc": (str, NULL)}
+WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
+FIELDS = {
+    "hello": {"v": (int,), "host": (str,), "outs": (dict,)},
+    "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "guest"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
+              "dport": (int, NULL), **WHO, "out": (int, NULL), "rule": (str, NULL), "name": (str, NULL), "proxy": (bool,), "relay": (bool,),
+              "resolver": (bool,), "src_geo": GEO, "dst_geo": GEO},
+    "end": {"id": (int,), "ts": (float, int)},
+    "dns": {"ts": (float, int), "dir": ("out", "guest"), **WHO, "name": (str,), "qtype": (int,), "rcode": (int,), "ips": (list,),
+            "geo": GEO, "out": (int,), "cached": (bool,)},
+}
+
+
+def documented():
+    """The fields that doc/monitor.md has for each type."""
+    text = (pathlib.Path(__file__).resolve().parent.parent / "doc/monitor.md").read_text()
+    out = {}
+    for part in re.split(r"^### `", text, flags=re.M)[1:]:
+        kind, rest = part.split("`", 1)
+        rest = rest.split("\n## ")[0]
+        rows = re.findall(r"^\| ((?:`\w+` ?)+)\|", rest, re.M)
+        out[kind] = set(re.findall(r"`(\w+)`", " ".join(rows) if rows else rest.strip().split("。")[0]))
+    return out
+
+
+def wrong(e):
+    """What is wrong with an event."""
+    want = FIELDS.get(e.get("t"))
+    if not want:
+        return [f"type {e.get('t')}"]
+    out = [f"{k}: missing" for k in want if k not in e] + [f"{k}: not documented" for k in e if k != "t" and k not in want]
+    for k, types in want.items():
+        v = e.get(k)
+        if types is GEO:
+            ok = v is None or (set(v) == set(GEO) and all(type(v[g]) in GEO[g] for g in GEO))
+        elif isinstance(types[0], str):
+            ok = v in types
+        else:
+            ok = type(v) in types
+        if k in e and not ok:
+            out.append(f"{k}: {v!r}")
+    if e["t"] == "begin" and not out:
+        d = e["dir"]
+        if (d == "guest") != (e["mac"] is not None and e["if"] is not None) or (d != "guest" and (e["mac"] or e["machine"])):
+            out.append("a guest has a mac and an interface, nobody else has")
+        if d == "guest" and (e["proc"] or e["pid"]):
+            out.append("a guest has no process here")
+        if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):
+            out.append("what comes in was not routed")
+    return out
+
+
+class Book:
+    """What is open; nothing begins or ends twice."""
+    def __init__(self):
+        self.open, self.begun, self.ended, self.wrong = {}, set(), set(), []
+
+    def add(self, e):
+        self.wrong += [f"{e.get('t')}: {w}" for w in wrong(e)]
+        if e["t"] == "hello":
+            self.open, self.begun, self.ended = {}, set(), set()
+        elif e["t"] in ("begin", "end"):
+            before = self.begun if e["t"] == "begin" else self.ended
+            if e["id"] in before:
+                self.wrong.append(f"{e['id']}: a second {e['t']}")
+            before.add(e["id"])
+            if e["t"] == "begin":
+                self.open[e["id"]] = e
+            else:
+                self.open.pop(e["id"], None)

@@ -1,0 +1,82 @@
+"""The resolvers of the outside world. Every query is logged with the resolver
+that received it and the address it came from; answers come from ZONE by suffix.
+A name that begins with ttl2. is answered for two seconds; one under soa.invalid
+does not exist, by an SOA record whose minimum is two seconds. One that begins
+with silent. gets no answer; one with forged. gets two answers that are not its
+own first: another ID, then another question."""
+import selectors, socket, struct, sys, threading, time
+
+ZONE = {
+    "x.reddit.com": ("151.101.129.140", "2a04:4e42:400::140"),
+    "reddit.com": ("151.101.65.140", "2a04:4e42:200::140"),
+    "baidu.com": ("220.181.38.148", "240e::148"),
+    "example.com": ("151.101.1.140", "2a04:4e42::140"),
+}
+log = open(sys.argv[1], "a", buffering=1)
+sel = selectors.DefaultSelector()
+
+def fam(a): return socket.AF_INET6 if ":" in a else socket.AF_INET
+def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
+
+def answer(q, here, peer, proto):
+    labels, i = [], 12
+    while q[i]:
+        labels.append(q[i + 1:i + 1 + q[i]].decode()); i += q[i] + 1
+    name = ".".join(labels).lower()
+    qtype = struct.unpack("!H", q[i + 1:i + 3])[0]
+    question = q[12:i + 5]
+    log.write(f"resolver={here} src={peer} name={name} type={qtype} proto={proto}\n")
+    rr = b""
+    ttl = 2 if name.startswith("ttl2.") else 60
+    if name.endswith("soa.invalid"):
+        soa = b"\xc0\x0c" + struct.pack("!HHIH", 6, 1, 300, 22) + b"\0\0" + struct.pack("!IIIII", 1, 1, 1, 1, 2)
+        return q[:2] + b"\x81\x83" + struct.pack("!HHHH", 1, 0, 1, 0) + question + soa
+    for suffix, (a4, a6) in ZONE.items():
+        if name == suffix or name.endswith("." + suffix):
+            if qtype == 1:
+                rr = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, ttl, 4) + socket.inet_pton(socket.AF_INET, a4)
+                if name.startswith("big."):
+                    return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 120, 0, 0) + question + rr * 120
+            elif qtype == 28:
+                rr = b"\xc0\x0c" + struct.pack("!HHIH", 28, 1, ttl, 16) + socket.inet_pton(socket.AF_INET6, a6)
+            break
+    else:
+        return q[:2] + b"\x81\x83" + struct.pack("!HHHH", 1, 0, 0, 0) + question
+    return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 1 if rr else 0, 0, 0) + question + rr
+
+def tcp(c, here, peer):
+    try:
+        c.settimeout(10)
+        n = struct.unpack("!H", c.recv(2, socket.MSG_WAITALL))[0]
+        r = answer(c.recv(n, socket.MSG_WAITALL), here, peer, "tcp")
+        c.sendall(struct.pack("!H", len(r)) + r)
+    except (OSError, struct.error, IndexError, ValueError):
+        pass
+    finally:
+        c.close()
+
+for a in sys.argv[2:]:
+    t = socket.socket(fam(a)); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    t.bind((a, 53)); t.listen(1024); sel.register(t, selectors.EVENT_READ, ("tcp", a))
+    u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind((a, 53)); sel.register(u, selectors.EVENT_READ, ("udp", a))
+
+while True:
+    for key, _ in sel.select():
+        kind, here = key.data
+        if kind == "tcp":
+            c, peer = key.fileobj.accept()
+            threading.Thread(target=tcp, args=(c, here, addr(peer)), daemon=True).start()
+        else:
+            data, peer = key.fileobj.recvfrom(4096)
+            try:
+                good = answer(data, here, addr(peer), "udp")
+                if data[13:19] == b"silent":
+                    continue
+                if data[13:19] == b"forged":
+                    lie = good.replace(socket.inet_aton("151.101.1.140"), socket.inet_aton("6.6.6.6"))
+                    key.fileobj.sendto(bytes([good[0] ^ 1]) + lie[1:], peer)
+                    key.fileobj.sendto(lie.replace(b"\x06forged", b"\x06gorged", 1), peer)
+                    time.sleep(0.3)
+                key.fileobj.sendto(good, peer)
+            except (IndexError, ValueError, struct.error):
+                pass

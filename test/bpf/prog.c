@@ -1,0 +1,1953 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* prog: every program goes through the verifier, then BPF_PROG_TEST_RUN gives
+ * the ones that judge a packet by itself one packet after another. Output is
+ * KTAP; the names in brackets are those of doc/test-plan.md.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <linux/bpf.h>
+#include <linux/icmp.h>
+#include <linux/icmpv6.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
+#include "../../src/daemon.h"
+#include "../../src/bpfroute.skel.h"
+#include "../../src/shut.skel.h"
+#include "../../src/table.h"
+
+#define TH_FIN 0x01
+#define TH_SYN 0x02
+#define TH_RST 0x04
+#define TH_PUSH 0x08
+#define TH_ACK 0x10
+#define MARK_TPROXY 1
+#define MARK_DIRECT 2
+#define MARK_HIJACK 4
+#define RELAY 5300
+#define REDIRECT TCX_REDIRECT
+#define NETS(n) (int)(sizeof(n) / sizeof((n)[0]))
+
+/* the conditions of the rules below, one bit each */
+enum {
+	B_TCP = 1 << 0,
+	B_UDP = 1 << 1,
+	B_CN = 1 << 2,
+	B_DOT = 1 << 3,
+	B_MAC2 = 1 << 4,
+	B_GUEST = 1 << 5,
+	B_DOMAIN = 1 << 6,
+	B_DNS = 1 << 7,
+	B_SRC = 1 << 8,
+	B_STUN = 1 << 9,
+};
+
+enum { MAIN, HK, DIRECT };
+
+static struct bpfroute_bpf *skel;
+static struct shut_bpf *shut;
+static __u32 guest, uplink;
+static __u8 gate_mac[6], mac1[6] = { 2, 0, 0, 0, 0, 1 },
+			 mac2[6] = { 2, 0, 0, 0, 0, 2 };
+static int failures, ntests, nchecks;
+static bool case_ok;
+static char case_id[128];
+
+void log_die(const char *fmt, ...)
+{
+	va_list ap;
+
+	printf("Bail out! ");
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	putchar('\n');
+	exit(1);
+}
+
+static void end_case(void)
+{
+	if (!case_id[0])
+		return;
+	ntests++;
+	failures += !case_ok;
+	printf("%s %d %s # %d checks\n", case_ok ? "ok" : "not ok", ntests,
+	       case_id, nchecks);
+	fflush(stdout);
+}
+
+static void begin(const char *id)
+{
+	end_case();
+	snprintf(case_id, sizeof(case_id), "%s", id);
+	case_ok = true;
+	nchecks = 0;
+}
+
+static __attribute__((format(printf, 2, 3))) bool check(bool ok,
+							const char *fmt, ...)
+{
+	va_list ap;
+
+	nchecks++;
+	if (ok)
+		return true;
+	case_ok = false;
+	printf("# FAIL ");
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	putchar('\n');
+	return false;
+}
+
+static void sh(const char *cmd)
+{
+	if (system(cmd))
+		die("%s", cmd);
+}
+
+static struct ip ip(const char *s)
+{
+	struct ip a = { .a[2] = htonl(0xffff) };
+
+	if (inet_pton(AF_INET, s, &a.a[3]) != 1 &&
+	    inet_pton(AF_INET6, s, a.a) != 1)
+		die("%s: no address", s);
+	return a;
+}
+
+static void put(struct bpf_map *map, const void *key, const void *value)
+{
+	if (bpf_map_update_elem(bpf_map__fd(map), key, value, BPF_ANY))
+		die("map %s: %s", bpf_map__name(map), strerror(errno));
+}
+
+static void empty(struct bpf_map *map)
+{
+	char key[256];
+
+	while (!bpf_map_get_next_key(bpf_map__fd(map), NULL, key))
+		if (bpf_map_delete_elem(bpf_map__fd(map), key))
+			die("map %s: %s", bpf_map__name(map), strerror(errno));
+}
+
+/* ---- packets */
+
+struct pkt {
+	const char *src;
+	const char *dst;
+	__u8 proto;
+	__u16 sport;
+	__u16 dport;
+	__u8 flags;
+	__u16 size;
+	const __u8 *smac;
+	const __u8 *dmac;
+	/* IPv4: words of options; both: offset in 8 bytes, more to come, ID */
+	__u8 options;
+	__u16 frag;
+	bool more;
+	bool fragment;
+	__u32 id;
+	/* the IPv6 headers before the fragment header and after it */
+	const __u8 *before;
+	const __u8 *after;
+	__u16 tag;
+	int cut;
+};
+
+static __u32 sum16(const void *data, size_t n, __u32 sum)
+{
+	const __u8 *b = data;
+	size_t i;
+
+	for (i = 0; i + 1 < n; i += 2)
+		sum += b[i] << 8 | b[i + 1];
+	if (n & 1)
+		sum += b[n - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return sum;
+}
+
+static __u32 pseudo(const struct ip *s, const struct ip *d, __u8 proto,
+		    size_t n)
+{
+	bool v4 = !s->a[0] && s->a[2] == htonl(0xffff);
+
+	return sum16(v4 ? &s->a[3] : s->a, v4 ? 4 : 16,
+		     sum16(v4 ? &d->a[3] : d->a, v4 ? 4 : 16, proto + n));
+}
+
+static size_t extension(__u8 *at, __u8 *next, __u8 type)
+{
+	*next = type;
+	memset(at, 0, 8);
+	if (type == IPPROTO_AH)
+		at[1] = 0;
+	else
+		at[2] = 1, at[3] = 4;
+	return 8;
+}
+
+static size_t build(__u8 *f, const struct pkt *p)
+{
+	struct ip s = ip(p->src), d = ip(p->dst);
+	bool v6 = strchr(p->src, ':');
+	size_t at = 12, l3, l4, i, len;
+	struct ipv6hdr *ip6;
+	struct tcphdr *th;
+	struct udphdr *uh;
+	struct iphdr *ip4;
+	__u16 check;
+	__u8 *next;
+
+	memset(f, 0, 256);
+	memcpy(f, p->dmac ? p->dmac : gate_mac, 6);
+	memcpy(f + 6, p->smac ? p->smac : mac1, 6);
+	if (p->tag) {
+		f[at++] = p->tag >> 8;
+		f[at++] = p->tag & 0xff;
+		f[at++] = 0;
+		f[at++] = 7;
+	}
+	f[at++] = v6 ? 0x86 : 0x08;
+	f[at++] = v6 ? 0xdd : 0;
+	l3 = at;
+	if (v6) {
+		ip6 = (void *)(f + l3);
+		ip6->version = 6;
+		ip6->hop_limit = 64;
+		memcpy(&ip6->saddr, &s, 16);
+		memcpy(&ip6->daddr, &d, 16);
+		at += sizeof(*ip6);
+		next = &ip6->nexthdr;
+		for (i = 0; p->before && p->before[i] != 0xff; i++) {
+			__u8 *h = f + at;
+
+			at += extension(h, next, p->before[i]);
+			next = h;
+		}
+		if (p->fragment) {
+			__u8 *h = f + at;
+			__u16 off = htons(p->frag << 3 | p->more);
+			__u32 id = htonl(p->id);
+
+			*next = IPPROTO_FRAGMENT;
+			memset(h, 0, 8);
+			memcpy(h + 2, &off, 2);
+			memcpy(h + 4, &id, 4);
+			at += 8;
+			next = h;
+		}
+		for (i = 0; p->after && p->after[i] != 0xff; i++) {
+			__u8 *h = f + at;
+
+			at += extension(h, next, p->after[i]);
+			next = h;
+		}
+		*next = p->proto;
+	} else {
+		ip4 = (void *)(f + l3);
+		ip4->version = 4;
+		ip4->ihl = 5 + p->options;
+		ip4->ttl = 64;
+		ip4->protocol = p->proto;
+		ip4->id = htons(p->id);
+		ip4->frag_off = htons(p->frag | (p->more ? 0x2000 : 0));
+		ip4->saddr = s.a[3];
+		ip4->daddr = d.a[3];
+		at += ip4->ihl * 4;
+		memset(f + l3 + 20, 1, p->options * 4);
+	}
+	l4 = at;
+	if (p->frag) {
+		memset(f + at, 'r', p->size);
+		at += p->size;
+	} else if (p->proto == IPPROTO_TCP) {
+		th = (void *)(f + at);
+		memset(th, 0, sizeof(*th));
+		th->source = htons(p->sport);
+		th->dest = htons(p->dport);
+		th->seq = htonl(1000);
+		th->ack_seq = htonl(p->flags & TH_ACK ? 2000 : 0);
+		th->doff = 5;
+		((__u8 *)th)[13] = p->flags;
+		th->window = htons(1000);
+		at += sizeof(*th);
+		memset(f + at, 'q', p->size);
+		at += p->size;
+		len = at - l4;
+		check = htons(
+			~sum16(th, len, pseudo(&s, &d, IPPROTO_TCP, len)));
+		th->check = check;
+	} else if (p->proto == IPPROTO_UDP) {
+		uh = (void *)(f + at);
+		uh->source = htons(p->sport);
+		uh->dest = htons(p->dport);
+		uh->len = htons(sizeof(*uh) + p->size);
+		uh->check = 0;
+		at += sizeof(*uh);
+		memset(f + at, 'q', p->size);
+		at += p->size;
+		len = at - l4;
+		check = htons(
+			~sum16(uh, len, pseudo(&s, &d, IPPROTO_UDP, len)));
+		uh->check = check ? check : 0xffff;
+	} else {
+		memset(f + at, 0, 8);
+		f[at] = v6 ? 128 : 8;
+		at += 8;
+	}
+	if (v6) {
+		ip6->payload_len = htons(at - l3 - sizeof(*ip6));
+	} else {
+		ip4->tot_len = htons(at - l3);
+		ip4->check = htons(~sum16(ip4, ip4->ihl * 4, 0));
+	}
+	return p->cut ? l3 + p->cut : at;
+}
+
+struct result {
+	int err;
+	int verdict;
+	__u32 mark;
+	size_t n;
+	__u8 f[4096];
+};
+
+static struct result run_frame(struct bpf_program *prog, const __u8 *f,
+			       size_t n, __u32 ifindex, __u32 mark,
+			       __u32 ingress, __u32 flags)
+{
+	struct __sk_buff in = { .ifindex = ifindex,
+				.mark = mark,
+				.ingress_ifindex = ingress };
+	struct __sk_buff out = {};
+	struct result r = {};
+	LIBBPF_OPTS(bpf_test_run_opts, o, .data_in = f, .data_size_in = n,
+		    .data_out = r.f, .data_size_out = sizeof(r.f),
+		    .ctx_in = &in, .ctx_size_in = sizeof(in), .ctx_out = &out,
+		    .ctx_size_out = sizeof(out), .flags = flags);
+
+	r.err = bpf_prog_test_run_opts(bpf_program__fd(prog), &o);
+	r.verdict = (int)o.retval;
+	r.mark = out.mark;
+	r.n = o.data_size_out;
+	return r;
+}
+
+static struct result run(struct bpf_program *prog, const struct pkt *p,
+			 __u32 ifindex)
+{
+	__u8 f[4096];
+	size_t n = build(f, p);
+
+	return run_frame(prog, f, n, ifindex, 0, 0, 0);
+}
+
+static struct result from_guest(const struct pkt *p)
+{
+	return run(skel->progs.guest_ingress, p, guest);
+}
+
+/* the checksums of what came back */
+static bool sums_hold(const struct result *r, struct ip *s, struct ip *d)
+{
+	const __u8 *l3 = r->f + ETH_HLEN;
+	size_t hl, len;
+	__u8 proto;
+
+	if (l3[0] >> 4 == 4) {
+		*s = *d = (struct ip){ .a[2] = htonl(0xffff) };
+		memcpy(&s->a[3], l3 + 12, 4);
+		memcpy(&d->a[3], l3 + 16, 4);
+		hl = (l3[0] & 15) * 4;
+		proto = l3[9];
+		len = (l3[2] << 8 | l3[3]) - hl;
+		if (sum16(l3, hl, 0) != 0xffff)
+			return false;
+	} else {
+		memcpy(s, l3 + 8, 16);
+		memcpy(d, l3 + 24, 16);
+		hl = 40;
+		proto = l3[6];
+		len = l3[4] << 8 | l3[5];
+	}
+	if (ETH_HLEN + hl + len != r->n)
+		return false;
+	if (proto == IPPROTO_ICMP)
+		return sum16(l3 + hl, len, 0) == 0xffff;
+	return sum16(l3 + hl, len, pseudo(s, d, proto, len)) == 0xffff;
+}
+
+static bool same(const struct ip *a, const char *b)
+{
+	struct ip want = ip(b);
+
+	return !memcmp(a, &want, sizeof(want));
+}
+
+static struct flow *guest_flow(const struct pkt *p)
+{
+	struct flow_key k = { .saddr = ip(p->src),
+			      .daddr = ip(p->dst),
+			      .sport = htons(p->sport),
+			      .dport = htons(p->dport),
+			      .proto = p->proto,
+			      .ifindex = guest };
+	static struct flow f;
+
+	return bpf_map_lookup_elem(bpf_map__fd(skel->maps.guest_flows), &k,
+				   &f) ?
+		       NULL :
+		       &f;
+}
+
+static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
+		     struct flow f)
+{
+	struct flow_key k = { .saddr = ip(p->src),
+			      .daddr = ip(p->dst),
+			      .sport = htons(p->sport),
+			      .dport = htons(p->dport),
+			      .proto = p->proto,
+			      .ifindex = ifindex };
+
+	put(map, &k, &f);
+}
+
+static __u32 seconds(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+	return ts.tv_sec;
+}
+
+static __u64 mac_id(const __u8 *mac)
+{
+	__u64 id = 0;
+
+	memcpy(&id, mac, 6);
+	return id;
+}
+
+static void forget_flows(void)
+{
+	empty(skel->maps.guest_flows);
+	empty(skel->maps.host_flows);
+	empty(skel->maps.dns_back);
+	empty(skel->maps.asks);
+	empty(skel->maps.frags);
+}
+
+/* ---- the policy that all of this runs under */
+
+static void rule(struct rule *r, __u64 need, __u8 out)
+{
+	*r = (struct rule){ .need = need, .out = out };
+}
+
+static void set_gen(__u8 out, __u16 port, __u32 gen)
+{
+	struct outbound o = { .port = port, .gen = gen };
+
+	put(skel->maps.outbounds, &(__u32){ out }, &o);
+}
+
+static __u64 netns_cookie(void)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	socklen_t len = sizeof(__u64);
+	__u64 cookie = 0;
+
+	getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &cookie, &len);
+	close(fd);
+	return cookie;
+}
+
+static void write_policy(void)
+{
+	struct config *cfg = &skel->bss->cfg;
+	struct net_bits nets[] = {
+		{ { ip("220.181.38.0"), 24, true }, B_CN },
+		{ { ip("5.154.155.54"), 31, true }, B_CN },
+		{ { ip("240e::"), 20, false }, B_CN },
+		{ { ip("192.168.50.77"), 32, true }, B_SRC },
+	};
+	struct table *t = calloc(1, sizeof(*t));
+	struct rule *r = skel->bss->routes;
+	struct lpm4 k4;
+	struct lpm6 k6;
+	__u32 i;
+
+	table_build(nets, NETS(nets), t);
+	bpf_map__set_max_entries(skel->maps.pages, t->npages);
+	bpf_map__set_max_entries(skel->maps.nets4, t->nnets4 + 1);
+	bpf_map__set_max_entries(skel->maps.nets6, t->nnets6 + 1);
+	bpf_map__set_max_entries(skel->maps.by_port, 16);
+	bpf_map__set_max_entries(skel->maps.by_mac, 16);
+	bpf_map__set_max_entries(skel->maps.seen, SEEN_RING);
+	if (bpfroute_bpf__load(skel))
+		die("load: %s", strerror(errno));
+	memcpy(skel->bss->tops, t->tops, sizeof(t->tops));
+	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
+	for (i = 0; i < t->npages; i++)
+		put(skel->maps.pages, &i, &t->pages[i]);
+	for (i = 0; i < t->nnets4; i++) {
+		k4 = (struct lpm4){ t->nets4[i].net.len,
+				    t->nets4[i].net.ip.a[3] };
+		put(skel->maps.nets4, &k4, &t->nets4[i].bits);
+	}
+	for (i = 0; i < t->nnets6; i++) {
+		k6.len = t->nets6[i].net.len;
+		memcpy(k6.addr, &t->nets6[i].net.ip, sizeof(k6.addr));
+		put(skel->maps.nets6, &k6, &t->nets6[i].bits);
+	}
+	*cfg = (struct config){ .netns = netns_cookie(),
+				.tcp_bits = B_TCP,
+				.udp_bits = B_UDP,
+				.saddr_mask = B_SRC,
+				.daddr_mask = B_CN,
+				.id = 1,
+				.mark_tproxy = MARK_TPROXY,
+				.mark_direct = MARK_DIRECT,
+				.mark_hijack = MARK_HIJACK,
+				.relay_port = RELAY,
+				.ndns = 1,
+				.monitor = 1 };
+	rule(&skel->bss->dns_rules[0], B_DNS, DNS_HIJACK);
+	rule(r++, B_GUEST | B_MAC2, HK);
+	rule(r++, B_SRC, HK);
+	rule(r++, B_GUEST | B_DOT, OUT_REJECT);
+	rule(r++, B_STUN, OUT_REJECT);
+	rule(r++, B_DOMAIN, HK);
+	rule(r++, B_CN, DIRECT);
+	rule(r++, 0, MAIN);
+	cfg->nroutes = r - skel->bss->routes;
+	set_gen(MAIN, 3000, 1);
+	set_gen(HK, 3001, 1);
+	set_gen(DIRECT, 0, 1);
+	put(skel->maps.by_port, &(__u16){ 53 }, &(__u64){ B_DNS });
+	put(skel->maps.by_port, &(__u16){ 853 }, &(__u64){ B_DOT });
+	put(skel->maps.by_port, &(__u16){ 3478 }, &(__u64){ B_STUN });
+	put(skel->maps.proxy_ports, &(__u16){ 3000 }, &(__u8){ MAIN });
+	put(skel->maps.proxy_ports, &(__u16){ 3001 }, &(__u8){ HK });
+	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
+	    &(__u64){ B_MAC2 });
+	put(skel->maps.by_iif, &guest, &(__u64){ B_GUEST });
+	put(skel->maps.dev_addrs, &guest,
+	    &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("10.99.0.2") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
+	    &(__u8){ 1 });
+	put(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
+	    &(__u64){ B_DOMAIN });
+	free(t);
+}
+
+/* ---- cases */
+
+static const struct side {
+	const char *name, *src, *gate, *foreign, *cn, *local;
+} sides[] = {
+	{ "v4", "192.168.50.10", "192.168.50.1", "8.8.8.8", "220.181.38.148",
+	  "10.99.0.2" },
+	{ "v6", "fd50::10", "fd50::1", "2001:4860:4860::8888", "240e::148",
+	  "fd99::2" },
+};
+
+#define SIDES(s) for (const struct side *s = sides; s < sides + 2; s++)
+
+static void route_program(void)
+{
+	static const struct {
+		const char *dst;
+		__u16 port;
+		int want;
+	} t[] = {
+		{ "8.8.8.8", 443, MAIN },
+		{ "2001:4860:4860::8888", 443, MAIN },
+		{ "220.181.38.0", 80, DIRECT },
+		{ "220.181.38.255", 80, DIRECT },
+		{ "220.181.39.0", 80, MAIN },
+		{ "220.181.37.255", 80, MAIN },
+		{ "5.154.155.54", 80, DIRECT },
+		{ "5.154.155.55", 80, DIRECT },
+		{ "5.154.155.53", 80, MAIN },
+		{ "5.154.155.56", 80, MAIN },
+		{ "240e::148", 80, DIRECT },
+		{ "240e:fff:ffff:ffff:ffff:ffff:ffff:ffff", 80, DIRECT },
+		{ "240f::", 80, MAIN },
+		{ "8.8.8.8", 3478, OUT_REJECT },
+		{ "151.101.65.140", 80, HK | ROUTE_RECORDED },
+		{ "127.0.0.1", 80, OUT_LOCAL },
+		{ "0.0.0.0", 80, OUT_LOCAL },
+		{ "224.0.0.1", 80, OUT_LOCAL },
+		{ "239.255.255.255", 80, OUT_LOCAL },
+		{ "240.0.0.1", 80, MAIN },
+		{ "255.255.255.255", 80, OUT_LOCAL },
+		{ "10.99.0.2", 80, OUT_LOCAL },
+		{ "::1", 80, OUT_LOCAL },
+		{ "::", 80, OUT_LOCAL },
+		{ "fe80::1", 80, OUT_LOCAL },
+		{ "febf::1", 80, OUT_LOCAL },
+		{ "fec0::1", 80, MAIN },
+		{ "ff02::1", 80, OUT_LOCAL },
+		{ "fd99::2", 80, OUT_LOCAL },
+	};
+	int i;
+
+	begin("[POL-01] the outbound of an address and a port");
+	for (i = 0; i < NETS(t); i++) {
+		struct ip d = ip(t[i].dst);
+		__u64 args[3] = { d.a[0] | (__u64)d.a[1] << 32,
+				  d.a[2] | (__u64)d.a[3] << 32,
+				  htons(t[i].port) };
+		LIBBPF_OPTS(bpf_test_run_opts, o, .ctx_in = args,
+			    .ctx_size_in = sizeof(args));
+
+		check(!bpf_prog_test_run_opts(
+			      bpf_program__fd(skel->progs.route), &o) &&
+			      (int)o.retval == t[i].want,
+		      "%s:%u: %#x, not %#x", t[i].dst, t[i].port, o.retval,
+		      t[i].want);
+	}
+}
+
+static void judged(void)
+{
+	struct result r;
+	struct flow *f;
+
+	SIDES(s)
+	{
+		struct {
+			struct pkt p;
+			int verdict;
+			__u32 mark;
+			int out;
+		} t[] = {
+			{ { s->src, s->foreign, 6, 4000, 443, TH_SYN },
+			  -1,
+			  MARK_TPROXY,
+			  MAIN },
+			{ { s->src, s->foreign, 17, 4000, 443, .size = 9 },
+			  -1,
+			  MARK_TPROXY,
+			  MAIN },
+			{ { s->src, s->cn, 6, 4001, 443, TH_SYN },
+			  -1,
+			  MARK_DIRECT,
+			  DIRECT },
+			{ { s->src, s->cn, 17, 4001, 443, .size = 9 },
+			  -1,
+			  MARK_DIRECT,
+			  DIRECT },
+			{ { s->src, s->cn, 6, 4002, 443, TH_SYN, .smac = mac2 },
+			  -1,
+			  MARK_TPROXY,
+			  HK },
+			{ { s->src, s->foreign, 6, 4003, 853, TH_SYN },
+			  REDIRECT,
+			  0,
+			  OUT_REJECT },
+			{ { s->src, s->foreign, 17, 4003, 3478, .size = 1 },
+			  REDIRECT,
+			  0,
+			  OUT_REJECT },
+			{ { s->src, s->foreign, 6, 4004, 853, TH_SYN,
+			    .smac = mac2 },
+			  -1,
+			  MARK_TPROXY,
+			  HK },
+		};
+
+		begin(s == sides ?
+			      "[GI-01] v4: a guest's first packet is judged and noted" :
+			      "[GI-01] v6: a guest's first packet is judged and noted");
+		forget_flows();
+		for (int i = 0; i < NETS(t); i++) {
+			r = from_guest(&t[i].p);
+			f = guest_flow(&t[i].p);
+			check(!r.err && r.verdict == t[i].verdict &&
+				      r.mark == t[i].mark,
+			      "%d: verdict %d mark %u", i, r.verdict, r.mark);
+			check(f && f->out == t[i].out &&
+				      f->gen == (t[i].out == OUT_REJECT ? 0 :
+									  1) &&
+				      f->source == mac_id(t[i].p.smac ?
+								  t[i].p.smac :
+								  mac1) &&
+				      f->kind == FLOW_DECIDED,
+			      "%d: noted as %d", i, f ? f->out : -1);
+		}
+	}
+	begin("[GI-02] the address a guest speaks from is a condition");
+	r = from_guest(&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1,
+				      80, TH_SYN });
+	check(r.verdict == -1 && r.mark == MARK_TPROXY, "%d %u", r.verdict,
+	      r.mark);
+	f = guest_flow(
+		&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1, 80 });
+	check(f && f->out == HK, "out %d", f ? f->out : -1);
+}
+
+static void constant(void)
+{
+	__u32 now = seconds();
+	struct result r;
+	struct flow *f;
+
+	SIDES(s)
+	{
+		struct pkt syn = { s->src, s->foreign, 6, 4100, 80, TH_SYN };
+		struct pkt ack = { s->src, s->foreign, 6, 4100, 80, TH_ACK, 10 };
+		struct pkt udp = { s->src, s->foreign, 17, 4100, 80, .size = 1 };
+		struct flow held = { .source = mac_id(mac1),
+				     .seen = now,
+				     .gen = 1,
+				     .out = DIRECT };
+		struct flow old = held;
+
+		begin(s == sides ?
+			      "[GI-03] v4: a flow keeps its outbound whatever the rules say" :
+			      "[GI-03] v6: a flow keeps its outbound whatever the rules say");
+		forget_flows();
+		put_flow(skel->maps.guest_flows, &ack, guest, held);
+		put_flow(skel->maps.guest_flows, &udp, guest, held);
+		r = from_guest(&ack);
+		check(r.verdict == -1 && r.mark == MARK_DIRECT, "tcp: %d %u",
+		      r.verdict, r.mark);
+		r = from_guest(&udp);
+		check(r.verdict == -1 && r.mark == MARK_DIRECT, "udp: %d %u",
+		      r.verdict, r.mark);
+		r = from_guest(&syn);
+		check(r.verdict == -1 && r.mark == MARK_TPROXY,
+		      "a new SYN is judged afresh: %d %u", r.verdict, r.mark);
+
+		begin(s == sides ?
+			      "[GI-04] v4: a UDP flow silent for 120 s is judged afresh, a TCP one is not" :
+			      "[GI-04] v6: a UDP flow silent for 120 s is judged afresh, a TCP one is not");
+		old.seen = now - 121;
+		put_flow(skel->maps.guest_flows, &ack, guest, old);
+		put_flow(skel->maps.guest_flows, &udp, guest, old);
+		r = from_guest(&ack);
+		check(r.mark == MARK_DIRECT, "tcp: %u", r.mark);
+		r = from_guest(&udp);
+		check(r.mark == MARK_TPROXY, "udp: %u", r.mark);
+		old.seen = now - 100;
+		put_flow(skel->maps.guest_flows, &udp, guest, old);
+		r = from_guest(&udp);
+		f = guest_flow(&udp);
+		check(r.mark == MARK_DIRECT && f && f->seen - now < 5,
+		      "udp after 100 s: %u", r.mark);
+
+		begin(s == sides ?
+			      "[GI-05] v4: another sender does not take over a flow" :
+			      "[GI-05] v6: another sender does not take over a flow");
+		put_flow(skel->maps.guest_flows, &ack, guest, held);
+		put_flow(skel->maps.guest_flows, &udp, guest, held);
+		ack.smac = udp.smac = mac2;
+		r = from_guest(&ack);
+		check(r.verdict == REDIRECT, "tcp of no connection: %d",
+		      r.verdict);
+		r = from_guest(&udp);
+		check(r.verdict == -1 && r.mark == MARK_TPROXY,
+		      "udp judged for its sender: %d %u", r.verdict, r.mark);
+		ack.smac = udp.smac = NULL;
+
+		begin(s == sides ?
+			      "[GI-06] v4: an outbound that gave its place to another ends its flows" :
+			      "[GI-06] v6: an outbound that gave its place to another ends its flows");
+		put_flow(skel->maps.guest_flows, &ack, guest, held);
+		put_flow(skel->maps.guest_flows, &udp, guest, held);
+		set_gen(DIRECT, 0, 2);
+		r = from_guest(&ack);
+		check(r.verdict == REDIRECT, "tcp: %d", r.verdict);
+		r = from_guest(&udp);
+		check(r.mark == MARK_TPROXY, "udp: %u", r.mark);
+		set_gen(DIRECT, 0, 1);
+	}
+}
+
+static void whose(void)
+{
+	struct result r;
+	int i;
+
+	begin("[GI-07] an address that is not routed to the guest's interface goes nowhere");
+	forget_flows();
+	{
+		const struct pkt t[] = {
+			{ "1.2.3.4", "8.8.8.8", 6, 1, 80, TH_SYN },
+			{ "1.2.3.4", "8.8.8.8", 17, 1, 80, .size = 1 },
+			{ "10.99.0.9", "8.8.8.8", 17, 1, 80, .size = 1 },
+			{ "127.0.0.1", "8.8.8.8", 17, 1, 80, .size = 1 },
+			{ "192.168.50.1", "8.8.8.8", 17, 1, 80, .size = 1 },
+			{ "2001:db8::1", "2001:4860:4860::8888", 6, 1, 80,
+			  TH_SYN },
+			{ "fd99::9", "2001:4860:4860::8888", 17, 1, 80,
+			  .size = 1 },
+			{ "::1", "2001:4860:4860::8888", 17, 1, 80, .size = 1 },
+			{ "fd50::1", "2001:4860:4860::8888", 17, 1, 80,
+			  .size = 1 },
+			{ "1.2.3.4", "8.8.8.8", 17, 1, 53, .size = 20 },
+			{ "1.2.3.4", "192.168.50.1", 17, 1, 53, .size = 20 },
+		};
+
+		for (i = 0; i < NETS(t); i++) {
+			r = from_guest(&t[i]);
+			check(r.verdict == TCX_DROP && !guest_flow(&t[i]),
+			      "%s: %d", t[i].src, r.verdict);
+		}
+	}
+
+	begin("[GI-10] an interface that forwards nothing lets nothing in from its guests");
+	sh("sysctl -qw net.ipv4.conf.guest0.forwarding=0 net.ipv6.conf.guest0.forwarding=0");
+	SIDES(s)
+	{
+		r = from_guest(
+			&(struct pkt){ s->src, s->foreign, 6, 2, 80, TH_SYN });
+		check(r.verdict == TCX_DROP, "%s: %d", s->name, r.verdict);
+	}
+	sh("sysctl -qw net.ipv4.conf.guest0.forwarding=1 net.ipv6.conf.guest0.forwarding=1");
+
+	begin("[GI-08] what is not from a guest is left alone");
+	{
+		struct pkt p = {
+			"192.168.50.10", "8.8.8.8", 6, 1, 3478, TH_SYN
+		};
+
+		r = run(skel->progs.guest_ingress, &p, uplink);
+		check(r.verdict == TCX_NEXT && !r.mark, "%d %u", r.verdict,
+		      r.mark);
+	}
+
+	begin("[GI-09] neither TCP nor UDP is left to the firewall, unmarked");
+	SIDES(s)
+	{
+		struct pkt p = { s->src, s->foreign,
+				 s == sides ? IPPROTO_ICMP : IPPROTO_ICMPV6 };
+
+		r = from_guest(&p);
+		check(r.verdict == TCX_NEXT && !r.mark, "%s: %d %u", s->name,
+		      r.verdict, r.mark);
+	}
+	{
+		__u8 arp[60] = { [12] = 0x08, [13] = 0x06, [15] = 1 };
+
+		memcpy(arp + 6, mac1, 6);
+		r = run_frame(skel->progs.guest_ingress, arp, sizeof(arp),
+			      guest, 0, 0, 0);
+		check(r.verdict == TCX_NEXT && !r.mark, "arp: %d", r.verdict);
+	}
+}
+
+static void no_connection(void)
+{
+	static const struct {
+		__u8 flags;
+		__u16 size;
+		__u32 seq, ack;
+		__u8 want;
+	} t[] = {
+		{ TH_ACK, 0, 2000, 0, TH_RST },
+		{ TH_ACK | TH_PUSH, 10, 2000, 0, TH_RST },
+		{ TH_FIN, 7, 0, 1008, TH_RST | TH_ACK },
+		{ TH_SYN | TH_ACK, 0, 2000, 0, TH_RST },
+		{ TH_FIN | TH_ACK, 0, 2000, 0, TH_RST },
+		{ 0, 5, 0, 1005, TH_RST | TH_ACK },
+	};
+	const struct tcphdr *th;
+	struct result r;
+	struct ip a, b;
+
+	SIDES(s)
+	{
+		int hl = s == sides ? 20 : 40;
+
+		begin(s == sides ?
+			      "[REJ-01] v4: a TCP segment of no connection is answered as RFC 9293 3.10.7.1 has it" :
+			      "[REJ-01] v6: a TCP segment of no connection is answered as RFC 9293 3.10.7.1 has it");
+		forget_flows();
+		for (int i = 0; i < NETS(t); i++) {
+			struct pkt p = { s->src, s->foreign, 6,	       4200,
+					 80,	 t[i].flags, t[i].size };
+
+			r = from_guest(&p);
+			th = (void *)(r.f + ETH_HLEN + hl);
+			if (!check(r.verdict == REDIRECT &&
+					   r.n == (size_t)ETH_HLEN + hl + 20,
+				   "%d: %d, %zu bytes", i, r.verdict, r.n))
+				continue;
+			check(sums_hold(&r, &a, &b), "%d: checksums", i);
+			check(same(&a, s->foreign) && same(&b, s->src) &&
+				      th->source == htons(80) &&
+				      th->dest == htons(4200),
+			      "%d: addresses or ports", i);
+			check(((const __u8 *)th)[13] == t[i].want &&
+				      ntohl(th->seq) == t[i].seq &&
+				      ntohl(th->ack_seq) == t[i].ack &&
+				      th->doff == 5 && !th->window,
+			      "%d: flags %#x seq %u ack %u", i,
+			      ((const __u8 *)th)[13], ntohl(th->seq),
+			      ntohl(th->ack_seq));
+			check(!memcmp(r.f, mac1, 6) &&
+				      !memcmp(r.f + 6, gate_mac, 6),
+			      "%d: hardware addresses", i);
+		}
+
+		begin(s == sides ?
+			      "[REJ-02] v4: what gets no answer: a reset, a cut segment, a packet not sent to this host alone" :
+			      "[REJ-02] v6: what gets no answer: a reset, a cut segment, a packet not sent to this host alone");
+		{
+			__u8 f[4096],
+				all[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+				other[6] = { 2, 9, 9, 9, 9, 9 };
+			struct pkt p = {
+				s->src, s->foreign, 6, 4201, 80, TH_RST
+			};
+			size_t n;
+
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "reset: %d", r.verdict);
+			p.flags = TH_ACK;
+			p.dmac = all;
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "to every station: %d",
+			      r.verdict);
+			p.dmac = other;
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "to another station: %d",
+			      r.verdict);
+			p.dmac = NULL;
+			n = build(f, &p);
+			f[ETH_HLEN + hl + 12] = 0x40;
+			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
+				      0, 0);
+			check(r.verdict == TCX_DROP,
+			      "a header length below 20: %d", r.verdict);
+			f[ETH_HLEN + hl + 12] = 0xf0;
+			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
+				      0, 0);
+			check(r.verdict == TCX_DROP,
+			      "a header longer than the packet: %d", r.verdict);
+			n = build(f, &p);
+			f[ETH_HLEN + (hl == 20 ? 2 : 4)] = 0x7f;
+			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
+				      0, 0);
+			check(r.verdict == TCX_DROP,
+			      "a length beyond the frame: %d", r.verdict);
+		}
+	}
+}
+
+static void refused(void)
+{
+	static const __u16 sizes[] = { 1,   2,	 3,    4,    100,  519,
+				       520, 521, 1183, 1184, 1185, 1400 };
+	struct result r;
+	struct ip a, b;
+
+	SIDES(s)
+	{
+		int hl = s == sides ? 20 : 40, cap = s == sides ? 548 : 1232;
+
+		begin(s == sides ?
+			      "[REJ-03] v4: a refused datagram is answered port unreachable, quoting up to 548 bytes" :
+			      "[REJ-03] v6: a refused datagram is answered port unreachable, quoting up to 1232 bytes");
+		for (int i = 0; i < NETS(sizes); i++) {
+			struct pkt p = {
+				s->src,	  s->foreign, 17,
+				4300 + i, 3478,	      .size = sizes[i]
+			};
+			int whole = hl + 8 + sizes[i],
+			    quote = whole < cap ? whole : cap;
+			const __u8 *icmp = r.f + ETH_HLEN + hl;
+			__u8 f[4096];
+
+			build(f, &p);
+			r = from_guest(&p);
+			if (!check(r.verdict == REDIRECT &&
+					   r.n == (size_t)ETH_HLEN + hl + 8 +
+							   quote,
+				   "%u: %d, %zu bytes", sizes[i], r.verdict,
+				   r.n))
+				continue;
+			check(sums_hold(&r, &a, &b), "%u: checksums", sizes[i]);
+			check(same(&a, s->gate) && same(&b, s->src),
+			      "%u: addresses", sizes[i]);
+			check(icmp[0] == (hl == 20 ? ICMP_DEST_UNREACH :
+						     ICMPV6_DEST_UNREACH) &&
+				      icmp[1] ==
+					      (hl == 20 ?
+						       ICMP_PORT_UNREACH :
+						       ICMPV6_PORT_UNREACH) &&
+				      !memcmp(icmp + 8, f + ETH_HLEN, quote),
+			      "%u: type %u code %u or quote", sizes[i], icmp[0],
+			      icmp[1]);
+		}
+
+		begin(s == sides ?
+			      "[REJ-04] v4: a refused flow is told once a second" :
+			      "[REJ-04] v6: a refused flow is told once a second");
+		{
+			struct pkt p = { s->src, s->foreign, 17,
+					 4400,	 3478,	     .size = 1 };
+			__u32 at;
+			int n = 0, i;
+
+			do {
+				at = seconds();
+				p.sport++;
+				for (i = n = 0; i < 20; i++)
+					n += from_guest(&p).verdict == REDIRECT;
+			} while (seconds() != at);
+			check(n == 1, "%d answers", n);
+			sleep(2);
+			r = from_guest(&p);
+			check(r.verdict == REDIRECT, "later: %d", r.verdict);
+		}
+	}
+	begin("[REJ-05] TCP with IP options or extension headers is answered port unreachable");
+	{
+		static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
+
+		r = from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 7,
+					      3478, TH_SYN, .options = 1 });
+		check(r.verdict == REDIRECT &&
+			      r.f[ETH_HLEN + 9] == IPPROTO_ICMP &&
+			      sums_hold(&r, &a, &b),
+		      "v4: %d", r.verdict);
+		r = from_guest(&(struct pkt){ "fd50::10",
+					      "2001:4860:4860::8888", 6, 7,
+					      3478, TH_SYN, .before = dest });
+		check(r.verdict == REDIRECT &&
+			      r.f[ETH_HLEN + 6] == IPPROTO_ICMPV6 &&
+			      sums_hold(&r, &a, &b),
+		      "v6: %d", r.verdict);
+	}
+}
+
+static void hijacked(void)
+{
+	struct result r, back;
+	struct flow *f;
+	struct ip a, b;
+
+	SIDES(s)
+	{
+		const struct {
+			const char *dst;
+			__u8 proto;
+		} t[] = { { s->foreign, 17 },
+			  { s->foreign, 6 },
+			  { s->gate, 17 },
+			  { s->gate, 6 } };
+
+		begin(s == sides ?
+			      "[DNSG-01] v4: a guest's query goes to the relay and its answer comes from where it was sent" :
+			      "[DNSG-01] v6: a guest's query goes to the relay and its answer comes from where it was sent");
+		forget_flows();
+		for (int i = 0; i < NETS(t); i++) {
+			struct pkt p = { s->src, t[i].dst, t[i].proto, 4500 + i,
+					 53,	 TH_SYN,   20 };
+			struct pkt ans = { s->gate, s->src,   t[i].proto,
+					   RELAY,   4500 + i, TH_SYN | TH_ACK,
+					   40 };
+			struct asker who = { ip(s->src), htons(4500 + i),
+					     t[i].proto, 0 };
+			struct ask ask = {};
+			const __u8 *l4;
+
+			r = from_guest(&p);
+			l4 = r.f + ETH_HLEN + (s == sides ? 20 : 40);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
+			      "%d: %d %u", i, r.verdict, r.mark);
+			check(sums_hold(&r, &a, &b) && same(&a, s->src) &&
+				      same(&b, s->gate) &&
+				      (l4[2] << 8 | l4[3]) == RELAY,
+			      "%d: rewritten wrong", i);
+			f = guest_flow(&p);
+			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
+			      "%d: noted wrong", i);
+			check(!bpf_map_lookup_elem(bpf_map__fd(skel->maps.asks),
+						   &who, &ask) &&
+				      ask.bits & B_GUEST &&
+				      ask.ifindex == guest,
+			      "%d: the relay does not know who asks", i);
+			back = run(skel->progs.guest_egress, &ans, guest);
+			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
+			check(back.verdict == TCX_NEXT &&
+				      sums_hold(&back, &a, &b) &&
+				      same(&a, t[i].dst) && same(&b, s->src) &&
+				      (l4[0] << 8 | l4[1]) == 53,
+			      "%d: the answer", i);
+		}
+
+		begin(s == sides ?
+			      "[DNSG-02] v4: a query in fragments, and one that finds no address to go to, go nowhere" :
+			      "[DNSG-02] v6: a query in fragments, and one that finds no address to go to, go nowhere");
+		{
+			struct pkt p = { s->src,       s->foreign,
+					 17,	       4600,
+					 53,	       .size = 16,
+					 .more = true, .fragment = true,
+					 .id = 77 };
+			struct dev_addrs none = {}, had = { ip("192.168.50.1"),
+							    ip("fd50::1") };
+
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "first fragment: %d",
+			      r.verdict);
+			p.frag = 3;
+			p.more = false;
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "later fragment: %d",
+			      r.verdict);
+			put(skel->maps.dev_addrs, &guest, &none);
+			r = from_guest(&(struct pkt){ s->src, s->foreign, 17,
+						      4601, 53, .size = 16 });
+			check(r.verdict != TCX_NEXT && !r.mark,
+			      "no address: %d", r.verdict);
+			put(skel->maps.dev_addrs, &guest, &had);
+		}
+
+		begin(s == sides ?
+			      "[DNSG-03] v4: a flow that went to the relay's earlier port is judged afresh" :
+			      "[DNSG-03] v6: a flow that went to the relay's earlier port is judged afresh");
+		{
+			struct pkt p = { s->src, s->foreign, 17,
+					 4700,	 53,	     .size = 16 };
+			struct flow old = { .source = mac_id(mac1),
+					    .seen = seconds(),
+					    .out = OUT_LOCAL,
+					    .kind = FLOW_NAT,
+					    .to = { ip(s->gate), htons(5299),
+						    0 } };
+
+			put_flow(skel->maps.guest_flows, &p, guest, old);
+			r = from_guest(&p);
+			f = guest_flow(&p);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK &&
+				      f && f->to.port == htons(RELAY),
+			      "%d %u", r.verdict, r.mark);
+		}
+	}
+	begin("[DNSG-04] a datagram without a checksum keeps none");
+	{
+		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 4800, 53,
+				 .size = 20 };
+		__u8 f[4096];
+		size_t n = build(f, &p);
+
+		f[ETH_HLEN + 26] = f[ETH_HLEN + 27] = 0;
+		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		check(r.verdict == TCX_NEXT && !r.f[ETH_HLEN + 26] &&
+			      !r.f[ETH_HLEN + 27],
+		      "%d %02x%02x", r.verdict, r.f[ETH_HLEN + 26],
+		      r.f[ETH_HLEN + 27]);
+	}
+	begin("[DNSG-05] a checksum the device took of the whole packet stays right");
+	SIDES(s)
+	{
+		for (int proto = 6; proto <= 17; proto += 11) {
+			struct pkt p = { s->src, s->foreign, proto, 4900,
+					 53,	 TH_SYN,     21 };
+			__u8 f[4096];
+			size_t n = build(f, &p);
+
+			r = run_frame(skel->progs.guest_ingress, f, n, guest, 0,
+				      0, BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
+			check(!r.err && r.mark == MARK_HIJACK,
+			      "%s proto %d: %s", s->name, proto,
+			      strerror(-r.err));
+		}
+	}
+}
+
+static void fragments(void)
+{
+	static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
+	struct result r;
+
+	SIDES(s)
+	{
+		const struct {
+			const char *dst;
+			__u16 port;
+			int first, later;
+			__u32 mark;
+		} t[] = {
+			{ s->foreign, 443, TCX_NEXT, TCX_NEXT, MARK_TPROXY },
+			{ s->cn, 443, TCX_NEXT, TCX_NEXT, MARK_DIRECT },
+			{ s->foreign, 3478, REDIRECT, TCX_DROP, 0 },
+			{ s->gate, 9999, TCX_NEXT, TCX_NEXT, 0 },
+		};
+
+		begin(s == sides ?
+			      "[FRAG-01] v4: the later fragments of a datagram share the fate of the first" :
+			      "[FRAG-01] v6: the later fragments of a datagram share the fate of the first");
+		forget_flows();
+		for (int i = 0; i < NETS(t); i++) {
+			struct pkt p = { s->src,       t[i].dst,
+					 17,	       5000 + i,
+					 t[i].port,    .size = 16,
+					 .more = true, .fragment = true,
+					 .id = 100 + i };
+
+			r = from_guest(&p);
+			check(r.verdict == t[i].first && r.mark == t[i].mark,
+			      "%d first: %d %u", i, r.verdict, r.mark);
+			p.frag = 3;
+			r = from_guest(&p);
+			check(r.verdict == t[i].later && r.mark == t[i].mark,
+			      "%d middle: %d %u", i, r.verdict, r.mark);
+			p.frag = 5;
+			p.more = false;
+			r = from_guest(&p);
+			check(r.verdict == t[i].later && r.mark == t[i].mark,
+			      "%d last: %d %u", i, r.verdict, r.mark);
+		}
+
+		begin(s == sides ?
+			      "[FRAG-02] v4: a later fragment of a packet nobody has judged goes nowhere, unless this host takes it" :
+			      "[FRAG-02] v6: a later fragment of a packet nobody has judged goes nowhere, unless this host takes it");
+		{
+			struct pkt p = { s->src,    s->foreign,
+					 17,	    .size = 16,
+					 .frag = 3, .fragment = true,
+					 .id = 900 };
+
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "foreign: %d", r.verdict);
+			p.dst = s->cn;
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "cn: %d", r.verdict);
+			p.dst = s->gate;
+			r = from_guest(&p);
+			check(r.verdict == TCX_NEXT && !r.mark, "gate: %d",
+			      r.verdict);
+			p.dst = s->foreign;
+			p.id = 100;
+			r = from_guest(&p);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+			      "known: %d", r.verdict);
+			p.smac = mac2;
+			r = from_guest(&p);
+			check(r.verdict == TCX_DROP, "of another sender: %d",
+			      r.verdict);
+		}
+	}
+	begin("[FRAG-03] v6: a header behind the fragment header does not hide the port from the first fragment");
+	{
+		struct pkt p = { "fd50::10",   "2001:4860:4860::8888",
+				 17,	       5100,
+				 443,	       .size = 16,
+				 .more = true, .fragment = true,
+				 .id = 1000,   .after = dest };
+
+		r = from_guest(&p);
+		check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+		      "first: %d %u", r.verdict, r.mark);
+		p.frag = 4;
+		p.more = false;
+		p.after = NULL;
+		p.proto = IPPROTO_DSTOPTS;
+		r = from_guest(&p);
+		check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+		      "last: %d %u", r.verdict, r.mark);
+	}
+	begin("[FRAG-04] a first fragment too short for the ports goes nowhere");
+	r = from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
+				      .size = 16, .more = true, .id = 1100,
+				      .cut = 22 });
+	check(r.verdict == TCX_DROP, "v4: %d", r.verdict);
+	r = from_guest(&(struct pkt){
+		"fd50::10", "2001:4860:4860::8888", 17, 1, 443, .size = 16,
+		.more = true, .fragment = true, .id = 1100, .cut = 50 });
+	check(r.verdict == TCX_DROP, "v6: %d", r.verdict);
+	begin("[FRAG-05] v6: a fragment header on a whole packet changes nothing");
+	r = from_guest(&(struct pkt){ "fd50::10", "240e::148", 6, 5200, 443,
+				      TH_SYN, .fragment = true, .id = 1200 });
+	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
+	      r.verdict, r.mark);
+}
+
+static void headers(void)
+{
+	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
+	static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
+	static const __u8 routing[] = { IPPROTO_ROUTING, 0xff };
+	static const __u8 auth[] = { IPPROTO_AH, 0xff };
+	static const __u8 many[] = { IPPROTO_HOPOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_ROUTING, IPPROTO_AH,
+				     IPPROTO_DSTOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_DSTOPTS, 0xff };
+	static const __u8 over[] = { IPPROTO_HOPOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_DSTOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_DSTOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_DSTOPTS, IPPROTO_DSTOPTS,
+				     IPPROTO_DSTOPTS, 0xff };
+	static const __u8 *const chains[] = { hop, dest, routing, auth, many };
+	struct result r;
+	int i;
+
+	begin("[HDR-01] v6: extension headers do not hide what a packet carries");
+	forget_flows();
+	for (i = 0; i < NETS(chains); i++) {
+		struct pkt p = { "fd50::10",	     "240e::148", 17,
+				 5300 + i,	     443,	  .size = 9,
+				 .before = chains[i] };
+
+		r = from_guest(&p);
+		check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT,
+		      "chain %d: %d %u", i, r.verdict, r.mark);
+		p.dst = "2001:4860:4860::8888";
+		p.dport = 3478;
+		r = from_guest(&p);
+		check(r.verdict == REDIRECT, "chain %d refused: %d", i,
+		      r.verdict);
+		p.dport = 53;
+		r = from_guest(&p);
+		check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
+		      "chain %d query: %d %u", i, r.verdict, r.mark);
+	}
+	begin("[HDR-02] v6: more than eight extension headers, or one that is cut, go nowhere");
+	r = from_guest(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
+				      .size = 9, .before = over });
+	check(r.verdict == TCX_DROP, "nine: %d", r.verdict);
+	r = from_guest(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
+				      .size = 9, .before = dest, .cut = 44 });
+	check(r.verdict == TCX_DROP, "cut: %d", r.verdict);
+	r = from_guest(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
+				      .size = 9, .cut = 42 });
+	check(r.verdict == TCX_DROP, "no ports: %d", r.verdict);
+	begin("[HDR-03] v4: options are stepped over; a header length below five words goes nowhere");
+	r = from_guest(&(struct pkt){ "192.168.50.10", "220.181.38.148", 17,
+				      5400, 443, .size = 9, .options = 10 });
+	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
+	      r.verdict, r.mark);
+	{
+		struct pkt p = {
+			"192.168.50.10", "220.181.38.148", 17, 5401, 443,
+			.size = 9
+		};
+		__u8 f[4096];
+		size_t n = build(f, &p);
+
+		f[ETH_HLEN] = 0x44;
+		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		check(r.verdict == TCX_DROP, "ihl 4: %d", r.verdict);
+	}
+	begin("[HDR-04] a tag left in the frame goes nowhere");
+	r = from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
+				      .size = 30, .tag = 0x8100 });
+	check(r.verdict == TCX_DROP, "802.1Q: %d", r.verdict);
+	r = from_guest(&(struct pkt){ "fd50::10", "2001:4860:4860::8888", 17, 1,
+				      443, .size = 30, .tag = 0x88a8 });
+	check(r.verdict == TCX_DROP, "802.1ad: %d", r.verdict);
+}
+
+static void closing(void)
+{
+	struct pkt out = { "192.168.50.10", "8.8.8.8", 6, 5500, 80, TH_SYN };
+	struct pkt in = { "8.8.8.8", "192.168.50.10", 6, 80,
+			  5500,	     TH_FIN | TH_ACK };
+	struct flow *f;
+
+	begin("[GE-01] a guest's connection is over when both ends have finished, or one resets it");
+	forget_flows();
+	from_guest(&out);
+	f = guest_flow(&out);
+	check(f && !f->over, "after the SYN");
+	run(skel->progs.guest_egress, &in, guest);
+	f = guest_flow(&out);
+	check(f && f->over == FLOW_PEER_DONE, "after the peer's FIN");
+	out.flags = TH_FIN | TH_ACK;
+	from_guest(&out);
+	f = guest_flow(&out);
+	check(f && f->over == FLOW_OVER, "after both");
+	out.flags = TH_SYN;
+	from_guest(&out);
+	f = guest_flow(&out);
+	check(f && !f->over, "opened again");
+	in.flags = TH_RST;
+	run(skel->progs.guest_egress, &in, guest);
+	f = guest_flow(&out);
+	check(f && f->over == FLOW_OVER, "after the peer's reset");
+	begin("[GE-02] what goes to a guest is not judged");
+	{
+		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
+				 5501,	    .size = 20 };
+		struct result r = run(skel->progs.guest_egress, &p, guest);
+		__u8 f4[4096];
+		size_t n = build(f4, &p);
+
+		check(r.verdict == TCX_NEXT && r.n == n && !memcmp(r.f, f4, n),
+		      "%d", r.verdict);
+	}
+}
+
+static void uplinks(void)
+{
+	struct pkt p = { "10.99.0.2", "8.8.8.8", 17, 5600, 443, .size = 9 };
+	struct result r;
+	__u8 f[4096];
+	size_t n = build(f, &p);
+
+	begin("[UP-01] what is marked for a proxy turns back into this host");
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+	check(r.verdict == TCX_NEXT, "without the mark: %d", r.verdict);
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
+		      0);
+	check(r.verdict == TCX_DROP, "an interface nobody prepared: %d",
+	      r.verdict);
+	put(skel->maps.armed, &uplink, &(__u8){ ARMED_ETHER });
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
+		      0);
+	check(r.verdict == REDIRECT && r.n == n && r.f[12] == 8 &&
+		      !memcmp(r.f + ETH_HLEN, f + ETH_HLEN, n - ETH_HLEN),
+	      "prepared: %d", r.verdict);
+	begin("[UP-02] a guest's packet with the proxy's mark never leaves");
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY,
+		      guest, 0);
+	check(r.verdict == TCX_DROP, "%d", r.verdict);
+	begin("[UP-03] without a proxy no mark means anything");
+	skel->bss->cfg.mark_tproxy = 0;
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+	check(r.verdict == TCX_NEXT, "%d", r.verdict);
+	skel->bss->cfg.mark_tproxy = MARK_TPROXY;
+}
+
+static void kept_shut(void)
+{
+	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
+	const struct {
+		const char *what;
+		struct pkt p;
+		int want;
+	} t[] = {
+		{ "v4 SYN", { "10.99.0.2", "8.8.8.8", 6, 1, 80, TH_SYN }, 0 },
+		{ "v6 SYN",
+		  { "fd99::2", "2001:4860:4860::8888", 6, 1, 80, TH_SYN },
+		  0 },
+		{ "v4 SYN+ACK",
+		  { "10.99.0.2", "8.8.8.8", 6, 80, 1, TH_SYN | TH_ACK },
+		  1 },
+		{ "v6 ACK",
+		  { "fd99::2", "2001:4860:4860::8888", 6, 80, 1, TH_ACK },
+		  1 },
+		{ "v4 UDP",
+		  { "10.99.0.2", "8.8.8.8", 17, 1, 53, .size = 9 },
+		  0 },
+		{ "v6 UDP",
+		  { "fd99::2", "2001:4860:4860::8888", 17, 1, 53, .size = 9 },
+		  0 },
+		{ "DHCP",
+		  { "0.0.0.0", "255.255.255.255", 17, 68, 67, .size = 9 },
+		  1 },
+		{ "DHCPv6",
+		  { "fe80::1", "ff02::1:2", 17, 546, 547, .size = 9 },
+		  1 },
+		{ "UDP to 67",
+		  { "10.99.0.2", "8.8.8.8", 17, 1, 67, .size = 9 },
+		  0 },
+		{ "UDP from 68",
+		  { "10.99.0.2", "8.8.8.8", 17, 68, 53, .size = 9 },
+		  0 },
+		{ "v4 ICMP", { "10.99.0.2", "8.8.8.8", 1 }, 1 },
+		{ "v6 ICMP", { "fd99::2", "2001:4860:4860::8888", 58 }, 1 },
+		{ "GRE", { "10.99.0.2", "8.8.8.8", 47 }, 0 },
+		{ "v6 UDP behind a header",
+		  { "fd99::2", "2001:4860:4860::8888", 17, 1, 443, .size = 9,
+		    .before = hop },
+		  0 },
+		{ "v6 SYN behind a header",
+		  { "fd99::2", "2001:4860:4860::8888", 6, 1, 443, TH_SYN,
+		    .before = hop },
+		  0 },
+		{ "v6 MLD behind a header",
+		  { "fe80::1", "ff02::16", 58, .before = hop },
+		  1 },
+		{ "v4 first fragment",
+		  { "10.99.0.2", "8.8.8.8", 17, 1, 443, .size = 16,
+		    .more = true },
+		  0 },
+		{ "v4 later fragment",
+		  { "10.99.0.2", "8.8.8.8", 17, .size = 16, .frag = 3 },
+		  0 },
+	};
+	struct result r;
+	int i;
+
+	begin("[SHUT-01] while nothing decides, this host starts nothing");
+	for (i = 0; i < NETS(t); i++) {
+		r = run(shut->progs.shut, &t[i].p, uplink);
+		check(!r.err && r.verdict == t[i].want, "%s: %d", t[i].what,
+		      r.verdict);
+	}
+	r = run(shut->progs.shut,
+		&(struct pkt){ "127.0.0.1", "127.0.0.1", 6, 1, 80, TH_SYN }, 1);
+	check(r.verdict == 1, "within this host: %d", r.verdict);
+}
+
+/* ---- the lookup of the proxies' sockets */
+
+static int listener(int type, __u16 port, __u64 *cookie)
+{
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6,
+				  .sin6_port = htons(port) };
+	int fd = socket(AF_INET6, type, 0), on = 1;
+	socklen_t len = sizeof(*cookie);
+
+	if (fd < 0 ||
+	    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
+	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)) ||
+	    bind(fd, (struct sockaddr *)&a, sizeof(a)) ||
+	    (!(type & SOCK_DGRAM) && listen(fd, 8)) ||
+	    getsockopt(fd, SOL_SOCKET, SO_COOKIE, cookie, &len))
+		die("socket: %s", strerror(errno));
+	return fd;
+}
+
+/* BPF_PROG_TEST_RUN takes no interface for a lookup: this is what comes in from
+ * the internet.
+ */
+static int look(__u8 proto, const char *src, __u16 sport, const char *dst,
+		__u16 dport, __u64 *cookie)
+{
+	struct ip s = ip(src), d = ip(dst);
+	bool v6 = strchr(src, ':');
+	struct bpf_sk_lookup c = { .family = v6 ? AF_INET6 : AF_INET,
+				   .protocol = proto,
+				   .remote_port = htons(sport),
+				   .local_port = dport };
+	LIBBPF_OPTS(bpf_test_run_opts, o, .ctx_in = &c,
+		    .ctx_size_in = sizeof(c), .ctx_out = &c,
+		    .ctx_size_out = sizeof(c));
+
+	if (v6) {
+		memcpy(c.remote_ip6, &s, 16);
+		memcpy(c.local_ip6, &d, 16);
+	} else {
+		c.remote_ip4 = s.a[3];
+		c.local_ip4 = d.a[3];
+	}
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.deliver), &o))
+		return -errno;
+	*cookie = c.cookie;
+	return o.retval;
+}
+
+static struct sockaddr_in6 name_of(const char *addr, __u16 port, socklen_t *len)
+{
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6,
+				  .sin6_port = htons(port) };
+	struct sockaddr_in a4 = { .sin_family = AF_INET,
+				  .sin_port = htons(port) };
+
+	*len = sizeof(a);
+	if (inet_pton(AF_INET6, addr, &a.sin6_addr) == 1)
+		return a;
+	*len = sizeof(a4);
+	inet_pton(AF_INET, addr, &a4.sin_addr);
+	memcpy(&a, &a4, sizeof(a4));
+	return a;
+}
+
+/* Sends what p says from this host with the proxy's mark, or as a guest, and
+ * tells which of the sockets got it; -1 when none did.
+ */
+static int arrives(const struct pkt *p, bool as_guest, const int *fds, int nfds)
+{
+	struct sockaddr_ll ll = { .sll_family = AF_PACKET,
+				  .sll_ifindex = if_nametoindex("guest1"),
+				  .sll_halen = 6 };
+	struct sockaddr_in6 from, to;
+	int fd, i, got = -1, c, on = 1;
+	socklen_t len;
+	__u8 f[4096];
+	size_t n;
+
+	if (as_guest) {
+		n = build(f, p);
+		fd = socket(AF_PACKET, SOCK_RAW, 0);
+		if (sendto(fd, f, n, 0, (struct sockaddr *)&ll, sizeof(ll)) < 0)
+			die("guest1: %s", strerror(errno));
+	} else {
+		from = name_of(p->src, p->sport, &len);
+		to = name_of(p->dst, p->dport, &len);
+		fd = socket(from.sin6_family,
+			    (p->proto == 6 ? SOCK_STREAM : SOCK_DGRAM) |
+				    SOCK_NONBLOCK,
+			    0);
+		if (setsockopt(fd, SOL_SOCKET, SO_MARK, &on, sizeof(on)) ||
+		    bind(fd, (struct sockaddr *)&from, len))
+			die("%s:%u: %s", p->src, p->sport, strerror(errno));
+		connect(fd, (struct sockaddr *)&to, len);
+		if (p->proto == 17)
+			send(fd, "q", 1, 0);
+	}
+	usleep(50000);
+	for (i = 0; i < nfds; i++) {
+		if (i & 1) {
+			if (recv(fds[i], f, sizeof(f), MSG_DONTWAIT) >= 0)
+				got = i;
+			continue;
+		}
+		c = accept4(fds[i], NULL, NULL, SOCK_NONBLOCK);
+		if (c >= 0) {
+			got = i;
+			close(c);
+		}
+	}
+	close(fd);
+	return got;
+}
+
+static void delivered(void)
+{
+	int fds[4], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
+	struct bpf_link *lookup =
+		bpf_program__attach_netns(skel->progs.deliver, ns);
+	struct bpf_link *in =
+		bpf_program__attach_tcx(skel->progs.guest_ingress, guest, NULL);
+	__u64 want[2][2], got;
+
+	if (!lookup || !in)
+		die("attach: %s", strerror(errno));
+	sh("ip rule add fwmark 1 lookup 100; ip -6 rule add fwmark 1 lookup 100;"
+	   "ip route add local default dev lo table 100;"
+	   "ip -6 route add local default dev lo table 100");
+	for (i = 0; i < 4; i++) {
+		fds[i] = listener((i & 1 ? SOCK_DGRAM : SOCK_STREAM) |
+					  SOCK_NONBLOCK,
+				  3000 + i / 2, &want[i / 2][i & 1]);
+		put(skel->maps.proxies, &(__u32){ i }, &(__u64){ fds[i] });
+	}
+	SIDES(s)
+	{
+		begin(s == sides ?
+			      "[SKL-01] v4: a flow for a proxy finds the socket registered for it" :
+			      "[SKL-01] v6: a flow for a proxy finds the socket registered for it");
+		forget_flows();
+		for (i = 0; i < 4; i++) {
+			struct pkt p = { s->local, s->foreign, i & 1 ? 17 : 6,
+					 6000 + i, 443,	       .size = 1 };
+			struct flow f = { .seen = seconds(),
+					  .gen = 1,
+					  .out = i / 2 };
+
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = arrives(&p, false, fds, 4);
+			check(r == i, "this host, %d: %d", i, r);
+			p.sport += 10;
+			p.dport = RELAY;
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = arrives(&p, false, fds, 4);
+			check(r == i,
+			      "to a port numbered as the relay's, %d: %d", i,
+			      r);
+			p.sport += 10;
+			p.dport = 3000;
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = arrives(&p, false, fds, 4);
+			check(r == i, "to a port numbered as a proxy's, %d: %d",
+			      i, r);
+		}
+		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6100, 443,
+					   .size = 1 },
+			    true, fds, 4);
+		check(r == 1, "guest: %d", r);
+		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6101, 443,
+					   .size = 1, .smac = mac2 },
+			    true, fds, 4);
+		check(r == 3, "the other guest: %d", r);
+
+		begin(s == sides ?
+			      "[SKL-02] v4: what no flow accounts for is dropped, or left alone when it is not ours" :
+			      "[SKL-02] v6: what no flow accounts for is dropped, or left alone when it is not ours");
+		for (i = 6; i <= 17; i += 11) {
+			struct pkt p = { s->local, s->foreign, i,
+					 7000,	   443,	       .size = 1 };
+			struct flow f = { .seen = seconds(),
+					  .gen = 9,
+					  .out = MAIN };
+
+			r = arrives(&p, false, fds, 4);
+			check(r < 0, "proto %d of this host: %d", i, r);
+			p.sport++;
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = arrives(&p, false, fds, 4);
+			check(r < 0,
+			      "proto %d for an outbound that is gone: %d", i,
+			      r);
+			f.gen = 0;
+			f.out = OUT_REJECT;
+			p.sport++;
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = arrives(&p, false, fds, 4);
+			check(r < 0, "proto %d, refused: %d", i, r);
+			r = look(i, s->src, 7000, s->foreign, 443, &got);
+			check(r == SK_PASS && !got,
+			      "proto %d on another interface: %d", i, r);
+		}
+
+		begin(s == sides ?
+			      "[SKL-03] v4: the relay hears only who was sent to it" :
+			      "[SKL-03] v6: the relay hears only who was sent to it");
+		for (i = 6; i <= 17; i += 11) {
+			struct asker who = { ip(s->src), htons(7100), i, 0 };
+			struct ask ask = { .ifindex = guest };
+
+			r = look(i, s->src, 7100, s->gate, RELAY, &got);
+			check(r == SK_DROP, "proto %d, not sent: %d", i, r);
+			put(skel->maps.asks, &who, &ask);
+			r = look(i, s->src, 7100, s->gate, RELAY, &got);
+			check(r == SK_PASS && !got, "proto %d, sent: %d", i, r);
+		}
+
+		begin(s == sides ?
+			      "[SKL-04] v4: a proxy's port is open to this host's TCP alone" :
+			      "[SKL-04] v6: a proxy's port is open to this host's TCP alone");
+		r = look(6, s->local, 7200, s->local, 3000, &got);
+		check(r == SK_PASS && got == want[0][0], "this host: %d", r);
+		r = look(17, s->local, 7200, s->local, 3000, &got);
+		check(r == SK_DROP, "this host, UDP: %d", r);
+		r = look(6, s == sides ? "99.99.99.2" : "2a00:99::2", 7200,
+			 s->local, 3000, &got);
+		check(r == SK_DROP, "the internet: %d", r);
+		r = arrives(&(struct pkt){ s->src, s->gate, 17, 7201, 3000,
+					   .size = 1 },
+			    true, fds, 4);
+		check(r < 0, "guest: %d", r);
+	}
+	begin("[SKL-05] without the proxy's socket nothing gets what was meant for it");
+	{
+		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 7300, 443,
+				 .size = 1 };
+		__u64 other;
+		int two[2];
+
+		for (i = 0; i < 4; i++)
+			close(fds[i]);
+		two[0] = listener(SOCK_STREAM | SOCK_NONBLOCK, 3000, &other);
+		two[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, 3000, &other);
+		r = arrives(&p, true, two, 2);
+		check(r < 0, "somebody else on the port, guest: %d", r);
+		r = look(6, "10.99.0.2", 7301, "10.99.0.2", 3000, &got);
+		check(r == SK_DROP && !got, "tcp to the port: %d", r);
+		close(two[0]);
+		close(two[1]);
+	}
+	bpf_link__destroy(lookup);
+	bpf_link__destroy(in);
+	close(ns);
+}
+
+/* ---- packets nobody meant, and policy that changes under them */
+
+static __u32 seed = 1;
+
+static __u32 rnd(void)
+{
+	seed ^= seed << 13;
+	seed ^= seed >> 17;
+	return seed ^= seed << 5;
+}
+
+static void random_frames(void)
+{
+	static const __u8 next[] = { 0, 6, 17, 43, 44, 51, 58, 60, 135 };
+	int i, j, bad = 0;
+	struct result r;
+	__u8 f[512];
+	size_t n;
+
+	begin("[FUZZ-01] a frame of random headers is passed marked, answered or dropped, never passed as judged without a mark");
+	forget_flows();
+	for (i = 0; i < 60000 && bad < 5; i++) {
+		struct pkt p = { i & 1 ? "192.168.50.10" : "fd50::10",
+				 i & 1 ? "8.8.8.8" : "2001:4860:4860::8888",
+				 rnd() & 1 ? 6 : 17,
+				 rnd(),
+				 rnd() & 3 ? rnd() : 53,
+				 rnd() & 0x3f,
+				 rnd() % 64 };
+		__u8 *l4, proto;
+		bool whole, icmp;
+
+		n = build(f, &p);
+		for (j = rnd() % 4; j; j--)
+			f[ETH_HLEN + rnd() % (i & 1 ? 12 : 8)] = rnd();
+		if (!(i & 1) && rnd() & 1)
+			f[ETH_HLEN + 6] = next[rnd() % sizeof(next)];
+		if (rnd() & 1)
+			n = ETH_HLEN + (i & 1 ? 20 : 40) +
+			    rnd() % (n - ETH_HLEN - (i & 1 ? 20 : 40) + 1);
+		r = run_frame(skel->progs.guest_ingress, f, n, guest, 0, 0, 0);
+		if (r.err)
+			continue;
+		l4 = f + ETH_HLEN + ((f[ETH_HLEN] & 15) * 4);
+		proto = i & 1 ? f[ETH_HLEN + 9] : f[ETH_HLEN + 6];
+		whole = n >= (size_t)(l4 - f) + 4;
+		icmp = proto != 6 && proto != 17;
+		if (r.verdict != TCX_NEXT && r.verdict != TCX_DROP &&
+		    r.verdict != REDIRECT)
+			bad += !check(false, "%d: verdict %d", i, r.verdict);
+		if (r.verdict == TCX_NEXT && !r.mark && !icmp && whole)
+			bad += !check(false, "%d: proto %u passed unmarked", i,
+				      proto);
+	}
+	check(i == 60000, "stopped after %d", i);
+}
+
+static volatile bool stop;
+
+static void *change(void *arg)
+{
+	__u32 gen = 1;
+
+	(void)arg;
+	while (!stop) {
+		gen++;
+		set_gen(MAIN, 3000, gen);
+		set_gen(HK, gen & 1 ? 3001 : 0, gen);
+		put(skel->maps.records, &(struct ip[]){ ip("8.8.8.8") },
+		    &(__u64){ gen & 2 ? B_DOMAIN : 0 });
+	}
+	return NULL;
+}
+
+static void *send_packets(void *arg)
+{
+	long wrong = 0;
+	int i, id = (long)arg;
+
+	for (i = 0; i < 20000; i++) {
+		struct pkt p = { "192.168.50.10",
+				 i & 1 ? "8.8.8.8" : "220.181.38.148",
+				 i & 2 ? 6 : 17,
+				 10000 + id * 1000 + i % 500,
+				 443,
+				 TH_SYN,
+				 5 };
+		struct result r = from_guest(&p);
+
+		if (r.verdict != TCX_NEXT ||
+		    (i & 1 ? r.mark != MARK_TPROXY && r.mark != MARK_DIRECT :
+			     r.mark != MARK_DIRECT))
+			wrong++;
+	}
+	return (void *)wrong;
+}
+
+static void races(void)
+{
+	pthread_t changer, senders[4];
+	void *wrong;
+	long i;
+
+	begin("[RACE-01] while the outbounds and records change under it, every packet still gets one whole decision");
+	forget_flows();
+	pthread_create(&changer, NULL, change, NULL);
+	for (i = 0; i < 4; i++)
+		pthread_create(&senders[i], NULL, send_packets, (void *)i);
+	for (i = 0; i < 4; i++) {
+		pthread_join(senders[i], &wrong);
+		check(!wrong, "sender %ld: %ld packets", i, (long)wrong);
+	}
+	stop = true;
+	pthread_join(changer, NULL);
+}
+
+static void place(void)
+{
+	struct ifreq ifr = { .ifr_name = "guest0" };
+	int fd;
+
+	if (unshare(CLONE_NEWNET))
+		die("a network namespace: %s", strerror(errno));
+	sh("ip link set lo up;"
+	   "ip link add guest0 type veth peer name guest1;"
+	   "ip link add up0 type veth peer name up1;"
+	   "ip addr add 192.168.50.1/24 dev guest0;"
+	   "ip addr add fd50::1/64 dev guest0 nodad;"
+	   "ip addr add 10.99.0.2/24 dev up0;"
+	   "ip addr add fd99::2/64 dev up0 nodad;"
+	   "ip link set guest0 up; ip link set guest1 up;"
+	   "ip link set up0 up; ip link set up1 up;"
+	   "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1;"
+	   "ip route add default via 10.99.0.1;"
+	   "ip -6 route add default via fd99::1");
+	guest = if_nametoindex("guest0");
+	uplink = if_nametoindex("up0");
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0 || ioctl(fd, SIOCGIFHWADDR, &ifr))
+		die("guest0: %s", strerror(errno));
+	memcpy(gate_mac, ifr.ifr_hwaddr.sa_data, 6);
+	close(fd);
+}
+
+int main(void)
+{
+	struct bpf_map *map;
+
+	printf("TAP version 13\n");
+	place();
+	skel = bpfroute_bpf__open();
+	shut = shut_bpf__open_and_load();
+	if (!skel || !shut)
+		die("open: %s", strerror(errno));
+	bpf_object__for_each_map(map, skel->obj)
+		bpf_map__set_pin_path(map, NULL);
+	begin("[LOAD-01] every program passes the verifier of this kernel");
+	write_policy();
+	check(true, "loaded");
+
+	route_program();
+	judged();
+	constant();
+	whose();
+	no_connection();
+	refused();
+	hijacked();
+	fragments();
+	headers();
+	closing();
+	uplinks();
+	kept_shut();
+	delivered();
+	random_frames();
+	races();
+	end_case();
+	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
+	       failures);
+	return failures ? 1 : 0;
+}

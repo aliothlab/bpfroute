@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef BPF_IDENTITY_H
+#define BPF_IDENTITY_H
+
+#include "policy.h"
+
+/* The name of the file the process runs, if it fits. */
+static __always_inline void read_proc(struct task_struct *task, char *name)
+{
+	struct mm_struct *mm = task->mm;
+	char buf[PROC_NAME + 8] = {};
+	struct file *exe;
+	long n;
+
+	if (!mm)
+		return;
+	exe = mm->exe_file;
+	if (!exe)
+		return;
+	n = bpf_probe_read_kernel_str(buf, PROC_NAME + 1,
+				      exe->f_path.dentry->d_name.name);
+	if (n > 1 && n <= PROC_NAME)
+		__builtin_memcpy(name, buf, PROC_NAME);
+}
+
+/* The identity a socket's file gets: the creating thread's fsuid and fsgid. */
+static __always_inline void set_identity(struct sock_info *info, __u64 netns)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+	const struct cred *cred = task->cred;
+
+	if (cred) {
+		info->uid = cred->fsuid.val;
+		info->gid = cred->fsgid.val;
+	}
+	info->config = cfg.id;
+	info->pid = task->tgid;
+	if (netns != cfg.netns) {
+		info->kind = SOCK_ELSEWHERE;
+		return;
+	}
+	info->kind = SOCK_HERE;
+	read_proc(task, info->proc);
+	info->cgroup = bpf_get_current_cgroup_id();
+	info->bits = identity_bits(info);
+}
+
+/* A socket made under an earlier configuration gets today's conditions. */
+static __always_inline void refresh(struct sock_info *info)
+{
+	if (info->config == cfg.id || info->kind != SOCK_HERE)
+		return;
+	info->bits = identity_bits(info);
+	info->config = cfg.id;
+}
+
+/* The proxy's own sockets are the ones bound to any address or to one of this
+ * host's; those it answers from are bound to the remote's.
+ */
+static __always_inline bool bound_here(const struct ip *ip)
+{
+	return is_zero(ip) || (is_v4(ip) && !ip->a[3]) || stays_here(ip);
+}
+
+static __always_inline bool sock_bound_here(struct bpf_sock *sk)
+{
+	struct ip ip;
+
+	ip.a[0] = sk->src_ip6[0];
+	ip.a[1] = sk->src_ip6[1];
+	ip.a[2] = sk->src_ip6[2];
+	ip.a[3] = sk->src_ip6[3];
+	if (sk->family == AF_INET)
+		map4(&ip, sk->src_ip4);
+	return bound_here(&ip);
+}
+
+/* Who listens on an outbound's port is its proxy; with an owner named, only
+ * the owner's sockets are.
+ */
+static __always_inline struct outbound *proxy_on(__u16 port, __u32 uid,
+						 __u8 *out)
+{
+	__u8 *o = bpf_map_lookup_elem(&proxy_ports, &port), one = 1;
+	struct outbound *ob;
+
+	if (!o)
+		return NULL;
+	ob = proxy(*o);
+	if (!ob || (ob->owned && ob->owner != uid))
+		return NULL;
+	bpf_map_update_elem(&proxy_uids, &uid, &one, BPF_ANY);
+	*out = *o;
+	return ob;
+}
+
+#endif

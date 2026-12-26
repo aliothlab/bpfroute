@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* dns-check: how the relay reads what comes from the network, and what it
+ * takes for an answer.
+ */
+#include "../../src/dns.c"
+#include <stdio.h>
+
+struct conf conf;
+static int failed;
+static __u8 m[65536];
+
+void watch(struct source *src)
+{
+	(void)src;
+}
+
+void unwatch(struct source *src)
+{
+	(void)src;
+}
+
+time_t now(void)
+{
+	return 0;
+}
+
+bool is_v4(const struct ip *ip)
+{
+	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
+}
+
+__u64 conf_domain_bits(const struct conf *c, const char *name)
+{
+	(void)c;
+	return strlen(name);
+}
+
+static void check(const char *what, bool ok)
+{
+	if (!ok) {
+		failed++;
+		printf("# FAIL %s\n", what);
+	}
+}
+
+static size_t bytes(size_t at, const void *data, size_t n)
+{
+	memcpy(m + at, data, n);
+	return at + n;
+}
+
+static size_t label(size_t at, char c, int n)
+{
+	m[at++] = n;
+	memset(m + at, c, n);
+	return at + n;
+}
+
+/* a query with one question for the name of labels that were put at 12 */
+static size_t ends(size_t at)
+{
+	static const __u8 tail[] = { 0, 0, 1, 0, 1 };
+	static const __u8 head[] = { 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+
+	bytes(0, head, sizeof(head));
+	return bytes(at, tail, sizeof(tail));
+}
+
+static size_t record_at(size_t at, int type, int class, const void *data, int n)
+{
+	__u8 rr[] = { 0xc0, 12, 0, type, 0, class, 0, 0, 0, 60, 0, n };
+
+	m[7]++;
+	return bytes(bytes(at, rr, sizeof(rr)), data, n);
+}
+
+static void questions(void)
+{
+	char name[DNS_NAME];
+	size_t n, i;
+
+	n = ends(bytes(12, "\3WwW\7eXample\3CoM", 16));
+	check("a name is read in lower case, without its final dot",
+	      question(m, n, name) == n && !strcmp(name, "www.example.com"));
+	check("bytes after the question do not matter",
+	      question(m, n + 9, name) == n);
+	for (i = 0; i < n; i++)
+		if (question(m, i, name))
+			break;
+	check("cut anywhere it is no question", i == n);
+	m[5] = 2;
+	check("two questions are none", !question(m, n, name));
+	m[5] = 0;
+	check("no question", !question(m, n, name));
+	n = ends(12);
+	check("the root is a name", question(m, n, name) == n && !name[0]);
+	n = ends(bytes(12, "\3a.b\3com", 8));
+	check("a dot inside a label matches no domain",
+	      question(m, n, name) == n && !name[0]);
+	n = ends(bytes(12, "\3a\0b\3com", 8));
+	check("nor does a zero", question(m, n, name) == n && !name[0]);
+	n = ends(bytes(12, "\xc0\x0c", 2));
+	check("a pointer in a question is not followed", !question(m, n, name));
+	n = ends(label(label(label(label(12, 'a', 63), 'b', 63), 'c', 63), 'd',
+		       61));
+	check("253 characters are read",
+	      question(m, n, name) == n && strlen(name) == 253);
+	n = ends(label(label(label(label(12, 'a', 63), 'b', 63), 'c', 63), 'd',
+		       63));
+	check("more than a name can have is refused", !question(m, n, name));
+}
+
+static void answers(void)
+{
+	static const __u8 v4[] = { 8, 8, 8, 8 },
+			  v6[16] = { 0x20, 1, 0x48, 0x60 };
+	struct ip ips[MAX_ANSWERS];
+	size_t n, q, i;
+	bool sane = true;
+
+	q = ends(bytes(12, "\3www\7example\3com", 16));
+	n = record_at(q, 5, 1, "\xc0\x0c", 2);
+	n = record_at(n, 1, 1, v4, 4);
+	n = record_at(n, 28, 1, v6, 16);
+	n = record_at(n, 1, 3, v4, 4);
+	n = record_at(n, 1, 1, v6, 16);
+	m[2] |= 0x80;
+	check("of a CNAME, an A, an AAAA, one of another class and one of a wrong length, two are addresses",
+	      addresses(m, n, ips) == 2 && is_v4(&ips[0]) &&
+		      !memcmp(&ips[0].a[3], v4, 4) && !memcmp(&ips[1], v6, 16));
+	for (i = 0; i < n; i++)
+		sane &= addresses(m, i, ips) <= 2;
+	check("cut anywhere it holds no more", sane);
+	m[3] |= 3;
+	check("a failure holds none", !addresses(m, n, ips));
+	m[3] = 0;
+	m[2] &= 0x7f;
+	check("nor does a query", !addresses(m, n, ips));
+	m[2] |= 0x80;
+	m[12] = 0xc0;
+	m[13] = 12;
+	check("a name that points at itself ends", addresses(m, n, ips) >= 0);
+	q = n = ends(bytes(12, "\3www\7example\3com", 16));
+	for (i = 0; i < 200; i++)
+		n = record_at(n, 1, 1, v4, 4);
+	m[2] |= 0x80;
+	check("no more than there is room for",
+	      addresses(m, n, ips) == MAX_ANSWERS);
+}
+
+static void accepted(void)
+{
+	struct pending p = { .id = { 0x12, 0x34 },
+			     .name = "www.example.com",
+			     .type = { 0, 1, 0, 1 } };
+	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
+
+	memcpy(msg, m, n);
+	check("a query is no answer", !answers_to(&p, n));
+	msg[2] |= 0x80;
+	check("the question comes back with its ID", answers_to(&p, n));
+	msg[13] = 'W';
+	check("in other letters", answers_to(&p, n));
+	msg[1]++;
+	check("another ID", !answers_to(&p, n));
+	msg[1]--;
+	msg[14] = 'x';
+	check("another name", !answers_to(&p, n));
+	msg[14] = 'w';
+	msg[n - 3] = 28;
+	check("another type", !answers_to(&p, n));
+	msg[n - 3] = 1;
+	msg[n - 1] = 3;
+	check("another class", !answers_to(&p, n));
+	msg[n - 1] = 1;
+	msg[5] = 0;
+	check("no question and no failure", !answers_to(&p, 12));
+	msg[3] = 1;
+	check("no question, but the server could not read it",
+	      answers_to(&p, 12));
+	check("less than a header", !answers_to(&p, 11));
+}
+
+static void refusals(void)
+{
+	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
+
+	m[11] = 1;
+	n = refuse(m, n);
+	check("a refusal is an answer with the question, code 5 and no record",
+	      m[0] == 0x12 && m[1] == 0x34 && m[2] == 0x81 && m[3] == 0x85 &&
+		      m[5] == 1 && !m[7] && !m[9] && !m[11] && n == 33);
+}
+
+static void worth(void)
+{
+	static const struct {
+		const char *ip;
+		bool global;
+	} t[] = {
+		{ "8.8.8.8", true },	      { "0.0.0.0", false },
+		{ "10.0.0.1", false },	      { "11.0.0.0", true },
+		{ "100.63.255.255", true },   { "100.64.0.0", false },
+		{ "100.127.255.255", false }, { "100.128.0.0", true },
+		{ "127.0.0.1", false },	      { "169.254.1.1", false },
+		{ "172.15.255.255", true },   { "172.16.0.0", false },
+		{ "172.31.255.255", false },  { "172.32.0.0", true },
+		{ "192.168.0.1", false },     { "192.169.0.0", true },
+		{ "223.255.255.255", true },  { "224.0.0.1", false },
+		{ "255.255.255.255", false }, { "2001:4860::1", true },
+		{ "3fff::", true },	      { "fd00::1", false },
+		{ "fe80::1", false },	      { "::1", false },
+		{ "ff02::1", false },
+	};
+	struct ip ip;
+	size_t i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		ip = (struct ip){ .a[2] = MAPPED };
+		if (!inet_pton(AF_INET, t[i].ip, &ip.a[3]))
+			inet_pton(AF_INET6, t[i].ip, &ip);
+		check(t[i].ip, global_unicast(&ip) == t[i].global);
+	}
+}
+
+static void noise(void)
+{
+	static const __u8 v4[] = { 8, 8, 8, 8 };
+	struct pending p = { .id = { 0x12, 0x34 }, .type = { 0, 1, 0, 1 } };
+	struct ip ips[MAX_ANSWERS];
+	char name[DNS_NAME];
+	__u8 *exact;
+	size_t n, len;
+	int i, round;
+
+	srandom(1);
+	for (round = 0; round < 300000; round++) {
+		n = ends(bytes(12, "\3www\7example\3com", 16));
+		n = record_at(n, 1, 1, v4, 4);
+		m[2] |= 0x80;
+		for (i = random() % 6; i; i--)
+			m[random() % n] = random();
+		len = random() % 2 ? n : (size_t)(random() % (n + 1));
+		/* a block of just this size, so that a byte too far shows */
+		exact = malloc(len ? len : 1);
+		if (!exact)
+			abort();
+		memcpy(exact, m, len);
+		question(exact, len, name);
+		addresses(exact, len, ips);
+		free(exact);
+		memcpy(msg, m, len);
+		answers_to(&p, len);
+	}
+}
+
+int main(void)
+{
+	questions();
+	answers();
+	accepted();
+	refusals();
+	worth();
+	noise();
+	printf("%s [DNS-30] what the relay reads from the network\n",
+	       failed ? "not ok" : "ok");
+	return failed != 0;
+}

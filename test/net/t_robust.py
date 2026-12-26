@@ -1,0 +1,446 @@
+"""Restarts, reloads, failures and those who try to get around it."""
+from lib import *
+
+
+def tests_robust():
+    section("9  nothing leaks while parts restart")
+    probes = (("host", HOST_DEFAULT), ("c1", C1))
+
+    case("RST-01")
+    sh("systemctl stop shadowsocks-rust-local@main")
+    rig.world.mark()
+    for who, src in probes:
+        for v in (4, 6):
+            for proto, fn in (("tcp", tcp), ("udp", udp)):
+                got = at(src, fn, FOREIGN[v], 80)
+                check(f"sslocal@main stopped: {who} {proto} {FOREIGN[v]} fails", got.startswith("ERR") or got == "closed", got)
+    leaked = [e for e in rig.world.new() if e["dst"].startswith((FOREIGN[4] + ":", FOREIGN[6] + ":"))]
+    check("sslocal@main stopped: nothing for it reached the world", not leaked, leaked[:2])
+    sh("systemctl start shadowsocks-rust-local@main")
+    for who, src in probes:
+        for v in (4, 6):
+            for proto, fn in (("tcp", tcp), ("udp", udp)):
+                got = wait_for(lambda: at(src, fn, FOREIGN[v], 80))
+                check(f"sslocal@main started again: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+
+    case("RST-02")
+    rig.world.mark()
+    stop_r, stop_w = os.pipe()
+    senders = []
+    for who, src in probes:
+        pid = os.fork()
+        if pid == 0:
+            os.close(stop_w); enter(*src)
+            while not select.select([stop_r], [], [], 0.01)[0]:
+                for v in (4, 6):
+                    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                        s = socket.socket(fam(FOREIGN[v]), kind); s.setblocking(False)
+                        try:
+                            s.connect((FOREIGN[v], 443))
+                            if kind == socket.SOCK_DGRAM:
+                                s.send(b"q")
+                        except OSError:
+                            pass
+                        time.sleep(0.005); s.close()
+            os._exit(0)
+        senders.append(pid)
+    time.sleep(1)
+    for _ in range(3):
+        sh(rig.reload); time.sleep(1)
+    os.close(stop_w)
+    for pid in senders:
+        os.waitpid(pid, 0)
+    time.sleep(0.5)
+    seen = [e for e in rig.world.new() if e["dst"].endswith(":443")]
+    leaked = [e for e in seen if e["src"] in HOST.values()]
+    check(f"reload x3 under traffic: none of {len(seen)} arrivals came straight from this host", len(seen) > 20 and not leaked, leaked[:2])
+    for who, src in probes:
+        got = wait_for(lambda: at(src, tcp, FOREIGN[4], 80))
+        check(f"after reload: {who} tcp {FOREIGN[4]} -> main", via(got, "main", FOREIGN[4], 80), got)
+
+    case("RST-03")
+    sh("ip link add eth1 type veth peer name eth1 netns w; ip addr add 10.98.0.2/24 dev eth1; ip link set eth1 up;"
+       "ip -n w addr add 10.98.0.1/24 dev eth1; ip -n w link set eth1 up;"
+       "ip route add 8.8.4.4 via 10.98.0.1; ip route add 5.154.155.54 via 10.98.0.1")
+    time.sleep(1)
+    for who, src in probes:
+        for proto, fn in (("tcp", tcp), ("udp", udp)):
+            got = at(src, fn, "8.8.4.4", 80)
+            check(f"new uplink: {who} {proto} 8.8.4.4 -> main", via(got, "main", "8.8.4.4", 80), got)
+            got = at(src, fn, CN_LONG[4], 80)
+            check(f"new uplink: {who} {proto} {CN_LONG[4]} leaves through it", f"src=10.98.0.2 dst={CN_LONG[4]}:80" in got, got)
+    for _ in range(30):
+        sh("ip link set eth1 name eth9; ip link set eth9 name eth1")
+    time.sleep(0.5)
+    for who, src in probes:
+        got = at(src, udp, "8.8.4.4", 80)
+        check(f"new uplink renamed 60 times: {who} udp 8.8.4.4 -> main", via(got, "main", "8.8.4.4", 80), got)
+    sh("ip link del eth1")
+
+    if not rig.daemon:
+        return
+    case("RST-04")
+    both = [(who, src, v, proto, fn) for who, src in probes for v in (4, 6) for proto, fn in (("tcp", tcp), ("udp", udp))]
+    sh(f"systemctl stop {rig.daemon}")
+    for who, src, v, proto, fn in both:
+        got = at(src, fn, FOREIGN[v], 80)
+        check(f"{rig.daemon} stopped: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+        got = at(src, fn, CN[v], 80)
+        check(f"{rig.daemon} stopped: {who} {proto} {CN[v]} -> direct", via(got, "direct", CN[v], 80), got)
+    rig.world.mark()
+    sh("systemctl restart shadowsocks-rust-local@main"); time.sleep(2)
+    for who, src, v, proto, fn in both:
+        got = at(src, fn, FOREIGN[v], 443)
+        check(f"{rig.daemon} stopped, sslocal@main restarted: {who} {proto} {FOREIGN[v]} -> main or fails",
+              got.startswith("ERR") or got == "closed" or via(got, "main", FOREIGN[v], 443), got)
+    leaked = [e for e in rig.world.new() if e["dst"].endswith(":443") and e["src"] in HOST.values()]
+    check(f"{rig.daemon} stopped, sslocal@main restarted: nothing came straight from this host", not leaked, leaked[:2])
+    sh(f"systemctl start {rig.daemon}")
+    for who, src, v, proto, fn in both:
+        got = wait_for(lambda: at(src, fn, FOREIGN[v], 80))
+        check(f"{rig.daemon} started again: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+        if not via(got, "main", FOREIGN[v], 80):
+            print(sh(f"bpfroute route {FOREIGN[v]}; ss -uanp | grep -c ss-local; ss -uanp | grep sslocal | head -8; "
+                     "journalctl -u shadowsocks-rust-local@main -u bpfroute -n 12 --no-pager | cut -c1-200; "
+                     "bpftool map dump pinned /sys/fs/bpf/bpfroute/outbounds 2>&1 | head -20"))
+
+
+def tests_hard():
+    section("10  nobody gets around it: bound sockets, effective group, forged packets, a false proxy")
+    for v in (4, 6):
+        case("HARD-01")
+        for who, src, out in (("host", HOST_DEFAULT, "main"), ("proton-group", HOST_PROTON, "proton")):
+            for proto in ("tcp", "udp"):
+                got = at(src, bound_to, "eth0", proto, FOREIGN[v], 80)
+                check(f"{who} {proto} bound to eth0, {FOREIGN[v]} -> {out}", via(got, out, FOREIGN[v], 80), got)
+                got = at(src, bound_from, (HOST[v], 0), proto, FOREIGN[v], 80)
+                check(f"{who} {proto} bound to {HOST[v]}, {FOREIGN[v]} -> {out}", via(got, out, FOREIGN[v], 80), got)
+        if rig.daemon and v == 4:
+            got = at(HOST_DEFAULT, bound_to, "lo", "udp", FOREIGN[v], 80)
+            check(f"host udp bound to lo, {FOREIGN[v]} is refused", got == "ERR EPERM", got)
+        for proto in ("tcp", "udp"):
+            got = at(HOST_DEFAULT, bound_to, "eth0", proto, CN[v], 80)
+            check(f"host {proto} bound to eth0, {CN[v]} -> direct", via(got, "direct", CN[v], 80), got)
+            case("HARD-02")
+            got = at(HOST_DEFAULT, with_egid, "tproxy-proton", tcp if proto == "tcp" else udp, FOREIGN[v], 80)
+            check(f"effective group tproxy-proton {proto} {FOREIGN[v]} -> proton", via(got, "proton", FOREIGN[v], 80), got)
+
+    case("HARD-03")
+    c2 = sh("ip -n c2 -4 -o addr show host0 | awk '{print $4}' | cut -d/ -f1")
+    got = at(C1, spoofed_udp, c2, 20123, FOREIGN[4], 80); time.sleep(0.3)
+    got = at(C2, bound_from, ("", 20123), "udp", FOREIGN[4], 80)
+    check("c1 forged c2's address first; c2 udp from that port -> proton", via(got, "proton", FOREIGN[4], 80), got)
+    got = at(C1, spoofed_udp, HOST[4], 20124, FOREIGN[4], 80); time.sleep(0.3)
+    got = at(HOST_PROTON, bound_from, ("", 20124), "udp", FOREIGN[4], 80)
+    check("c1 forged this host's address first; proton-group udp from that port -> proton", via(got, "proton", FOREIGN[4], 80), got)
+    got = at(G, spoofed_udp, HOST[4], 20125, FOREIGN[4], 80); time.sleep(0.3)
+    got = at(HOST_HK, bound_from, ("", 20125), "udp", FOREIGN[4], 80)
+    check("hotspot forged this host's address first; hk-group udp from that port -> hk", via(got, "hk", FOREIGN[4], 80), got)
+
+    case("HARD-04")
+    sh(rig.forget)
+    got = at(C1, bound_from, ("", 20200), "tcp", LATER[4], 80)
+    check(f"c1 tcp from port 20200 to {LATER[4]} -> main", via(got, "main", LATER[4], 80), got)
+    at(C1, dns, rig.gateway["c1"][4], "x.reddit.com")
+    got = at(C1, bound_from, ("", 20200), "tcp", LATER[4], 80)
+    check(f"c1 a new connection from the same port, address learned meanwhile -> proton", via(got, "proton", LATER[4], 80), got)
+
+    case("HARD-05")
+    sh("systemctl stop shadowsocks-rust-local@hk"); time.sleep(0.5)
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r); squat(34685, 5, w); os._exit(0)
+    os.close(w); os.read(r, 1); rig.world.mark()
+    got = at(HOST_HK, tcp, FOREIGN[4], 80)
+    seen = os.read(r, 200).decode(); os.close(r); os.waitpid(pid, 0)
+    leaked = [e for e in rig.world.new() if e.get("dst") == f"{FOREIGN[4]}:80"]
+    check("sslocal@hk stopped, another listener on its port: hk-group tcp fails", got.startswith("ERR") and not leaked, got)
+    check("sslocal@hk stopped, another listener on its port: it gets nothing", seen.startswith("nothing"), seen)
+    sh("systemctl start shadowsocks-rust-local@hk")
+    got = wait_for(lambda: at(HOST_HK, tcp, FOREIGN[4], 80))
+    check("sslocal@hk started again: hk-group tcp -> hk", via(got, "hk", FOREIGN[4], 80), got)
+
+    for v in (4, 6):
+        case("HARD-06")
+        got = at(HOST_PROTON, accepted_then, FOREIGN[v], 80)
+        check(f"proton-group, a socket from accept() connected again to {FOREIGN[v]} -> proton", via(got, "proton", FOREIGN[v], 80), got)
+        case("HARD-07")
+        child = forked(HOST_DEFAULT, posing_as, FOREIGN[v], 34684, HOST[v], 20300 + v, 4)
+        got = at(HOST_HK, bound_from, (HOST[v], 20300 + v), "udp", FOREIGN[v], 34684)
+        seen = result(*child)
+        check(f"somebody poses as {FOREIGN[v]} towards hk-group's socket: udp -> hk", via(got, "hk", FOREIGN[v], 34684), got)
+        check(f"somebody poses as {FOREIGN[v]} towards hk-group's socket: gets nothing", seen.startswith("nothing"), seen)
+    for v in (4, 6):
+        case("PORT-02")
+        first = at(HOST_DEFAULT, udp, FOREIGN[v], 34684)
+        got = at(HOST_DEFAULT, udp, FOREIGN[v], 80)
+        check(f"host udp to {FOREIGN[v]} on the number of main's own port -> main", via(first, "main", FOREIGN[v], 34684), first)
+        check(f"host udp after the proxy answered from that port -> main", via(got, "main", FOREIGN[v], 80), got)
+    case("HARD-08")
+    child = forked(HOST_PROTON, answering, 20310, 1.5, FOREIGN[4], 80)
+    at(G, spoofed_udp, FOREIGN[4], 80, HOST[4], 20310)
+    got = result(*child)
+    check(f"hotspot forged a packet from {FOREIGN[4]} to proton-group's socket; its udp there -> proton", via(got, "proton", FOREIGN[4], 80), got)
+
+    case("DNS-05")
+    for who, src, server in (("c1", C1, FOREIGN[4]), ("hotspot", G, NETWORK_DNS))[:2 if rig.hotspot == "direct" else 1]:
+        got = at(src, dns_big, server, "big.baidu.com")
+        check(f"{who} an answer above the MTU asked from {server}", not got.startswith("ERR"), got)
+
+    if not rig.daemon:
+        return
+    case("UNLOAD-01")
+    sh(f"systemctl stop {rig.daemon}; {rig.daemon} unload"); time.sleep(0.5)
+    got = sh("ip rule show prio 900; ip -6 rule show prio 900; ip route show table 100 2>/dev/null; ip -6 route show table 100 2>/dev/null;"
+             "cat /proc/sys/net/ipv4/conf/lo/accept_local; ls /sys/fs/bpf/bpfroute 2>/dev/null")
+    check(f"{rig.daemon} unload: rule, routes, accept_local and pins are gone", got == "0", got)
+    case("HARD-09")
+    old = {v: Flow(HOST_PROTON, "udp", FOREIGN[v]) for v in (4, 6)}
+    for f in old.values():
+        f.read()
+    sh(f"systemctl start {rig.daemon}")
+    wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[4], 80))
+    for v, f in old.items():
+        got = f.again()
+        check(f"proton-group udp socket connected to {FOREIGN[v]} before {rig.daemon} was first loaded -> proton", f"src={EXIT['proton'][v]}" in got, got)
+        f.close()
+
+    case("RELOAD-04")
+    conf = f"/etc/{rig.daemon}/{rig.daemon}.conf"
+    kept = open(conf).read()
+    block = lambda name: re.search(r"^\t%s \{\n.*?^\t\}\n" % name, kept, re.M | re.S).group(0)
+    hk, proton = block("hk"), block("proton")
+    moved = kept.replace(hk, "\0").replace(proton, hk).replace("\0", proton)
+    assert moved != kept
+    flows = {"hk-group udp": Flow(HOST_HK, "udp", FOREIGN[4]), "c1 tcp": Flow(C1, "tcp", FOREIGN[4])}
+    for f in flows.values():
+        f.read()
+    try:
+        open(conf, "w").write(moved.replace("skgid(tproxy-hk)               -> hk", "skgid(tproxy-hk)               -> proton"))
+        sh(rig.reload); time.sleep(1); rig.world.mark()
+        got = flows["hk-group udp"].again()
+        check("group tproxy-hk now pinned to proton, outbounds listed in another order: its open udp flow stays on hk", f"src={EXIT['hk'][4]}" in got, got)
+        got = at(HOST_HK, udp, FOREIGN[4], 80)
+        check("and a new one of that group -> proton", via(got, "proton", FOREIGN[4], 80), got)
+        got = flows["c1 tcp"].again()
+        leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
+        check("outbounds listed in another order: c1's open tcp connection stays on main, nothing leaves directly",
+              f"src={EXIT['main'][4]}" in got and not leaked, got + (" LEAKED" if leaked else ""))
+        open(conf, "w").write(moved)
+        sh(rig.reload); time.sleep(1)
+        for who, src, out in (("hk-group", HOST_HK, "hk"), ("proton-group", HOST_PROTON, "proton"), ("host", HOST_DEFAULT, "main"), ("c2", C2, "proton")):
+            for proto, fn in (("tcp", tcp), ("udp", udp)):
+                got = wait_for(lambda: at(src, fn, FOREIGN[4], 80))
+                check(f"outbounds listed in another order: {who} {proto} -> {out}", via(got, out, FOREIGN[4], 80), got)
+    finally:
+        open(conf, "w").write(kept)
+        sh(rig.reload); time.sleep(1)
+        for f in flows.values():
+            f.close()
+    got = wait_for(lambda: at(HOST_HK, tcp, FOREIGN[4], 80))
+    check("configuration restored: hk-group tcp -> hk", via(got, "hk", FOREIGN[4], 80), got)
+
+    case("FAIL-06")
+    sh(f"systemctl stop {rig.daemon}; {rig.daemon} unload")
+    server = os.fork()
+    if server == 0:
+        serve(5201)
+    try:
+        open(conf, "w").write(kept + "outbound\n")
+        sh(f"systemctl start {rig.daemon}"); time.sleep(0.5); rig.world.mark()
+        for who, src, dst in (("host", HOST_DEFAULT, FOREIGN), ("host", HOST_DEFAULT, CN), ("proton-group", HOST_PROTON, FOREIGN),
+                              ("direct-group", HOST_DIRECT, FOREIGN), ("c1", C1, FOREIGN), ("hotspot", G, FOREIGN)):
+            for v in (4, 6):
+                for proto, fn in (("tcp", tcp), ("udp", udp)):
+                    got = at(src, fn, dst[v], 80)
+                    check(f"{rig.daemon} never came up after boot: {who} {proto} {dst[v]} fails", got.startswith("ERR"), got)
+        leaked = rig.world.new()
+        check(f"{rig.daemon} never came up after boot: nothing left this host", not leaked, leaked[:2])
+        for what, packet, passes in while_shut():
+            got = verdict(f"/sys/fs/bpf/{rig.daemon}/links/shut", packet)
+            check(f"{rig.daemon} never came up after boot: {what} {'passes' if passes else 'is dropped'}", got == passes, got)
+        got = at(HOST_DEFAULT, tcp, "127.0.0.1", 5201)
+        check(f"{rig.daemon} never came up after boot: loopback works", got == "pong", got)
+        rig.world.mark()
+        late = [(who, forked(src, late_tcp, FOREIGN[4], 80, 9)) for who, src in (("host", HOST_DEFAULT), ("proton-group", HOST_PROTON))]
+    finally:
+        os.kill(server, signal.SIGKILL); os.waitpid(server, 0)
+        open(conf, "w").write(kept)
+        sh(f"systemctl restart {rig.daemon}"); time.sleep(1)
+    for who, child in late:
+        got = result(*child)
+        check(f"{who} tcp begun before {rig.daemon} came up does not get out afterwards", got.startswith("ERR"), got)
+    leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
+    check(f"connections begun before {rig.daemon} came up: nothing came straight from this host", not leaked, leaked[:2])
+    for who, src, out in (("host", HOST_DEFAULT, "main"), ("proton-group", HOST_PROTON, "proton"), ("c1", C1, "main")):
+        got = wait_for(lambda: at(src, tcp, FOREIGN[4], 80))
+        check(f"configuration mended: {who} tcp -> {out}", via(got, out, FOREIGN[4], 80), got)
+
+
+def tests_program():
+    section("11  the program by its file name, conditions joined, the routing it installs itself")
+    case("PROC-01")
+    for v in (4, 6):
+        got = probe(FOREIGN[v], 443)
+        check(f"probe-proc tcp {FOREIGN[v]}:443 -> hk", via(got, "hk", FOREIGN[v], 443), got)
+        got = probe(FOREIGN[v], 80)
+        check(f"probe-proc tcp {FOREIGN[v]}:80 -> main", via(got, "main", FOREIGN[v], 80), got)
+        reach("another program", HOST_DEFAULT, FOREIGN[v], 443, "main", ("tcp",))
+    os.symlink(f"{RUN}/probe-proc", f"{RUN}/alias")
+    code = f"import socket; s = socket.create_connection(('{FOREIGN[4]}', 443), {T}); print(s.recv(300).decode())"
+    got = subprocess.run([f"{RUN}/alias", "-c", code], capture_output=True, text=True).stdout.strip()
+    os.unlink(f"{RUN}/alias")
+    check("probe-proc started through a link of another name -> hk", via(got, "hk", FOREIGN[4], 443), got)
+    got = subprocess.run(["bash", "-c", f"exec -a probe-proc python3 -c \"{code}\""], capture_output=True, text=True).stdout.strip()
+    check("another program that calls itself probe-proc -> main", via(got, "main", FOREIGN[4], 443), got)
+
+    case("CONF-02")
+    got = sh(f"{rig.daemon} check /etc/{rig.daemon}/{rig.daemon}.conf; echo $?")
+    check(f"{rig.daemon} check: the configuration in use is accepted", got == "0", got)
+    case("RULE-01")
+    want = rules()
+    check("the rule and the routes are there, protocol kernel",
+          want.count("fwmark 0x1 lookup 100") == 2 and want.count("proto kernel") >= 4, want)
+    for what, cmd in (("the rule is deleted", "ip rule del prio 900; ip -6 rule del prio 900"),
+                      ("the routes are deleted", "ip route del local default dev lo table 100; ip -6 route del local default dev lo table 100"),
+                      ("networkctl reconfigure", "networkctl reconfigure eth0 vz-nspawn wlan0; sleep 3"),
+                      ("systemd-networkd restarts", "systemctl restart systemd-networkd; sleep 3"),
+                      ("lo goes down and up", "ip link set lo down; sleep 0.5; ip link set lo up")):
+        sh(cmd); time.sleep(1.5); readdress()
+        got = rules()
+        check(f"{what}: rule and routes are there afterwards", got == want, got)
+    for v in (4, 6):
+        got = wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[v], 80))
+        check(f"after all that: host udp {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+
+    case("RULE-02")
+    sh(f"systemctl stop {rig.daemon}; ip rule del prio 900; ip -6 rule del prio 900"); rig.world.mark()
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        for v in (4, 6):
+            got = at(src, udp, FOREIGN[v], 80)
+            check(f"{rig.daemon} stopped and the rule deleted: {who} udp {FOREIGN[v]} fails", got.startswith("ERR"), got)
+    leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
+    check(f"{rig.daemon} stopped and the rule deleted: nothing came straight from this host", not leaked, leaked[:2])
+    sh(f"systemctl start {rig.daemon}")
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        got = wait_for(lambda: at(src, udp, FOREIGN[4], 80))
+        check(f"{rig.daemon} started again: {who} udp {FOREIGN[4]} -> main", via(got, "main", FOREIGN[4], 80), got)
+
+
+def bulk_through(dst, size, w):
+    os.write(w, b"-"); os.write(w, tcp_bulk(dst, size).encode())
+
+
+def tests_reload():
+    section("reload: what is open goes on under another configuration")
+    open_flows = {f"{who} {kind} {dst[4]}": (Flow(src, kind, dst[4]), out)
+                  for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for kind in ("tcp", "udp")
+                  for dst, out in ((FOREIGN, "main"), (CN, "direct"))}
+    started = {k: f.read() for k, (f, _) in open_flows.items()}
+    case("RELOAD-01")
+    kept = reconfigured(lambda t: t.replace("route {\n", "route {\n\tskuid(systemd-timesync) -> direct\n\tiifname(vz-nspawn) {\n"
+                                            "\t\tsmac(02:00:00:00:00:09) -> hk\n\t}\n", 1)
+                        .replace("final                      -> main", "daddr(9.9.9.9) -> main\n\tfinal                      -> hk"))
+    for k, (f, out) in open_flows.items():
+        got = f.again()
+        check(f"{k}: conditions renumbered, final changed: stays on {out}", f"src={EXIT[out][4]}" in got, (started[k], got))
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        reach(f"{who}, a new one:", src, FOREIGN[4], 80, "hk")
+    reconfigured(kept)
+
+    case("RELOAD-02")
+    rig.world.mark()
+    reconfigured(lambda t: re.sub(r"^\tmain \{\n.*?^\t\}\n", lambda m: m.group(0).replace("main {", "other {"), t, count=1, flags=re.M | re.S)
+                 .replace("-> main", "-> other"))
+    for k, (f, out) in open_flows.items():
+        got = f.again()
+        if out == "direct":
+            check(f"{k}: main is gone from the configuration: stays direct", f"src={EXIT[out][4]}" in got, got)
+    leaked = [e for e in rig.world.new() if e["src"] in HOST.values() and FOREIGN[4] in e["dst"]]
+    check("the outbound of an open flow is gone from the configuration: nothing of it leaves directly", not leaked, leaked[:2])
+    reconfigured(kept)
+    for f, _ in open_flows.values():
+        f.close()
+
+    case("RELOAD-03")
+    going = [(who, dst, forked(src, bulk_through, dst, 24 << 20))
+             for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for dst in (FOREIGN[4], CN[4])]
+    for _ in range(4):
+        sh(rig.reload); time.sleep(0.5)
+    for who, dst, (pid, r) in going:
+        got = os.read(r, 400).decode() if select.select([r], [], [], 90)[0] else "ERR no answer"
+        os.close(r); os.waitpid(pid, 0)
+        check(f"{who} 24 MiB to {dst} while the configuration is loaded four times: whole", "sha=MATCH" in got, got[:120])
+
+
+def conf_error(text):
+    path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
+    kept = open(path).read(); open(path, "w").write(text(kept)); return path, kept
+
+
+def tests_failure():
+    section("failure: the program dies, or cannot come up")
+    unit = f"{rig.daemon}.service"
+    drop = f"/run/systemd/system/{unit}.d"
+    probes = [(who, src, v, proto, fn) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for v in (4, 6)
+              for proto, fn in (("tcp", tcp), ("udp", udp))]
+
+    case("FAIL-01")
+    path, kept = conf_error(lambda t: t + "nonsense\n")
+    got = sh(f"systemctl restart {unit}; systemctl is-active {unit}")
+    check("a configuration with a mistake is not taken", got != "active", got)
+    for who, src, v, proto, fn in probes:
+        got = at(src, fn, FOREIGN[v], 80)
+        check(f"and the one before goes on: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+    open(path, "w").write(kept); sh(f"systemctl restart {unit}"); time.sleep(1)
+
+    case("FAIL-02")
+    pid = sh(f"systemctl show -p MainPID --value {unit}")
+    sh(f"kill -9 {pid}"); time.sleep(0.2)
+    for who, src, v, proto, fn in probes:
+        got = at(src, fn, FOREIGN[v], 80)
+        check(f"killed: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+    got = wait_for(lambda: (lambda p: p if p not in ("0", pid) else "ERR")(sh(f"systemctl show -p MainPID --value {unit}")), 15)
+    check("and it is started again", not got.startswith("ERR"), got)
+
+    case("FAIL-03")
+    sh(f"systemctl stop {unit}"); rig.world.mark()
+    for n in range(12):
+        p = subprocess.Popen([f"/usr/bin/{rig.daemon}"], stderr=subprocess.DEVNULL)
+        time.sleep(0.05 + 0.12 * n)
+        for src in (HOST_DEFAULT, C1):
+            at(src, burst, FOREIGN[4], 443, 3)
+        p.kill(); p.wait()
+    time.sleep(0.5)
+    leaked = [e for e in rig.world.new() if e["src"] in HOST.values() and FOREIGN[4] in e["dst"]]
+    check("killed at twelve moments of its start, under traffic: nothing leaves directly", not leaked, leaked[:2])
+    sh(f"systemctl start {unit}")
+    for who, src, v, proto, fn in probes:
+        got = wait_for(lambda: at(src, fn, FOREIGN[v], 80))
+        check(f"and started whole: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+
+    case("FAIL-04")
+    got = sh(f"{rig.daemon} 2>&1; echo $?")
+    check("a second one beside it refuses to run", got.endswith("\n1"), got)
+    got = sh(f"{rig.daemon} unload 2>&1; echo $?")
+    check("unload while it runs refuses", got.endswith("\n1"), got)
+    got = at(HOST_DEFAULT, udp, FOREIGN[4], 80)
+    check("and nothing changed", via(got, "main", FOREIGN[4], 80), got)
+
+    case("FAIL-05")
+    sh(f"systemctl stop {unit}; {rig.daemon} unload; mkdir -p {drop}; printf '[Service]\\nLimitNOFILE=24\\nLimitNOFILESoft=24\\n' > {drop}/few.conf;"
+       "systemctl daemon-reload")
+    sh(f"systemctl start {unit}"); rig.world.mark()
+    got = sh(f"systemctl is-active {unit}; ls /sys/fs/bpf/{rig.daemon}/links")
+    check("the kernel refuses part of it: it does not come up, and says so", not got.startswith("active") and "shut" in got, got)
+    for who, src, v, proto, fn in probes:
+        got = at(src, fn, CN[v], 80)
+        check(f"meanwhile {who} {proto} {CN[v]} fails", got.startswith("ERR"), got)
+    leaked = rig.world.new()
+    check("and nothing leaves this host", not leaked, leaked[:2])
+    sh(f"rm -r {drop}; systemctl daemon-reload; systemctl reset-failed {unit}; systemctl restart {unit}"); time.sleep(1)
+    got = wait_for(lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80))
+    check("the cause gone: it comes up, and lets go of what kept the host shut",
+          via(got, "main", FOREIGN[4], 80) and "shut" not in sh(f"ls /sys/fs/bpf/{rig.daemon}/links"), got)
+    rig.relay = find_relay()

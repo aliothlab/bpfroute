@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""run.py [-v] [--hotspot direct|hk] [section ...]: what the network sees.
+
+Run as root on a machine that is there for this alone, after env.sh up and
+env.sh bpfroute. Output is KTAP: one result per case of doc/test-plan.md.
+"""
+import argparse, os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+from lib import RUN, Log, find_relay, gateways, rig
+import t_dns, t_log, t_monitor, t_robust, t_route, t_socket, t_unit
+
+SECTIONS = {
+    "destination": t_route.tests_destination,
+    "pinned": t_route.tests_pinned,
+    "udp": t_route.tests_udp_shapes,
+    "refused": t_route.tests_refused,
+    "domain": t_route.tests_domain,
+    "constant": t_route.tests_constant,
+    "server": t_route.tests_server,
+    "lan": t_route.tests_lan,
+    "answer": t_route.tests_answer,
+    "service": t_route.tests_service,
+    "dns": t_dns.tests_dns,
+    "unix": t_dns.tests_unix,
+    "cache": t_dns.tests_cache,
+    "hostile": t_dns.tests_hostile,
+    "socket": t_socket.tests_socket,
+    "paths": t_socket.tests_paths,
+    "mptcp": t_socket.tests_mptcp,
+    "ports": t_socket.tests_ports,
+    "frames": t_socket.tests_frames,
+    "uplinks": t_socket.tests_uplinks,
+    "restart": t_robust.tests_robust,
+    "around": t_robust.tests_hard,
+    "reload": t_robust.tests_reload,
+    "failure": t_robust.tests_failure,
+    "program": t_robust.tests_program,
+    "unit": t_unit.tests_unit,
+    "log": t_log.tests_log,
+    "listing": t_monitor.tests_listing,
+    "monitor": t_monitor.tests_monitor,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-v", action="store_true")
+    ap.add_argument("--hotspot", default="direct")
+    ap.add_argument("sections", nargs="*")
+    a = ap.parse_args()
+    rig.verbose, rig.hotspot = a.v, a.hotspot
+    rig.world, rig.dnslog = Log(f"{RUN}/world.log"), Log(f"{RUN}/dns.log")
+    rig.gateway, rig.relay = gateways(), find_relay()
+
+    print("TAP version 13", flush=True)
+    if not rig.relay:
+        sys.exit("Bail out! bpfroute has no relay")
+    started = time.time()
+    for key in a.sections or SECTIONS:
+        try:
+            SECTIONS[key]()
+        except Exception as e:
+            lib.check(f"the tests of {key} ran to their end", False, repr(e))
+    return lib.report(time.time() - started)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
