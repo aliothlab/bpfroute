@@ -8,26 +8,27 @@
   let last = 0, hellos = 0;
   es.addEventListener('message', m => { last = Date.now(); hellos += JSON.parse(m.data).t === 'hello'; });
 
-  /* each source: the name of the machine, what stands beside it, the name of the process if it is this host's, the number, whether it is open */
+  const heads = () => all('th button').map(b => b.dataset.sort);
+  /* each source: its name, what stands beside it, whether it is a process of this host, the number, whether it is open, where it goes, and its columns */
   const beside = (name, small) => small ? name.slice(0, -small.length).trim() : name;
   function sources() {
     return all('tbody:not(.more)').flatMap(b => all('.m, .s', b).map(tr => {
-      const who = tr.querySelector('.who'), small = text(who.querySelector('small'));
-      return {name: beside(text(who), small), small, count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'),
-        to: text(tr.querySelector('.wide2')), out: all('.route', tr).map(text).join(' ')};
+      const who = tr.querySelector('.who'), cells = Object.fromEntries(heads().map((k, i) => [k, text(tr.cells[i])]));
+      return {...tr.classList.contains('s') && cells, name: text(who.querySelector('.p')), small: text(who.querySelector('small:not(.to)')), count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'),
+        to: text(who.querySelector('.to')), out: all('.route', tr).map(text).join(' ') || cells.out};
     }));
   }
   /* each row that is open, by the names of its columns, under the names of its machine and its source; what is small in a cell is under the name with _ */
   function table() {
-    const names = all('th button').map(b => b.dataset.sort), got = [];
+    const names = heads(), got = [];
     let machine, small, source;
     for (const tr of all('tbody tr:not(.rest)')) {
       const who = tr.querySelector('.who');
-      if (tr.classList.contains('m')) { small = text(who.querySelector('small')); machine = source = beside(text(who), small); }
-      if (tr.classList.contains('m') || tr.classList.contains('s')) { if (!tr.classList.contains('m')) source = text(who); continue; }
+      if (tr.classList.contains('m')) { small = text(who.querySelector('small:not(.to)')); machine = source = text(who.querySelector('.p')); }
+      if (tr.classList.contains('m') || tr.classList.contains('s')) { if (!tr.classList.contains('m')) source = text(who.querySelector('.p')); continue; }
       const row = {source, source_: source === machine && small ? small : machine};
       all('td', tr).slice(0, names.length).forEach((td, i) => {
-        const more = td.querySelector('small'), name = i ? names[i] : 'kind';
+        const more = td.querySelector('small'), name = names[i];
         row[name] = beside(text(td), text(more)); if (more) row[name + '_'] = text(more);
       });
       got.push(row);
@@ -40,7 +41,7 @@
     await wait(20);
     return table();
   }
-  const source = name => all('.s').find(tr => beside(text(tr.querySelector('.who')), text(tr.querySelector('.who small'))) === name);
+  const source = name => all('.s').find(tr => text(tr.querySelector('.who .p')) === name);
   const does = {
     turn: async name => { await press(document.querySelector(`[data-tab=${name}]`)); return table(); },
     tab: async name => { await does.turn(name); return everything(); },
@@ -49,10 +50,10 @@
     more: async () => { await press(document.querySelector('[data-more]')); return sources(); },
     open: async name => { await press(source(name)); return table(); },
     rows: table,
-    heads: () => all('th[aria-sort] button').map(b => b.dataset.sort),
+    order: () => all('th[aria-sort] button').map(b => b.dataset.sort),
     /* a finger on a source: put down and lifted, or put down and moved to scroll */
     touch: async (name, lifted) => {
-      const el = source(name).querySelector('.wide2, .p'), r = el.getBoundingClientRect(), at = {bubbles: true, button: 0, pointerType: 'touch', clientX: r.left + 2, clientY: r.top + 2};
+      const el = source(name).querySelector('.p'), r = el.getBoundingClientRect(), at = {bubbles: true, button: 0, pointerType: 'touch', clientX: r.left + 2, clientY: r.top + 2};
       el.dispatchEvent(new PointerEvent('pointerdown', at)); await wait(20);
       el.dispatchEvent(new PointerEvent(lifted ? 'pointerup' : 'pointercancel', at)); await wait(20);
       return sources();
