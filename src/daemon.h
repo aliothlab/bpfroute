@@ -77,6 +77,6 @@ void dns_child_exited(pid_t pid, int status);
 void dns_in_child(void (*release)(void));
 void dns_notes(int fd);
 
-pid_t monitor_start(const char *config, int seen, void (*release)(void));
+pid_t monitor_start(int seen, void (*release)(void));
 
 #endif

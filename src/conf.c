@@ -17,6 +17,7 @@
 
 #define MAPPED htonl(0xffff)
 #define WORD_MAX 256
+#define RULE_TEXT 120
 #define VALUES_MAX 1024
 
 enum token {
@@ -89,6 +90,9 @@ static int rule_line;
 static int plain_line;
 static int next_line;
 static char *at;
+/* where the token at hand and the rule at hand begin */
+static const char *from;
+static const char *rule_from;
 static enum token tok;
 static char word[WORD_MAX];
 
@@ -147,6 +151,7 @@ static void next(void)
 		at++;
 	if (*at == '#')
 		at += strcspn(at, "\n");
+	from = at;
 	switch (*at) {
 	case '\0':
 		tok = T_END;
@@ -1166,6 +1171,27 @@ static __u64 condition(bool dns, unsigned int *kinds)
 	return bit;
 }
 
+/* A rule is one line. Its text goes without the comment, and with one space
+ * where there are more.
+ */
+static char *rule_text(void)
+{
+	char text[RULE_TEXT];
+	const char *s;
+	size_t n = 0;
+
+	for (s = rule_from; *s && !strchr("#\n", *s) && n < sizeof(text) - 1;
+	     s++) {
+		if (!strchr(" \t\r", *s))
+			text[n++] = *s;
+		else if (text[n - 1] != ' ')
+			text[n++] = ' ';
+	}
+	n -= text[n - 1] == ' ';
+	text[n] = '\0';
+	return copy(text);
+}
+
 static void add_rule(bool dns, __u64 match, __u8 out)
 {
 	struct rule *rules = dns ? conf->dns : conf->routes;
@@ -1174,7 +1200,7 @@ static void add_rule(bool dns, __u64 match, __u8 out)
 	if (*n == RULE_MAX)
 		fail("more than %d rules", RULE_MAX);
 	if (!dns)
-		conf->route_line[*n] = rule_line;
+		conf->route_text[*n] = rule_text();
 	rules[*n].match = match;
 	rules[(*n)++].out = out;
 }
@@ -1241,6 +1267,7 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 
 	while (!closed()) {
 		rule_line = line;
+		rule_from = from;
 		if (final_seen)
 			fail("final is the last line of route");
 		if (is("final")) {

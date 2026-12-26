@@ -108,12 +108,12 @@ static void watch_signals(void)
 	loop_add(&signals);
 }
 
-static void run_monitor(const char *config)
+static void run_monitor(void)
 {
 	if (!watch_again || now() < watch_again)
 		return;
 	watch_again = 0;
-	watcher = monitor_start(config, bpf_map__fd(skel->maps.flow_events),
+	watcher = monitor_start(bpf_map__fd(skel->maps.flow_events),
 				prog_release);
 	if (watching)
 		prog_find_listeners();
@@ -147,7 +147,7 @@ static void __attribute__((noreturn)) run(const char *config)
 
 	swept = now();
 	for (;;) {
-		run_monitor(config);
+		run_monitor();
 		loop_wait(net_repair() || dns_waiting() || watch_again ?
 				  1000 :
 				  SWEEP_EVERY * 1000);
