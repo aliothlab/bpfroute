@@ -12,6 +12,7 @@ FIELDS = {
     "end": {"id": (int,), "ts": (float, int)},
     "dns": {"ts": (float, int), "dir": ("out", "guest"), **WHO, "name": (str,), "qtype": (int,), "rcode": (int,), "ips": (list,),
             "geo": GEO, "out": (int,), "cached": (bool,)},
+    "lost": {"ts": (float, int), "n": (int,)},
 }
 
 

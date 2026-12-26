@@ -48,6 +48,7 @@ src/bpf/
   address.h    地址的运算，不碰表
   nh.h         LRU 表里每个值的校验和，用户态也用
   lru.h        读写 LRU 表
+  stats.h      失败计数，每一种见 stat.md
   policy.h     条件、规则、出口
   packet.h     把一个包拆开
   flow.h       流的记录
@@ -65,12 +66,13 @@ src/
   units.c  hooks.c show.c util.c
   log.c    日志，说什么见 log.md
   lru.c    读写 LRU 表
+  stats.c  失败计数：读内核的，记守护进程自己的
   conf.c   配置语言      table.c  地址表
   dns.c    转发 DNS 查询  cache.c  答案的缓存
   monitor.c 监测：把事件变成 monitor.md 写定的格式  monitor.html 网页，分类和排布都在这里
 ```
 
-每个 `.bpf.c` 单独编译，由 `bpftool gen object` 静态链接成一个对象。头文件只能往上依赖：`nh` ← `lru`；`address`、`lru` ← `policy`、`packet` ← `flow` ← 各程序。表在 `maps.h` 里声明为 `__weak`，链接器合并时会检查两份声明完全一致，不一致就拒绝。只在配置用到时才装入的程序：`sock_release`（监测）、`unix_connect`（`unix()`）、`cgroup_made`、`cgroup_gone`（`unit()`）。
+每个 `.bpf.c` 单独编译，由 `bpftool gen object` 静态链接成一个对象。头文件只能往上依赖：`stats`、`nh` ← `lru`；`address`、`lru` ← `policy`、`packet` ← `flow` ← 各程序。表在 `maps.h` 里声明为 `__weak`，链接器合并时会检查两份声明完全一致，不一致就拒绝。只在配置用到时才装入的程序：`sock_release`（监测）、`unix_connect`（`unix()`）、`cgroup_made`、`cgroup_gone`（`unit()`）。
 
 `shut` 是独立的对象，因为它必须在主体装不上时仍然装得上：没有表，没有全局变量，没有 CO-RE。
 
@@ -105,6 +107,10 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 | `dns_back` | 来宾的查询 → 答案该像是从哪来的 | 4096 | 答案的来源不对，提问者重试 |
 | `asked_at` | 来宾发给本机的数据报 → 发到了哪个地址 | 4096 | 答复从出去的那个接口的地址发出 |
 | `frags` | 分片的包 → 首片的判定 | 4096 | 后续片丢弃 |
+
+### 失败计数
+
+内核里的是 PERCPU_ARRAY，加一用原子指令：进程上下文里的程序会在两条指令之间被同一个 CPU 上的软中断打断。只在出错的路上计，正常的包和连接一次都不碰它（W6）。守护进程自己的那几个在一张 `BPF_F_MMAPABLE` 的表里，映射进内存直接加：回答 TCP 查询的子进程放弃了全部系统调用，照样能计。两张表都是新旧配置共用的，数字跨过重启。
 
 没有自旋锁，没有定时器，没有工作队列，没有循环上限不明的循环；校验器在装入时证明每个程序会结束。
 

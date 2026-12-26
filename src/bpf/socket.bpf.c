@@ -13,8 +13,10 @@ int sock_create(struct bpf_sock *sk)
 		return 1;
 	info = bpf_sk_storage_get(&socks, sk, NULL,
 				  BPF_SK_STORAGE_GET_F_CREATE);
-	if (!info)
+	if (!info) {
+		count(STAT_NO_STORAGE);
 		return 0;
+	}
 	set_identity(info, bpf_get_netns_cookie(sk));
 	return 1;
 }
@@ -86,8 +88,10 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 		return 1;
 	info = bpf_sk_storage_get(&socks, sk, NULL,
 				  BPF_SK_STORAGE_GET_F_CREATE);
-	if (!info)
+	if (!info) {
+		count(STAT_NO_STORAGE);
 		return refuse();
+	}
 	if (info->kind == SOCK_UNSET) {
 		set_identity(info, bpf_get_netns_cookie(ctx));
 		info->subflow = tcp;
@@ -114,8 +118,10 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 	via = *dst;
 	truth = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol);
 	if (!info->forced && hijacks(truth)) {
-		if (!to_proxy(sk, &via, cfg.relay_port))
+		if (!to_proxy(sk, &via, cfg.relay_port)) {
+			count(STAT_QUERY_DROPPED);
 			return refuse();
+		}
 		info->asked = *dst;
 		info->relay = via;
 		info->hijacked = 1;
@@ -149,8 +155,10 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 	o = proxy(out);
 	if (!o)
 		return out < OUT_MAX ? 1 : refuse();
-	if (!listening(out) || !to_proxy(sk, &via, o->port))
+	if (!listening(out) || !to_proxy(sk, &via, o->port)) {
+		count(STAT_NO_PROXY);
 		return refuse();
+	}
 	info->peer = *dst;
 	info->redirected = 1;
 	*dst = via;
@@ -531,7 +539,8 @@ int tcp_events(struct bpf_sock_ops *ops)
 		if (!sock_bound_here(sk) || !proxy_on(port, info->uid, &out))
 			break;
 		idx = out * 2;
-		bpf_sock_map_update(ops, &proxies, &idx, BPF_ANY);
+		if (bpf_sock_map_update(ops, &proxies, &idx, BPF_ANY))
+			count(STAT_INSERT_FAILED);
 		break;
 	case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
 		if (!cfg.monitor || port == cfg.relay_port)
@@ -548,6 +557,8 @@ int tcp_events(struct bpf_sock_ops *ops)
 			break;
 		info = bpf_sk_storage_get(&socks, sk, NULL,
 					  BPF_SK_STORAGE_GET_F_CREATE);
+		if (!info)
+			count(STAT_NO_STORAGE);
 		s = info ? see(SEEN_INBOUND) : NULL;
 		if (!s)
 			break;
@@ -633,7 +644,8 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 	if (!proxy_on(port, info->uid, &out))
 		return 1;
 	event = out;
-	bpf_ringbuf_output(&events, &event, sizeof(event), 0);
+	if (bpf_ringbuf_output(&events, &event, sizeof(event), 0))
+		count(STAT_BIND_LOST);
 	return 1;
 }
 

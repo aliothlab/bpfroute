@@ -20,7 +20,8 @@ static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 	if (!bound_here(&ip) || !proxy_on(port, uid, &out))
 		return;
 	idx = out * 2 + udp;
-	bpf_map_update_elem(&proxies, &idx, skc, BPF_ANY);
+	if (bpf_map_update_elem(&proxies, &idx, skc, BPF_ANY))
+		count(STAT_INSERT_FAILED);
 }
 
 /* Sockets older than these programs get their identity, and the proxy's UDP
@@ -53,8 +54,10 @@ int udp_sockets(struct bpf_iter__udp *ctx)
 		return 0;
 	info = bpf_sk_storage_get(&socks, sk, NULL,
 				  BPF_SK_STORAGE_GET_F_CREATE);
-	if (!info)
+	if (!info) {
+		count(STAT_NO_STORAGE);
 		return 0;
+	}
 	info->uid = cred->fsuid.val;
 	info->gid = cred->fsgid.val;
 	info->kind = SOCK_HERE;
@@ -97,13 +100,17 @@ static __always_inline int to_registered(struct bpf_sk_lookup *ctx, __u8 out)
 {
 	__u32 idx = out * 2 + (ctx->protocol == IPPROTO_UDP);
 	struct bpf_sock *sk = bpf_map_lookup_elem(&proxies, &idx);
-	long err;
+	long err = 0;
 
-	if (!sk)
+	if (sk) {
+		err = bpf_sk_assign(ctx, sk, 0);
+		bpf_sk_release(sk);
+	}
+	if (!sk || err) {
+		count(STAT_NO_PROXY);
 		return SK_DROP;
-	err = bpf_sk_assign(ctx, sk, 0);
-	bpf_sk_release(sk);
-	return err ? SK_DROP : SK_PASS;
+	}
+	return SK_PASS;
 }
 
 SEC("sk_lookup")
@@ -150,8 +157,10 @@ int deliver(struct bpf_sk_lookup *ctx)
 			return SK_PASS;
 		return to_registered(ctx, f.out);
 	}
-	if ((guest || ifindex == LOOPBACK_IFINDEX) && !stays_here(&key.daddr))
+	if ((guest || ifindex == LOOPBACK_IFINDEX) && !stays_here(&key.daddr)) {
+		count(STAT_NO_FLOW);
 		return SK_DROP;
+	}
 
 	/* the relay hears who was sent to it here */
 	if (cfg.relay_port && port == cfg.relay_port) {

@@ -82,6 +82,16 @@ struct {
 	__type(value, __u32);
 } forgets __weak SEC(".maps");
 
+/* the daemon's own counters, which it maps into its memory */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(map_flags, BPF_F_MMAPABLE);
+	__uint(max_entries, STAT_MAX - STAT_RELAY);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, __u64);
+} relay_stats __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_SOCKMAP);
 	__uint(max_entries, OUT_MAX * 2);

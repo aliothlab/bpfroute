@@ -243,7 +243,7 @@ def tests_log():
     sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); time.sleep(1)
 
     case("LOG-12")
-    for command in ("check", "forget", f"route {FOREIGN[4]}"):
+    for command in ("check", "stat", "forget", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
         check(f"bpfroute {command.split()[0]} that succeeds says nothing", got == "0", got)
     sh("systemctl stop bpfroute"); got = sh("bpfroute unload 2>&1; echo $?")

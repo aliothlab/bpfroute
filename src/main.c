@@ -16,8 +16,8 @@
 #include "load.h"
 #include "net.h"
 
-#define USAGE                                                       \
-	"usage: bpfroute [run [CONFIG] | check [CONFIG] | forget |" \
+#define USAGE                                                              \
+	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | forget |" \
 	" unload | route ADDRESS|NAME|URL...]"
 
 struct conf conf;
@@ -165,6 +165,8 @@ int main(int argc, char **argv)
 		run(config);
 	} else if (!strcmp(command, "check") && argc <= 3) {
 		conf_read(config, &conf);
+	} else if (!strcmp(command, "stat") && argc == 2) {
+		show_stat();
 	} else if (!strcmp(command, "forget") && argc == 2) {
 		show_forget();
 	} else if (!strcmp(command, "unload") && argc == 2) {

@@ -35,6 +35,7 @@
 
 #include "daemon.h"
 #include "lru.h"
+#include "stats.h"
 
 #define VERSION_OF_EVENTS 1
 
@@ -908,6 +909,7 @@ extern const char monitor_page_end[] __attribute__((visibility("hidden")));
 
 static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, guest_flows = -1;
+static int stats = -1, relay_stats = -1;
 static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening, askers;
 static uint32_t next_id = 1;
@@ -1267,6 +1269,33 @@ static void expire(void)
 	}
 }
 
+/* what never got here since this process began */
+static __u64 lost, lost_before;
+
+static __u64 lost_ever(void)
+{
+	return stats_read(stats, relay_stats, STAT_EVENT_LOST) +
+	       stats_read(stats, relay_stats, STAT_ANSWER_LOST);
+}
+
+static size_t lost_line(char *line, size_t size)
+{
+	return (size_t)snprintf(
+		line, size, "data: {\"t\":\"lost\",\"ts\":%.3f,\"n\":%llu}\n\n",
+		stamp(), lost);
+}
+
+static void tell_lost(void)
+{
+	__u64 n = lost_ever() - lost_before;
+	char line[96];
+
+	if (n == lost)
+		return;
+	lost = n;
+	broadcast(line, lost_line(line, sizeof(line)));
+}
+
 static void tick(void)
 {
 	static double last_expire, last_geo;
@@ -1275,6 +1304,7 @@ static void tick(void)
 	if (t - last_expire > 2) {
 		last_expire = t;
 		expire();
+		tell_lost();
 	}
 	if (conf.geoip[0] && t - last_geo > 60) {
 		last_geo = t;
@@ -1354,6 +1384,7 @@ static void sse_start(struct client *c)
 				   "Cache-Control: no-store\r\n"
 				   "Connection: close\r\n\r\n";
 	const char *line;
+	char now[96];
 
 	client_send(c, head, sizeof(head) - 1);
 	hello(c);
@@ -1363,6 +1394,8 @@ static void sse_start(struct client *c)
 		line = past[(oldest + i) % PAST_MAX].line;
 		client_send(c, line, strlen(line));
 	}
+	if (lost)
+		client_send(c, now, lost_line(now, sizeof(now)));
 	c->sse = 1;
 }
 
@@ -1599,6 +1632,9 @@ static void serve(const char *config, int seen, int parent,
 	notes = 4;
 	host_flows = read_only("host_flows");
 	guest_flows = read_only("guest_flows");
+	stats = read_only("stats");
+	relay_stats = read_only("relay_stats");
+	lost_before = lost_ever();
 	read_rules(config);
 	tab_init(&by_cookie, 8192, sizeof(uint64_t), sizeof(struct row));
 	tab_init(&by_flow, 8192, sizeof(struct flow_key), sizeof(struct row));

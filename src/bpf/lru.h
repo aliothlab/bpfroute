@@ -5,6 +5,7 @@
 
 #include "kernel.h"
 #include "nh.h"
+#include "stats.h"
 
 extern struct nh_key lru_key;
 
@@ -27,8 +28,19 @@ static __always_inline void *lru_read(void *map, const void *key, __u32 nkey,
 		if (nh(&lru_key, key, nkey, copy, nvalue) ==
 		    *(__u64 *)(copy + nvalue))
 			return entry;
+		count(STAT_ENTRY_REUSED);
 	}
 	return NULL;
+}
+
+/* flags may leave a key that is there as it is */
+static __always_inline void lru_write(void *map, const void *key,
+				      const void *value, __u64 flags)
+{
+	long err = bpf_map_update_elem(map, key, value, flags);
+
+	if (err && err != -EEXIST)
+		count(STAT_INSERT_FAILED);
 }
 
 #define lru_lookup(map, key, copy)                              \
@@ -41,7 +53,7 @@ static __always_inline void *lru_read(void *map, const void *key, __u32 nkey,
 		typeof(value) __v = (value);                       \
 		__v->csum = nh(&lru_key, key, sizeof(*(key)), __v, \
 			       offsetof(typeof(*__v), csum));      \
-		bpf_map_update_elem(map, key, __v, flags);         \
+		lru_write(map, key, __v, flags);                   \
 	})
 
 #endif

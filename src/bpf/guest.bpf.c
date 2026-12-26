@@ -20,6 +20,12 @@ struct {
 	__type(value, struct fate);
 } frags SEC(".maps");
 
+static __always_inline int drop(__u32 why)
+{
+	count(why);
+	return TCX_DROP;
+}
+
 static __always_inline int rewrite(struct __sk_buff *skb, const struct pkt *p,
 				   bool source, const struct ip *ip,
 				   __be16 port)
@@ -173,12 +179,13 @@ static __always_inline void send_to_relay(struct flow *nf, const struct pkt *p)
 	struct flow back = {};
 
 	nf->out = OUT_REJECT;
-	if (!dev)
+	if (dev)
+		nf->to.ip = p->v6 ? dev->v6 : dev->v4;
+	if (is_zero(&nf->to.ip)) {
+		count(STAT_QUERY_DROPPED);
 		return;
-	nf->to.ip = p->v6 ? dev->v6 : dev->v4;
+	}
 	nf->to.port = bpf_htons(cfg.relay_port);
-	if (is_zero(&nf->to.ip))
-		return;
 	nf->out = OUT_LOCAL;
 	nf->kind = FLOW_NAT;
 	back_key.daddr = nf->to.ip;
@@ -224,7 +231,8 @@ static __always_inline int later_fragment(struct __sk_buff *skb,
 
 	frag_key(&fk, p, p->key.ifindex, mac);
 	if (!lru_lookup(&frags, &fk, &fate))
-		return stays_here(&p->key.daddr) ? TCX_NEXT : TCX_DROP;
+		return stays_here(&p->key.daddr) ? TCX_NEXT :
+						   drop(STAT_FRAG_NO_FIRST);
 	if (fate.refused)
 		return TCX_DROP;
 	if (fate.mark)
@@ -255,13 +263,13 @@ int guest_ingress(struct __sk_buff *skb)
 		return TCX_NEXT;
 	if (skb->protocol == bpf_htons(ETH_P_8021Q) ||
 	    skb->protocol == bpf_htons(ETH_P_8021AD))
-		return TCX_DROP;
+		return drop(STAT_MALFORMED);
 	kind = parse(skb, ETH_HLEN, &p);
 	if (kind == PKT_OTHER)
 		return TCX_NEXT;
 	if (kind == PKT_BAD ||
 	    bpf_skb_load_bytes(skb, ETH_ALEN, mac.a, ETH_ALEN))
-		return TCX_DROP;
+		return drop(STAT_MALFORMED);
 	p.key.ifindex = ifindex;
 	if (kind == PKT_REST)
 		return later_fragment(skb, &p, &mac);
@@ -280,10 +288,12 @@ int guest_ingress(struct __sk_buff *skb)
 		finish(entry, &f, &p.key, closing(skb, &p, FLOW_GUEST_DONE));
 	} else {
 		if (!routed_back(skb, &p, ifindex))
-			return TCX_DROP;
+			return drop(STAT_RP_FILTER);
 		here = stays_here(&p.key.daddr);
-		if (p.key.proto == IPPROTO_TCP && !syn && !here)
+		if (p.key.proto == IPPROTO_TCP && !syn && !here) {
+			count(STAT_NO_FLOW);
 			return reject(skb, &p, kind, &mac);
+		}
 		bits = guest_bits(*iif, &mac, &p);
 		truth = bits | dst_bits(&p.key.daddr, p.key.dport, p.key.proto);
 		__builtin_memset(&f, 0, sizeof(f));
@@ -314,10 +324,10 @@ int guest_ingress(struct __sk_buff *skb)
 
 	if (f.kind == FLOW_NAT) {
 		if (kind != PKT_WHOLE)
-			return TCX_DROP;
+			return drop(STAT_QUERY_DROPPED);
 		note_query(&p, guest_bits(*iif, &mac, &p), &mac);
 		if (rewrite(skb, &p, false, &f.to.ip, f.to.port))
-			return TCX_DROP;
+			return drop(STAT_QUERY_DROPPED);
 		fate.mark = cfg.mark_hijack;
 	} else if (f.out >= OUT_MAX) {
 		fate.refused = 1;

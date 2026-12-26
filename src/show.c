@@ -15,8 +15,9 @@
 #include <bpf/bpf.h>
 #include "daemon.h"
 #include "lru.h"
+#include "stats.h"
 
-static int pinned(const char *name)
+int pinned(const char *name)
 {
 	char path[64];
 	int fd;
@@ -69,6 +70,53 @@ void show_forget(void)
 	after = pinned("config/records");
 	if (map_id(after) != map_id(fd))
 		forget_records(after);
+}
+
+/* what each counts, in full, is in doc/stat.md */
+static const struct {
+	const char *name, *what;
+} stats[STAT_MAX] = {
+	[STAT_INSERT_FAILED] = { "insert_failed",
+				 "entries a full table did not take" },
+	[STAT_ENTRY_REUSED] = { "entry_reused",
+				"entries replaced while they were read" },
+	[STAT_NO_STORAGE] = { "no_storage",
+			      "sockets left without storage of their own" },
+	[STAT_NO_FLOW] = { "no_flow", "packets of a connection not known" },
+	[STAT_RP_FILTER] = { "rp_filter",
+			     "packets from an address not routed that way" },
+	[STAT_MALFORMED] = { "malformed", "packets that cannot be parsed" },
+	[STAT_FRAG_NO_FIRST] = { "frag_no_first",
+				 "fragments without their first" },
+	[STAT_NO_PROXY] = { "no_proxy",
+			    "connections and datagrams without a proxy" },
+	[STAT_NO_RULE] = { "no_rule",
+			   "datagrams the routing rule did not bring back" },
+	[STAT_QUERY_DROPPED] = { "query_dropped",
+				 "DNS queries that could not be redirected" },
+	[STAT_BIND_LOST] = { "bind_lost",
+			     "new listeners the daemon was not told of" },
+	[STAT_EVENT_LOST] = { "event_lost",
+			      "connection events the monitor did not get" },
+	[STAT_ANSWER_LOST] = { "answer_lost",
+			       "DNS answers the monitor did not get" },
+	[STAT_RELAY_UNKNOWN] = { "relay_unknown",
+				 "DNS queries from a client not known" },
+	[STAT_RELAY_BUSY] = { "relay_busy",
+			      "DNS queries over the limit of pending ones" },
+	[STAT_RELAY_FAILED] = { "relay_failed",
+				"DNS queries that did not reach a resolver" },
+	[STAT_RELAY_TIMEOUT] = { "relay_timeout",
+				 "DNS queries no resolver answered in time" },
+};
+
+void show_stat(void)
+{
+	int fd = pinned("stats"), relay_fd = pinned("relay_stats");
+
+	for (__u32 i = 0; i < STAT_MAX; i++)
+		printf("%-14s %10llu  %s\n", stats[i].name,
+		       stats_read(fd, relay_fd, i), stats[i].what);
 }
 
 static bool is_current(__u8 out, __u32 gen)

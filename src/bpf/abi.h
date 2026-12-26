@@ -214,6 +214,31 @@ struct about {
 	__u8 pad;
 };
 
+/* What `bpfroute stat` shows; doc/stat.md says what each means. The ones from
+ * STAT_RELAY on are the daemon's.
+ */
+enum {
+	STAT_INSERT_FAILED,
+	STAT_ENTRY_REUSED,
+	STAT_NO_STORAGE,
+	STAT_NO_FLOW,
+	STAT_RP_FILTER,
+	STAT_MALFORMED,
+	STAT_FRAG_NO_FIRST,
+	STAT_NO_PROXY,
+	STAT_NO_RULE,
+	STAT_QUERY_DROPPED,
+	STAT_BIND_LOST,
+	STAT_EVENT_LOST,
+	STAT_RELAY,
+	STAT_ANSWER_LOST = STAT_RELAY,
+	STAT_RELAY_UNKNOWN,
+	STAT_RELAY_BUSY,
+	STAT_RELAY_FAILED,
+	STAT_RELAY_TIMEOUT,
+	STAT_MAX
+};
+
 /* what the kernel answers `bpfroute route` with */
 #define ROUTE_RECORDED 0x100
 

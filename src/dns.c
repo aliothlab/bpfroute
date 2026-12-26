@@ -23,6 +23,7 @@
 #include "cache.h"
 #include "daemon.h"
 #include "lru.h"
+#include "stats.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
  * many queries its guests send.
@@ -226,7 +227,11 @@ static void record(const struct sockaddr_in6 *client, __u8 proto, __u8 out,
 	note.cached = cached;
 	note.nips = found < DNS_NOTE_IPS ? found : DNS_NOTE_IPS;
 	memcpy(note.ips, ips, note.nips * sizeof(ips[0]));
-	if (write(notes_fd, &note, sizeof(note)) < 0 && errno != EAGAIN) {
+	if (write(notes_fd, &note, sizeof(note)) == sizeof(note))
+		return;
+	if (errno == EAGAIN) {
+		stats_count(STAT_ANSWER_LOST);
+	} else {
 		close(notes_fd);
 		notes_fd = -1;
 	}
@@ -238,7 +243,18 @@ static bool asked_by(const struct sockaddr_in6 *client, __u8 proto,
 	struct asker who = { .port = client->sin6_port, .proto = proto };
 
 	memcpy(&who.ip, &client->sin6_addr, sizeof(who.ip));
-	return lru_lookup(asks_fd, &who, ask);
+	if (lru_lookup(asks_fd, &who, ask))
+		return true;
+	stats_count(STAT_RELAY_UNKNOWN);
+	return false;
+}
+
+static int not_connected(int fd)
+{
+	if (fd >= 0)
+		close(fd);
+	stats_count(STAT_RELAY_FAILED);
+	return -1;
 }
 
 /* A socket to the resolver of an outbound that leaves through that outbound,
@@ -258,14 +274,12 @@ static int upstream(__u8 out, int type)
 	int fd = socket(v4 ? AF_INET : AF_INET6, type | SOCK_CLOEXEC, 0);
 
 	if (fd < 0)
-		return -1;
+		return not_connected(fd);
 	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
 	if (bpf_map_update_elem(socks_fd, &fd, &info, BPF_ANY) ||
 	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
-		    v4 ? sizeof(a4) : sizeof(a6))) {
-		close(fd);
-		return -1;
-	}
+		    v4 ? sizeof(a4) : sizeof(a6)))
+		return not_connected(fd);
 	return fd;
 }
 
@@ -341,8 +355,10 @@ static void on_reply(struct source *src)
 	struct pending *p = container_of(src, struct pending, src);
 	ssize_t n = recv(src->fd, msg, sizeof(msg), MSG_DONTWAIT);
 
-	if (n < 0 && errno != EAGAIN)
+	if (n < 0 && errno != EAGAIN) {
+		stats_count(STAT_RELAY_FAILED);
 		drop_pending(p);
+	}
 	if (n < 0 || !answers_to(p, n))
 		return;
 	record(&p->client, IPPROTO_UDP, p->out, msg, n, p->bits, false);
@@ -410,18 +426,18 @@ static void on_query(struct source *src)
 		return;
 	}
 	guest = ask.ifindex;
-	if (guest && nguests_pending == GUESTS_PENDING)
-		return;
 	for (i = 0; i < MAX_PENDING && !p; i++)
 		if (pendings[i].src.fd < 0)
 			p = &pendings[i];
-	if (!p)
+	if (!p || (guest && nguests_pending == GUESTS_PENDING)) {
+		stats_count(STAT_RELAY_BUSY);
 		return;
+	}
 	fd = upstream(out, SOCK_DGRAM | SOCK_NONBLOCK);
 	if (fd < 0)
 		return;
 	if (send(fd, msg, n, 0) != n) {
-		close(fd);
+		not_connected(fd);
 		return;
 	}
 	p->src = (struct source){ on_reply, fd };
@@ -457,6 +473,7 @@ void dns_expire(void)
 		if (pendings[i].src.fd < 0 || pendings[i].deadline >= t)
 			continue;
 		resolver_at[pendings[i].out]++;
+		stats_count(STAT_RELAY_TIMEOUT);
 		drop_pending(&pendings[i]);
 	}
 }
@@ -611,11 +628,14 @@ static void serve(int client, const struct sockaddr_in6 *peer,
 			n = refuse(msg + 2, end);
 			record(peer, IPPROTO_TCP, out, msg + 2, n, 0, false);
 		} else {
-			if (!write_message(up, n))
+			errno = 0;
+			n = write_message(up, n) ? read_message(up) : 0;
+			if (!n) {
+				stats_count(errno == EAGAIN ?
+						    STAT_RELAY_TIMEOUT :
+						    STAT_RELAY_FAILED);
 				break;
-			n = read_message(up);
-			if (!n)
-				break;
+			}
 			record(peer, IPPROTO_TCP, out, msg + 2, n, bits, false);
 		}
 		if (!write_message(client, n))
@@ -642,8 +662,12 @@ static void on_connection(struct source *src)
 		else
 			guests += children[i].guest;
 	}
-	if (free && len == sizeof(peer) && asked_by(&peer, IPPROTO_TCP, &ask) &&
-	    !(ask.ifindex && guests >= GUESTS_CHILDREN)) {
+	if (len == sizeof(peer) && asked_by(&peer, IPPROTO_TCP, &ask)) {
+		if (!free || (ask.ifindex && guests >= GUESTS_CHILDREN)) {
+			stats_count(STAT_RELAY_BUSY);
+			close(client);
+			return;
+		}
 		free->pid = fork();
 		free->guest = ask.ifindex;
 		if (!free->pid)
@@ -652,6 +676,7 @@ static void on_connection(struct source *src)
 			pr_warn_ratelimited(
 				"a query over TCP is not answered: fork: %s",
 				strerror(errno));
+			stats_count(STAT_RELAY_FAILED);
 			free->pid = 0;
 		}
 	}
@@ -662,10 +687,13 @@ void dns_child_exited(pid_t pid, int status)
 {
 	int i;
 
-	if (WIFSIGNALED(status))
+	if (WIFSIGNALED(status)) {
+		stats_count(WTERMSIG(status) == SIGALRM ? STAT_RELAY_TIMEOUT :
+							  STAT_RELAY_FAILED);
 		pr_warn_ratelimited(
 			"a query over TCP is not answered: its process was killed by SIG%s",
 			sigabbrev_np(WTERMSIG(status)));
+	}
 	for (i = 0; i < MAX_CHILDREN; i++)
 		if (children[i].pid == pid)
 			children[i].pid = 0;
