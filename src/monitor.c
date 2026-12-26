@@ -1446,6 +1446,7 @@ static void hello(struct client *c)
 	jraw(&j, "data: ");
 	jbegin(&j, "hello");
 	jnum(&j, "v", true, VERSION_OF_EVENTS);
+	jtext(&j, "version", VERSION);
 	jtext(&j, "host", host);
 	jraw(&j, ",\"outs\":{");
 	for (int i = 0; i < conf.nouts; i++) {
