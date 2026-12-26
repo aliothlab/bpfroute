@@ -2,9 +2,12 @@
 /* The event loop of the daemon, and what is said of addresses in more than one
  * file.
  */
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/epoll.h>
 #include "daemon.h"
 
@@ -71,4 +74,13 @@ const char *ip_str(const struct ip *ip)
 	else
 		inet_ntop(AF_INET6, ip, buf, sizeof(buf));
 	return buf;
+}
+
+const char *own_proc(void)
+{
+	static char path[PATH_MAX];
+
+	if (!path[0] && readlink("/proc/self/exe", path, sizeof(path) - 1) < 0)
+		die("/proc/self/exe: %s", strerror(errno));
+	return basename(path);
 }

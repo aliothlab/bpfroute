@@ -29,6 +29,11 @@ bool is_v4(const struct ip *ip)
 	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
 }
 
+const char *own_proc(void)
+{
+	return "bpfroute";
+}
+
 __u64 conf_domain_bits(const struct conf *c, const char *name)
 {
 	(void)c;

@@ -320,7 +320,7 @@ sudo systemctl restart bpfroute
 sudo bpfroute flush
 ```
 
-一个地址、域名或 URL 走哪个出站，现在有哪些连接连着它：
+一个地址、域名或 URL 走哪个出站，现在有哪些连接连着它（只是问一下，不会记进去）：
 
 ```bash
 sudo bpfroute route www.reddit.com

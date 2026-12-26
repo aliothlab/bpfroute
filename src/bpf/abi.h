@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 17
+#define ABI 18
 
 #define LOOPBACK_IFINDEX 1
 
@@ -328,12 +328,13 @@ enum {
 };
 
 /* What `bpfroute route` asks the kernel: the outbound of a connection to there
- * from the caller, who is of this program, or of none.
+ * from somebody that no condition names and to whom the address stands for a
+ * domain with these conditions.
  */
 struct route_query {
+	__u64 bits;
 	struct endpoint to;
 	__u32 pad;
-	struct program program;
 };
 
 struct lpm4 {

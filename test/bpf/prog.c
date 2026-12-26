@@ -76,7 +76,7 @@ static __u8 gate_mac[6], mac1[6] = { 2, 0, 0, 0, 0, 1 },
 			 mac2[6] = { 2, 0, 0, 0, 0, 2 };
 static int failures, ntests, nchecks;
 static bool case_ok;
-static char case_id[128];
+static char case_id[256];
 
 void log_die(const char *fmt, ...)
 {
@@ -504,24 +504,32 @@ static __u64 mac_id(const __u8 *mac)
 	return id;
 }
 
+static const char *own_cgroup_path(void)
+{
+	static char path[sizeof(CGROUP) + 512];
+	FILE *f = fopen("/proc/self/cgroup", "r");
+	char line[512];
+
+	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
+		die("/proc/self/cgroup: no cgroup v2");
+	fclose(f);
+	line[strcspn(line, "\n")] = 0;
+	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
+	return path;
+}
+
 static __u64 own_cgroup(void)
 {
 	union {
 		struct file_handle handle;
 		char room[sizeof(struct file_handle) + sizeof(__u64)];
 	} h = { .handle.handle_bytes = sizeof(__u64) };
-	char line[256] = "", path[300];
-	FILE *f = fopen("/proc/self/cgroup", "r");
-	int mount;
 	__u64 id;
+	int mount;
 
-	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
-		die("/proc/self/cgroup: %s", line);
-	fclose(f);
-	line[strcspn(line, "\n")] = 0;
-	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
-	if (name_to_handle_at(AT_FDCWD, path, &h.handle, &mount, 0))
-		die("%s: %s", path, strerror(errno));
+	if (name_to_handle_at(AT_FDCWD, own_cgroup_path(), &h.handle, &mount,
+			      0))
+		die("%s: %s", own_cgroup_path(), strerror(errno));
 	memcpy(&id, h.handle.f_handle, sizeof(id));
 	return id;
 }
@@ -660,7 +668,6 @@ static void write_policy(void)
 		 &(__u8){ 1 });
 	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
 		 &(__u8){ 1 });
-	program_answered(own_cgroup(), "prog", "151.101.65.140", B_DOMAIN);
 	free(t);
 }
 
@@ -677,10 +684,10 @@ static const struct side {
 
 #define SIDES(s) for (const struct side *s = sides; s < sides + 2; s++)
 
-static int route_to(const char *dst, __u16 port)
+static int route_to(const char *dst, __u16 port, __u64 bits)
 {
-	struct route_query query = { .to = { ip(dst), htons(port) },
-				     .program = { own_cgroup(), "prog" } };
+	struct route_query query = { .bits = bits,
+				     .to = { ip(dst), htons(port) } };
 	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
 		    .data_size_in = sizeof(query));
 
@@ -689,11 +696,47 @@ static int route_to(const char *dst, __u16 port)
 	return opts.retval;
 }
 
+/* What becomes of a connection of this process, by its cgroup's programs. */
+static int connects_to(const char *dst)
+{
+	struct ip to = ip(dst);
+	bool v4 = to.a[2] == htonl(0xffff);
+	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
+				   .sin6_port = htons(443) };
+	struct sockaddr_in a4 = { .sin_family = AF_INET,
+				  .sin_port = htons(443),
+				  .sin_addr.s_addr = to.a[3] };
+	int fd =
+		socket(v4 ? AF_INET : AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	struct sock_info info;
+
+	memcpy(&a6.sin6_addr, &to, sizeof(to));
+	if (fd < 0)
+		die("socket: %s", strerror(errno));
+	connect(fd, v4 ? (void *)&a4 : (void *)&a6,
+		v4 ? sizeof(a4) : sizeof(a6));
+	if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.sock_info), &fd, &info))
+		die("map sock_info: %s", strerror(errno));
+	close(fd);
+	return info.out;
+}
+
 /* Two domains with the same address: each source by what it was told last. */
 static void who_asked(void)
 {
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
+	struct bpf_program *progs[] = { skel->progs.sock_create,
+					skel->progs.connect4,
+					skel->progs.connect6 };
+	struct bpf_link *links[NETS(progs)];
+	int cgroup = open(own_cgroup_path(), O_RDONLY | O_DIRECTORY);
 	__u64 own = own_cgroup();
+
+	for (int i = 0; i < NETS(progs); i++) {
+		links[i] = bpf_program__attach_cgroup(progs[i], cgroup);
+		if (!links[i])
+			die("attach: %s", strerror(errno));
+	}
 
 	begin("[DOM-08] an address stands for the domain that was last answered to who connects, and to nobody else");
 	SIDES(s)
@@ -723,32 +766,34 @@ static void who_asked(void)
 			check(f && f->out == t[i].want, "%s, %s: %d", s->name,
 			      t[i].what, f ? f->out : -1);
 		}
-		check(route_to(s->foreign, 443) == MAIN,
+		check(connects_to(s->foreign) == MAIN,
 		      "%s: LAN hosts asked, this host did not", s->name);
 		program_answered(own, "grop", s->foreign, B_DOMAIN);
-		check(route_to(s->foreign, 443) == MAIN,
+		check(connects_to(s->foreign) == MAIN,
 		      "%s: another program of the unit asked", s->name);
 		program_answered(own + 1, "prog", s->foreign, B_DOMAIN);
-		check(route_to(s->foreign, 443) == MAIN,
+		check(connects_to(s->foreign) == MAIN,
 		      "%s: the same file in another unit asked", s->name);
 		program_answered(own, "prog", s->foreign, B_DOMAIN);
-		check(route_to(s->foreign, 443) == HK,
+		check(connects_to(s->foreign) == HK,
 		      "%s: another process of the program asked", s->name);
 		process_answered(s->foreign, 0);
-		check(route_to(s->foreign, 443) == MAIN,
+		check(connects_to(s->foreign) == MAIN,
 		      "%s: it asked itself for a name without a rule", s->name);
 		process_answered(s->foreign, B_DOMAIN);
 		program_answered(own, "prog", s->foreign, 0);
-		check(route_to(s->foreign, 443) == HK,
+		check(connects_to(s->foreign) == HK,
 		      "%s: it asked itself, then another process", s->name);
 		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 1 });
-		check(route_to(s->foreign, 443) == MAIN, "%s: after a flush",
+		check(connects_to(s->foreign) == MAIN, "%s: after a flush",
 		      s->name);
 		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 0 });
 	}
+	for (int i = 0; i < NETS(progs); i++)
+		bpf_link__destroy(links[i]);
+	close(cgroup);
 	forget_flows();
 	forget_domains();
-	program_answered(own, "prog", "151.101.65.140", B_DOMAIN);
 }
 
 static void route_program(void)
@@ -757,6 +802,7 @@ static void route_program(void)
 		const char *dst;
 		__u16 port;
 		int want;
+		__u64 bits;
 	} t[] = {
 		{ "8.8.8.8", 443, MAIN },
 		{ "2001:4860:4860::8888", 443, MAIN },
@@ -772,7 +818,9 @@ static void route_program(void)
 		{ "240e:fff:ffff:ffff:ffff:ffff:ffff:ffff", 80, DIRECT },
 		{ "240f::", 80, MAIN },
 		{ "8.8.8.8", 3478, OUT_REJECT },
-		{ "151.101.65.140", 80, HK },
+		{ "151.101.65.140", 80, HK, B_DOMAIN },
+		{ "220.181.38.0", 80, HK, B_DOMAIN },
+		{ "10.99.0.2", 80, OUT_LOCAL, B_DOMAIN },
 		{ "127.0.0.1", 80, OUT_LOCAL },
 		{ "0.0.0.0", 80, OUT_LOCAL },
 		{ "224.0.0.1", 80, OUT_LOCAL },
@@ -792,7 +840,7 @@ static void route_program(void)
 
 	begin("[POL-01] the outbound of an address and a port");
 	for (i = 0; i < NETS(t); i++) {
-		got = route_to(t[i].dst, t[i].port);
+		got = route_to(t[i].dst, t[i].port, t[i].bits);
 		check(got == t[i].want, "%s %u: %d, not %d", t[i].dst,
 		      t[i].port, got, t[i].want);
 	}
@@ -2094,7 +2142,6 @@ static void races(void)
 	set_gen(MAIN, 3000, 1);
 	set_gen(HK, 3001, 1);
 	forget_domains();
-	program_answered(own_cgroup(), "prog", "151.101.65.140", B_DOMAIN);
 }
 
 /* ---- what is counted */

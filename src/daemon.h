@@ -39,6 +39,11 @@ bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
 const char *ip_str(const struct ip *ip);
 
+/* The file that this process runs, as the programs in the kernel name it. It is
+ * known by that name from the first call on, even if it is replaced.
+ */
+const char *own_proc(void);
+
 extern struct conf conf;
 
 /* the descriptor of what is pinned under this name */
