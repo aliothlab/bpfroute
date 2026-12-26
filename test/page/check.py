@@ -6,7 +6,7 @@ doc/monitor.md instead of the monitor's: recorded.jsonl, which the monitor sent
 in the network tests, and what the cases here make up. driver.js presses the
 buttons and reads the text; it is held against what doc/monitor.md says.
 """
-import http.server, json, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
+import collections, http.server, json, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
 here = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent))
@@ -20,6 +20,9 @@ OUTS = {"0": {"name": "direct", "type": "direct"}, "1": {"name": "main", "type":
         "254": {"name": "reject", "type": "reject"}}
 HELLO = {"t": "hello", "v": 1, "host": "here", "outs": OUTS}
 NAMES = {"direct": "直连", "reject": "拒绝"}
+UNKNOWN = "未知进程"
+QTYPES = {1: "A", 28: "AAAA", 65: "HTTPS"}
+RCODES = {2: "SERVFAIL", 3: "NXDOMAIN", 5: "REFUSED"}
 results = []
 
 
@@ -63,7 +66,7 @@ def show(streams, *steps):
     streams = [streams] if isinstance(streams[0], dict) else streams
     later = time.time() - max(e["ts"] for s in streams for e in s if "ts" in e)
     shifted = [[{**e, "ts": e["ts"] + later} if "ts" in e else e for e in s] for s in streams]
-    server = Server(shifted, [s if isinstance(s, list) else [s] for s in steps])
+    server = Server(shifted, [[s] if isinstance(s, str) else s for s in steps])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         p = subprocess.Popen([browser, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server", "--lang=zh-CN",
@@ -117,70 +120,76 @@ class Told:
         self.add({**e, **over})
 
 
-def items(outline, group):
-    return {i["name"]: i for i in outline["groups"].get(group, {"items": []})["items"]}
-
-
-def pairs(rows):
-    return {(r["name"], r["route"]) for r in rows if not re.fullmatch(r"\d+ 个地址", r["name"])}
-
-
-def port(e):
-    return f"{e['proto']}/{e['dport']}" if e["dport"] else e["proto"]
-
-
-def expected(stream):
-    """The groups that doc/monitor.md describes, worked out a second time: {group: {item: (open, rows)}}."""
-    over = {e["id"] for e in stream if e["t"] == "end"}
-    cards, out = {}, {"out": {}, "in": {}, "guest": {}}
-    for e in stream:
-        if e["t"] in ("begin", "dns") and e["dir"] == "guest":
-            card = cards.setdefault((e["if"], e["mac"]), {"machine": None, 4: None, 6: None})
-            card["machine"] = e["machine"] or card["machine"]
-            v = 6 if ":" in e["src"] else 4
-            card[v] = card[v] or e["src"]
-    def item(e):
-        if e["dir"] == "guest":
-            card = cards[e["if"], e["mac"]]
-            return card["machine"] or card[4] or card[6]
-        return e["proc"] or ("未知进程 " + port(e) if e["dir"] == "in" else "未知进程")
-    names = {}
-    for e in stream:
-        if e["t"] != "begin":
-            continue
-        names.setdefault((e["dir"], item(e)), set()).add(e["name"])
-        inner = e["proxy"] or e["relay"] or e["resolver"]
-        where = e["src"] if e["dir"] == "in" else e["name"] or e["dst"]
-        row = out[e["dir"]].setdefault(item(e), {}).setdefault((where, e["out"]), [True, 0])
-        row[0] &= inner; row[1] += e["id"] not in over
-    result = {}
-    for group, those in out.items():
-        for name, rows in those.items():
-            rows = {k: n for k, (inner, n) in rows.items() if not inner}
-            if rows:
-                result.setdefault(group, {})[name] = (sum(rows.values()), {(w, "" if o is None else label(stream, o)) for w, o in rows})
-    for e in stream:
-        if e["t"] == "dns" and (e["dir"] == "guest" or e["proc"]) and e["name"] not in names.get((e["dir"], item(e)), ()):
-            n, rows = result.setdefault(e["dir"], {}).get(item(e), (0, set()))
-            result[e["dir"]][item(e)] = (n, rows | {(e["name"], "")})
-    return result
-
-
 def label(stream, out):
+    if out is None:
+        return "—"
     name = stream[0]["outs"][str(out)]["name"]
     return NAMES.get(name, name)
 
 
-def agrees(what, outline, want):
-    got = {g: {i["name"]: (int(i["count"] or 0), pairs(i["rows"])) for i in v["items"]} for g, v in outline["groups"].items()}
-    for g in ("out", "in", "guest"):
-        a, b = got.get(g, {}), want.get(g, {})
-        check(f"{what}: {g}: {len(b)} items, their connections and their rows", a == b,
-              {k: (a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)})
+def expected(stream):
+    """The tables that doc/monitor.md describes, worked out a second time: {tab: {row: connections}}."""
+    host = stream[0]["host"]
+    here, over = f"{host} 本机", {e["id"] for e in stream if e["t"] == "end"}
+    device, owner = {}, {}
+    for e in stream:
+        if e.get("dir") == "guest":
+            d = device.setdefault((e["if"], e["mac"]), {"machine": None, 4: None, 6: None})
+            v = 6 if ":" in e["src"] else 4
+            d["machine"], d[v] = e["machine"] or d["machine"], d[v] or e["src"]
+            owner[e["src"]] = (e["if"], e["mac"])
+    out = {"active": collections.Counter(), "closed": collections.Counter(), "dns": collections.Counter()}
+    for e in stream:
+        if e["t"] not in ("begin", "dns"):
+            continue
+        card = (e["if"], e["mac"]) if e["dir"] == "guest" else owner.get(e["src"]) if e["dir"] == "in" else None
+        if card:
+            source = (device[card]["machine"] or device[card][4] or device[card][6], card[0])
+        else:
+            source = (e["src"], None) if e["dir"] == "in" else (e["proc"] or UNKNOWN, here)
+        if e["t"] == "dns":
+            answer = RCODES[e["rcode"]] if e["rcode"] else ", ".join(e["ips"]) or ("NODATA" if e["qtype"] in (1, 28) else "—")
+            out["dns"][(*source, e["name"], QTYPES[e["qtype"]], answer, label(stream, e["out"]))] += 1
+        elif not (e["proxy"] or e["relay"] or e["resolver"]):
+            target = (e["proc"] or UNKNOWN) if e["dir"] == "in" else e["name"] or e["dst"]
+            rule = re.sub(r" ?-> ?\S+$", "", e["rule"]) if e["rule"] else "—"
+            port = f"{e['proto']}/{e['dport']}" if e["dport"] else e["proto"]
+            out["closed" if e["id"] in over else "active"][(*source, target, port, rule, label(stream, e["out"]))] += 1
+    return out
+
+
+def flows(rows):
+    """What the table says, in the form of expected(); what an outside machine has below its name is left out."""
+    got = collections.Counter()
+    for r in rows:
+        below = r["source_"] if r["source_"].endswith("本机") or r["source_"] in ("vz-nspawn", "wlan0", "br0") else None
+        got[(r["source"], below, plain(r["target"]), r["target_"].split(" · ")[0], r["rule"], r["out"])] += int(r["conns"])
+    return got
+
+
+def plain(name):
+    return re.sub(r" (局域网|组播|广播|环回)$", "", name)
+
+
+def queries(rows):
+    return collections.Counter((r["source"], r["source_"], r["name"], r["type"], r["answer"], r["out"]) for r in rows)
+
+
+def differ(a, b):
+    return {k: (a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+
+
+def named(rail, name):
+    return next((r for r in rail if r["name"] == name), None)
+
+
+CARD = {"if": "br0", "mac": "02:00:00:00:00:01"}
 
 
 def main():
     recorded = [json.loads(line) for line in (here / "recorded.jsonl").read_text().splitlines()]
+    tables = [("tab", "active"), ("tab", "closed"), ("tab", "dns")]
+    whole = [*tables, "tabs", ("tab", "active"), "rail", ("tab", "closed"), "rail"]
 
     case("PAGE-01")
     book = events.Book()
@@ -190,21 +199,26 @@ def main():
     kinds = {(e["dir"], e["proto"]) for e in recorded if e["t"] == "begin"}
     check("and has everything in it: each direction over TCP and UDP, queries, what is open and what was refused",
           kinds >= {(d, p) for d in ("out", "in", "guest") for p in ("tcp", "udp")} and any(e["t"] == "dns" for e in recorded), kinds)
-    got = show(recorded, "history", "outline")[1]
-    agrees("recorded", got, expected(recorded))
-    check("three groups in their order, no other", [g["label"] for g in got["groups"].values()] ==
-          [f"{n} {len(got['groups'][k]['items'])}" for k, n in (("out", "本机发起"), ("in", "连进本机"), ("guest", "来宾"))], got["groups"].keys())
+    got, want = show(recorded, *whole), expected(recorded)
+    for n, name in enumerate(("active", "closed")):
+        check(f"{name}: every connection in one row, with its source, destination, rule and outbound: {sum(want[name].values())} in {len(want[name])}",
+              flows(got[n]) == want[name], differ(flows(got[n]), want[name]))
+    check(f"every query: {sum(want['dns'].values())}", queries(got[2]) == want["dns"], differ(queries(got[2]), want["dns"]))
+    check("the numbers on the tabs are those of what is under them", got[3] == {k: sum(v.values()) for k, v in want.items()}, got[3])
+    for rail, name in ((got[5], "active"), (got[7], "closed")):
+        hosts, procs = [r for r in rail[1:] if not r["proc"]], [r for r in rail if r["proc"]]
+        check(f"{name}: at the side each host once, their numbers add up to all, and the processes' to this host's",
+              len({(r["name"], r["small"]) for r in hosts}) == len(hosts) and sum(r["count"] for r in hosts) == rail[0]["count"] == sum(want[name].values())
+              and sum(r["count"] for r in procs) == sum(r["count"] for r in hosts if r["name"] == recorded[0]["host"]), rail)
 
     case("PAGE-02")
     other = {p: f"{chr(ord('a') + n)}-{p[::-1]}" for n, p in enumerate(sorted({e["proc"] for e in recorded if e.get("proc")}))}
-    renamed = show([{**e, "proc": other[e["proc"]]} if e.get("proc") else e for e in recorded], "history", "outline")[1]
-    def as_text(outline, names):
-        for g in outline["groups"].values():
-            g["items"] = sorted(({k: names.get(v, v) if k in ("name", "title") else v for k, v in i.items()} for i in g["items"]), key=lambda i: i["name"])
-        text = json.dumps(outline, ensure_ascii=False)
-        for a, b in sorted(names.items(), key=lambda x: -len(x[0])):
-            text = text.replace(a, b)
-        return re.sub(r"\d+ 秒前|刚刚|\d+ 分钟前", "AGO", text)
+    renamed = show([{**e, "proc": other[e["proc"]]} if e.get("proc") else e for e in recorded], *whole)
+
+    def as_text(got, names):
+        got = [sorted((json.dumps({k: names.get(v, v) for k, v in r.items() if k != "time"}, ensure_ascii=False) for r in part)) if isinstance(part, list) else part
+               for part in got]
+        return json.dumps(got, ensure_ascii=False)
     a, b = as_text(got, {}), as_text(renamed, {v: k for k, v in other.items()})
     at = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), 0)
     check(f"all {len(other)} programs under other names: nothing else on the page changes", a == b, (a[max(0, at - 200):at + 200], b[max(0, at - 200):at + 200]))
@@ -221,31 +235,30 @@ def main():
                 t.end(id)
     for n in range(2):
         t.begin("in", src="198.51.0.1", sport=30000 + n, dst="192.0.2.1", dport=8443, proc="service", pid=7)
-    got = show(t.list, "outline")[0]
-    service = items(got, "in").get("service")
-    clients = {r["name"]: r for r in service["rows"]}
-    check("a UDP service with 300 clients is one item", list(items(got, "in")) == ["service"] and not got["groups"].keys() - {"in"}, items(got, "in").keys())
+    active, tabs, short, full, closed = show(t.list, ("tab", "active"), "tabs", "rail", ("fold", "net"), ("tab", "closed"))
     live = sum(1 + n % 3 for n in range(250)) + 2
-    check("with the number of its open flows", service["count"] == str(live), (service["count"], live))
-    check("opened, it has every client once, whatever the port", len(service["rows"]) == len(clients) == 300 and "300 个客户端" in service["sub"], (len(service["rows"]), service["sub"]))
-    check("and how much each has open", all(clients[f"198.51.{n // 200}.{n % 200 + 1}"]["state"] == f"{1 + n % 3 + 2 * (n == 0)} 个连接" for n in range(250)),
-          list(clients.values())[:3])
-    check("the ones that have gone say when", all(not clients[f"198.51.1.{n - 199}"]["live"] for n in range(250, 300)), [clients[f"198.51.1.{n - 199}"] for n in range(250, 253)])
-    check("over which protocol: both, for the client that uses both", re.search(r"udp/8443.*tcp/8443", clients["198.51.0.1"]["meta"]) and "tcp" not in clients["198.51.0.2"]["meta"],
-          (clients["198.51.0.1"], clients["198.51.0.2"]))
+    check("a UDP service with 300 clients: each client is a source, the service its destination",
+          len(active) == 251 and {r["target"] for r in active} == {"service"} and len({r["source"] for r in active}) == 250, len(active))
+    open_now = {r["source"]: int(r["conns"]) for r in active if r["target_"].startswith("udp")}
+    check("with how many it has open, whatever the port", tabs["active"] == live and
+          open_now == {f"198.51.{n // 200}.{n % 200 + 1}": 1 + n % 3 for n in range(250)}, tabs)
+    check("a client that uses both protocols has a row for each", sorted(r["target_"] for r in active if r["source"] == "198.51.0.1") ==
+          ["tcp/8443 · here 本机", "udp/8443 · here 本机"], [r for r in active if r["source"] == "198.51.0.1"])
+    check("what came in was not routed: no rule, no outbound", {(r["rule"], r["out"]) for r in active} == {("—", "—")}, active[:2])
+    check("the side shows the eight busiest of them until it is asked for all", len(short) == 9 and len(full) == 251 and short[1]["count"] == 3, (len(short), len(full), short[:3]))
+    check("the ones that have gone are under closed", len(closed) == 50 and not {r["source"] for r in closed} & {r["source"] for r in active}, len(closed))
 
     case("PAGE-04")
     t = Told()
     for n in range(3):
         t.begin("in", src=f"198.51.100.{n}", sport=5000, dst="192.0.2.1", dport=443, proc="relay-x", pid=9)
     for n in range(5):
-        t.begin("out", dst=f"203.0.113.{n}", name=f"site{n}.example", proc="relay-x", pid=9, out=0)
-    got = show(t.list, "outline")[0]
-    inside, outside = items(got, "in").get("relay-x"), items(got, "out").get("relay-x")
-    check("a proxy server: its clients under what comes in", inside and pairs(inside["rows"]) == {(f"198.51.100.{n}", "") for n in range(3)} and inside["count"] == "3", inside)
-    check("what it fetches under what starts here", outside and pairs(outside["rows"]) == {(f"site{n}.example", "直连") for n in range(5)} and outside["count"] == "5", outside)
-    check("the numbers on the outbounds are those of what goes out", got["chips"] == ["直连 5"], got["chips"])
-    check("in the list of everything a client stands with its service", len([r for r in got["all"] if r["route"] == "连进本机" and "relay-x" in r["meta"]]) == 3, got["all"])
+        t.begin("out", dst=f"203.0.113.{n}", name=f"site{n}.example", proc="relay-x", pid=9, out=0, rule="domain(@x) && proto(tcp) -> direct")
+    rows, rail, mine, theirs = show(t.list, ("tab", "active"), "rail", ("source", "relay-x", True), ("source", "198.51.100.1"))
+    check("a proxy server: it is the destination of its clients", {r["source"] for r in rows if r["target"] == "relay-x"} == {f"198.51.100.{n}" for n in range(3)}, rows)
+    check("and the source of what it fetches for them", flows(mine) == {("relay-x", "here 本机", f"site{n}.example", "tcp/443", "domain(@x) && proto(tcp)", "直连"): 1 for n in range(5)}, mine)
+    check("neither is counted as the other", named(rail, "relay-x")["count"] == 5 and named(rail, "here")["count"] == 5 and rail[0]["count"] == 8, rail)
+    check("a client picked at the side: its rows alone", [(r["source"], r["target"]) for r in theirs] == [("198.51.100.1", "relay-x")], theirs)
 
     case("PAGE-05")
     t = Told()
@@ -253,109 +266,147 @@ def main():
     t.begin("in", src="198.51.100.1", sport=2, dst="192.0.2.1", dport=80)
     t.begin("out", dst="203.0.113.1")
     t.begin("out", proto="icmp", dst="203.0.113.2", dport=None, proc="ping", pid=3)
-    got = show(t.list, "outline")[0]
-    check("services whose process is not known: by protocol and port", list(items(got, "in")) == ["未知进程 tcp/22", "未知进程 tcp/80"], items(got, "in").keys())
-    check("a connection whose process is not known, after the ones that are", list(items(got, "out")) == ["ping", "未知进程"], items(got, "out").keys())
-    check("a protocol without ports", "icmp" in items(got, "out")["ping"]["rows"][0]["meta"], items(got, "out"))
+    t.begin("out", proto="udp", dst="224.0.0.251", dport=5353, proc="ping", pid=3)
+    rows = show(t.list, ("tab", "active"))[0]
+    check("a process that is not known, at either end, is called so", {(r["source"], r["target"], r["target_"].split(" ")[0]) for r in rows} >=
+          {("198.51.100.1", UNKNOWN, "tcp/22"), ("198.51.100.1", UNKNOWN, "tcp/80"), (UNKNOWN, "203.0.113.1", "tcp/443")}, rows)
+    check("a protocol without ports", [r["target_"] for r in rows if r["target"] == "203.0.113.2"] == ["icmp"], rows)
+    check("an address that is not of the internet says of what kind it is", any(r["target"] == "224.0.0.251 组播" for r in rows), rows)
 
     case("PAGE-06")
     t = Told()
-    card = {"if": "br0", "mac": "02:00:00:00:00:01"}
-    t.begin("guest", src="2001:db8::5", sport=1, **card)
-    first = list(t.list)
-    t.begin("guest", src="192.168.9.5", sport=1, dst="203.0.113.1", **card)
-    second = list(t.list)
-    t.begin("guest", src="2001:db8::5", sport=2, dst="203.0.113.2", machine="box", **card)
-    t.begin("guest", src="192.168.9.6", sport=1, **{**card, "mac": "02:00:00:00:00:02"})
-    t.begin("guest", src="192.168.9.5", sport=1, **{**card, "if": "wlan0"})
-    names = [list(items(show(s, "outline")[0], "guest")) for s in (first, second)]
-    got = show(t.list, "outline")[0]
+    t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=22, proc="shell", pid=4); early = list(t.list)
+    t.begin("guest", src="2001:db8::5", sport=1, **CARD); first = [t.list[0], t.list[-1]]
+    t.begin("guest", src="192.168.9.5", sport=1, dst="203.0.113.1", **CARD); second = [t.list[0], *t.list[2:]]
+    joined = list(t.list)
+    t.begin("guest", src="2001:db8::5", sport=2, dst="203.0.113.2", machine="box", **CARD)
+    t.begin("guest", src="192.168.9.6", sport=1, **{**CARD, "mac": "02:00:00:00:00:02"})
+    t.begin("guest", src="192.168.9.7", sport=1, **{**CARD, "if": "wlan0"})
+    names = [[r["name"] for r in show(s, "rail")[0][1:]] for s in (first, second)]
     check("a device that has only been seen over IPv6 goes by that address, then by its IPv4 address", names == [["2001:db8::5"], ["192.168.9.5"]], names)
+    before, after = show(early, "rail")[0], show(joined, "rail")[0]
+    check("where it connects to this host it is the same device, also when that came first",
+          [(r["name"], r["small"], r["count"]) for r in before[1:]] == [("192.168.9.5", "局域网", 1)] and
+          [(r["name"], r["small"], r["count"]) for r in after[1:]] == [("192.168.9.5", "br0", 3)], (before, after))
+    rail, rows = show(t.list, "rail", ("source", "box"))
     check("then by the name it is registered under; another card or interface is another device",
-          sorted(items(got, "guest")) == ["192.168.9.5", "192.168.9.6", "box"] and len(items(got, "guest")["box"]["rows"]) == 3, items(got, "guest"))
-    check("with its interface, and its addresses when opened", items(got, "guest")["box"]["small"] == "br0" and "192.168.9.5" in items(got, "guest")["box"]["sub"] and "2001:db8::5" in items(got, "guest")["box"]["sub"], items(got, "guest")["box"])
+          [(r["name"], r["small"], r["count"]) for r in rail[1:]] == [("box", "br0", 4), ("192.168.9.6", "br0", 1), ("192.168.9.7", "wlan0", 1)], rail)
+    check("picked at the side: all it has open, from it and to this host", len(rows) == 4 and {r["source"] for r in rows} == {"box"} and any(r["target"] == "shell" for r in rows), rows)
 
     case("PAGE-07")
     t = Told()
     t.dns("out", "a.example", proc="fox", pid=2); t.begin("out", dst="198.51.100.7", name="a.example", proc="fox", pid=2)
-    t.dns("out", "only.example", proc="fox", pid=2, cached=True)
-    t.dns("guest", "bad.example", src="192.168.9.5", rcode=3, ips=[], **card)
-    t.dns("guest", "no.example", src="192.168.9.5", rcode=5, ips=[], out=254, **card)
-    t.dns("out", "nobody.example")
-    t.begin("out", dst="1.1.1.1", dport=53, proto="udp", proc="this", pid=1, relay=True)
+    t.dns("out", "kept.example", proc="fox", pid=2, cached=True, ips=["198.51.100.7", "198.51.100.8"])
+    t.dns("guest", "bad.example", src="192.168.9.5", rcode=3, ips=[], **CARD)
+    t.dns("guest", "no.example", src="192.168.9.5", rcode=5, ips=[], out=254, **CARD)
+    t.dns("guest", "odd.example", src="192.168.9.5", rcode=23, ips=[], **CARD)
+    t.dns("out", "nobody.example", qtype=28, ips=[])
+    t.dns("out", "nobody.example", qtype=65, ips=[])
+    t.dns("out", "nobody.example", qtype=258, ips=[])
+    t.begin("out", dst="1.1.1.1", dport=53, proto="udp", proc=None, pid=1, relay=True)
     t.begin("out", dst="9.9.9.9", dport=53, proto="udp", proc="resolved", pid=1, resolver=True, out=0)
     t.begin("out", dst="203.0.113.77", proc="tunnel", pid=1, proxy=True, out=0)
-    got, _, inner = show(t.list, "outline", "internal", "outline")
-    fox = {r["name"]: r for r in items(got, "out")["fox"]["rows"]}
-    guest = {r["name"]: r for r in items(got, "guest")["192.168.9.5"]["rows"]}
-    check("queries stand with who asked, in no group of their own", list(got["groups"]) == ["out", "guest"] and list(items(got, "out")) == ["fox"], got["groups"].keys())
-    check("the name with the connection it was asked for: which outbound answered", "DNS main" in fox["a.example"]["meta"] and fox["a.example"]["state"] == "1 个连接", fox)
-    check("a name that was only asked for", fox["only.example"]["state"] == "仅 DNS 查询" and "缓存" in fox["only.example"]["meta"], fox)
-    check("a name that failed, a name that was refused", "DNS 解析失败" in guest["bad.example"]["meta"] and "拒绝" in guest["no.example"]["meta"], guest)
-    check("what the splitting itself needs is hidden until it is asked for", sorted(items(inner, "out")) == ["fox", "resolved", "this", "tunnel"], items(inner, "out").keys())
+    rows, rail, active, inner = show(t.list, ("tab", "dns"), "rail", ("tab", "active"), "internal")
+    got = {(r["source"], r["name"], r["type"]): (r["answer"], r["out"], r.get("out_")) for r in rows}
+    check("every query stands with who asked, the answer and the outbound it came through", got == {
+        ("fox", "a.example", "A"): ("198.51.100.7", "main", None), ("fox", "kept.example", "A"): ("198.51.100.7, 198.51.100.8", "main", "缓存"),
+        ("192.168.9.5", "bad.example", "A"): ("NXDOMAIN", "main", None), ("192.168.9.5", "no.example", "A"): ("REFUSED", "拒绝", None),
+        ("192.168.9.5", "odd.example", "A"): ("RCODE23", "main", None), (UNKNOWN, "nobody.example", "AAAA"): ("NODATA", "main", None),
+        (UNKNOWN, "nobody.example", "HTTPS"): ("—", "main", None), (UNKNOWN, "nobody.example", "TYPE258"): ("—", "main", None)}, got)
+    check("and the side counts queries", [(r["name"], r["count"]) for r in rail] == [("全部来源", 8), ("here", 5), (UNKNOWN, 3), ("fox", 2), ("192.168.9.5", 3)], rail)
+    check("what the splitting itself needs is hidden until it is asked for", [r["source"] for r in active] == ["fox"] and
+          sorted(r["source"] for r in inner) == ["fox", "resolved", "tunnel", UNKNOWN], (active, inner))
 
     case("PAGE-08")
-    plain = show(recorded, "history", "outline")[1]
+    plain_page = show(recorded, *whole)
     newer = [recorded[0] | {"more": 1}] + [x for e in recorded[1:] for x in ({"t": "later", "id": e.get("id"), "what": [1]}, {**e, "extra": {"a": None}})]
-    got = show(newer, "history", "outline")[1]
-    check("fields and types of a later version are passed over", as_text(got, {}) == as_text(plain, {}), "")
+    check("fields and types of a later version are passed over", as_text(show(newer, *whole), {}) == as_text(plain_page, {}), "")
     t = Told(); t.begin("out", proc="x", pid=1)
     got = show([{**HELLO, "v": 2, "outs": None}] + t.list[1:], "text")[0]
-    check("another version: the page says that it is old and shows nothing", got == "程序已经更新，请刷新页面", got)
+    check("another version: the page says that it is old and shows nothing", "程序已经更新，请刷新页面" in got and "203.0.113.9" not in got, got)
 
     case("PAGE-09")
     t = Told()
     a = t.begin("out", proc="x", pid=1); b = t.begin("in", proc="y", src="198.51.100.1", sport=4, dst="192.0.2.1", pid=2)
     before = list(t.list)
     t.end(b)
-    got = show([before, t.list], "outline")[0]
-    check("the connection to the monitor broke: what it tells again is not counted twice", items(got, "out")["x"]["count"] == "1", got["groups"])
-    check("and what ended meanwhile has ended", items(got, "in")["y"]["count"] == "" and not items(got, "in")["y"]["rows"][0]["live"], items(got, "in"))
+    got = show([before, t.list], "tabs", ("tab", "active"), ("tab", "closed"))
+    check("the connection to the monitor broke: what it tells again is not counted twice, and what ended meanwhile has ended",
+          got[0] == {"active": 1, "closed": 1, "dns": 0} and [r["source"] for r in got[1]] == ["x"] and [r["target"] for r in got[2]] == ["y"], got)
     t = Told(); t.end(77); t.begin("out", proc="x", pid=1)
-    got = show(t.list, "outline")[0]
-    check("an end whose beginning is too old to be told: passed over", items(got, "out")["x"]["count"] == "1", got["groups"])
+    got = show(t.list, "tabs")[0]
+    check("an end whose beginning is too old to be told: passed over", got == {"active": 1, "closed": 0, "dns": 0}, got)
 
     case("PAGE-10")
     evil = "<img src=x onerror=ran=1>\"'&"
     t = Told()
     t.begin("out", proc=evil, pid=1, name=evil, rule=evil); t.begin("in", proc=evil, pid=1, src="198.51.100.1", sport=1)
-    t.begin("guest", machine=evil, src="192.168.9.5", sport=1, dst_geo={"org": evil, "asn": evil, "cc": evil}, **{**card, "if": evil})
+    t.begin("guest", machine=evil, src="192.168.9.5", sport=1, dst_geo={"org": evil, "asn": evil, "cc": evil}, **{**CARD, "if": evil})
     t.dns("out", evil + "2", proc=evil, pid=1)
-    got, ran = show(t.list, "outline", "ran")
-    check("names that are HTML are text", all(list(items(got, g)) == [evil] for g in ("out", "in", "guest")) and ran is False, (got["groups"], ran))
-    check("in the rows and the rule as well", (evil, "main") in pairs(items(got, "out")[evil]["rows"]) and any(r["rule"] == evil for r in items(got, "out")[evil]["rows"]), items(got, "out"))
+    rows, picked, rail, names, ran = show([{**t.list[0], "host": evil}] + t.list[1:], ("tab", "active"), ("press", "rule", evil), "rail", ("tab", "dns"), "ran")
+    check("names that are HTML are text", {r["source"] for r in rows} == {evil, "198.51.100.1"} and any(r["target"] == evil and r["rule"] == evil for r in rows)
+          and any(evil + " · " + evil in r["target_"] for r in rows) and any(r["name"] == evil + "2" for r in names) and ran is False, (rows, names, ran))
+    check("and what is pressed is the one that was meant", len(picked) == 1 and picked[0]["rule"] == evil and named(rail, evil), (picked, rail))
 
     case("PAGE-11")
     t = Told()
     geo = {"org": "Example Net", "asn": "AS64500", "cc": "JP"}
-    for n in range(6):
-        t.begin("out", dst=f"203.0.113.{n}", proc="many", pid=1, out=0)
-        t.begin("in", src=f"198.51.100.{n}", sport=1, dst="192.0.2.1", proc="served", pid=2, src_geo=geo)
+    for n in range(3):
+        t.begin("out", dst=f"203.0.113.{n}", proc="many", pid=1, out=0, rule="proc(many) -> direct")
+    for n in (10, 9):
+        for _ in range(n):
+            t.begin("in", src=f"198.51.100.{n}", sport=1, dst="192.0.2.1", proc="served", pid=2, src_geo=geo)
     t.begin("out", dst="203.0.113.50", name="find.example", proc="fox", pid=1)
-    got = show(t.list, "all", "open", ["filter", "find"], ["filter", "日本"], ["filter", ""], ["chip", "main"], "outline")
-    check("four or more addresses of one item are one row in the list of everything", sorted(r["name"] for r in got[0]) == ["6 个地址", "6 个地址", "find.example"], got[0])
-    check("that opens", sum(r["child"] for r in got[1]) == 12, got[1])
-    check("a filter finds a name", [r["name"] for r in got[2]] == ["find.example"], got[2])
-    check("and the country of a client", [r["name"] for r in got[3]][:1] == ["6 个地址"] and all("served" in r["meta"] for r in got[3]), got[3])
-    check("an outbound picked: only what goes there", {g: list(items(got[6], g)) for g in got[6]["groups"]} == {"out": ["fox"]}, got[6]["groups"])
+    t.dns("out", "find.example", proc="fox", pid=1, geo=geo)
+    got = show(t.list, ("filter", "find"), "tabs", ("filter", "日本 served"), ("filter", "proc(many"), ("filter", "tcp/443 main"), ("filter", "absent"), "text", ("filter", ""),
+               ("press", "out", "main"), "picked", ("drop", "main"), ("press", "rule", "proc(many)"), ("press", "out", "直连"), "picked", ("press", "out", "直连"),
+               ("drop", "proc(many)"), ("press", "source", "fox"), "rail",
+               ("source", "全部来源"), ("sort", "source"), ("sort", "source"), ("sort", "conns"), ("sort", "target"), ("sort", "time"), ("sort", "time"))
+    sources = lambda rows: [r["source"] for r in rows]
+    check("a filter finds a name, under every tab", [r["target"] for r in got[0]] == ["find.example"] and got[1] == {"active": 1, "closed": 0, "dns": 1}, got[:2])
+    check("a country and a process together", sorted(sources(got[2])) == ["198.51.100.10", "198.51.100.9"], got[2])
+    check("a rule; a port and an outbound", sources(got[3]) == ["many"] * 3 and sources(got[4]) == ["fox"], got[3:5])
+    check("nothing: it says so", not got[5] and "没有符合的" in got[6] and len(got[7]) == 6, got[6])
+    check("an outbound pressed: only what goes there, until it is dropped", sources(got[8]) == ["fox"] and got[9] == ["main"] and len(got[10]) == 6, got[8:11])
+    check("a rule and an outbound pressed: both hold", sources(got[11]) == sources(got[12]) == ["many"] * 3 and got[13] == ["直连", "proc(many) -> direct"]
+          and len(got[14]) == 3 and len(got[15]) == 6, got[11:16])
+    check("a source pressed is the one picked at the side", sources(got[16]) == ["fox"] and [r["name"] for r in got[17] if r["on"]] == ["fox"], got[16:18])
+    check("sorted by source, numbers as numbers, and the other way round", sources(got[19]) == ["198.51.100.9", "198.51.100.10", "fox", "many", "many", "many"] and
+          sources(got[20]) == ["many", "many", "many", "fox", "198.51.100.10", "198.51.100.9"], (sources(got[19]), sources(got[20])))
+    check("by connections, the most first", [r["conns"] for r in got[21]] == ["10", "9", "1", "1", "1", "1"], got[21])
+    check("by destination", [r["target"] for r in got[22]] == ["203.0.113.0", "203.0.113.1", "203.0.113.2", "find.example", "served", "served"], got[22])
+    check("by time, the newest first, then the oldest", sources(got[23])[0] == "fox" and sources(got[24])[0] == "many" and got[24][0]["target"] == "203.0.113.0", got[23:25])
 
     case("PAGE-12")
     t = Told()
     for n in range(6500):
         t.end(t.begin("in", src=f"10.{n // 65536}.{n // 256 % 256}.{n % 256}", sport=1, dst="192.0.2.1", proc="served", pid=2))
-    kept = t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", proc="served", pid=2)
+        t.dns("out", f"n{n}.example", proc="fox", pid=1)
+    t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", proc="served", pid=2)
     t.list.insert(1, t.list.pop())
-    got = show(t.list, "history", "forget", ["filter", "198.51.100.1"], ["filter", "10.0.0.0"], ["filter", "10.0.25.99"])
-    check("a page left open keeps the last 5000 that are over, and what is open", got[1] == 5001 and len(got[2]) == 1 and got[2][0]["live"], (got[1], got[2]))
-    check("the oldest go first", not got[3] and len(got[4]) == 1, (got[3], got[4]))
+    got = show(t.list, "tabs", "forget", "tabs", ("filter", "10.0.0.0"), "tabs", ("filter", "10.0.25.99"), "tabs")
+    check("a page left open keeps the last 5000 that are over, the last 5000 queries, and what is open",
+          got[0] == {"active": 1, "closed": 6500, "dns": 6500} and got[2] == {"active": 1, "closed": 5000, "dns": 5000}, (got[0], got[2]))
+    check("the oldest go first", got[4]["closed"] == 0 and got[6]["closed"] == 1, (got[4], got[6]))
 
     case("PAGE-13")
-    t = Told(); old = t.begin("out", proc="old", pid=1); t.end(old)
-    t.now += 90
-    t.end(t.begin("out", proc="new", pid=1)); t.begin("in", proc="open", pid=1, src="198.51.100.1", sport=1)
-    got = show(t.list, "outline", "history", "outline", "lang", "text")
-    check("what is over goes after a minute, and is in the history", list(items(got[0], "out")) == ["new"] and list(items(got[2], "out")) == ["new", "old"], got)
-    check("the other language", "All sources" in got[4] and "connection" in got[4], got[4])
+    t = Told()
+    for _ in range(3):
+        id = t.begin("out", proc="fox", pid=1, name="a.example")
+    t.end(id)
+    t.end(t.begin("out", proc="fox", pid=1, dport=3478, out=254, rule="dport(3478) -> reject"))
+    got = show(t.list, ("tab", "active"), ("tab", "closed"), "lang", "text")
+    check("what is open is under active; what is over, and what was refused, under closed",
+          [(r["target"], r["conns"]) for r in got[0]] == [("a.example", "2")] and sorted((r["target"], r["conns"], r["out"]) for r in got[1]) ==
+          [("203.0.113.9", "1", "拒绝"), ("a.example", "1", "main")], got[:2])
+    check("the other language", all(w in got[3] for w in ("All sources", "Destination", "Outbound", "reject")) and not re.search(r"[\u4e00-\u9fff]", got[3].replace("中文", "")), got[3])
+
+    case("PAGE-14")
+    t = Told(); t.begin("out", proc="x", pid=1)
+    quiet = show(t.list, "lost")[0]
+    t.add({"t": "lost", "ts": t.now, "n": 3}); t.add({"t": "lost", "ts": t.now, "n": 12})
+    told, again = show(t.list, "lost")[0], show([t.list, t.list[:2]], "lost")[0]
+    check("events that were lost: how many, no matter when; a monitor that starts anew starts at none", (quiet, told, again) == ("", "有 12 条没有显示", ""), (quiet, told, again))
 
 
 if __name__ == "__main__":

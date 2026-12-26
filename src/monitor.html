@@ -34,7 +34,7 @@
 html,body{height:100%}
 body{background:var(--bg);color:var(--on);font:400 16px/24px var(--sans);display:grid;grid-template-columns:304px 1fr;overflow:hidden;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 button,input{font:inherit;color:inherit}
-button{background:none;border:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid var(--main);outline-offset:2px}
 
 aside{display:flex;flex-direction:column;min-height:0}
@@ -49,113 +49,95 @@ aside{display:flex;flex-direction:column;min-height:0}
 .brand div{display:flex;flex-direction:column;min-width:0}
 .brand b{font-size:22px;line-height:28px;font-weight:500;letter-spacing:-.01em}
 .brand small{font-size:14px;line-height:20px;color:var(--var);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.brand em{margin-left:8px;padding:2px 8px;border-radius:10px;background:var(--reject-c);color:var(--reject-o);font:500 12px/16px var(--sans)}
 nav{overflow-y:auto;padding:0 12px 24px;flex:1}
-nav h2{font-size:14px;line-height:20px;font-weight:500;color:var(--var);padding:0 16px 8px;display:flex;justify-content:space-between}
-nav h2 small{font:inherit;font-weight:400;color:var(--dim)}
-.group{margin-top:22px}
-.group:first-child{margin-top:0}
-.items{background:var(--card);border-radius:20px;padding:6px}
-nav button{display:flex;align-items:center;gap:12px;width:100%;height:52px;padding:0 16px 0 8px;border-radius:16px;color:var(--var)}
+.host{background:var(--card);border-radius:20px;padding:6px}
+.host+.host{margin-top:8px}
+nav button{display:flex;align-items:center;gap:12px;width:100%;height:52px;padding:0 16px 0 8px;border-radius:16px}
 nav button:hover{background:var(--state)}
-nav button.busy{color:var(--on)}
 nav button.on{background:var(--sel);color:var(--on-sel);font-weight:500}
 nav button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-nav button u{display:flex;gap:4px;text-decoration:none}
-nav button u i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 nav button span small{display:block;font-size:13px;line-height:16px;font-weight:400;color:var(--var);overflow:hidden;text-overflow:ellipsis}
 nav button:has(small){height:60px}
 nav button.on small{color:inherit;opacity:.8}
+nav button.proc{height:44px;padding-left:56px;font-size:15px}
+nav button.fold{height:40px;padding-left:56px;font-size:14px;font-weight:500;color:var(--main)}
+nav button u{display:flex;gap:4px;text-decoration:none}
+nav button u i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 nav button em{font-style:normal;font-size:14px;font-weight:500;min-width:1.4em;text-align:right}
-.av{flex:none;font-style:normal;width:36px;height:36px;border-radius:50%;background:var(--tile);color:var(--var);display:grid;place-items:center;font-size:15px;font-weight:500;text-transform:uppercase}
-.busy .av{background:var(--plain-c);color:var(--plain-o)}
+.av{flex:none;font-style:normal;width:36px;height:36px;border-radius:50%;background:var(--plain-c);color:var(--plain-o);display:grid;place-items:center}
 .on .av{background:var(--card);color:var(--on-sel)}
 .av svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 main{background:var(--card);border-radius:24px;margin:12px 12px 12px 0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-.bar{display:flex;align-items:center;gap:8px;padding:16px 40px;flex-wrap:wrap}
-.chips{display:flex;gap:8px;flex:1;flex-wrap:wrap}
-.chip{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 16px 0 12px;border-radius:18px;border:1px solid var(--line);font-size:14px;font-weight:500;color:var(--var);white-space:nowrap}
-.chip:hover{background:var(--state)}
-.chip.on{background:var(--sel);border-color:transparent;color:var(--on-sel)}
-.chip i{width:10px;height:10px;border-radius:50%;background:var(--c)}
-.chip b{font-weight:500;color:var(--on)}
-.chip.on b{color:inherit}
-.chips.filtered .chip:not(.on){opacity:.45}
-.seg{display:flex;border:1px solid var(--line);border-radius:20px;overflow:hidden;height:40px}
-.seg button{padding:0 18px;font-size:14px;font-weight:500;color:var(--on)}
-.seg button+button{border-left:1px solid var(--line)}
-.seg button:hover{background:var(--state)}
-.seg button.on{background:var(--sel);color:var(--on-sel)}
-.bar input{width:240px;height:44px;padding:0 20px;border:0;border-radius:22px;background:var(--tile);outline:0}
+.bar{display:flex;align-items:center;gap:8px;padding:16px 32px}
+.tabs{display:flex;gap:4px;flex:1}
+.tabs button{height:40px;padding:0 16px;border-radius:20px;font-size:15px;font-weight:500;color:var(--var);white-space:nowrap}
+.tabs button:hover{background:var(--state)}
+.tabs button.on{background:var(--sel);color:var(--on-sel)}
+.tabs b{font-weight:400;margin-left:6px;opacity:.75}
+.bar input{width:220px;min-width:80px;height:44px;padding:0 20px;border:0;border-radius:22px;background:var(--tile);outline:0}
 .bar input::placeholder{color:var(--var)}
 .bar input:focus{background:var(--tile-hover)}
-.text{height:40px;padding:0 14px;border-radius:20px;font-size:14px;font-weight:500;color:var(--main)}
+.text{height:40px;padding:0 14px;border-radius:20px;font-size:14px;font-weight:500;color:var(--main);white-space:nowrap}
 .text:hover{background:var(--state)}
+.text.on{background:var(--sel);color:var(--on-sel)}
+.picked{display:flex;flex-wrap:wrap;gap:8px;padding:0 32px 8px}
+.picked:empty{display:none}
+.picked button::after{content:"×";margin-left:2px;font-size:16px}
+.picked .lost{margin-left:auto;font-size:14px;line-height:32px;color:var(--var)}
 
 section{overflow-y:auto;flex:1}
-.page{max-width:1200px;padding:20px 40px 96px}
-h1{font-size:45px;line-height:52px;font-weight:400;overflow-wrap:anywhere}
-h1.addr{font-size:40px;line-height:48px}
-.sub{margin-top:10px;color:var(--var);display:flex;gap:8px 20px;flex-wrap:wrap;align-items:center;min-height:32px}
-.sub span{display:flex;align-items:center;gap:8px}
-h3{font-size:14px;line-height:20px;font-weight:500;color:var(--var);margin:32px 0 10px 4px;display:flex;gap:8px}
-h3 b{font-weight:500;color:var(--on)}
-
-.list{display:flex;flex-direction:column;gap:2px}
-.row{display:grid;grid-template-columns:minmax(0,1fr) auto 112px;column-gap:24px;align-items:center;padding:14px 24px;background:var(--tile);border-radius:4px;min-height:72px}
-.list>.row:first-child{border-top-left-radius:20px;border-top-right-radius:20px}
-.list>.row:last-child{border-bottom-left-radius:20px;border-bottom-right-radius:20px}
-.row.new{animation:in 1.2s ease-out}
+.page{padding:4px 32px 60px}
+h1{font-size:28px;line-height:36px;font-weight:400;padding:60px 4px}
+table{width:100%;border-collapse:separate;border-spacing:0 2px;table-layout:fixed}
+th{padding:0 16px 8px;text-align:left}
+th button{font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
+th button:hover,th[aria-sort] button{color:var(--on)}
+th[aria-sort=descending] button::after{content:" ↓"}
+th[aria-sort=ascending] button::after{content:" ↑"}
+td{background:var(--tile);padding:11px 16px;vertical-align:middle;overflow:hidden}
+tr.new td{animation:in 1.2s ease-out}
 @keyframes in{from{background:var(--sel)}to{background:var(--tile)}}
-.name{font-size:18px;line-height:26px;font-weight:500;overflow-wrap:anywhere}
-.name button{font:inherit;padding:0;display:inline-flex;align-items:center;gap:8px}
-.name button::after{content:"";width:8px;height:8px;border-right:2px solid var(--var);border-bottom:2px solid var(--var);transform:rotate(-45deg);transition:transform .15s}
-.name button.open::after{transform:rotate(45deg) translate(-2px,-2px)}
-.tag{display:inline-block;margin-left:10px;padding:0 10px;border-radius:12px;background:var(--card);font:500 13px/24px var(--sans);color:var(--var);vertical-align:2px}
-.meta{color:var(--var);font-size:15px;line-height:22px;overflow-wrap:anywhere;display:flex;flex-wrap:wrap;column-gap:25px;overflow:hidden}
-.name+.meta{margin-top:1px}
-.meta .g{position:relative;min-width:0}
-.meta .g::before{content:"";position:absolute;left:-13px;top:4px;width:1px;height:14px;background:var(--line)}
-.meta .nb{white-space:nowrap}
-.meta .from{color:var(--on);font-weight:500;cursor:pointer}
-.meta .from:hover{text-decoration:underline}
-.meta .dns{display:inline-flex;align-items:center;gap:7px}
-.meta .dns small{font-size:inherit;color:var(--dim)}
-.meta .dns i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--c,var(--dim))}
-.meta .dns b{font-weight:500;color:var(--on)}
-.meta .dns em{font-style:normal}
-.meta .fail b{color:var(--reject)}
-.meta .fail i{background:var(--reject)}
-.meta .more{color:var(--dim)}
-.sub .geo{color:var(--on)}
-.meta .svc{color:var(--on);font-weight:500}
-.meta .svc+.svc{margin-left:10px}
-.done .meta .dns b,.done .meta .svc,.done .meta .from{color:var(--var)}
-.path{display:grid;grid-template-columns:clamp(40px,9vw,150px) 108px;align-items:center}
-.track{height:2px;background:color-mix(in srgb,var(--c) 32%,transparent)}
-.live .track{background:linear-gradient(90deg,var(--c) 50%,transparent 0) 0 0/12px 2px repeat-x;animation:flow .5s linear infinite;animation-delay:var(--phase)}
-@keyframes flow{to{background-position:12px 0}}
-.route{justify-self:start;display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 14px 0 12px;border-radius:16px;font-size:14px;font-weight:500;white-space:nowrap;background:var(--cc);color:var(--oc)}
-.route::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--c)}
-.sub .route b{font-weight:400;opacity:.8;margin-left:2px}
-.state{text-align:right;color:var(--var);font-size:14px;white-space:nowrap}
-.live .state{color:var(--on);font-weight:500}
-.done .name{color:var(--var)}
-.child{padding-left:48px;min-height:56px}
+td:first-child,th:first-child{padding-left:22px}
+td:last-child,th:last-child{padding-right:22px}
+.r{text-align:right}
+tbody tr:first-child td:first-child{border-top-left-radius:18px}
+tbody tr:first-child td:last-child{border-top-right-radius:18px}
+tbody tr:last-child td:first-child{border-bottom-left-radius:18px}
+tbody tr:last-child td:last-child{border-bottom-right-radius:18px}
+.p,.q{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p{font-size:16px;line-height:23px;font-weight:500}
+.q{font-size:14px;line-height:20px;color:var(--var)}
+button.p:hover,button.rule:hover{text-decoration:underline}
+.tag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:9px;background:var(--plain-c);color:var(--plain-o);font:500 12px/18px var(--sans);vertical-align:1px}
+.rule,.ans,.time{font-size:14px;line-height:20px;color:var(--var);overflow-wrap:anywhere}
+.ans{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.time{white-space:nowrap}
+.num{font-size:15px;font-weight:500}
+.no{color:var(--dim)}
+.bad{color:var(--reject);font-weight:500}
+.route{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:32px;padding:0 14px 0 12px;border-radius:16px;font-size:14px;font-weight:500;white-space:nowrap;background:var(--cc);color:var(--oc)}
+.route::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;background:var(--c)}
+.route.code::before{display:none}
 .none{padding:64px 4px;color:var(--var);font-size:22px;line-height:28px}
-.more{margin-top:16px}
+#more{margin-top:16px}
 
 .r-direct{--c:var(--direct);--cc:var(--direct-c);--oc:var(--direct-o)}.r-p0{--c:var(--main);--cc:var(--main-c);--oc:var(--main-o)}.r-p1{--c:var(--hk);--cc:var(--hk-c);--oc:var(--hk-o)}
-.r-p2{--c:var(--proton);--cc:var(--proton-c);--oc:var(--proton-o)}.r-reject{--c:var(--reject);--cc:var(--reject-c);--oc:var(--reject-o)}
-.r-plain{--c:var(--plain);--cc:var(--plain-c);--oc:var(--plain-o)}.r-p3{--c:var(--other);--cc:var(--other-c);--oc:var(--other-o)}
+.r-p2{--c:var(--proton);--cc:var(--proton-c);--oc:var(--proton-o)}.r-p3{--c:var(--other);--cc:var(--other-c);--oc:var(--other-o)}.r-reject{--c:var(--reject);--cc:var(--reject-c);--oc:var(--reject-o)}
+.r-plain{--c:var(--plain);--cc:var(--plain-c);--oc:var(--plain-o)}
 
-@media (max-width:1200px){body{grid-template-columns:264px 1fr}nav button u{display:none}nav button{gap:10px;padding-right:12px}.page{padding:12px 24px 72px}.bar{padding:14px 24px}h1{font-size:36px;line-height:44px}h1.addr{font-size:28px}.row{grid-template-columns:minmax(0,1fr) auto 96px;column-gap:14px;padding:14px 20px}.path{grid-template-columns:32px 100px}}
+@media (max-width:1200px){
+  body{grid-template-columns:252px 1fr}nav button u{display:none}
+  .bar{padding:14px 20px;gap:4px}.bar input{width:140px}.tabs button{padding:0 12px}.text{padding:0 10px}
+  .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}td,th{padding-left:10px;padding-right:10px}
+}
 @media (max-width:760px){
   body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}aside{max-height:34vh}main{border-radius:24px 24px 0 0;margin:0}
-  .row{grid-template-columns:minmax(0,1fr) auto}.track,.state{display:none}.path{display:block}.bar input{flex:1;width:0;min-width:100px}
+  .bar{flex-wrap:wrap}.tabs{flex-basis:100%}.bar input{flex:1}
+  .wide{display:none}.route{padding:0 10px 0 8px;gap:6px}
+  tbody tr:first-child td:nth-last-child(2){border-top-right-radius:18px}tbody tr:last-child td:nth-last-child(2){border-bottom-right-radius:18px}
 }
-@media (prefers-reduced-motion:reduce){.row.new,.live .track}}
+@media (prefers-reduced-motion:reduce){tr.new td{animation:none}}
 </style>
 </head>
 <body>
@@ -165,53 +147,109 @@ h3 b{font-weight:500;color:var(--on)}
 </aside>
 <main>
   <div class="bar">
-    <div class="chips" id="chips"></div>
-    <div class="seg" id="mode"><button data-mode="live" class="on"></button><button data-mode="log"></button></div>
+    <div class="tabs" id="tabs"></div>
     <input id="q" autocomplete="off" spellcheck="false">
-    <button class="chip" id="internal"></button>
+    <button class="text" id="internal"></button>
     <button class="text" id="pause"></button>
     <button class="text" id="lang"></button>
   </div>
+  <div class="picked" id="picked"></div>
   <section id="scroll"><div class="page" id="page"></div></section>
 </main>
 <script>
 const T = {
-  zh: {all: '所有来源', out: '本机发起', in: '连进本机', guest: '来宾', clients: n => n + ' 个客户端',
-    old: '程序已经更新，请刷新页面', unknownProc: '未知进程', active: '活动', history: '历史', filter: '筛选', internal: '内部流量', pause: '暂停', resume: '继续', other: 'EN',
-    activeConns: '活动连接', activeClients: '正在连着的客户端', recent: '最近关闭', closed: '已关闭', conns: n => n + ' 个连接', dnsOnly: '仅 DNS 查询', dnsFail: 'DNS 解析失败', cached: '缓存',
-    addrs: n => n + ' 个地址', more: '显示更多', noActive: '无活动连接', noHistory: '暂无记录',
-    multicast: '组播', broadcast: '广播', lan: '局域网', loopback: '环回',
-    direct: '直连', reject: '拒绝',
-    ago: s => s < 5 ? '刚刚' : s < 60 ? Math.floor(s) + ' 秒前' : s < 3600 ? Math.floor(s / 60) + ' 分钟前' : Math.floor(s / 3600) + ' 小时前'},
-  en: {all: 'All sources', out: 'Started here', in: 'Coming in', guest: 'Guests', clients: n => n + (n === 1 ? ' client' : ' clients'),
-    old: 'The program was updated, please reload this page', unknownProc: 'Unknown process', active: 'Active', history: 'History', filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', other: '中文',
-    activeConns: 'Active connections', activeClients: 'Connected clients', recent: 'Recently closed', closed: 'Closed', conns: n => n + (n === 1 ? ' connection' : ' connections'), dnsOnly: 'DNS only', dnsFail: 'DNS failed', cached: 'cached',
-    addrs: n => n + ' addresses', more: 'Show more', noActive: 'No active connections', noHistory: 'No history',
-    multicast: 'Multicast', broadcast: 'Broadcast', lan: 'LAN', loopback: 'Loopback',
-    direct: 'Direct', reject: 'Reject',
-    ago: s => s < 5 ? 'now' : s < 60 ? Math.floor(s) + 's ago' : s < 3600 ? Math.floor(s / 60) + 'm ago' : Math.floor(s / 3600) + 'h ago'},
+  zh: {old: '程序已经更新，请刷新页面', other: 'EN', all: '全部来源', here: '本机', active: '活动', closed: '已关闭', dns: 'DNS 查询',
+    source: '来源', target: '目标', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', name: '名称', type: '类型', answer: '应答', time: '时间',
+    filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', fewer: '收起', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
+    noActive: '无活动连接', noClosed: '暂无记录', noDns: '暂无查询', noMatch: '没有符合的',
+    lost: n => `有 ${n} 条没有显示`, whyLost: '监测来不及取，内核里的事件环满了。原因见 bpfroute stat 的 event_lost 和 answer_lost',
+    lan: '局域网', multicast: '组播', broadcast: '广播', loopback: '环回',
+    span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
+    ago: s => s < 5 ? '刚刚' : T.zh.span(s) + '前'},
+  en: {old: 'The program was updated, please reload this page', other: '中文', all: 'All sources', here: 'local', active: 'Active', closed: 'Closed', dns: 'DNS queries',
+    source: 'Source', target: 'Destination', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', name: 'Name', type: 'Type', answer: 'Answer', time: 'Time',
+    filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', fewer: 'Show less', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
+    noActive: 'No active connections', noClosed: 'Nothing yet', noDns: 'No queries yet', noMatch: 'Nothing matches',
+    lost: n => `${n} not shown`, whyLost: 'The monitor was too slow and the ring of events in the kernel was full: see event_lost and answer_lost of bpfroute stat',
+    lan: 'LAN', multicast: 'multicast', broadcast: 'broadcast', loopback: 'loopback',
+    span: s => s < 60 ? Math.floor(s) + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd',
+    ago: s => s < 5 ? 'now' : T.en.span(s) + ' ago'},
 };
+const ICON = {
+  all: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  here: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  lan: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+  net: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+};
+const VERSION = 1, ROWS = 120, KEEP = 5000, RAIL = 8, KINDS = ['here', 'box', 'lan', 'net'];
+/* IANA: DNS RCODEs, resource record types */
+const RCODE = ['', 'FORMERR', 'SERVFAIL', 'NXDOMAIN', 'NOTIMP', 'REFUSED'];
+const QTYPE = {1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: 'TXT', 28: 'AAAA', 33: 'SRV', 35: 'NAPTR', 43: 'DS', 48: 'DNSKEY', 64: 'SVCB', 65: 'HTTPS', 255: 'ANY'};
+
 let lang = localStorage.getItem('lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'), t = T[lang];
+let outs = {}, hostname = '', lost = 0, old = false;
+/* rows: connections alike in every column are one; devices: by interface and card; byAddr: whose address it is */
+let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), queries = [];
+let tab = 'active', sel = null, fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, limit = ROWS, dirty = true, lastHtml = '';
+const sorts = {active: ['time', -1], closed: ['time', -1], dns: ['time', -1]}, unfolded = new Set();
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const VERSION = 1, ALL = '*', ROWS = 120, LINGER = 60, KEEP = 5000, GROUPS = ['out', 'in', 'guest'];
-const ICON = {
-  all: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
-  device: '<svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/></svg>',
-  box: '<svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg>',
-};
-let outs = {}, sources = new Map(), byName = new Map(), byId = new Map(), geos = new Map(), old = false;
-let sel = null, fRoute = null, words = [], before = null, showInternal = false, paused = false, mode = 'live', painted = 0, limit = ROWS, dirty = true, lastHtml = '';
-const open = new Set();
+const now = () => Date.now() / 1000, since = ts => Math.max(0, now() - ts);
+const order = new Intl.Collator('en', {numeric: true}).compare;
 
-const now = () => Date.now() / 1000;
+/* ---- what the monitor tells */
+
+function sourceOf(e) {
+  if (e.dir === 'out') return {proc: e.proc};
+  if (e.dir === 'in') return {addr: e.src};
+  const id = e.if + ' ' + e.mac;
+  let d = devices.get(id);
+  if (!d) devices.set(id, d = {id, if: e.if, machine: null, addrs: new Set()});
+  if (e.machine) d.machine = e.machine;
+  if (e.src) { d.addrs.add(e.src); byAddr.set(e.src, d); }
+  return {device: id};
+}
+function onBegin(e) {
+  const from = sourceOf(e), toHere = e.dir === 'in', dst = toHere ? e.proc : e.name || e.dst;
+  const key = JSON.stringify([from, dst, e.proto, e.dport, e.out, e.rule]), geo = toHere ? e.src_geo : e.dst_geo;
+  let r = rows.get(key);
+  if (!r) rows.set(key, r = {key, from, toHere, dst, name: e.name, ips: new Set(), geo, proto: e.proto, dport: e.dport, out: e.out, rule: e.rule,
+    live: new Map(), closed: 0, ended: 0, last: 0, internal: true});
+  if (e.dst) r.ips.add(e.dst);
+  r.geo = geo || r.geo; r.last = e.ts; r.internal = r.internal && (e.proxy || e.relay || e.resolver);
+  r.live.set(e.id, e.ts); byId.set(e.id, r);
+}
+function onEnd(e) {
+  const r = byId.get(e.id);
+  if (!r) return;
+  byId.delete(e.id); r.live.delete(e.id); r.closed++; r.ended = e.ts;
+}
+const onDns = e => queries.push({from: sourceOf(e), name: e.name, qtype: e.qtype, rcode: e.rcode, ips: e.ips, geo: e.geo, out: e.out, cached: e.cached, last: e.ts});
+
+/* what is over is kept up to a number, the oldest goes first */
+function forget() {
+  const over = [...rows.values()].filter(r => !r.live.size).sort((a, b) => b.ended - a.ended);
+  for (const r of over.slice(KEEP)) rows.delete(r.key);
+  queries = queries.slice(-KEEP);
+  const used = new Set([...rows.values(), ...queries].map(x => x.from.device));
+  for (const [id, d] of devices) if (!used.has(id)) {
+    devices.delete(id);
+    for (const a of d.addrs) if (byAddr.get(a) === d) byAddr.delete(a);
+  }
+}
+
+/* ---- names for it */
+
 const rtype = m => outs[m] ? outs[m].type : '';
 const sameType = m => Object.keys(outs).map(Number).filter(k => rtype(k) === rtype(m)).sort((a, b) => a - b);
 const rcls = m => { const ty = rtype(m); return ty === 'proxy' ? 'r-p' + sameType(m).indexOf(m) % 4 : ty === 'direct' || ty === 'reject' ? 'r-' + ty : 'r-plain'; };
-const rlabel = m => { const ty = rtype(m); return m == null ? t.in : !ty ? String(m) : ty === 'proxy' || sameType(m).length > 1 || !t[ty] ? outs[m].name : t[ty]; };
-const isAddr = s => /^[0-9a-f:.]+$/i.test(s) && /[.:]/.test(s);
-const ago = ts => t.ago(Math.max(0, now() - ts));
+const rlabel = m => { const ty = rtype(m); return m == null ? '' : !ty ? String(m) : ty === 'proxy' || sameType(m).length > 1 || !t[ty] ? outs[m].name : t[ty]; };
+const regions = {zh: new Intl.DisplayNames(['zh-CN'], {type: 'region'}), en: new Intl.DisplayNames(['en'], {type: 'region'})};
+const region = (cc, l) => { try { return regions[l].of(cc); } catch { return cc; } };
+const geoText = g => g ? [g.org, g.cc && region(g.cc, lang)].filter(Boolean).join(' · ') : '';
+const geoAll = g => g ? [g.org, g.asn, g.cc, g.cc && region(g.cc, 'zh'), g.cc && region(g.cc, 'en')].join(' ') : '';
 function scope(ip) {
   const v4 = ip.split('.').map(Number);
   if (v4.length === 4) return v4[0] >= 224 && v4[0] < 240 ? 'multicast' : ip === '255.255.255.255' ? 'broadcast'
@@ -220,217 +258,159 @@ function scope(ip) {
   const h = ip.toLowerCase();
   return h.startsWith('ff') ? 'multicast' : /^f[cd]|^fe[89ab]/.test(h) ? 'lan' : h === '::1' ? 'loopback' : '';
 }
+/* An address that a device of the LAN has used is that device, also where it connects to this host. */
+function hostOf(x) {
+  const f = x.from, d = f.addr ? byAddr.get(f.addr) : devices.get(f.device);
+  if (d) return {id: d.id, kind: d.machine ? 'box' : 'lan', name: d.machine || [...d.addrs].find(a => !a.includes(':')) || [...d.addrs][0] || d.id, sub: d.if, addrs: [...d.addrs]};
+  if (f.addr) return {id: f.addr, kind: 'net', name: f.addr, sub: geoText(x.geo) || t[scope(f.addr)] || '', addrs: []};
+  return {id: '', kind: 'here', name: hostname, sub: t.here, addrs: []};
+}
+const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
+const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
+const target = r => r.toHere ? r.dst || t.unknownProc : r.dst || '?';
+const typeOf = q => QTYPE[q.qtype] || 'TYPE' + q.qtype;
+const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join(', ') || (q.qtype === 1 || q.qtype === 28 ? 'NODATA' : '');
 
-const port = e => e.dport ? e.proto + '/' + e.dport : e.proto;
-const itemOf = e => e.dir === 'guest' ? [e.if, e.mac].join(' ') : e.proc || (e.dir === 'in' ? port(e) : '');
-function source(e) {
-  const id = e.dir + '|' + itemOf(e);
-  let s = sources.get(id);
-  if (!s) sources.set(id, s = {id, dir: e.dir, proc: e.proc, port: e.proc ? '' : port(e), if: e.if, machine: null, addrs: new Set(), dests: new Map(), asked: new Map()});
-  if (e.machine) s.machine = e.machine;
-  if (e.dir === 'guest' && e.src) s.addrs.add(e.src);
-  return s;
+/* ---- which of it is shown */
+
+function textOf(x, h) {
+  const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(x.geo)];
+  return (x.live ? [...who, target(x), ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
-const title = s => s.dir === 'guest' ? s.machine || [...s.addrs].find(a => !a.includes(':')) || [...s.addrs][0] || t.guest
-  : s.proc || (s.dir === 'in' ? t.unknownProc + ' ' + s.port : t.unknownProc);
-const regions = {zh: new Intl.DisplayNames(['zh-CN'], {type: 'region'}), en: new Intl.DisplayNames(['en'], {type: 'region'})};
-const region = cc => { try { return regions[lang].of(cc); } catch { return cc; } };
-const geoText = ip => { const g = geos.get(ip); return g ? [g.org, g.cc && region(g.cc)].filter(Boolean).join(' · ') : ''; };
-const geoHtml = ip => { const x = geoText(ip); return x ? `<span class="geo">${esc(x)}</span>` : ''; };
-function onBegin(e) {
-  if (e.src_geo) geos.set(e.src, e.src_geo);
-  if (e.dst_geo) geos.set(e.dst, e.dst_geo);
-  const s = source(e), ip = (e.dir === 'in' ? e.src : e.dst) || '?', key = (e.name || ip) + '|' + e.out, internal = e.proxy || e.relay || e.resolver;
-  let d = s.dests.get(key);
-  if (!d) s.dests.set(key, d = {key, src: s, name: e.name, ips: new Set(), eps: new Map(), out: e.out, internal: true, live: new Set(), since: e.ts, last: 0, ended: 0});
-  if (e.rule) d.rule = e.rule;
-  d.ips.add(ip); if (!d.eps.has(port(e))) d.eps.set(port(e), new Set()); d.eps.get(port(e)).add(ip);
-  d.last = Math.max(d.last, e.ts); d.internal = d.internal && internal;
-  if (!d.live.size) d.since = e.ts;
-  d.live.add(e.id); byId.set(e.id, d);
+function candidates(which) {
+  const all = which === 'dns' ? queries : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
+  return all.filter(x => (fOut == null || x.out === fOut) && (fRule == null || x.rule === fRule || !x.live)).map(x => ({x, h: hostOf(x), n: which === 'active' ? x.live.size : which === 'closed' ? x.closed : 1}))
+    .filter(({x, h}) => { if (!words.length) return true; const text = textOf(x, h); return words.every(w => text.includes(w)); });
 }
-function onEnd(e) {
-  const d = byId.get(e.id);
-  if (!d) return;
-  byId.delete(e.id); d.live.delete(e.id); d.ended = e.ts;
-}
-function onDns(e) {
-  if (e.geo) geos.set(e.ips[0], e.geo);
-  const rec = {name: e.name, ips: e.ips, fail: e.rcode !== 0, out: e.out, cached: e.cached, ts: e.ts};
-  if (!rec.fail || !byName.has(e.name)) byName.set(e.name, rec);
-  if (e.dir === 'guest' ? e.mac : e.proc) source(e).asked.set(e.name, rec);
-}
-function forget() {
-  const past = [];
-  for (const s of sources.values()) {
-    for (const d of s.dests.values()) if (!d.live.size) past.push([d.ended, s.dests, d.key]);
-    for (const r of s.asked.values()) past.push([r.ts, s.asked, r.name]);
-  }
-  past.sort((a, b) => b[0] - a[0]);
-  for (const [, bag, key] of past.slice(KEEP)) bag.delete(key);
-  for (const [id, s] of sources) if (!s.dests.size && !s.asked.size) sources.delete(id);
-  for (const [name, r] of byName) if (past.length > KEEP && r.ts < past[KEEP][0]) byName.delete(name);
+const chosen = i => !sel || (i.h.id === sel.host && (sel.proc == null || procOf(i.x, i.h) === sel.proc));
+const sum = list => list.reduce((a, i) => a + i.n, 0);
+const timeOf = x => tab === 'active' ? x.live.values().next().value : tab === 'closed' ? x.ended : x.last;
+const VALUE = {
+  source: i => `${i.h.name} ${procOf(i.x, i.h)}`, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, time: i => timeOf(i.x),
+  name: i => i.x.name, type: i => typeOf(i.x), answer: i => answerOf(i.x),
+};
+function sorted(list) {
+  const [by, dir] = sorts[tab], keyed = list.map(i => ({i, k: VALUE[by](i), ts: timeOf(i.x)}));
+  return keyed.sort((a, b) => dir * (typeof a.k === 'number' ? a.k - b.k : order(a.k, b.k)) || b.ts - a.ts).map(e => e.i);
 }
 
-const fresh = d => d.live.size || mode === 'log' || now() - (d.ended || d.last) < LINGER;
-const geoAll = ip => { const g = geos.get(ip); return g ? [g.org, g.cc, ...Object.values(regions).map(r => { try { return r.of(g.cc); } catch { return ''; } })].filter(Boolean).join(' ') : ''; };
-const hit = (...parts) => { const h = parts.join(' ').toLowerCase(); return words.every(w => h.includes(w)); };
-const hitRow = (s, name, ips, eps) => hit(name || '', ...ips, ...ips.map(geoAll), ...eps, title(s), ...s.addrs);
-function shown(d, anyRoute) {
-  if (d.internal && !showInternal) return false;
-  if (!anyRoute && fRoute != null && d.out !== fRoute) return false;
-  if (!hitRow(d.src, d.name, [...d.ips], [...d.eps.keys()])) return false;
-  return fresh(d);
-}
-function rowsOf(s) {
-  const out = [...s.dests.values()].filter(d => shown(d)), names = new Set([...s.dests.values()].map(d => d.name));
-  if (fRoute == null) for (const r of s.asked.values())
-    if (!names.has(r.name) && hitRow(s, r.name, r.ips, []) && (mode === 'log' || now() - r.ts < LINGER))
-      out.push({key: 'dns|' + r.name, src: s, name: r.name, ips: new Set(r.ips), eps: new Map(), out: null, last: r.ts, ended: r.ts, only: r, live: new Set()});
-  return out;
-}
-const liveBy = rows => { const m = new Map(); for (const d of rows) if (d.live.size) m.set(d.out, (m.get(d.out) || 0) + d.live.size); return [...m].sort((a, b) => b[1] - a[1]); };
-const sum = l => l.reduce((a, x) => a + x[1], 0);
-const routeChip = (m, n, rule) => `<span class="route ${rcls(m)}"${rule ? ` title="${esc(rule)}"` : ''}>${esc(rlabel(m))}${n ? `<b>${n}</b>` : ''}</span>`;
+/* ---- the rail: who starts it */
 
-function dnsHtml(d) {
-  const r = d.name && (d.only || d.src.asked.get(d.name) || byName.get(d.name));
-  if (!r) return '';
-  if (r.fail) return `<span class="dns fail"><small>DNS</small><i></i><b>${rtype(r.out) === 'reject' ? t.reject : t.dnsFail}</b></span>`;
-  return `<span class="dns ${rcls(r.out)}"><small>DNS</small><i></i><b>${esc(rlabel(r.out))}</b>${r.cached ? `<em>${t.cached}</em>` : ''}</span>`;
+const icon = kind => `<i class="av"><svg viewBox="0 0 24 24">${ICON[kind]}</svg></i>`;
+const dots = list => `<u>${[...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b).slice(0, 5).map(o => `<i class="${rcls(o)}"></i>`).join('')}</u>`;
+const pick = (host, proc) => esc(JSON.stringify(proc == null ? {host} : {host, proc}));
+const isSel = (host, proc) => sel && sel.host === host && sel.proc === proc;
+const by = (list, key) => { const m = new Map(); for (const i of list) { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return m; };
+function folded(what, list, html) {
+  const all = unfolded.has(what) || list.length <= RAIL + 1, shown = all ? list : list.slice(0, RAIL);
+  return shown.map(html).join('') + (list.length > RAIL + 1 ? `<button class="fold" data-fold="${what}">${all ? t.fewer : `${t.more} (${list.length - RAIL})`}</button>` : '');
 }
-const few = (list, n, sep) => list.slice(0, n).map(esc).join(sep) + (list.length > n ? ` <span class="more">+${list.length - n}</span>` : '');
-const groups = list => list.filter(g => g && g.head).map(g => `<span class="g"><span class="nb">${g.head}</span>${g.rest ? ' ' + g.rest : ''}</span>`).join('');
-const metaHtml = lines => lines.filter(Boolean).map(l => `<div class="meta">${l}</div>`).join('');
-const stateHtml = (liveN, ts) => `<span class="state">${liveN ? t.conns(liveN) : ago(ts)}</span>`;
-const tagHtml = d => { const k = scope([...d.ips][0] || ''); return k ? `<span class="tag">${t[k]}</span>` : ''; };
-const svcHtml = list => list.slice(0, 3).map(x => `<span class="svc">${esc(x)}</span>`).join('') + (list.length > 3 ? ` <span class="more">+${list.length - 3}</span>` : '');
-function epGroups(d) {
-  if (d.only) return d.ips.size ? [{head: few([...d.ips], 2, ', ')}] : [];
-  const by = new Map();
-  for (const [svc, ips] of d.eps) { const k = [...ips].sort().join(' '); if (!by.has(k)) by.set(k, {svcs: [], ips: [...ips]}); by.get(k).svcs.push(svc); }
-  return [...by.values()].map(g => ({head: svcHtml(g.svcs), rest: d.name ? few(g.ips, 2, ', ') : ''}));
+const procHtml = host => ([proc, list]) => `<button class="proc${isSel(host, proc) ? ' on' : ''}" data-sel="${pick(host, proc)}"><span>${esc(proc)}</span>${dots(list)}<em>${sum(list)}</em></button>`;
+function hostHtml([id, list]) {
+  const h = list[0].h, procs = h.kind === 'here' ? [...by(list, i => procOf(i.x, h))].sort((a, b) => sum(b[1]) - sum(a[1]) || order(a[0], b[0])) : [];
+  return `<div class="host"><button class="${isSel(id) ? 'on' : ''}" data-sel="${pick(id)}" title="${esc(h.addrs.join('\n'))}">${icon(h.kind)}<span>${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span>${dots(list)}<em>${sum(list) || ''}</em></button>`
+    + folded('procs', procs, procHtml(id)) + '</div>';
 }
-const fromHtml = (d, wide) => wide ? `<span class="from" data-src="${esc(d.src.id)}">${esc(title(d.src))}</span>` : '';
-const inbound = d => d.src.dir === 'in';
-const pathHtml = (d, wide, rule) => d.only || (inbound(d) && !wide) ? '<span></span>' : `<div class="path"><i class="track"></i>${routeChip(d.out, 0, rule)}</div>`;
-const color = d => d.only ? '' : rcls(d.out);
-function line(d, wide, child) {
-  const ips = [...d.ips], live = d.live.size;
-  const head = d.name ? `<div class="name">${esc(d.name)}</div>` : `<div class="name">${esc(ips[0])}${tagHtml(d)}</div>`;
-  const eg = epGroups(d), geo = {head: geoHtml(ips[0])};
-  const meta = metaHtml(eg.length > 1 ? [groups([{head: fromHtml(d, wide)}, {head: dnsHtml(d)}, geo]), ...eg.map(g => groups([g]))] : [groups([{head: fromHtml(d, wide)}, {head: dnsHtml(d)}, ...eg, geo])]);
-  return `<div class="row ${live ? 'live' : 'done'} ${color(d)}${child ? ' child' : ''}${d.last > painted ? ' new' : ''}"><div>${head}${meta}</div>${pathHtml(d, wide, d.rule)}`
-    + (d.only ? `<span class="state">${t.dnsOnly}</span>` : stateHtml(live, d.ended || d.last)) + '</div>';
+function railHtml(list) {
+  const hosts = by(list, i => i.h.id);
+  const kinds = by([...hosts].sort((a, b) => sum(b[1]) - sum(a[1]) || order(a[1][0].h.name, b[1][0].h.name)), ([, l]) => l[0].h.kind);
+  return `<div class="host"><button class="${sel ? '' : 'on'}" data-sel="null">${icon('all')}<span>${t.all}</span><em>${sum(list) || ''}</em></button></div>`
+    + KINDS.map(k => folded(k, kinds.get(k) || [], hostHtml)).join('');
 }
-function bundle(key, list, wide) {
-  const isOpen = open.has(key), d0 = list[0], live = list.reduce((a, d) => a + d.live.size, 0), last = Math.max(...list.map(d => d.ended || d.last));
-  return `<div class="row ${live ? 'live' : 'done'} ${color(d0)}${list.some(d => d.last > painted) ? ' new' : ''}"><div><div class="name"><button data-open="${esc(key)}" class="${isOpen ? 'open' : ''}">${t.addrs(list.length)}</button>${inbound(d0) ? '' : tagHtml(d0)}</div>`
-    + `<div class="meta">${groups([{head: fromHtml(d0, wide)}, {head: svcHtml([...new Set(list.flatMap(d => [...d.eps.keys()]))])}])}</div></div>${pathHtml(d0, wide)}${stateHtml(live, last)}</div>`
-    + (isOpen ? list.map(d => line(d, wide, true)).join('') : '');
-}
-function listHtml(rows, wide) {
-  const gk = d => d.name || d.only || (inbound(d) && !wide) ? null : inbound(d) ? d.src.id : d.src.id + '|' + d.out + '|' + scope([...d.ips][0]);
-  const groups = new Map(), items = [], done = new Set();
-  for (const d of rows) { const k = gk(d); if (k) { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); } }
-  for (const d of rows) {
-    const k = gk(d);
-    if (!k || groups.get(k).length < 4) items.push({live: d.live.size > 0, ts: d.live.size ? d.since : d.ended || d.last, html: () => line(d, wide)});
-    else if (!done.has(k)) {
-      done.add(k); const g = groups.get(k), lv = g.some(x => x.live.size);
-      items.push({live: lv, ts: Math.max(...g.map(x => lv ? (x.live.size ? x.since : 0) : x.ended || x.last)), html: () => bundle(k, g, wide)});
-    }
-  }
-  items.sort((a, b) => b.live - a.live || b.ts - a.ts);
-  const cut = items.slice(0, limit), a = cut.filter(i => i.live), b = cut.filter(i => !i.live);
-  let html = '';
-  if (a.length) html += `<h3>${rows.length && inbound(rows[0]) && !wide ? t.activeClients : t.activeConns}<b>${items.filter(i => i.live).length}</b></h3><div class="list">${a.map(i => i.html()).join('')}</div>`;
-  if (b.length) html += `<h3>${mode === 'log' ? t.closed : t.recent}</h3><div class="list">${b.map(i => i.html()).join('')}</div>`;
-  if (items.length > limit) html += `<button class="text more" id="more">${t.more}</button>`;
-  return html || `<div class="none">${mode === 'live' ? t.noActive : t.noHistory}</div>`;
-}
-const subHtml = (l, lead) => `<div class="sub">${lead}${l.filter(([m]) => m != null).map(([m, n]) => routeChip(m, n)).join('')}</div>`;
 
+/* ---- the table */
+
+const NONE = '<span class="no">—</span>', LOCAL = () => ` <span class="tag">${t.here}</span>`;
+const chip = (m, attr) => m == null ? NONE : `<button class="route ${rcls(m)}" ${attr}>${esc(rlabel(m))}</button>`;
+const few = (list, n) => list.slice(0, n).join(', ') + (list.length > n ? ` +${list.length - n}` : '');
+const line = (...parts) => `<span class="q">${parts.filter(Boolean).join(' · ')}</span>`;
+function sourceHtml({x, h}) {
+  if (h.kind === 'here') return `<button class="p" data-sel="${pick(h.id, procOf(x, h))}">${esc(procOf(x, h))}</button>${line(esc(h.name) + LOCAL())}`;
+  return `<button class="p" data-sel="${pick(h.id)}" title="${esc(h.addrs.join('\n'))}">${esc(h.name)}</button>${line(esc(h.sub))}`;
+}
+function targetHtml({x}) {
+  const ips = [...x.ips], where = !x.toHere && scope(ips[0] || '');
+  return `<span class="p" title="${esc(target(x))}">${esc(target(x))}${where && !x.name ? ` <span class="tag">${t[where]}</span>` : ''}</span>`
+    + (x.toHere ? line(esc(service(x)), esc(hostname) + LOCAL()) : line(esc(service(x)), x.name && esc(few(ips, 1)), esc(geoText(x.geo))));
+}
+const ruleHtml = ({x}) => x.rule ? `<button class="rule" data-rule="${esc(x.rule)}" title="${esc(x.rule)}">${esc(x.rule.replace(/ ?-> ?\S+$/, ''))}</button>` : NONE;
+const answerHtml = ({x}) => x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans" title="${esc(answerOf(x))}">${esc(answerOf(x)) || NONE}</span>`;
+const outHtml = ({x}) => chip(x.out, `data-out="${x.out}"`) + (x.cached ? line(t.cached) : '');
+const timeHtml = ({x}) => `<span class="time" title="${esc(new Date(timeOf(x) * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(timeOf(x))) : t.ago(since(timeOf(x)))}</span>`;
+/* what is sorted by, its share of the width, its class, the cell */
+const COLS = {
+  flows: [['source', 20, '', sourceHtml], ['target', 32, '', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, '', outHtml], ['conns', 10, 'r', i => `<span class="num">${i.n}</span>`], ['time', 10, 'r wide', timeHtml]],
+  dns: [['source', 22, '', sourceHtml], ['name', 27, '', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
+    ['answer', 21, '', answerHtml], ['out', 12, '', outHtml], ['time', 10, 'r wide', timeHtml]],
+};
+const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
+function tableHtml(list) {
+  if (!list.length) return `<div class="none">${words.length || sel || fOut != null || fRule != null ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
+  const cols = COLS[tab === 'dns' ? 'dns' : 'flows'], [key, dir] = sorts[tab];
+  return `<table><colgroup>${cols.map(([, w, c]) => `<col class="${c}" style="width:${w}%">`).join('')}</colgroup><thead><tr>`
+    + cols.map(([k, , c]) => `<th class="${c}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('') + '</tr></thead><tbody>'
+    + sorted(list).slice(0, limit).map(i => `<tr${i.x.last > painted ? ' class="new"' : ''}>${cols.map(([, , c, cell]) => `<td class="${c}">${cell(i)}</td>`).join('')}</tr>`).join('')
+    + `</tbody></table>${list.length > limit ? `<button class="text" id="more">${t.more}</button>` : ''}`;
+}
+
+function put(id, html) { if ($(id).innerHTML !== html) $(id).innerHTML = html; }
 function chrome() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  const [a, b] = $('mode').children; a.textContent = t.active; b.textContent = t.history;
   $('q').placeholder = t.filter; $('internal').textContent = t.internal; $('pause').textContent = paused ? t.resume : t.pause; $('lang').textContent = t.other;
-}
-function lead(s, rows) {
-  const parts = s.dir === 'in' ? [svcHtml([...new Set([...s.dests.values()].flatMap(d => [...d.eps.keys()]))].sort()), t.clients(rows.length)]
-    : s.dir === 'guest' ? [esc(s.if), ...(s.machine || s.addrs.size > 1 ? [few([...s.addrs], 4, ', ')] : [])] : [];
-  return parts.map(x => `<span>${x}</span>`).join('');
 }
 function paint() {
   dirty = false;
   if (old) { $('page').innerHTML = `<h1>${t.old}</h1>`; return; }
-  const view = [], all = [];
-  for (const s of sources.values()) {
-    const rows = rowsOf(s);
-    if (!rows.length && (s.id !== sel || words.length)) continue;
-    view.push({s, rows, l: liveBy(rows), name: title(s), known: s.dir === 'guest' || !!s.proc}); all.push(...rows.filter(d => !d.only));
-  }
-  view.sort((a, b) => GROUPS.indexOf(a.s.dir) - GROUPS.indexOf(b.s.dir) || b.known - a.known || a.name.localeCompare(b.name, 'en', {numeric: true}));
-  if (words.length && sel !== ALL && !view.some(v => v.s.id === sel)) sel = ALL;
-  if (sel == null && view.length) sel = (view.find(v => v.l.length) || view[0]).s.id;
-
-  const dests = [...sources.values()].flatMap(s => [...s.dests.values()]), total = liveBy(dests.filter(d => shown(d, true)));
-  const marks = Object.keys(outs).map(Number).filter(m => fRoute === m || dests.some(d => d.out === m && shown(d, true)));
-  let html = marks.map(m => `<button class="chip ${rcls(m)}${fRoute === m ? ' on' : ''}" data-route="${m}"><i></i>${esc(rlabel(m))}<b>${(total.find(x => x[0] === m) || [0, ''])[1]}</b></button>`).join('');
-  $('chips').className = 'chips' + (fRoute != null ? ' filtered' : '');
-  if ($('chips').innerHTML !== html) $('chips').innerHTML = html;
-
-  html = `<div class="group"><div class="items"><button class="${sel === ALL ? 'on' : ''}${total.length ? ' busy' : ''}" data-src="${ALL}"><i class="av">${ICON.all}</i><span>${t.all}</span><em>${sum(total) || ''}</em></button></div></div>`;
-  for (const dir of GROUPS) {
-    const items = view.filter(v => v.s.dir === dir);
-    if (!items.length) continue;
-    html += `<div class="group" data-group="${dir}"><h2>${t[dir]}<small>${items.length}</small></h2><div class="items">`;
-    for (const v of items) {
-      const n = sum(v.l), av = dir === 'guest' ? (v.s.machine ? ICON.box : ICON.device) : v.known ? esc([...v.name][0]) : '?';
-      html += `<button class="${v.s.id === sel ? 'on' : ''}${n ? ' busy' : ''}" data-src="${esc(v.s.id)}"><i class="av">${av}</i><span>${esc(v.name)}${dir === 'guest' ? `<small>${esc(v.s.if)}</small>` : ''}</span>`
-        + `<u>${v.l.filter(x => x[0] != null).slice(0, 4).map(x => `<i class="${rcls(x[0])}"></i>`).join('')}</u><em>${n || ''}</em></button>`;
-    }
-    html += '</div></div>';
-  }
-  if ($('nav').innerHTML !== html) $('nav').innerHTML = html;
-
-  const cur = view.find(v => v.s.id === sel);
-  if (!cur) html = `<h1>${t.all}</h1>${subHtml(liveBy(all), '')}${listHtml(all, true)}`;
-  else html = `<h1 class="${isAddr(cur.name) ? 'addr' : ''}">${esc(cur.name)}</h1>${subHtml(cur.l, lead(cur.s, cur.rows))}${listHtml(cur.rows, false)}`;
-  if (html !== lastHtml) { $('page').style.setProperty('--phase', -(Date.now() % 500) + 'ms'); $('page').innerHTML = lastHtml = html; }
+  const here = candidates(tab), count = k => sum((k === tab ? here : candidates(k)).filter(chosen));
+  put('tabs', ['active', 'closed', 'dns'].map(k => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${t[k]}<b>${count(k)}</b></button>`).join(''));
+  put('nav', railHtml(here));
+  put('picked', (fOut != null ? chip(fOut, 'data-out="off"') : '') + (fRule != null ? `<button class="route code r-plain" data-rule="">${esc(fRule)}</button>` : '')
+    + (lost ? `<span class="lost" title="${esc(t.whyLost)}">${t.lost(lost)}</span>` : ''));
+  const html = tableHtml(here.filter(chosen));
+  if (html !== lastHtml) $('page').innerHTML = lastHtml = html;
   painted = now();
 }
 
+/* ---- what is pressed */
+
 function act(el) {
+  const d = el.dataset;
   if (el.id === 'more') limit += ROWS;
   else if (el.id === 'internal') { showInternal = !showInternal; el.classList.toggle('on', showInternal); }
   else if (el.id === 'pause') { paused = !paused; chrome(); }
   else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); chrome(); }
-  else if (el.dataset.src) { sel = el.dataset.src; limit = ROWS; $('scroll').scrollTop = 0; }
-  else if (el.dataset.route) { const m = +el.dataset.route; fRoute = fRoute === m ? null : m; }
-  else if (el.dataset.open) open.has(el.dataset.open) ? open.delete(el.dataset.open) : open.add(el.dataset.open);
-  else if (el.dataset.mode) { mode = el.dataset.mode; for (const b of $('mode').children) b.classList.toggle('on', b === el); }
+  else if (d.fold) { if (!unfolded.delete(d.fold)) unfolded.add(d.fold); }
+  else if (d.sort) { const s = sorts[tab]; sorts[tab] = s[0] === d.sort ? [d.sort, -s[1]] : [d.sort, d.sort === 'conns' || d.sort === 'time' ? -1 : 1]; }
+  else {
+    if (d.tab) tab = d.tab;
+    else if (d.sel) sel = JSON.parse(d.sel);
+    else if (d.out) fOut = d.out === 'off' || fOut === +d.out ? null : +d.out;
+    else if (d.rule != null) fRule = d.rule && fRule !== d.rule ? d.rule : null;
+    limit = ROWS; $('scroll').scrollTop = 0;
+  }
   painted = Infinity; paint();
 }
-const target = e => e.target.closest('[data-src],[data-route],[data-open],[data-mode],#more,#internal,#pause,#lang');
-document.addEventListener('pointerdown', e => { const el = target(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });
-document.addEventListener('click', e => { const el = target(e); if (el && e.detail === 0) act(el); });
-const setWords = w => { if (w.length && !words.length) { before = sel; sel = ALL; } else if (!w.length && words.length && before != null) sel = before; words = w; };
-$('q').addEventListener('input', e => { setWords(e.target.value.toLowerCase().split(/\s+/).filter(Boolean)); painted = Infinity; paint(); });
+const pressed = e => e.target.closest('[data-sel],[data-out],[data-rule],[data-tab],[data-sort],[data-fold],#more,#internal,#pause,#lang');
+document.addEventListener('pointerdown', e => { const el = pressed(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });
+document.addEventListener('click', e => { const el = pressed(e); if (el && e.detail === 0) act(el); });
+function search(text) { words = text.toLowerCase().split(/\s+/).filter(Boolean); limit = ROWS; painted = Infinity; paint(); }
+$('q').addEventListener('input', e => search(e.target.value));
 document.addEventListener('keydown', e => {
   if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
-  if (e.key === 'Escape') { $('q').value = ''; setWords([]); $('q').blur(); paint(); }
+  if (e.key === 'Escape') { $('q').value = ''; $('q').blur(); search(''); }
 });
 
 function onMessage(m) {
   const e = JSON.parse(m.data);
   if (e.t === 'hello') {
-    old = e.v !== VERSION; outs = e.outs || {}; $('host').textContent = e.host;
-    for (const m of [sources, byName, byId, geos]) m.clear();
+    old = e.v !== VERSION; outs = e.outs || {}; lost = 0; $('host').textContent = hostname = e.host;
+    for (const m of [rows, byId, devices, byAddr]) m.clear();
+    queries = [];
   } else if (old) return;
   else if (e.t === 'begin') onBegin(e);
   else if (e.t === 'end') onEnd(e);
   else if (e.t === 'dns') onDns(e);
+  else if (e.t === 'lost') lost = e.n;
   dirty = true;
 }
 const es = new EventSource('events');
@@ -438,7 +418,7 @@ es.onopen = () => $('brand').classList.add('on');
 es.onerror = () => $('brand').classList.remove('on');
 es.onmessage = onMessage;
 let beat = 0;
-setInterval(() => { if (paused || getSelection().toString()) return; if (++beat % 240 === 0) forget(); if (dirty || beat % 4 === 0) paint(); }, 250);
+setInterval(() => { if (++beat % 240 === 0) forget(); if (paused || getSelection().toString()) return; if (dirty || beat % 4 === 0) paint(); }, 250);
 chrome(); paint();
 </script>
 </body>
