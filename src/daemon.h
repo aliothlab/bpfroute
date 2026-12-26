@@ -40,6 +40,10 @@ extern struct conf conf;
 /* What a run of this program, of any version, left in the system. */
 struct about about(__u32 which);
 
+/* the descriptor of what is pinned under this name */
+int pinned(const char *name);
+
+void show_stat(void);
 void show_forget(void);
 void forget_records(int fd);
 void show_route(char *arg);

@@ -21,6 +21,7 @@
 #include "load.h"
 #include "lru.h"
 #include "net.h"
+#include "stats.h"
 #include "table.h"
 #include "shut.skel.h"
 
@@ -641,6 +642,7 @@ void load(void)
 		if (port)
 			set(skel->maps.proxy_ports, &port, &out);
 	}
+	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf.hijacks) {
 		dns_in_child(release);
 		cfg->relay_port = dns_start(was.abi == ABI ? was.relay_port : 0,

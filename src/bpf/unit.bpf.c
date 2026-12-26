@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "maps.h"
+#include "stats.h"
 
 struct cgroup_path {
 	char s[CGROUP_PATH];
@@ -70,7 +71,8 @@ int cgroup_made(__u64 *ctx)
 	if (!p->bits)
 		return 0;
 	id = kn->id;
-	bpf_map_update_elem(&by_cgroup, &id, &p->bits, BPF_ANY);
+	if (bpf_map_update_elem(&by_cgroup, &id, &p->bits, BPF_ANY))
+		count(STAT_INSERT_FAILED);
 	return 0;
 }
 

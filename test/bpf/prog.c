@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <linux/bpf.h>
@@ -33,6 +34,7 @@
 #include "../../src/bpfroute.skel.h"
 #include "../../src/lru.h"
 #include "../../src/shut.skel.h"
+#include "../../src/stats.h"
 #include "../../src/table.h"
 #include "race.skel.h"
 
@@ -45,6 +47,7 @@
 #define MARK_DIRECT 2
 #define MARK_HIJACK 4
 #define RELAY 5300
+#define CGROUP "/sys/fs/cgroup"
 #define REDIRECT TCX_REDIRECT
 #define NETS(n) (int)(sizeof(n) / sizeof((n)[0]))
 
@@ -1991,6 +1994,143 @@ static void half_read(void)
 		&(struct record){ .bits = B_DOMAIN });
 }
 
+/* ---- what is counted */
+
+static __u64 before[STAT_MAX];
+
+/* Since the last call only this counter went up, by so many. */
+static void raised(const char *what, __u32 which, __u64 n)
+{
+	int fd = bpf_map__fd(skel->maps.stats);
+	__u64 value;
+	__u32 i;
+
+	for (i = 0; i < STAT_RELAY; i++) {
+		value = stats_read(fd, -1, i);
+		check(value - before[i] == (i == which ? n : 0),
+		      "%s: counter %u went up by %llu", what, i,
+		      value - before[i]);
+		before[i] = value;
+	}
+}
+
+static int nseen;
+
+static int on_seen(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	(void)data;
+	(void)size;
+	nseen++;
+	return 0;
+}
+
+static void full_table(void)
+{
+	static const char *const dirs[] = { CGROUP "/stat-01.slice",
+					    CGROUP "/stat-01.slice/a" };
+	struct unit_name unit = { "stat-01.slice" };
+	struct bpf_link *made = bpf_program__attach(skel->progs.cgroup_made);
+	__u32 i;
+
+	if (!made)
+		die("attach: %s", strerror(errno));
+	put(skel->maps.by_unit, &unit, &(__u64){ 1 });
+	for (i = 0; i < 2; i++) {
+		if (mkdir(dirs[i], 0700))
+			die("%s: %s", dirs[i], strerror(errno));
+		raised(dirs[i], STAT_INSERT_FAILED, i);
+	}
+	bpf_link__destroy(made);
+	rmdir(dirs[1]);
+	rmdir(dirs[0]);
+}
+
+static void counted(void)
+{
+	struct pkt udp = {
+		"192.168.50.10", "8.8.8.8", 17, 8100, 443, .size = 1
+	};
+	struct pkt frag = { "192.168.50.10", "8.8.8.8", 17,
+			    .size = 16,	     .frag = 3, .id = 8100 };
+	struct pkt query = { "192.168.50.10", "8.8.8.8",    17,	       8101, 53,
+			     .size = 16,      .more = true, .id = 8101 };
+	struct dev_addrs none = {}, had = { ip("192.168.50.1"), ip("fd50::1") };
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.seen), on_seen, NULL, NULL);
+	size_t size = offsetof(struct flow, csum) + 8;
+	int i, sent = SEEN_RING / sizeof(struct seen) + 100;
+	__u64 cookie;
+	__u8 f[4096];
+	size_t n;
+
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
+	begin("[STAT-01] each reason to drop something raises its own counter, and what goes well raises none");
+	forget_flows();
+	ring_buffer__consume(ring);
+	for (i = 0; i < STAT_RELAY; i++)
+		before[i] = stats_read(bpf_map__fd(skel->maps.stats), -1, i);
+
+	from_guest(&udp);
+	from_guest(&udp);
+	udp.dport = 3478;
+	from_guest(&udp);
+	from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 8100, 443,
+				  TH_SYN });
+	from_guest(
+		&(struct pkt){ "fd50::10", "240e::148", 6, 8100, 443, TH_SYN });
+	from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 8100, 53,
+				  .size = 20 });
+	raised("nothing is wrong", STAT_MAX, 0);
+	from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 8102, 443,
+				  TH_ACK });
+	raised("a segment of no connection", STAT_NO_FLOW, 1);
+	from_guest(&(struct pkt){ "10.99.0.9", "8.8.8.8", 17, 8100, 443,
+				  .size = 1 });
+	raised("a sender on another interface", STAT_RP_FILTER, 1);
+	from_guest(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
+				  .size = 16, .cut = 22 });
+	raised("a packet cut short", STAT_MALFORMED, 1);
+	from_guest(&frag);
+	raised("a fragment on its own", STAT_FRAG_NO_FIRST, 1);
+	from_guest(&query);
+	raised("a query in fragments", STAT_QUERY_DROPPED, 1);
+	put(skel->maps.dev_addrs, &guest, &none);
+	query.more = false;
+	query.sport++;
+	from_guest(&query);
+	put(skel->maps.dev_addrs, &guest, &had);
+	raised("a query with no address to go to", STAT_QUERY_DROPPED, 1);
+	n = build(f, &udp);
+	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, guest,
+		  0);
+	raised("a guest's packet with the proxy's mark", STAT_NO_RULE, 1);
+	spoil_all(skel->maps.dns_back, sizeof(struct flow_key), size);
+	run(skel->progs.guest_egress,
+	    &(struct pkt){ "192.168.50.1", "192.168.50.10", 17, RELAY, 8100,
+			   .size = 1 },
+	    guest);
+	raised("an entry that is not whole, twice", STAT_ENTRY_REUSED, 2);
+	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
+	      "delivered without a proxy");
+	raised("no proxy is there", STAT_NO_PROXY, 1);
+	full_table();
+
+	begin("[STAT-02] what does not fit into the ring is counted: told and lost are what happened");
+	ring_buffer__consume(ring);
+	nseen = 0;
+	udp.dport = 443;
+	for (i = 0; i < sent; i++) {
+		udp.sport = 10000 + i;
+		from_guest(&udp);
+	}
+	ring_buffer__consume(ring);
+	check(nseen < sent, "all of %d fit", sent);
+	raised("too many flows", STAT_EVENT_LOST, sent - nseen);
+	ring_buffer__free(ring);
+}
+
 static struct race_bpf *race;
 
 static void *run_race(void *prog)
@@ -2093,6 +2233,7 @@ int main(void)
 	random_frames();
 	races();
 	half_read();
+	counted();
 	reused();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,

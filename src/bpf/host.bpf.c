@@ -90,8 +90,10 @@ int host_egress(struct __sk_buff *skb)
 		return 1;
 	if (tcp && !inside)
 		return !info->hijacked;
-	if (parse(skb, 0, &p) != PKT_WHOLE)
+	if (parse(skb, 0, &p) != PKT_WHOLE) {
+		count(STAT_MALFORMED);
 		return 0;
+	}
 	to.ip = p.key.daddr;
 	to.port = p.key.dport;
 	to.pad = 0;
@@ -119,8 +121,10 @@ int host_egress(struct __sk_buff *skb)
 	out = datagram_out(skb, info, &p, entry, &f, now);
 	if (!proxy(out))
 		return out < OUT_MAX;
-	if (!bpf_map_lookup_elem(&armed, &ifindex))
+	if (!bpf_map_lookup_elem(&armed, &ifindex)) {
+		count(STAT_NO_RULE);
 		return 0;
+	}
 	skb->mark = cfg.mark_tproxy;
 	return 1;
 }
@@ -193,8 +197,10 @@ int uplink_egress(struct __sk_buff *skb)
 	 * rule is gone
 	 */
 	how = bpf_map_lookup_elem(&armed, &ifindex);
-	if (skb->ingress_ifindex || !how)
+	if (skb->ingress_ifindex || !how) {
+		count(STAT_NO_RULE);
 		return TCX_DROP;
+	}
 	if (*how == ARMED_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
 		return TCX_DROP;
 	eth.h_proto = skb->protocol;

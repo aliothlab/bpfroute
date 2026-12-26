@@ -92,7 +92,8 @@ static __always_inline struct outbound *proxy_on(__u16 port, __u32 uid,
 	ob = proxy(*o);
 	if (!ob || (ob->owned && ob->owner != uid))
 		return NULL;
-	bpf_map_update_elem(&proxy_uids, &uid, &one, BPF_ANY);
+	if (bpf_map_update_elem(&proxy_uids, &uid, &one, BPF_ANY))
+		count(STAT_INSERT_FAILED);
 	*out = *o;
 	return ob;
 }

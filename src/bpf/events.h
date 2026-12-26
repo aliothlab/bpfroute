@@ -14,8 +14,10 @@ static __always_inline struct seen *see(__u8 what)
 	if (!cfg.monitor)
 		return NULL;
 	s = bpf_ringbuf_reserve(&seen, sizeof(*s), 0);
-	if (!s)
+	if (!s) {
+		count(STAT_EVENT_LOST);
 		return NULL;
+	}
 	__builtin_memset(s, 0, sizeof(*s));
 	s->what = what;
 	return s;

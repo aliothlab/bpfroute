@@ -16,6 +16,7 @@
 #define AF_INET6 10
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define EEXIST 17
 #define ECONNREFUSED 111
 
 /* The kernel fields read here, found by name when the program is loaded. */
