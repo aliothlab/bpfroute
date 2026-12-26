@@ -372,7 +372,7 @@ def tests_monitor():
     check("the monitor is back with the configuration", got.startswith("HTTP/1.1 200"), got[:60])
 
     case("MON-09")
-    sh("systemctl stop bpfroute; bpfroute unload; systemctl start bpfroute"); time.sleep(3)
+    stop(); sh("systemctl start bpfroute"); time.sleep(3)
     st = Stream(); st.read(1.5)
     seen("loaded afresh: a client of a server that was listening before is shown, the server's process unknown",
          lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": None, "pid": None}, 1.5)

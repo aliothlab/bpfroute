@@ -178,6 +178,16 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 
 守护进程不在时，钉住的程序继续工作。需要守护进程的只有：回答 DNS、登记新起来的代理的 UDP 套接字、认识新接口和新地址、补回被删掉的路由规则。
 
+## 停和重启
+
+`systemctl restart` 对守护进程来说就是停一次再启动一次，收到的是同一个 SIGTERM，它分不出来，也不该猜。分得出来的是 systemd，所以把内核里的那一份交给另一个单元 `bpfroute-attached.service`：它没有进程，停的时候运行 `bpfroute unload`；`bpfroute.service` 需要它，而它写着 `StopWhenUnneeded=yes`。需要它的单元停了，没有任务在排队，也不等着自动重启，systemd 才停它（`unit_is_unneeded()`）。重启是一个任务，停下的那一半做完时它还在；崩溃之后等着重试的 5 秒也不算停。
+
+- `Restart=always`：守护进程自己不会结束，不经 systemctl 的 SIGTERM 也要重新启动，不能当作使用者要停。
+- 两个单元都不写 `Conflicts=shutdown.target`：关机时别的程序还在收尾，这时还原就会漏出去。守护进程由最后的 systemd-shutdown 结束，内核里的一直留到内核停下。
+- 还原在 `systemctl stop` 返回之后紧接着进行；马上 `start` 的话，systemd 等它做完。
+
+没有选的：把链接放进 systemd 的描述符库（`FileDescriptorStoreMax=`），`stop` 时随描述符消失。规则、路由和 `accept_local` 不跟着描述符走，仍然要有人分清停和重启；网页和命令行要打开的表也没有了路径。
+
 ## 第一次启动
 
 `not-ready = reject` 时，第一件事是挂上 `not_ready`：本机不能发起连接，能应答、能拿地址。全部挂好之后才撤掉它。装入失败时它留着，服务每 5 秒重试。LAN 主机在此之前没有程序看管，由使用者防火墙的默认丢弃挡住，标记就是为此留的接口（W4）。

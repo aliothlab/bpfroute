@@ -160,7 +160,7 @@ int main(int argc, char **argv)
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
 	int i;
 
-	log_init(!strcmp(command, "run"));
+	log_init(!strcmp(command, "run") || !strcmp(command, "unload"));
 	libbpf_set_print(libbpf_print);
 	if (!strcmp(command, "route") && argc > 2) {
 		for (i = 2; i < argc; i++)

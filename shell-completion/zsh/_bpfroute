@@ -6,7 +6,7 @@ local -a commands=(
 	'check:check the configuration'
 	'stat:show how often something went wrong'
 	'flush:flush the recorded addresses and answers'
-	'unload:undo everything and stop routing'
+	'unload:undo everything that is left in the kernel'
 	'route:show which way an address, name or URL goes'
 )
 

@@ -37,6 +37,7 @@ SECTIONS = {
     "reload": t_robust.tests_reload,
     "exchange": t_robust.tests_exchange,
     "failure": t_robust.tests_failure,
+    "stop": t_robust.tests_stop,
     "program": t_robust.tests_program,
     "unit": t_unit.tests_unit,
     "log": t_log.tests_log,

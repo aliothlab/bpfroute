@@ -24,7 +24,7 @@ make check
 sudo make install
 ```
 
-装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）。只有这一个程序。
+装下 `/usr/bin/bpfroute`、`bpfroute.service` 和它带着的 `bpfroute-attached.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）。只有这一个程序。
 
 还有 bash、zsh、fish 的补全，在各自规定的目录里：Tab 补全子命令，`run` 和 `check` 后面补全文件，`route` 后面补全这台机器知道的主机名。bash 要装 `bash-completion` 才会去读它（zsh 要在 `.zshrc` 里启用过 `compinit`），开着的终端要重新打开。
 
@@ -249,7 +249,7 @@ bpfroute check
 
 ## 它在系统里动的东西
 
-| | 启动时 | `bpfroute unload` 时 |
+| | 启动时 | `systemctl stop` 时 |
 | --- | --- | --- |
 | `/sys/fs/bpf/bpfroute/` | 内核里的程序和表 | 删掉 |
 | 路由规则 `fwmark mark.tproxy lookup rule.table`，IPv4 和 IPv6 | 装上，被别的程序删掉就补回 | 删掉 |
@@ -259,6 +259,19 @@ bpfroute check
 规则和路由的 protocol 是 `kernel`，systemd-networkd 不会清掉这一类。规则万一不在，带标记的包被丢弃，不会直接出去。
 
 别的它都不碰：不改 systemd-resolved、systemd-networkd、nftables、`nsswitch.conf` 的配置，也不需要它们为它做特别的配置。不需要 dnsmasq。
+
+### 停和重启
+
+| | 内核里的程序、表、规则、路由 | 流量 |
+| --- | --- | --- |
+| `systemctl stop bpfroute` | 全部还原，见上表 | 直连 |
+| `systemctl restart bpfroute` | 不动，新的装好后逐个替换 | 照常分流，开着的连接不断 |
+| 进程崩溃、被杀 | 不动，5 秒后自动重启 | 同上，这期间不回答 DNS 查询 |
+| 关机、重启机器 | 不动，直到内核停下 | 照常分流 |
+
+`stop` 之后想拦住本来不该直连的流量，用标记写自己的 nft 规则：没有标记的就是没经它判过的。
+
+`bpfroute-attached.service` 代表内核里的那一份，不用管它，也不能单独停：没有别的单元需要它时 systemd 自己停它（`StopWhenUnneeded=`），重启途中的 `bpfroute.service` 仍然算需要。
 
 ## 地址表和域名表
 
@@ -350,10 +363,6 @@ ready
 
 ```bash
 sudo systemctl stop bpfroute
-```
-
-```bash
-sudo bpfroute unload
 ```
 
 配置写错时程序在碰内核之前就退出，正在运行的那一份不受影响。

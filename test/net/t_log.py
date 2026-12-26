@@ -18,7 +18,7 @@ class Journal:
         sh("journalctl --sync")
         after = f"--after-cursor='{self.cursor}'" if self.cursor else "-n 1"
         out = []
-        for line in sh(f"journalctl -t bpfroute -u bpfroute -o json -p {least} {after}").splitlines():
+        for line in sh(f"journalctl -t bpfroute -u bpfroute -u bpfroute-attached -o json -p {least} {after}").splitlines():
             e = json.loads(line)
             out.append((LEVEL[e["PRIORITY"]], e["MESSAGE"]))
         self.cursor = sh("journalctl -n 0 --show-cursor").split("cursor: ")[1]
@@ -86,7 +86,7 @@ def tests_log():
         return sh("systemctl restart bpfroute 2>&1; echo $?").endswith("0")
 
     case("LOG-02")
-    sh("systemctl stop bpfroute; bpfroute unload"); log.new()
+    stop(); log.new()
     restart(); time.sleep(1)
     links = len(os.listdir(LINKS))
     said("the first start, line for line", log.new(),
@@ -106,6 +106,13 @@ def tests_log():
           ("info", f"load: attached {links} links, {links - 1} reused"), ("info", "ready"), PAGE],
          [attached()])
 
+    case("LOG-13")
+    stop()
+    said("stopped: what is undone", log.new(),
+         [("info", ENDS), ("info", f"load: detached {links} links"), None, ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
+         [routing("removed")])
+    restart(); time.sleep(1); log.new()
+
     case("LOG-04")
     restart(lambda t: t.replace("34685", "34699").replace("table    = 100", "table    = 101").replace("not-ready = reject", "")
             .replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late0")
@@ -124,7 +131,7 @@ def tests_log():
     want = [("info", f"load: {LINKS}/{n}: detached") for n in ("cgroup_mkdir", "cgroup_rmdir", "sock_release")]
     check("and without unit() and monitor: what is no longer needed is named", sorted(g for g in got if "detached" in g[1]) == want, got)
     check("and no page", not [g for g in got if g[1].startswith("monitor")], got)
-    sh("systemctl stop bpfroute; bpfroute unload"); log.new()
+    stop(); log.new()
     restart(lambda t: t.replace("not-ready = reject", ""))
     got = log.new()
     check("without not-ready: it says that", got[1] == ("info", "load: not-ready= is not set, connections are not routed until startup is finished"), got[:3])
@@ -182,7 +189,7 @@ def tests_log():
     print(f"#   {len(held)} programs hold full0")
     first = ("info", f"net: full0 ({full}): attached")
     check("an interface with room for this program", first in got, got)
-    sh("systemctl stop bpfroute; bpfroute unload"); held += fill_egress(full); log.new()
+    stop(); held += fill_egress(full); log.new()
     restart(); time.sleep(12)
     got = [g for g in log.new() if "full0" in g[1]]
     failing = f"net: full0 ({full}): failed to attach: Numerical result out of range, retrying every 5s"
@@ -196,7 +203,7 @@ def tests_log():
 
     case("LOG-08")
     path = CONF
-    ok = restart(lambda t: t.replace("type = direct", "type = x")); sh("systemctl stop bpfroute")
+    ok = restart(lambda t: t.replace("type = direct", "type = x")); leave()
     number = open(path).read().splitlines().index("\t\ttype = x") + 1
     got = log.new()
     check("a mistake in the configuration: the last line is an error with its place",
@@ -204,8 +211,8 @@ def tests_log():
     got = sh("bpfroute check 2>&1; echo $?")
     check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy\n1", got)
     open(CONF, "w").write(kept)
-    sh(f"bpfroute unload; mkdir -p {DROP}; printf '[Service]\\nLimitNOFILE=64\\n' > {DROP}/few.conf; systemctl daemon-reload")
-    log.new(); ok = restart(); sh("systemctl stop bpfroute"); got = log.new()
+    stop(); sh(f"mkdir -p {DROP}; printf '[Service]\\nLimitNOFILE=64\\n' > {DROP}/few.conf; systemctl daemon-reload")
+    log.new(); ok = restart(); leave(); got = log.new()
     check("the kernel refuses the programs: the last line is an error",
           not ok and got[-1][0] == "err" and got[-1][1].startswith("load: BPF program load failed: "), got[-3:])
     sh(f"rm -r {DROP}; systemctl daemon-reload; systemctl reset-failed bpfroute"); restart(); time.sleep(1)
@@ -246,8 +253,8 @@ def tests_log():
     for command in ("check", "stat", "flush", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
         check(f"bpfroute {command.split()[0]} that succeeds says nothing", got == "0", got)
-    sh("systemctl stop bpfroute"); got = sh("bpfroute unload 2>&1; echo $?")
-    check("nor does bpfroute unload", got == "0", got)
+    stop(); got = sh("bpfroute unload 2>&1; echo $?")
+    check("nor does bpfroute unload with nothing left to undo", got == "0", got)
     got = sh("timeout -s INT 12 bpfroute run 2>&1 >/dev/null").splitlines()
     check("in a terminal the service says the same, without levels",
           all(l.startswith("bpfroute: ") for l in got) and "bpfroute: ready" in got
