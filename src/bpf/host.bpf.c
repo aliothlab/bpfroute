@@ -148,6 +148,33 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb)
 	return ours;
 }
 
+/* connect() was judged by where it said it goes; a source route goes elsewhere
+ * first.
+ */
+static __always_inline bool goes_to_peer(struct __sk_buff *skb,
+					 struct bpf_sock *sk)
+{
+	struct ip to, peer;
+	struct ipv6hdr ip6;
+	struct iphdr ip;
+
+	peer.a[0] = sk->dst_ip6[0];
+	peer.a[1] = sk->dst_ip6[1];
+	peer.a[2] = sk->dst_ip6[2];
+	peer.a[3] = sk->dst_ip6[3];
+	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)))
+			return false;
+		map4(&to, ip.daddr);
+		map4(&peer, sk->dst_ip4);
+	} else {
+		if (bpf_skb_load_bytes(skb, 0, &ip6, sizeof(ip6)))
+			return false;
+		copy6(&to, ip6.daddr.s6_addr32);
+	}
+	return same_ip(&to, &peer);
+}
+
 SEC("cgroup_skb/egress")
 int host_egress(struct __sk_buff *skb)
 {
@@ -188,7 +215,8 @@ int host_egress(struct __sk_buff *skb)
 	if (info->kind == SOCK_NETNS_OTHER)
 		return SENT;
 	if (tcp && !inside)
-		return info->hijacked ? REFUSED : SENT;
+		return !info->hijacked && goes_to_peer(skb, sk) ? SENT :
+								  REFUSED;
 	if (parse(skb, 0, &p) != PKT_WHOLE) {
 		count(STAT_MALFORMED);
 		return REFUSED;
