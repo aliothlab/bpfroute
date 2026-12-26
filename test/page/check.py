@@ -438,9 +438,11 @@ def main():
     for _ in range(9):
         t.begin("lan", src="192.168.9.5", sport=1, dst="203.0.113.7", **CARD)
     t.begin("lan", src="10.0.5.2", sport=1, dst="203.0.113.6", machine="box", **{"if": "vz-nspawn", "mac": "02:00:00:00:00:09"})
+    t.dns("out", "n1.example", proc="fox", pid=1)
+    t.dns("out", "n2.example", proc="hen", pid=2)
     got = show(t.list, "sources", "rows", ("open", "fox"), "sources", ("open", "hen"), ("open", "fox"), ("open", "hen"),
                ("open", "hen"), ("look", "n1"), "sources", ("open", "fox"), ("look", "n2"), ("look", ""), "sources",
-               ("turn", "dns"), ("turn", "active"))
+               ("turn", "dns"), "sources", ("open", "fox"), ("sort", "source"), "heads", ("turn", "active"), "heads", ("turn", "dns"))
     names = [(r["name"], r["proc"]) for r in got[0]]
     check("each machine is a block: this host with its processes, a container, the LAN, the outside", names ==
           [("here", False), ("fox", True), ("hen", True), ("box", False), ("192.168.9.5", False), ("198.51.100.1", False)], got[0])
@@ -452,7 +454,9 @@ def main():
     check("with a filter what was found is open, and can be closed", [r["target"] for r in got[8]] == ["n1.example"] and open_(got[9]) == ["fox"] and got[10] == [], got[8:11])
     check("another filter opens it again; without one all is as it was before", [r["target"] for r in got[11]] == ["n2.example"] and
           {r["source"] for r in got[12]} == {"hen"} and open_(got[13]) == ["hen"], got[11:14])
-    check("and what was open still is after another tab", got[14] == [] and {r["source"] for r in got[15]} == {"hen"}, got[14:])
+    check("in another tab nothing is open for that, though the sources are the same", got[14] == [] and [r["name"] for r in got[15]] == ["here", "fox", "hen"] and open_(got[15]) == [], got[14:16])
+    check("each tab keeps what is open in it, and its order", {r["source"] for r in got[16]} == {"fox"} and (got[18], got[20]) == (["source"], []) and
+          {r["source"] for r in got[19]} == {"hen"} and {r["source"] for r in got[21]} == {"fox"}, got[16:])
     scrolled, lifted, (focus, by_key) = show(t.list, ("touch", "fox", False), ("touch", "fox", True), ("keys", "hen"))
     check("a finger that scrolls opens nothing, one that is lifted does", open_(scrolled) == [] and open_(lifted) == ["fox"], (scrolled, lifted))
     check("the keyboard opens it and stays on it", focus == "hen" and {r["source"] for r in by_key} == {"fox", "hen"}, (focus, by_key))
