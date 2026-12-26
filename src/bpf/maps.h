@@ -17,6 +17,7 @@ extern struct rule routes[RULE_MAX];
 extern struct rule dns_rules[RULE_MAX];
 extern __u64 class_bits[256];
 extern __u16 lpm4_top[1 << 16];
+extern __u64 full_told;
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -26,29 +27,31 @@ struct {
 	__type(value, struct sock_info);
 } sock_info __weak SEC(".maps");
 
-/* the last id that a program gave to an entry, of any table */
+/* the number of the last query over UDP, see struct dns_query_key */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
-	__type(value, __u64);
-} entry_ids __weak SEC(".maps");
+	__type(value, __u32);
+} last_query __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, ENTRY(struct flow, struct flow_key));
+	__type(value, struct flow);
 } host_flows __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 32768);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, ENTRY(struct flow, struct flow_key));
+	__type(value, struct flow);
 } lan_flows __weak SEC(".maps");
 
 /* What was answered to whom. The daemon alone writes these, and it decides what
@@ -57,7 +60,8 @@ struct {
  * configuration changes, and the programs do not read them.
  */
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, DOMAINS_MAX);
 	__type(key, struct domain_key);
 	__type(value, PUBLISHED(struct known_domain));
@@ -72,10 +76,11 @@ struct {
 } domain_names __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 4096);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__type(key, struct dns_query_key);
-	__type(value, ENTRY(struct dns_query_src, struct dns_query_key));
+	__type(value, struct dns_query_src);
 } dns_query_src __weak SEC(".maps");
 
 /* Counted up by `bpfroute flush`. What was recorded or kept at another count is
@@ -114,47 +119,61 @@ struct {
 } outbound_names __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 8192);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct redirect_key);
-	__type(value, ENTRY(struct redirect, struct redirect_key));
+	__type(value, struct redirect);
 } tcp_redirects __weak SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
+	__type(key, struct frag_key);
+	__type(value, struct verdict);
+} frag_verdicts __weak SEC(".maps");
 
 /* a LAN host's hijacked query as it looks after the redirection: where its
  * answers must seem to come from
  */
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 4096);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, ENTRY(struct flow, struct flow_key));
+	__type(value, struct flow);
 } dns_nat __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, __u32);
 	__type(value, __u64);
 } by_uid __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, __u32);
 	__type(value, __u64);
 } by_gid __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, struct proc_name);
 	__type(value, __u64);
 } by_proc __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, struct unit_name);
 	__type(value, __u64);
@@ -162,43 +181,48 @@ struct {
 
 /* every cgroup with a unit that unit() names on its path */
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, __u64);
-	__type(value, ENTRY(struct held, __u64));
+	__type(value, __u64);
 } by_cgroup __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 256);
 	__type(key, __u32);
-	__type(value, PUBLISHED(__u64));
+	__type(value, __u64);
 } by_iif __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, struct mac);
 	__type(value, __u64);
 } by_mac __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, __u16);
 	__type(value, __u64);
 } by_port __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, struct unix_path);
 	__type(value, __u64);
 } by_unix __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1024);
 	__type(key, __u32);
 	__type(value, __u8);
@@ -212,17 +236,19 @@ struct {
 } outbounds __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, OUT_MAX);
 	__type(key, __u16);
 	__type(value, __u8);
 } proxy_ports __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 4096);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, ADDRS_MAX);
 	__type(key, struct ip);
-	__type(value, PUBLISHED(__u32));
+	__type(value, __u8);
 } local_addrs __weak SEC(".maps");
 
 /* The address of this host a LAN host sent a datagram to. The kernel answers a
@@ -230,21 +256,25 @@ struct {
  * the interface the answer leaves by, unless the sender names one.
  */
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 4096);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct udp_local_key);
-	__type(value, ENTRY(struct udp_local_addr, struct udp_local_key));
+	__type(value, struct udp_local_addr);
 } udp_local_addrs __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 256);
 	__type(key, __u32);
-	__type(value, PUBLISHED(__u32));
+	__type(value, __u32);
 } uplinks __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 256);
 	__type(key, __u32);
 	__type(value, PUBLISHED(struct dev_addrs));
@@ -276,8 +306,8 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
-	__uint(max_entries, 1 << 16);
-} bind_events __weak SEC(".maps");
+	__uint(max_entries, 1 << 12);
+} wakeups __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);

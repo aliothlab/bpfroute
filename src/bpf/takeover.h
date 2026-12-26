@@ -5,7 +5,7 @@
 #include "policy.h"
 
 /* What the dns section says of a flow: whether the relay answers it. */
-static __noinline bool hijacks(__u64 matched)
+__weak __noinline bool hijacks(__u64 matched)
 {
 	__u32 i;
 

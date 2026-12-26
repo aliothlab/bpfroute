@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """bench.py [packets] [connections]: the time spent in the kernel's programs,
-per packet and per connection, as kernel.bpf_stats_enabled counts it.
+per packet and per connection, as kernel.bpf_stats_enabled counts it; and what
+memory the service takes.
 
 Run after env.sh up and env.sh bpfroute. Of ten rounds the least is taken for
 each program: an interrupt that falls into a run is counted with it. The
@@ -10,7 +11,7 @@ emulated is many times slower: compare two versions on one machine.
 import json, os, socket, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import C1, CN, FOREIGN, HOST_DEFAULT, at, sh
+from lib import C1, CN, FOREIGN, HOST_DEFAULT, OURS, at, sh
 
 
 def flood(dst, count):
@@ -37,7 +38,7 @@ def connections(dst, count):
 
 def counts():
     return {p["id"]: (p["name"], p.get("run_time_ns", 0), p.get("run_cnt", 0))
-            for p in json.loads(sh("bpftool -j prog show")) if p.get("name") and p["type"] != "cgroup_device"}
+            for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in OURS}
 
 
 ROUNDS = 10
@@ -59,10 +60,23 @@ for who, src in (("host", HOST_DEFAULT), ("lan", C1)):
             total = sum(spent[k] * runs[k] for k in spent)
             print(f"{who} {what} {way}: {total:.0f} ns each, {failed} failed | "
                   + "; ".join(f"{k} {spent[k]:.0f} ns x {runs[k]:.1f}" for k in sorted(spent)), flush=True)
-pid = sh("systemctl show -p MainPID --value bpfroute")
-for p in [pid, *sh(f"pgrep -P {pid}").split()]:
-    print(f"process {p}: " + sh(f"grep -E 'VmRSS|RssAnon' /proc/{p}/status | tr -s '\\t\\n' ' '"))
-ours = {"connect4", "proxy_sk_lookup", "lan_ingress", "host_egress", "tcp_sockops", "sock_create", "unix_connect", "udp_sockets", "outbound_of"}
-held = {i for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in ours for i in p.get("map_ids", [])}
-maps = [m for m in json.loads(sh("bpftool -j map show")) if m["id"] in held]
-print(f"maps: {sum(m['bytes_memlock'] for m in maps) // 1024} kB in {len(maps)}")
+
+
+def many(count, first):
+    """This many flows to addresses of their own, one datagram each."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for i in range(first, first + count):
+        s.sendto(b"q", (f"8.{i >> 16}.{i >> 8 & 255}.{i & 255}", 9))
+    return ""
+
+
+def memory(when):
+    of = {k: int(sh(f"systemctl show -P {k} bpfroute")) >> 10 for k in ("MemoryCurrent", "MemoryPeak")}
+    held = {i for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in OURS for i in p.get("map_ids", [])}
+    maps = sum(m["bytes_memlock"] for m in json.loads(sh("bpftool -j map show")) if m["id"] in held) >> 10
+    print(f"{when}: the service {of['MemoryCurrent']} kB, at most {of['MemoryPeak']}; of that its tables {maps} kB, but for the buckets", flush=True)
+
+
+sh("systemctl restart bpfroute; sleep 1"); memory("after a restart")
+at(C1, many, 1000, 0); memory("1000 flows of a LAN host more")
+at(C1, many, 9000, 1000); memory("10000")

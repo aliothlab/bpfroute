@@ -36,7 +36,8 @@ src/not_ready.skel.h: src/bpf/not_ready.o
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-UNIT = conf-check conf-fuzz table-check cache-check records-check dns-check log-check
+UNIT = conf-check conf-fuzz table-check cache-check records-check dns-check log-check \
+       sweep-check
 
 # make clean check SANITIZE=address,undefined
 SANITIZE ?=
@@ -51,6 +52,7 @@ check: $(UNIT:%=test/unit/%)
 	test/unit/records-check
 	test/unit/dns-check
 	test/unit/log-check
+	test/unit/sweep-check
 
 test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
@@ -63,9 +65,11 @@ test/unit/dns-check: LDLIBS = -lbpf
 test/unit/records-check: INCLUDED = src/records.c
 test/unit/dns-check: INCLUDED = src/dns.c
 test/unit/log-check: INCLUDED = src/log.c
+test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/records-check: src/records.c
 test/unit/dns-check: src/dns.c
 test/unit/log-check: src/log.c
+test/unit/sweep-check: src/sweep.c
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \

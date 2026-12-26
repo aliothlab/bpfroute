@@ -39,6 +39,8 @@ SECTIONS = {
     "exchange": t_robust.tests_exchange,
     "failure": t_robust.tests_failure,
     "stop": t_robust.tests_stop,
+    "expire": t_robust.tests_expire,
+    "full": t_robust.tests_full,
     "program": t_robust.tests_program,
     "unit": t_unit.tests_unit,
     "log": t_log.tests_log,

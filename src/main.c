@@ -15,6 +15,7 @@
 #include <systemd/sd-daemon.h>
 #include "load.h"
 #include "net.h"
+#include "sweep.h"
 
 #define USAGE                                                             \
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
@@ -115,6 +116,7 @@ static void run_monitor(const char *config)
 static void __attribute__((noreturn)) run(const char *config)
 {
 	struct utsname os;
+	time_t swept;
 
 	uname(&os);
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
@@ -127,7 +129,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	conf_read(config, &conf);
 	prog_load(config);
 	net_watch();
-	prog_watch_binds();
+	prog_watch_wakeups();
 	prog_attach_all();
 	dns_share_port();
 	starting = false;
@@ -135,12 +137,18 @@ static void __attribute__((noreturn)) run(const char *config)
 	pr_info("ready");
 	sd_notify(0, "READY=1");
 
+	swept = now();
 	for (;;) {
 		run_monitor(config);
-		loop_wait(net_repair() || dns_waiting() || watch_again ? 1000 :
-									 -1);
+		loop_wait(net_repair() || dns_waiting() || watch_again ?
+				  1000 :
+				  SWEEP_EVERY * 1000);
 		if (dns_waiting())
 			dns_expire();
+		if (now() - swept >= SWEEP_EVERY) {
+			sweep(false);
+			swept = now();
+		}
 	}
 }
 

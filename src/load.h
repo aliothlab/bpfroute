@@ -31,7 +31,7 @@ void units_find(int cgroup);
 void prog_recover(void);
 void prog_block_until_ready(const char *config);
 void prog_load(const char *config);
-void prog_watch_binds(void);
+void prog_watch_wakeups(void);
 void prog_attach_all(void);
 bool prog_find_listeners(void);
 void prog_release(void);

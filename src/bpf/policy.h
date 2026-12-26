@@ -113,8 +113,10 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 	return to_bits(ip, dport, proto) | domain_bits(ip, who, program);
 }
 
-/* The first rule of route whose conditions all hold. */
-static __noinline __maybe_unused __u32 rule_of(__u64 matched)
+/* The first rule of route whose conditions all hold. As any function that is not
+ * static the verifier looks at it once, and not again for every call.
+ */
+__weak __noinline __u32 rule_of(__u64 matched)
 {
 	__u32 i;
 
@@ -178,7 +180,6 @@ static __always_inline bool is_proxy(__u32 uid)
 static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 {
 	__u64 bits = 0, *more;
-	struct held held;
 
 	more = bpf_map_lookup_elem(&by_uid, &info->uid);
 	if (more)
@@ -191,8 +192,9 @@ static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 		if (more)
 			bits |= *more;
 	}
-	if (entry_read(&by_cgroup, &info->program.cgroup, &held))
-		bits |= held.bits;
+	more = bpf_map_lookup_elem(&by_cgroup, &info->program.cgroup);
+	if (more)
+		bits |= *more;
 	return bits;
 }
 

@@ -434,7 +434,7 @@ static struct flow *lan_flow(const struct pkt *p)
 			      .ifindex = lan };
 	static struct flow f;
 
-	return entry_read(bpf_map__fd(skel->maps.lan_flows), &k, &f) ? &f :
+	return noted_read(bpf_map__fd(skel->maps.lan_flows), &k, &f) ? &f :
 								       NULL;
 }
 
@@ -448,10 +448,7 @@ static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
 			      .proto = p->proto,
 			      .ifindex = ifindex };
 
-	f.id = entry_new_id();
-	f.state = FLOW_STATE(f.id, FLOW_DONE(f.state), FLOW_SEEN(f.state));
-	if (!entry_put(bpf_map__fd(map), &k, sizeof(k), &f, sizeof(f), BPF_ANY))
-		die("map %s: %s", bpf_map__name(map), strerror(errno));
+	put(map, &k, &f);
 }
 
 static __u32 seconds(void)
@@ -657,17 +654,17 @@ static void write_policy(void)
 	put(skel->maps.proxy_ports, &(__u16){ 3001 }, &(__u8){ HK });
 	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
 	    &(__u64){ B_MAC2 });
-	put_data(skel->maps.by_iif, &lan, &(__u64){ B_LAN });
+	put(skel->maps.by_iif, &lan, &(__u64){ B_LAN });
 	put_data(skel->maps.dev_addrs, &lan,
 		 &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
-	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
-		 &(__u8){ 1 });
-	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
-		 &(__u8){ 1 });
-	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("10.99.0.2") },
-		 &(__u8){ 1 });
-	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
-		 &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("10.99.0.2") },
+	    &(__u8){ 1 });
+	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
+	    &(__u8){ 1 });
 	free(t);
 }
 
@@ -907,9 +904,9 @@ static void judged(void)
 			check(f && f->out == t[i].out &&
 				      f->gen == (t[i].out == OUT_REJECT ? 0 :
 									  1) &&
-				      f->source == mac_id(t[i].p.smac ?
-								  t[i].p.smac :
-								  mac1) &&
+				      f->noted.source ==
+					      mac_id(t[i].p.smac ? t[i].p.smac :
+								   mac1) &&
 				      f->kind == FLOW_DECIDED,
 			      "%d: noted as %d", i, f ? f->out : -1);
 		}
@@ -935,8 +932,8 @@ static void constant(void)
 		struct pkt syn = { s->src, s->foreign, 6, 4100, 80, TH_SYN };
 		struct pkt ack = { s->src, s->foreign, 6, 4100, 80, TH_ACK, 10 };
 		struct pkt udp = { s->src, s->foreign, 17, 4100, 80, .size = 1 };
-		struct flow held = { .source = mac_id(mac1),
-				     .state = now,
+		struct flow held = { .noted.source = mac_id(mac1),
+				     .noted.state = NOTED_STATE(0, now),
 				     .gen = 1,
 				     .out = DIRECT };
 		struct flow old = held;
@@ -960,19 +957,19 @@ static void constant(void)
 		begin(s == sides ?
 			      "[LI-04] v4: a UDP flow silent for 120 s is judged afresh, a TCP one is not" :
 			      "[LI-04] v6: a UDP flow silent for 120 s is judged afresh, a TCP one is not");
-		old.state = FLOW_STATE(0, 0, now - 121);
+		old.noted.state = NOTED_STATE(0, now - 121);
 		put_flow(skel->maps.lan_flows, &ack, lan, old);
 		put_flow(skel->maps.lan_flows, &udp, lan, old);
 		r = from_lan(&ack);
 		check(r.mark == MARK_DIRECT, "tcp: %u", r.mark);
 		r = from_lan(&udp);
 		check(r.mark == MARK_TPROXY, "udp: %u", r.mark);
-		old.state = FLOW_STATE(0, 0, now - 100);
+		old.noted.state = NOTED_STATE(0, now - 100);
 		put_flow(skel->maps.lan_flows, &udp, lan, old);
 		r = from_lan(&udp);
 		f = lan_flow(&udp);
 		check(r.mark == MARK_DIRECT && f &&
-			      FLOW_SEEN(f->state) - now < 5,
+			      NOTED_SEEN(f->noted.state) - now < 5,
 		      "udp after 100 s: %u", r.mark);
 
 		begin(s == sides ?
@@ -1310,11 +1307,11 @@ static void hijacked(void)
 			f = lan_flow(&p);
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
 			      "%d: noted wrong", i);
-			check(entry_read(bpf_map__fd(skel->maps.dns_query_src),
+			check(noted_read(bpf_map__fd(skel->maps.dns_query_src),
 					 &who, &query) &&
 				      query.bits & B_LAN &&
 				      query.ifindex == lan &&
-				      query.who == mac_id(mac1),
+				      query.noted.source == mac_id(mac1),
 			      "%d: the relay does not know who asks", i);
 			back = run(skel->progs.lan_egress, &ans, lan);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
@@ -1370,12 +1367,12 @@ static void hijacked(void)
 			check(first.number && second.number &&
 				      first.number != second.number,
 			      "%u %u", first.number, second.number);
-			check(entry_read(fd, &first, &query) &&
-				      query.who == mac_id(mac1),
-			      "the first: %llx", query.who);
-			check(entry_read(fd, &second, &query) &&
-				      query.who == mac_id(mac2),
-			      "the second: %llx", query.who);
+			check(noted_read(fd, &first, &query) &&
+				      query.noted.source == mac_id(mac1),
+			      "the first: %llx", query.noted.source);
+			check(noted_read(fd, &second, &query) &&
+				      query.noted.source == mac_id(mac2),
+			      "the second: %llx", query.noted.source);
 		}
 
 		begin(s == sides ?
@@ -1384,12 +1381,13 @@ static void hijacked(void)
 		{
 			struct pkt p = { s->src, s->foreign, 17,
 					 4700,	 53,	     .size = 16 };
-			struct flow old = { .source = mac_id(mac1),
-					    .state = seconds(),
-					    .out = OUT_LOCAL,
-					    .kind = FLOW_NAT,
-					    .to = { ip(s->gate), htons(5299),
-						    0 } };
+			struct flow old = {
+				.noted.source = mac_id(mac1),
+				.noted.state = NOTED_STATE(0, seconds()),
+				.out = OUT_LOCAL,
+				.kind = FLOW_NAT,
+				.to = { ip(s->gate), htons(5299), 0 }
+			};
 
 			put_flow(skel->maps.lan_flows, &p, lan, old);
 			r = from_lan(&p);
@@ -1625,23 +1623,25 @@ static void closing(void)
 	forget_flows();
 	from_lan(&out);
 	f = lan_flow(&out);
-	check(f && !FLOW_DONE(f->state), "after the SYN");
+	check(f && !NOTED_BITS(f->noted.state), "after the SYN");
 	run(skel->progs.lan_egress, &in, lan);
 	f = lan_flow(&out);
-	check(f && FLOW_DONE(f->state) == FLOW_FIN_REPLY,
+	check(f && NOTED_BITS(f->noted.state) == FLOW_FIN_REPLY,
 	      "after the peer's FIN");
 	out.flags = TH_FIN | TH_ACK;
 	from_lan(&out);
 	f = lan_flow(&out);
-	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after both");
+	check(f && NOTED_BITS(f->noted.state) == (FLOW_OVER | FLOW_ANSWERED),
+	      "after both");
 	out.flags = TH_SYN;
 	from_lan(&out);
 	f = lan_flow(&out);
-	check(f && !FLOW_DONE(f->state), "opened again");
+	check(f && !NOTED_BITS(f->noted.state), "opened again");
 	in.flags = TH_RST;
 	run(skel->progs.lan_egress, &in, lan);
 	f = lan_flow(&out);
-	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after the peer's reset");
+	check(f && NOTED_BITS(f->noted.state) == FLOW_OVER,
+	      "after the peer's reset");
 	begin("[LE-02] what goes to a LAN host is not judged");
 	{
 		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
@@ -1669,7 +1669,7 @@ static void uplinks(void)
 		      0);
 	check(r.verdict == TCX_DROP, "an interface nobody prepared: %d",
 	      r.verdict);
-	put_data(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
+	put(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
 		      0);
 	check(r.verdict == REDIRECT && r.n == n && r.f[12] == 8 &&
@@ -1902,7 +1902,8 @@ static void delivered(void)
 		for (i = 0; i < 4; i++) {
 			struct pkt p = { s->local, s->foreign, i & 1 ? 17 : 6,
 					 6000 + i, 443,	       .size = 1 };
-			struct flow f = { .state = seconds(),
+			struct flow f = { .noted.state =
+						  NOTED_STATE(0, seconds()),
 					  .gen = 1,
 					  .out = i / 2 };
 
@@ -1938,7 +1939,8 @@ static void delivered(void)
 		for (i = 6; i <= 17; i += 11) {
 			struct pkt p = { s->local, s->foreign, i,
 					 7000,	   443,	       .size = 1 };
-			struct flow f = { .state = seconds(),
+			struct flow f = { .noted.state =
+						  NOTED_STATE(0, seconds()),
 					  .gen = 9,
 					  .out = MAIN };
 
@@ -2273,31 +2275,29 @@ static void counted(void)
 	ring_buffer__free(ring);
 }
 
+/* ---- the tables */
+
 static struct race_bpf *race;
 
+static int nraces;
+
+/* The packet says which of the threads it is. */
 static void *run_race(void *prog)
 {
-	static char packet[64];
-	LIBBPF_OPTS(bpf_test_run_opts, opts);
+	__u32 packet[16] = { __sync_fetch_and_add(&nraces, 1) };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = packet,
+		    .data_size_in = sizeof(packet));
 
-	if (bpf_program__type(prog) == BPF_PROG_TYPE_SCHED_CLS) {
-		opts.data_in = packet;
-		opts.data_size_in = sizeof(packet);
-	}
 	while (!stop)
 		if (bpf_prog_test_run_opts(bpf_program__fd(prog), &opts))
 			return (void *)1;
 	return NULL;
 }
 
-static void reused(void)
+static void load_race(void)
 {
-	pthread_t threads[4];
 	struct bpf_map *map;
-	void *failed;
-	int i;
 
-	begin("[LRU-01] an entry that goes to another flow while it is read is never taken for the one that was looked for, nor marked as it");
 	race = race_bpf__open();
 	if (!race)
 		die("race: %s", strerror(errno));
@@ -2305,21 +2305,40 @@ static void reused(void)
 		bpf_map__set_pin_path(map, NULL);
 	if (race_bpf__load(race))
 		die("race: %s", strerror(errno));
+}
+
+/* n threads run these programs, one after the other, for so many seconds */
+static void run_races(struct bpf_program *const progs[], int nprogs, int n,
+		      int secs)
+{
+	pthread_t threads[8];
+	void *failed;
+	int i;
+
 	stop = false;
-	for (i = 0; i < 4; i++)
-		pthread_create(&threads[i], NULL, run_race,
-			       i & 1 ? race->progs.reader : race->progs.writer);
-	sleep(10);
+	nraces = 0;
+	for (i = 0; i < n; i++)
+		pthread_create(&threads[i], NULL, run_race, progs[i % nprogs]);
+	sleep(secs);
 	stop = true;
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < n; i++) {
 		pthread_join(threads[i], &failed);
 		check(!failed, "thread %d: %s", i, strerror(errno));
 	}
-	printf("# read %llu times: whoever trusts what stands there was wrong %llu times; %llu found nothing whole\n",
-	       race->bss->nread, race->bss->ntrusted, race->bss->nmissed);
-	check(race->bss->nread && race->bss->nmarked, "nothing was read");
-	check(!race->bss->nmixed,
-	      "%llu mixed entries were taken for whole ones",
+}
+
+static void replaced(void)
+{
+	begin("[HASH-01] what a program has found stays what it was for as long as it runs, whatever becomes of the key, and another flow is never marked in its place");
+	load_race();
+	run_races((struct bpf_program *const[]){ race->progs.writer,
+						 race->progs.reader },
+		  2, 4, 8);
+	printf("# read %llu times, %llu of them while the flow was away; %llu flows were written\n",
+	       race->bss->nread, race->bss->nmissed, race->bss->nwritten);
+	check(race->bss->nread && race->bss->nmarked && race->bss->nwritten,
+	      "nothing was read");
+	check(!race->bss->nmixed, "%llu entries changed while they were read",
 	      race->bss->nmixed);
 	check(!race->bss->nstrayed, "%llu other flows were marked as over",
 	      race->bss->nstrayed);
@@ -2352,39 +2371,234 @@ static void *write_tables(void *unused)
 
 static void published_reads(void)
 {
-	pthread_t writer, plain, readers[2];
+	pthread_t writer;
 	void *failed;
-	int i;
 
-	begin("[LRU-02] what the daemon writes is found every time and is whole, whatever else comes and goes");
-	race = race_bpf__open_and_load();
-	if (!race)
-		die("race: %s", strerror(errno));
+	begin("[HASH-02] what the daemon writes is found every time and is whole, whatever else comes and goes");
+	load_race();
 	stop = false;
 	pthread_create(&writer, NULL, write_tables, NULL);
-	pthread_create(&plain, NULL, run_race, race->progs.plain_writer);
-	for (i = 0; i < 2; i++)
-		pthread_create(&readers[i], NULL, run_race,
-			       race->progs.table_reader);
-	sleep(10);
-	stop = true;
+	run_races(&race->progs.table_reader, 1, 3, 8);
 	pthread_join(writer, &failed);
 	check(!failed, "writer: %s", strerror(errno));
-	pthread_join(plain, &failed);
-	check(!failed, "plain writer: %s", strerror(errno));
-	for (i = 0; i < 2; i++) {
-		pthread_join(readers[i], &failed);
-		check(!failed, "reader %d: %s", i, strerror(errno));
-	}
-	printf("# read %llu times: a table that is simply written had nothing where something stood %llu times, and something else %llu times\n",
-	       race->bss->nreads, race->bss->plain_missed,
-	       race->bss->plain_mixed);
+	printf("# read %llu times\n", race->bss->nreads);
 	check(race->bss->nreads, "nothing was read");
 	check(!race->bss->missed, "%llu times nothing was found",
 	      race->bss->missed);
 	check(!race->bss->mixed, "%llu times something else was found",
 	      race->bss->mixed);
 	race_bpf__destroy(race);
+}
+
+/* what the kernel says a table takes, but for its buckets */
+static long memlock(const struct bpf_map *map)
+{
+	char path[64], line[128];
+	long bytes = -1;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", bpf_map__fd(map));
+	f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f))
+		sscanf(line, "memlock: %ld", &bytes);
+	if (f)
+		fclose(f);
+	return bytes;
+}
+
+/* some of the steps, by one, once */
+static void grow_once(__u32 first, __u32 last)
+{
+	static __u32 packet[16];
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = packet,
+		    .data_size_in = sizeof(packet));
+
+	race->bss->first = first;
+	race->data->last = last;
+	if (bpf_prog_test_run_opts(bpf_program__fd(race->progs.growing), &opts))
+		check(false, "growing: %s", strerror(errno));
+}
+
+/* Every thread puts in and takes out its own share of the table, again and again,
+ * while the kernel gives it more and fewer buckets.
+ */
+static void grown(void)
+{
+	long bare, full;
+
+	begin("[HASH-03] a table that grows to its limit and shrinks to nothing, by four at once, has every entry that was put there, and none after");
+	load_race();
+	bare = memlock(race->maps.many);
+	grow_once(PUT, FIND);
+	full = memlock(race->maps.many);
+	grow_once(TAKE, TAKE);
+	race->bss->first = PUT;
+	run_races(&race->progs.growing, 1, 4, 12);
+	printf("# %llu entries came and went, %llu were refused; %ld bytes empty, %ld in use, %ld after\n",
+	       race->bss->ngrown, race->bss->nrefused, bare, full,
+	       memlock(race->maps.many));
+	check(race->bss->ngrown > NOTED_MAX, "it never grew");
+	check(!race->bss->nlost, "%llu entries were not found",
+	      race->bss->nlost);
+	check(!race->bss->nforeign, "%llu entries were somebody else's",
+	      race->bss->nforeign);
+	check(race->bss->nrefused < race->bss->ngrown / 100,
+	      "%llu entries were refused", race->bss->nrefused);
+	check(full > bare + 1000 * (long)sizeof(struct flow) &&
+		      memlock(race->maps.many) == bare,
+	      "%ld bytes empty, %ld in use, %ld after", bare, full,
+	      memlock(race->maps.many));
+	race_bpf__destroy(race);
+}
+
+static int nfull;
+
+static int on_wakeup(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	(void)size;
+	nfull += *(__u32 *)data == WAKE_FULL;
+	return 0;
+}
+
+static void filled(void)
+{
+	struct pkt udp = {
+		"192.168.50.10", "8.8.8.8", 17, 8200, 443, .size = 1
+	};
+	struct pkt other = udp;
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.wakeups), on_wakeup, NULL, NULL);
+	struct flow_key key = { .proto = 17 };
+	struct flow f = { .noted.state = NOTED_STATE(0, seconds()) };
+	int fd = bpf_map__fd(skel->maps.lan_flows);
+	struct result r;
+	__u32 i;
+
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
+	begin("[HASH-04] a full table takes nothing more: a new flow goes nowhere, those that are there go on, and the daemon hears of it");
+	forget_flows();
+	r = from_lan(&udp);
+	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY, "%d %u",
+	      r.verdict, r.mark);
+	for (i = 1; i < NOTED_MAX; i++) {
+		key.saddr.a[0] = i;
+		if (!publish_once(fd, &key, &f))
+			die("map lan_flows: entry %u: %s", i, strerror(errno));
+	}
+	for (i = 0; i < STAT_RELAY; i++)
+		before[i] = stats_read(bpf_map__fd(skel->maps.stats), -1, i);
+	ring_buffer__consume(ring);
+	nfull = 0;
+	other.sport++;
+	r = from_lan(&other);
+	check(r.verdict == TCX_DROP, "one too many: %d", r.verdict);
+	raised("one too many", STAT_INSERT_FAILED, 1);
+	ring_buffer__consume(ring);
+	check(nfull == 1, "the daemon heard of it %d times", nfull);
+	r = from_lan(&udp);
+	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+	      "a flow that is there: %d %u", r.verdict, r.mark);
+	raised("a flow that is there", STAT_MAX, 0);
+	bpf_map_delete_elem(fd, &key);
+	r = from_lan(&other);
+	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+	      "one place is free: %d %u", r.verdict, r.mark);
+	ring_buffer__free(ring);
+	forget_flows();
+}
+
+static bool take_out(__u32 table, const void *key, size_t size, __u64 state)
+{
+	struct expire_query query = { .table = table, .state = state };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
+		    .data_size_in = sizeof(query));
+
+	memcpy(query.key, key, size);
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.expire), &opts))
+		die("expire: %s", strerror(errno));
+	return opts.retval;
+}
+
+/* As many as may be asked for in one go, every other of use since. */
+static void expired_at_once(void)
+{
+	static struct expire_query queries[EXPIRE_MAX];
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = queries,
+		    .data_size_in = sizeof(queries));
+	int fd = bpf_map__fd(skel->maps.lan_flows), i, wrong = 0;
+	__u64 was = NOTED_STATE(0, seconds() - 121);
+	struct flow_key key = { .proto = 17 };
+	struct flow f = {};
+
+	for (i = 0; i < EXPIRE_MAX; i++) {
+		key.sport = i;
+		f.noted.state = i & 1 ? NOTED_STATE(0, seconds()) : was;
+		put(skel->maps.lan_flows, &key, &f);
+		queries[i].table = NOTED_LAN_FLOWS;
+		queries[i].state = was;
+		memcpy(queries[i].key, &key, sizeof(key));
+	}
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.expire), &opts))
+		die("expire: %s", strerror(errno));
+	check(opts.retval == EXPIRE_MAX / 2, "%d at once: %u went", EXPIRE_MAX,
+	      opts.retval);
+	for (i = 0; i < EXPIRE_MAX; i++) {
+		key.sport = i;
+		wrong += (!bpf_map_lookup_elem(fd, &key, &f)) != (i & 1);
+	}
+	check(!wrong, "%d of them are not as they were to be", wrong);
+	forget_flows();
+}
+
+static void expired(void)
+{
+	const struct {
+		struct bpf_map *map;
+		__u32 table;
+	} t[] = { { skel->maps.host_flows, NOTED_HOST_FLOWS },
+		  { skel->maps.lan_flows, NOTED_LAN_FLOWS },
+		  { skel->maps.dns_nat, NOTED_DNS_NAT },
+		  { skel->maps.udp_local_addrs, NOTED_UDP_LOCAL },
+		  { skel->maps.frag_verdicts, NOTED_FRAGS },
+		  { skel->maps.dns_query_src, NOTED_QUERIES } };
+	char value[256], key[NOTED_KEY], beside[NOTED_KEY];
+	struct noted *n = (void *)value;
+	__u32 now = seconds();
+	size_t size;
+	int i, fd;
+
+	begin("[EXP-01] an entry is taken out as it was seen, and not if it has been of use since");
+	for (i = 0; i < NETS(t); i++) {
+		fd = bpf_map__fd(t[i].map);
+		size = bpf_map__key_size(t[i].map);
+		memset(key, i + 1, sizeof(key));
+		memset(beside, i + 100, sizeof(beside));
+		memset(value, 0, sizeof(value));
+		n->state = NOTED_STATE(0, now);
+		put(t[i].map, key, value);
+		put(t[i].map, beside, value);
+		check(!take_out(t[i].table, key, size,
+				NOTED_STATE(0, now - 121)),
+		      "table %d: it was of use since", i);
+		check(!take_out(t[i].table, key, size,
+				NOTED_STATE(FLOW_FIN_ORIG, now)),
+		      "table %d: it was another state", i);
+		check(!bpf_map_lookup_elem(fd, key, value), "table %d: gone",
+		      i);
+		check(take_out(t[i].table, key, size, NOTED_STATE(0, now)),
+		      "table %d: it stays", i);
+		check(bpf_map_lookup_elem(fd, key, value),
+		      "table %d: it is still there", i);
+		check(!take_out(t[i].table, key, size, NOTED_STATE(0, now)),
+		      "table %d: taken out twice", i);
+		check(!bpf_map_lookup_elem(fd, beside, value),
+		      "table %d: another one went", i);
+		bpf_map_delete_elem(fd, beside);
+	}
+	check(!take_out(NOTED_TABLES, key, 0, 0), "a table there is not");
+	expired_at_once();
 }
 
 static void place(void)
@@ -2448,8 +2662,11 @@ int main(void)
 	random_frames();
 	races();
 	counted();
-	reused();
+	replaced();
 	published_reads();
+	grown();
+	filled();
+	expired();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
 	       failures);

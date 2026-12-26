@@ -620,6 +620,92 @@ def tests_stop():
     wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[4], 80)); rig.relay = find_relay()
 
 
+def noted(table, port=7):
+    """How many entries there are of flows to this port."""
+    entries = [e["formatted"] for e in json.loads(sh(f"bpftool -j map dump name {table}") or "[]")]
+    return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
+
+
+def until(fn, want, seconds):
+    """What fn returns once it is that, or after this long."""
+    end = time.time() + seconds
+    while (got := fn()) != want and time.time() < end:
+        time.sleep(1)
+    return got
+
+
+def tests_expire():
+    section("expire: what is noted goes when it is of no use any more")
+    case("EXP-04")
+    sh(rig.flush); until(lambda: (noted("host_flows"), noted("lan_flows")), (0, 0), 200)
+    flows = {(who, proto): Flow(src, proto, FOREIGN[4]) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for proto in ("tcp", "udp")}
+    over = Flow(C1, "tcp", FOREIGN[4])
+    for f in [*flows.values(), over]:
+        f.read()
+    over.close(); began = time.time(); time.sleep(1)
+    got = noted("host_flows"), noted("lan_flows"), noted("tcp_redirects")
+    check("noted: this host's datagrams, a LAN host's and its connections, a connection that a proxy has", got == (1, 3, 1), got)
+    flows.pop(("host", "tcp")).close(); time.sleep(1); got = noted("tcp_redirects")
+    check("a connection of this host that is closed: at once there is nothing left of it", got == 0, got)
+    time.sleep(max(0, began + 112 - time.time())); got = noted("host_flows"), noted("lan_flows")
+    check("silent for less than two minutes: all is there", got == (1, 3), got)
+    got = until(lambda: (noted("host_flows"), noted("lan_flows")), (0, 1), 90)
+    check("for longer: only the connection that is still open", got == (0, 1), got)
+    got = flows["c1", "tcp"].again()
+    check("and it goes on", f"src={EXIT['main'][4]}" in got, got)
+    for who in ("host", "c1"):
+        got = flows[who, "udp"].again()
+        check(f"a datagram of {who} from the same socket is judged anew", f"src={EXIT['main'][4]}" in got, got)
+
+    case("EXP-05")
+    unit = f"{rig.daemon}.service"; path, kept = conf_error(lambda t: t + "nonsense\n")
+    try:
+        sh(f"systemctl restart {unit}"); got = noted("host_flows"), noted("lan_flows")
+        check("the daemon cannot come up any more; what was noted is there", got == (1, 2), got)
+        got = until(lambda: (noted("host_flows"), noted("lan_flows")), (0, 1), 150)
+        check("two minutes later the datagrams are forgotten all the same", got == (0, 1), got)
+        got = sh(f"systemctl is-active {unit}")
+        check("and it has not come up in the meantime", got == "activating", got)
+    finally:
+        open(path, "w").write(kept); sh(f"systemctl restart {unit}")
+    got = flows["c1", "tcp"].again()
+    check("the connection has outlived that too", f"src={EXIT['main'][4]}" in got, got)
+    for f in flows.values():
+        f.close()
+
+
+def many_flows(n):
+    """This many flows, one datagram each, to where a rule refuses them."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for i in range(n):
+            try:
+                s.sendto(b"q", (f"8.{i >> 16}.{i >> 8 & 255}.{i & 255}", 3478))
+            except OSError:
+                pass
+    return "sent"
+
+
+def tests_full():
+    section("full: a LAN host that begins flows without end")
+    case("EXP-06")
+    flows = {(who, proto): Flow(src, proto, FOREIGN[4]) for who, src in (("host", HOST_DEFAULT), ("c2", C2), ("hotspot", G)) for proto in ("tcp", "udp")}
+    was = {what: f.read() for what, f in flows.items()}
+    dropped = lambda: sum(int(n) for n in re.findall(r"table lan_flows full, dropped (\d+) oldest", sh(f"journalctl -u {rig.daemon} -b --no-pager")))
+    before = dropped(); began = time.time(); at(C1, many_flows, 100000); took = time.time() - began
+    size = len(json.loads(sh("bpftool -j map dump name lan_flows")))
+    check(f"100000 flows of a container in {took:.0f} s: the table takes 65536 at the most", 0 < size <= 65536, size)
+    check("it gave way, and the log says so", dropped() - before >= 32768, dropped())
+    for (who, proto), f in flows.items():
+        got = f.again()
+        check(f"who has little there keeps it: {who} {proto}", got.split(" ")[0] == was[who, proto].split(" ")[0] and "src=" in got, (was[who, proto], got))
+        f.close()
+    for who, src in (("hotspot", G), ("c1", C1)):
+        got = wait_for(lambda: at(src, tcp, FOREIGN[4], 80))
+        check(f"and {who} begins new ones", "src=" in got, got)
+    left = until(lambda: len(json.loads(sh("bpftool -j map dump name lan_flows") or "[]")), 0, 185)
+    check("three minutes later nothing is left of any of them", left == 0, left)
+
+
 def tests_failure():
     section("failure: the program dies, or cannot come up")
     unit = f"{rig.daemon}.service"

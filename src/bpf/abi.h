@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 18
+#define ABI 19
 
 #define LOOPBACK_IFINDEX 1
 
@@ -22,21 +22,35 @@
 #define PROC_NAME 64
 #define DNS_NAME 256
 #define DOMAINS_MAX 32768
+/* the most that any table takes which the programs write */
+#define NOTED_MAX 65536
 #define UNIT_NAME 256
 #define CGROUP_PATH 1024
 #define CGROUPS_MAX 65536
 #define UNIX_PATH 108
+/* the most addresses of this host that are known */
+#define ADDRS_MAX 4096
 
 /* how a marked packet leaves an interface: behind an Ethernet header or not */
 enum { UPLINK_ETHER = 1, UPLINK_IP };
 enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
 enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND };
-/* a TCP flow of a LAN host: who has finished sending; a reset is both */
-enum { FLOW_FIN_ORIG = 1, FLOW_FIN_REPLY = 2, FLOW_OVER = 3 };
+/* A TCP flow of a LAN host: who has finished sending, a reset is both; whether
+ * the LAN host has sent more than its SYN. Any entry: it is being deleted.
+ */
+enum {
+	FLOW_FIN_ORIG = 1,
+	FLOW_FIN_REPLY = 2,
+	FLOW_OVER = 3,
+	FLOW_ANSWERED = 4,
+	NOTED_GONE = 8
+};
 enum { DNS_PASS, DNS_HIJACK, DNS_REJECT };
 
 /* seconds without a packet after which a UDP flow is decided afresh */
 #define UDP_IDLE 120
+/* after which nobody waits for the rest of a packet: 30 for IPv4, 60 for IPv6 */
+#define FRAG_IDLE 60
 
 /* in lpm4_pages: look the address up among the longer prefixes */
 #define CLASS_SPLIT 255
@@ -134,24 +148,23 @@ struct published {
 		type data;             \
 	}
 
-/* A value that the programs write. What is noted has an id, that of the write,
- * and beside it is the key that it is noted for: see entry.h.
+/* What every value begins with that the programs write: see entry.h. state is the
+ * only word that is changed in place: when the entry was last of use, in seconds
+ * since boot, and above that FLOW_* and NOTED_GONE. source: who it is of, the
+ * cookie of a socket of this host, a process or a LAN host's MAC.
  */
-#define ENTRY(type, key_type) \
-	struct {              \
-		type data;    \
-		key_type key; \
-	}
+struct noted {
+	__u64 state;
+	__u64 source;
+};
+
+#define NOTED_STATE(bits, seen) ((__u64)(bits) << 32 | (__u32)(seen))
+#define NOTED_BITS(state) ((__u32)((state) >> 32))
+#define NOTED_SEEN(state) ((__u32)(state))
 
 struct dev_addrs {
 	struct ip v4;
 	struct ip v6;
-};
-
-/* the conditions that hold for a cgroup */
-struct held {
-	__u64 bits;
-	__u64 id;
 };
 
 struct mac {
@@ -166,8 +179,8 @@ struct udp_local_key {
 };
 
 struct udp_local_addr {
+	struct noted noted;
 	struct ip ip;
-	__u64 id;
 };
 
 /* An address and who was answered with it: a process, a program whichever of its
@@ -224,28 +237,17 @@ struct flow_key {
 	__u32 ifindex;
 };
 
-/* source: who sends it, the cookie of a socket of this host or a LAN host's MAC.
- * state: the only word that is changed in place. It says when the flow was last
- * seen, in seconds since boot, which ends have finished, and with the last bits
- * of id which write it is of, so that it is never changed in another flow.
+/* Only noted.state is ever changed. A flow whose outbound is to be another one
+ * is another entry.
  */
 struct flow {
-	__u64 source;
+	struct noted noted;
 	struct endpoint to;
 	__u32 gen;
 	__u8 out;
 	__u8 kind;
 	__u8 pad[6];
-	__u64 id;
-	__u64 state;
 };
-
-#define FLOW_STATE(id, over, seen) \
-	((__u64)(id) << 34 | (__u64)(over) << 32 | (__u32)(seen))
-#define FLOW_TAG(state) ((state) >> 34)
-#define FLOW_ID_TAG(id) ((__u64)(id) << 34 >> 34)
-#define FLOW_DONE(state) ((__u32)((state) >> 32) & FLOW_OVER)
-#define FLOW_SEEN(state) ((__u32)(state))
 
 /* proto: as the IP header or the fragment header has it, before any other
  * extension header
@@ -260,6 +262,13 @@ struct frag_key {
 	__u8 pad;
 };
 
+/* what the later fragments of a packet get */
+struct verdict {
+	struct noted noted;
+	__u32 mark;
+	__u32 refused;
+};
+
 struct redirect_key {
 	struct ip ip;
 	__be16 port;
@@ -272,7 +281,6 @@ struct redirect {
 	__u32 gen;
 	__u8 out;
 	__u8 pad[7];
-	__u64 id;
 };
 
 /* A query as the relay hears of it. A port may be somebody else's by the time
@@ -289,13 +297,12 @@ struct dns_query_key {
 	__u32 number;
 };
 
-/* Who sent a hijacked query: its conditions, the process and the program, or the
- * MAC and the interface it came in on.
+/* Who sent a hijacked query: its conditions, the process as its source and the
+ * program, or the MAC as its source and the interface it came in on.
  */
 struct dns_query_src {
+	struct noted noted;
 	__u64 bits;
-	__u64 id;
-	__u64 who;
 	struct program program;
 	__u32 ifindex;
 	__u32 pad;
@@ -306,7 +313,6 @@ struct dns_query_src {
  */
 enum {
 	STAT_INSERT_FAILED,
-	STAT_ENTRY_REUSED,
 	STAT_NO_STORAGE,
 	STAT_NO_FLOW,
 	STAT_RP_FILTER,
@@ -336,6 +342,36 @@ struct route_query {
 	struct endpoint to;
 	__u32 pad;
 };
+
+/* The tables whose entries the daemon takes out, once they have been idle for
+ * long enough or to make room.
+ */
+enum {
+	NOTED_HOST_FLOWS,
+	NOTED_LAN_FLOWS,
+	NOTED_DNS_NAT,
+	NOTED_UDP_LOCAL,
+	NOTED_FRAGS,
+	NOTED_QUERIES,
+	NOTED_TABLES
+};
+
+#define NOTED_KEY 48
+
+/* One entry that is to go, if it still has this state. As many as this are asked
+ * for at once: softirqs wait for all of them.
+ */
+#define EXPIRE_MAX 256
+
+struct expire_query {
+	__u32 table;
+	__u32 pad;
+	__u64 state;
+	__u8 key[NOTED_KEY];
+};
+
+/* What the daemon is woken for: a proxy's new UDP socket, a table that is full. */
+enum { WAKE_BIND, WAKE_FULL };
 
 struct lpm4 {
 	__u32 len;

@@ -1,54 +1,71 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* One flow is replaced again and again by the same, others come and go beside
- * it, and meanwhile it is read, straight from the table, as a program would
- * that trusts what it gets, and by entry_read(); and it is marked as over.
+/* What the kernel's tables do under programs that change them on every CPU at
+ * once, by the functions that the programs under test have for it.
  */
 #include "../../src/bpf/flow.h"
 #include "race.h"
 
-#define ROUNDS (1 << 17)
+struct config cfg;
+struct rule routes[RULE_MAX];
+__u64 full_told;
+
+#define ROUNDS (1 << 14)
 #define OTHERS 1024
 
+/* One flow is replaced again and again, others come and go beside it, and
+ * meanwhile it is read and marked as over.
+ */
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 512);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
 	__type(key, struct flow_key);
-	__type(value, ENTRY(struct flow, struct flow_key));
+	__type(value, struct flow);
 } flows SEC(".maps");
 
-__u64 nread, ntrusted, nmixed, nmissed, nmarked, nstrayed;
+__u64 nread, nwritten, nmixed, nmissed, nmarked, nstrayed;
 
-static __always_inline void make(struct flow_key *key, struct flow *f, __u32 n)
+/* what a flow is says whose it is and which of its versions */
+static __always_inline void make(struct flow_key *key, struct flow *f, __u32 n,
+				 __u32 version)
 {
 	int i;
 
 	__builtin_memset(key, 0, sizeof(*key));
 	__builtin_memset(f, 0, sizeof(*f));
 	key->sport = n;
-	f->source = 7;
-	f->gen = n;
-	f->out = n & 0x1f;
+	f->noted.source = version;
+	f->gen = version;
 	for (i = 0; i < 4; i++)
-		f->to.ip.a[i] = n;
+		f->to.ip.a[i] = version;
 	f->to.port = n;
 }
 
-static __always_inline bool is_first(const struct flow *f)
+static __always_inline bool is_whole(const struct flow *f, __u32 n)
 {
-	return f->source == 7 && !f->gen && !f->out && !f->to.ip.a[0] &&
-	       !f->to.ip.a[1] && !f->to.ip.a[2] && !f->to.ip.a[3] &&
-	       !f->to.port;
+	__u32 version = f->gen, differ, i;
+
+	differ = (__u32)f->noted.source ^ version;
+	for (i = 0; i < 4; i++)
+		differ |= ((const volatile __u32 *)f->to.ip.a)[i] ^ version;
+	return !differ && f->to.port == (__be16)n;
 }
 
 static long write_one(__u64 i, void *unused)
 {
 	__u32 n = i & 1 ? 1 + bpf_get_prandom_u32() % OTHERS : 0;
+	struct flow *there;
 	struct flow_key key;
 	struct flow f;
 
 	(void)unused;
-	make(&key, &f, n);
-	flow_write(&flows, &key, &f, 0, true);
+	make(&key, &f, n, bpf_get_prandom_u32());
+	there = flow_find(&flows, &key);
+	if (n && there)
+		noted_remove(&flows, &key, &there->noted,
+			     noted_state(&there->noted));
+	else if (flow_write(&flows, &key, &f, 0, there) == FLOW_BEGUN)
+		__sync_fetch_and_add(&nwritten, 1);
 	return 0;
 }
 
@@ -57,65 +74,57 @@ static long read_one(__u64 i, void *unused)
 	__u32 n = 1 + bpf_get_prandom_u32() % OTHERS;
 	struct flow_key key;
 	struct flow f, *entry;
+	bool whole;
 
 	(void)i;
 	(void)unused;
-	make(&key, &f, 0);
-	entry = bpf_map_lookup_elem(&flows, &key);
-	if (entry && entry->source == 7) {
-		bpf_ktime_get_ns();
-		bpf_ktime_get_ns();
-		if (!is_first(entry))
-			__sync_fetch_and_add(&ntrusted, 1);
-	}
-	entry = flow_read(&flows, &key, &f);
+	make(&key, &f, 0, 0);
+	entry = flow_find(&flows, &key);
 	if (!entry) {
 		__sync_fetch_and_add(&nmissed, 1);
 	} else {
-		if (!is_first(&f) || FLOW_TAG(f.state) != FLOW_ID_TAG(f.id))
-			__sync_fetch_and_add(&nmixed, 1);
+		whole = is_whole(entry, 0);
+		copy_aligned(&f, entry, sizeof(f), 8);
 		bpf_ktime_get_ns();
-		if (flow_change(entry, &f, 1, FLOW_OVER))
-			__sync_fetch_and_add(&nmarked, 1);
+		bpf_ktime_get_ns();
+		noted_change(&entry->noted, 1, FLOW_OVER);
+		if (!whole || !is_whole(entry, 0) || f.gen != entry->gen)
+			__sync_fetch_and_add(&nmixed, 1);
+		__sync_fetch_and_add(&nmarked, 1);
 	}
-	make(&key, &f, n);
-	if (flow_read(&flows, &key, &f) && FLOW_DONE(f.state))
+	make(&key, &f, n, 0);
+	entry = flow_find(&flows, &key);
+	if (entry && NOTED_BITS(noted_state(&entry->noted)) & FLOW_OVER)
 		__sync_fetch_and_add(&nstrayed, 1);
 	return 0;
 }
 
-SEC("raw_tp")
-int writer(void *ctx)
+SEC("tc")
+int writer(struct __sk_buff *skb)
 {
-	(void)ctx;
+	(void)skb;
 	bpf_loop(ROUNDS, write_one, NULL, 0);
 	return 0;
 }
 
-SEC("raw_tp")
-int reader(void *ctx)
+SEC("tc")
+int reader(struct __sk_buff *skb)
 {
-	(void)ctx;
+	(void)skb;
 	bpf_loop(ROUNDS, read_one, NULL, 0);
 	__sync_fetch_and_add(&nread, ROUNDS);
 	return 0;
 }
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 64);
 	__type(key, __u32);
 	__type(value, PUBLISHED(struct words));
 } published_words SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
-	__type(key, __u32);
-	__type(value, struct words);
-} plain_words SEC(".maps");
-
-__u64 nreads, missed, mixed, plain_missed, plain_mixed;
+__u64 nreads, missed, mixed;
 
 static __always_inline bool one_piece(const struct words *w, __u32 key)
 {
@@ -127,34 +136,10 @@ static __always_inline bool one_piece(const struct words *w, __u32 key)
 }
 
 /* one key is always there while others come and go around it */
-static long write_plain(__u64 i, void *unused)
-{
-	__u32 key = i & 1 ? 0 : 1 + bpf_get_prandom_u32() % 63, n;
-	struct words w = { .key = key };
-
-	(void)unused;
-	if (i % 8 == 2) {
-		bpf_map_delete_elem(&plain_words, &key);
-		return 0;
-	}
-	for (n = 0; n < WORDS; n++)
-		w.word[n] = i;
-	bpf_map_update_elem(&plain_words, &key, &w, BPF_ANY);
-	return 0;
-}
-
-SEC("tc")
-int plain_writer(struct __sk_buff *skb)
-{
-	(void)skb;
-	bpf_loop(ROUNDS, write_plain, NULL, 0);
-	return 0;
-}
-
 static long read_tables(__u64 i, void *unused)
 {
 	__u32 key = i & 1 ? 0 : bpf_get_prandom_u32() % 64;
-	struct words w, *plain;
+	struct words w;
 
 	(void)unused;
 	if (published(&published_words, &key, &w)) {
@@ -162,14 +147,6 @@ static long read_tables(__u64 i, void *unused)
 			__sync_fetch_and_add(&mixed, 1);
 	} else if (!key) {
 		__sync_fetch_and_add(&missed, 1);
-	}
-	plain = bpf_map_lookup_elem(&plain_words, &key);
-	if (plain) {
-		w = *plain;
-		if (!one_piece(&w, key))
-			__sync_fetch_and_add(&plain_mixed, 1);
-	} else if (!key) {
-		__sync_fetch_and_add(&plain_missed, 1);
 	}
 	return 0;
 }
@@ -180,11 +157,69 @@ int table_reader(struct __sk_buff *skb)
 	__u32 key = 0;
 
 	(void)skb;
-	if (!bpf_map_lookup_elem(&published_words, &key) ||
-	    !bpf_map_lookup_elem(&plain_words, &key))
+	if (!bpf_map_lookup_elem(&published_words, &key))
 		return 0;
 	bpf_loop(ROUNDS, read_tables, NULL, 0);
 	__sync_fetch_and_add(&nreads, ROUNDS);
+	return 0;
+}
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NOTED_MAX);
+	__type(key, struct flow_key);
+	__type(value, struct flow);
+} many SEC(".maps");
+
+#define SHARE (NOTED_MAX / 4)
+
+struct step {
+	__u32 share;
+	__u32 what;
+};
+
+__u64 ngrown, nrefused, nlost, nforeign;
+__u32 first;
+__u32 last = TAKE;
+/* what each could put in of its share */
+bool there[NOTED_MAX];
+
+static long grow_one(__u64 i, void *ctx)
+{
+	const struct step *step = ctx;
+	__u32 n = step->share * SHARE + i;
+	struct flow_key key;
+	struct flow f, *entry;
+
+	if (n >= NOTED_MAX)
+		return 1;
+	make(&key, &f, n, n);
+	key.saddr.a[0] = n;
+	if (step->what == PUT) {
+		there[n] = !bpf_map_update_elem(&many, &key, &f, BPF_NOEXIST);
+		__sync_fetch_and_add(there[n] ? &ngrown : &nrefused, 1);
+		return 0;
+	}
+	entry = bpf_map_lookup_elem(&many, &key);
+	if (!entry != !there[n])
+		__sync_fetch_and_add(&nlost, 1);
+	if (entry && !is_whole(entry, n))
+		__sync_fetch_and_add(&nforeign, 1);
+	if (step->what == TAKE)
+		bpf_map_delete_elem(&many, &key);
+	return 0;
+}
+
+SEC("tc")
+int growing(struct __sk_buff *skb)
+{
+	struct step step = {};
+
+	if (bpf_skb_load_bytes(skb, 0, &step.share, sizeof(step.share)))
+		return 0;
+	for (step.what = first; step.what <= last; step.what++)
+		bpf_loop(SHARE, grow_one, &step, 0);
 	return 0;
 }
 

@@ -11,7 +11,6 @@
 #include <string.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include "entry.h"
 #include "load.h"
 
 static unsigned int noted;
@@ -49,8 +48,7 @@ static void note_cgroup(const char *path, __u64 bits)
 
 	if (!cgroup_id(path, &id))
 		return;
-	if (!entry_write(bpf_map__fd(skel->maps.by_cgroup), &id,
-			 &(struct held){ .bits = bits }, BPF_NOEXIST) &&
+	if (!publish_once(bpf_map__fd(skel->maps.by_cgroup), &id, &bits) &&
 	    errno != EEXIST)
 		die("map by_cgroup: %s", strerror(errno));
 	noted++;

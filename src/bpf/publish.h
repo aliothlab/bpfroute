@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Reading what the daemon alone writes: see ../publish.c. A key that stays has
- * the same entry for as long, so every lookup finds it; the lock keeps the copy
- * of one piece; and no program that has found an entry is still running when
- * the entry goes to another key.
+/* Reading what the daemon alone writes, and changes in place: the lock makes the
+ * copy one piece. What it never changes is read where it stands.
  */
 #ifndef BPF_PUBLISH_H
 #define BPF_PUBLISH_H

@@ -6,22 +6,33 @@
 #include "events.h"
 #include "flow.h"
 
-/* The outbound of a datagram, decided once per flow. */
+/* What the kernel takes from a program that decides over what is sent. The last
+ * is a packet that is lost on the way, not one that may not go: who sent it is
+ * not told.
+ */
+enum { REFUSED, SENT, LOST };
+
+/* The outbound of a datagram, decided once per flow; OUT_LOST if that cannot be
+ * noted.
+ */
+#define OUT_LOST 0xfd
+
 static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 					 struct sock_info *info,
 					 const struct pkt *p,
-					 struct flow *entry,
-					 const struct flow *f, __u32 now)
+					 struct flow *entry, __u32 now)
 {
 	__u64 cookie = bpf_get_socket_cookie(skb), bits;
 	struct flow nf = {};
 	__u32 rule = RULE_MAX;
 	struct flow_event *event;
+	int noted;
 
-	if (entry && f->kind == FLOW_DECIDED && f->source == cookie &&
-	    !flow_idle(f, now) && flow_valid(f->out, f->gen)) {
-		flow_change(entry, f, now, 0);
-		return f->out;
+	if (entry && entry->kind == FLOW_DECIDED &&
+	    entry->noted.source == cookie && !flow_idle(entry, now) &&
+	    flow_valid(entry->out, entry->gen)) {
+		noted_change(&entry->noted, now, 0);
+		return entry->out;
 	}
 	bits = identity_bits(info);
 	if (info->forced) {
@@ -32,10 +43,12 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 					       &info->program));
 		nf.out = out_of(rule);
 	}
-	nf.source = cookie;
+	nf.noted.source = cookie;
 	nf.gen = gen_of(nf.out);
-	flow_write(&host_flows, &p->key, &nf, now, entry);
-	event = event_reserve(EVENT_HOST);
+	noted = flow_write(&host_flows, &p->key, &nf, now, entry);
+	if (noted == FLOW_LOST)
+		return OUT_LOST;
+	event = noted == FLOW_BEGUN ? event_reserve(EVENT_HOST) : NULL;
 	if (event) {
 		event_set_sock(event, info, bits);
 		event->cookie = cookie;
@@ -54,33 +67,33 @@ int host_egress(struct __sk_buff *skb)
 	bool tcp, inside = ifindex == LOOPBACK_IFINDEX;
 	struct bpf_sock *sk = skb->sk;
 	struct sock_info *info;
-	struct flow *entry, f;
+	struct flow *entry;
 	struct endpoint to;
 	struct asker asker;
 	struct pkt p;
 	__u8 out;
 
 	if (!sk)
-		return 1;
+		return SENT;
 	sk = bpf_sk_fullsock(sk);
 	if (!sk)
-		return 1;
+		return SENT;
 	tcp = sk->protocol == IPPROTO_TCP;
 	if (tcp ? sk->state != BPF_TCP_SYN_SENT : sk->protocol != IPPROTO_UDP)
-		return 1;
+		return SENT;
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 	/* a connection begun while nothing decided connections stays in */
 	if (tcp && (!info || !info->connecting))
-		return 0;
+		return REFUSED;
 	if (!info)
-		return 1;
+		return SENT;
 	if (info->kind == SOCK_NETNS_OTHER)
-		return 1;
+		return SENT;
 	if (tcp && !inside)
-		return !info->hijacked;
+		return info->hijacked ? REFUSED : SENT;
 	if (parse(skb, 0, &p) != PKT_WHOLE) {
 		count(STAT_MALFORMED);
-		return 0;
+		return REFUSED;
 	}
 	to.ip = p.key.daddr;
 	to.port = p.key.dport;
@@ -91,34 +104,37 @@ int host_egress(struct __sk_buff *skb)
 			asker.bits = identity_bits(info);
 			asker.who = info->process;
 			asker.program = &info->program;
-			note_query(skb, &p, &p.key.daddr, &asker);
-			return 1;
+			return note_query(skb, &p, &p.key.daddr, &asker) ?
+				       SENT :
+				       LOST;
 		}
-		return 0;
+		return REFUSED;
 	}
 	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port))
-		return 0;
+		return REFUSED;
 	if (tcp)
-		return 1;
+		return SENT;
 
 	now = seconds();
-	entry = flow_read(&host_flows, &p.key, &f);
-	if (entry && f.kind == FLOW_INBOUND && !flow_idle(&f, now)) {
-		flow_change(entry, &f, now, 0);
-		return 1;
+	entry = flow_find(&host_flows, &p.key);
+	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
+		noted_change(&entry->noted, now, 0);
+		return SENT;
 	}
 	/* a flow is noted only for what leaves this host */
 	if ((inside || !entry) && addr_is_local(&p.key.daddr))
-		return 1;
-	out = datagram_out(skb, info, &p, entry, &f, now);
+		return SENT;
+	out = datagram_out(skb, info, &p, entry, now);
+	if (out == OUT_LOST)
+		return LOST;
 	if (!proxy(out))
-		return out < OUT_MAX;
+		return out == OUT_REJECT ? REFUSED : SENT;
 	if (!bpf_map_lookup_elem(&uplinks, &ifindex)) {
 		count(STAT_NO_RULE);
-		return 0;
+		return REFUSED;
 	}
 	skb->mark = cfg.mark_tproxy;
-	return 1;
+	return SENT;
 }
 
 /* What somebody else started must be answered the way it came in. A flow this
@@ -129,12 +145,13 @@ SEC("cgroup_skb/ingress")
 int host_ingress(struct __sk_buff *skb)
 {
 	struct bpf_sock *sk = skb->sk;
-	struct flow nf = {}, f, *entry;
+	struct flow nf = {}, *entry;
 	struct sock_info *info;
 	__u32 now = seconds();
 	struct flow_key key;
 	struct flow_event *event;
 	struct pkt p;
+	int noted;
 
 	if (!sk || skb->ifindex == LOOPBACK_IFINDEX)
 		return 1;
@@ -149,14 +166,19 @@ int host_ingress(struct __sk_buff *skb)
 	if (parse(skb, 0, &p) != PKT_WHOLE || p.key.proto != IPPROTO_UDP)
 		return 1;
 	flow_reverse(&key, &p.key);
-	entry = flow_read(&host_flows, &key, &f);
-	if (entry && f.kind == FLOW_INBOUND && !flow_idle(&f, now)) {
-		flow_change(entry, &f, now, 0);
-	} else if (!entry || flow_idle(&f, now)) {
+	entry = flow_find(&host_flows, &key);
+	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
+		noted_change(&entry->noted, now, 0);
+	} else if (!entry || flow_idle(entry, now)) {
 		nf.kind = FLOW_INBOUND;
 		nf.out = OUT_LOCAL;
-		flow_write(&host_flows, &key, &nf, now, entry);
-		event = p.key.dport != bpf_htons(cfg.relay_port) &&
+		nf.noted.source = bpf_get_socket_cookie(skb);
+		noted = flow_write(&host_flows, &key, &nf, now, entry);
+		if (noted == FLOW_LOST)
+			return 0;
+		event = noted == FLOW_BEGUN &&
+					p.key.dport !=
+						bpf_htons(cfg.relay_port) &&
 					bpf_map_lookup_elem(&local_addrs,
 							    &p.key.daddr) ?
 				event_reserve(EVENT_INBOUND) :
@@ -177,20 +199,20 @@ int host_ingress(struct __sk_buff *skb)
 SEC("tcx/egress")
 int uplink_egress(struct __sk_buff *skb)
 {
-	__u32 ifindex = skb->ifindex;
+	__u32 ifindex = skb->ifindex, *framing;
 	struct ethhdr eth = {};
-	__u32 framing;
 
 	if (!cfg.mark_tproxy || skb->mark != cfg.mark_tproxy)
 		return TCX_NEXT;
 	/* a LAN host's packet with this mark and on its way out: the routing
 	 * rule is gone
 	 */
-	if (skb->ingress_ifindex || !published(&uplinks, &ifindex, &framing)) {
+	framing = bpf_map_lookup_elem(&uplinks, &ifindex);
+	if (skb->ingress_ifindex || !framing) {
 		count(STAT_NO_RULE);
 		return TCX_DROP;
 	}
-	if (framing == UPLINK_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
+	if (*framing == UPLINK_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
 		return TCX_DROP;
 	eth.h_proto = skb->protocol;
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0))

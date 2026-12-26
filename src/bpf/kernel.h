@@ -24,6 +24,7 @@
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define TCP_LISTEN 10
+#define E2BIG 7
 #define EEXIST 17
 #define ECONNREFUSED 111
 

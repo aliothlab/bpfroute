@@ -6,71 +6,66 @@
 #include "packet.h"
 #include "policy.h"
 
-static __always_inline __u32 seconds(void)
+/* What became of a flow that was to be noted: it is not, another packet of it was
+ * faster, or it begins with this one.
+ */
+enum { FLOW_LOST, FLOW_THERE, FLOW_BEGUN };
+
+static __always_inline struct flow *flow_find(void *map,
+					      const struct flow_key *key)
 {
-	return bpf_ktime_get_coarse_ns() / 1000000000;
+	struct flow *f = bpf_map_lookup_elem(map, key);
+
+	return f && !(NOTED_BITS(noted_state(&f->noted)) & NOTED_GONE) ? f :
+									 NULL;
 }
 
-/* f: what was noted of the flow. What is returned is where it is noted. */
-static __noinline __maybe_unused struct flow *
-flow_read(void *map, const struct flow_key *key, struct flow *f)
+static __always_inline struct flow *flow_lookup(void *map,
+						const struct flow_key *key)
 {
-	return entry_read_as(ENTRY(struct flow, struct flow_key), map, key, f);
-}
+	struct flow *f = flow_find(map, key);
 
-static __always_inline struct flow *
-flow_lookup(void *map, const struct flow_key *key, struct flow *f)
-{
-	struct flow *entry = flow_read(map, key, f);
-
-	return entry && flow_valid(f->out, f->gen) ? entry : NULL;
+	return f && flow_valid(f->out, f->gen) ? f : NULL;
 }
 
 static __always_inline bool flow_idle(const struct flow *f, __u32 now)
 {
-	return (__s32)(now - FLOW_SEEN(f->state)) > UDP_IDLE;
+	return noted_idle(&f->noted, now, UDP_IDLE);
 }
 
-/* stale: whether there is a flow with this key that is to go. If there was
- * none, one that is there by now was noted at the same time and stays.
+/* stale: what was noted for this key and is not to count any more. What another
+ * packet of the same sender has noted since counts, and f is that afterwards.
+ * Whoever cannot note the flow must not let the packet go.
  */
 static __noinline __maybe_unused int flow_write(void *map,
 						const struct flow_key *key,
 						struct flow *f, __u32 now,
-						bool stale)
+						struct flow *stale)
 {
-	f->id = entry_new_id();
-	f->state = FLOW_STATE(f->id, 0, now);
-	entry_put_as(ENTRY(struct flow, struct flow_key), map, key, f,
-		     stale ? BPF_ANY : BPF_NOEXIST);
-	return 0;
-}
-
-/* The flow was seen now, and the ends that done names have finished. The entry
- * may have gone to another flow by now: then the word there has another tag and
- * stays as it is. Which outbound a flow has is never changed in place, so that
- * not even tags that have come round, after 2^30 writes, send one elsewhere.
- * Returns whether it is this change that ends the flow.
- */
-static __always_inline bool
-flow_change(struct flow *entry, const struct flow *f, __u32 now, __u8 done)
-{
-	__u64 was = f->state, will, found;
+	struct flow *there = stale;
+	long err;
 	int i;
 
+	f->noted.state = NOTED_STATE(0, now);
 	for (i = 0; i < ENTRY_TRIES; i++) {
-		will = FLOW_STATE(FLOW_TAG(was), FLOW_DONE(was) | done, now);
-		if (will == was)
-			return false;
-		found = __sync_val_compare_and_swap(&entry->state, was, will);
-		if (found == was)
-			return FLOW_DONE(was) != FLOW_OVER &&
-			       FLOW_DONE(will) == FLOW_OVER;
-		if (FLOW_TAG(found) != FLOW_TAG(was))
-			return false;
-		was = found;
+		if (there == stale && stale)
+			noted_remove(map, key, &stale->noted,
+				     noted_state(&stale->noted));
+		err = noted_add(map, key, f);
+		if (!err)
+			return FLOW_BEGUN;
+		if (err != -EEXIST)
+			return FLOW_LOST;
+		there = flow_find(map, key);
+		if (there && there != stale) {
+			if (there->noted.source != f->noted.source)
+				break;
+			copy_aligned(f, there, sizeof(*f), 8);
+			return FLOW_THERE;
+		}
 	}
-	return false;
+	count(STAT_INSERT_FAILED);
+	return FLOW_LOST;
 }
 
 static __always_inline void flow_reverse(struct flow_key *to,
@@ -90,40 +85,48 @@ struct asker {
 	const struct program *program;
 };
 
-/* to: where the query goes instead of where it was sent. Of a connection only
- * the first packet is noted.
- */
-static __noinline __maybe_unused int note_query(struct __sk_buff *skb,
-						const struct pkt *p,
-						const struct ip *to,
-						const struct asker *asker)
+static __always_inline __u32 query_number(void)
 {
-	typeof(*dns_query_src.value) query = {
-		.data.bits = asker->bits,
-		.data.who = asker->who,
-		.data.ifindex = p->key.ifindex,
-		.key.proto = p->key.proto,
+	__u32 zero = 0, *last = bpf_map_lookup_elem(&last_query, &zero), n;
+
+	if (!last)
+		return 0;
+	n = __sync_fetch_and_add(last, 1) + 1;
+	return n ? n : __sync_fetch_and_add(last, 1) + 1;
+}
+
+/* to: where the query goes instead of where it was sent. Of a connection only
+ * the first packet is noted. Returns whether the relay will know who asks.
+ */
+static __noinline __maybe_unused bool note_query(struct __sk_buff *skb,
+						 const struct pkt *p,
+						 const struct ip *to,
+						 const struct asker *asker)
+{
+	struct dns_query_key key = { .proto = p->key.proto };
+	struct dns_query_src query = {
+		.noted.state = NOTED_STATE(0, seconds()),
+		.noted.source = asker->who,
+		.bits = asker->bits,
+		.ifindex = p->key.ifindex,
 	};
-	struct dns_query_key *key = &query.key;
+	long err;
 
 	if (asker->program)
-		query.data.program = *asker->program;
-	if (key->proto == IPPROTO_UDP) {
-		key->number = entry_new_id();
-		if (!key->number)
-			key->number = entry_new_id();
-		skb->priority = key->number;
+		query.program = *asker->program;
+	if (key.proto == IPPROTO_UDP) {
+		key.number = query_number();
+		skb->priority = key.number;
 	} else {
 		if (!opens_connection(skb, p))
-			return 0;
-		key->number = tcp_seq(skb, p);
-		key->from = p->key.saddr;
-		key->port = p->key.sport;
-		key->to = *to;
+			return true;
+		key.number = tcp_seq(skb, p);
+		key.from = p->key.saddr;
+		key.port = p->key.sport;
+		key.to = *to;
 	}
-	query.data.id = entry_new_id();
-	entry_put(&dns_query_src, key, &query, BPF_ANY);
-	return 0;
+	err = noted_add(&dns_query_src, &key, &query);
+	return !err || err == -EEXIST;
 }
 
 #endif

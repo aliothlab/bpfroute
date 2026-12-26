@@ -1,22 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Reading what other programs write. An entry of a hash table goes to another
- * key as soon as its own is replaced or removed, while a program may still be
- * reading it: kernel/bpf/hashtab.c, htab_lru_map_update_elem() and
- * alloc_htab_elem().
+/* What the programs note: of a flow, of a query, of the first fragment of a
+ * packet. Any CPU may do so, and a program may be interrupted anywhere.
  *
- * What the kernel does keep to: an entry is written only while no lookup can
- * find it. So every value has an id that no other write ever had, and is taken
- * for whole only if the same entry was found before the copy and after it,
- * with the same id. A write that began before the first of the two lookups
- * around the copy was over by then, as the entry was found; one that began
- * between them has changed the id before the entry is found again. x86 does
- * not reorder loads; elsewhere this would need read barriers.
+ * An entry that was deleted is given to another key only when no program that
+ * may have found it is still running: kernel/bpf/hashtab.c, rhtab_delete_elem(),
+ * and kernel/bpf/memalloc.c, bpf_mem_cache_free_rcu(). So what a lookup finds is
+ * what was noted for that key for as long as the program runs, and it is read
+ * where it is. That needs nothing to be written there but noted.state, a word.
  *
- * A lookup compares keys that may be half written as well. So the value says
- * once more what key it is of, and that is compared as a part of what is whole.
- *
- * While a key is given another entry a lookup may find neither. So whoever found
- * none adds one only if there still is none, and what is replaced is stale.
+ * What is to be something else goes, and another entry comes. Whoever sets
+ * NOTED_GONE deletes the key, and nobody else does: until then no other entry can
+ * have the key, so it is this one that is deleted.
  */
 #ifndef BPF_ENTRY_H
 #define BPF_ENTRY_H
@@ -25,104 +19,96 @@
 #include "maps.h"
 #include "stats.h"
 
-/* How often to look again. An entry is lost to a reader only if it is replaced
- * this often while a few instructions run.
+/* how often to try again what another CPU is changing */
+#define ENTRY_TRIES 3
+
+#define FULL_TOLD_NS 10000000
+
+static __always_inline __u32 seconds(void)
+{
+	return bpf_ktime_get_coarse_ns() / 1000000000;
+}
+
+static __always_inline __u64 noted_state(const struct noted *n)
+{
+	return *(const volatile __u64 *)&n->state;
+}
+
+static __always_inline bool noted_idle(const struct noted *n, __u32 now,
+				       __u32 limit)
+{
+	return (__s32)(now - NOTED_SEEN(noted_state(n))) > (__s32)limit;
+}
+
+/* An entry that is being deleted is none. */
+#define noted_find(map, key)                                                  \
+	({                                                                    \
+		typeof((map)->value) __e = bpf_map_lookup_elem(map, key);     \
+		__e && !(NOTED_BITS(noted_state(&__e->noted)) & NOTED_GONE) ? \
+			__e :                                                 \
+			NULL;                                                 \
+	})
+
+/* The entry was of use now, and bits hold as well. If another CPU says so at the
+ * same time, that will do. What is returned are the bits before, and NOTED_GONE
+ * if it is too late.
  */
-#define ENTRY_TRIES 4
-
-static __always_inline __u64 entry_id_at(const void *entry, __u32 at)
+static __always_inline __u32 noted_change(struct noted *n, __u32 now,
+					  __u32 bits)
 {
-	return *(const volatile __u64 *)(entry + at);
-}
+	__u64 set = (__u64)bits << 32, was = noted_state(n), found;
 
-static __always_inline bool same_key(const __u32 *a, const __u32 *b, __u32 size)
-{
-	__u32 differ = 0, i;
-
-	for (i = 0; i < size / sizeof(*a); i++) {
-		differ |= a[i] ^ b[i];
-		/* word by word: the stack has no room for both of them */
-		barrier_var(differ);
+	if ((was & set) != set)
+		was = __sync_fetch_and_or(&n->state, set);
+	bits = NOTED_BITS(was);
+	if (NOTED_SEEN(was) != now) {
+		was |= set;
+		found = __sync_val_compare_and_swap(
+			&n->state, was, NOTED_STATE(NOTED_BITS(was), now));
+		bits |= NOTED_BITS(found) & NOTED_GONE;
 	}
-	return !differ;
+	return bits;
 }
 
-/* What is returned is the entry itself, for what is changed in place. */
-static __always_inline void *entry_copy(void *map, const void *key,
-					__u32 key_size, __u32 key_at,
-					void *copy, __u32 size, __u32 id_at)
+/* Takes the entry out if it still has this state. */
+static __always_inline bool noted_remove(void *map, const void *key,
+					 struct noted *n, __u64 was)
 {
-	void *before, *entry, *after;
-	bool same;
-	__u64 id;
-	int i;
-
-#pragma clang loop unroll(full)
-	for (i = 0; i < ENTRY_TRIES; i++) {
-		before = bpf_map_lookup_elem(map, key);
-		if (!before)
-			return NULL;
-		id = entry_id_at(before, id_at);
-		entry = bpf_map_lookup_elem(map, key);
-		if (!entry)
-			return NULL;
-		copy_aligned(copy, entry, size, 8);
-		same = same_key(entry + key_at, key, key_size);
-		barrier();
-		after = bpf_map_lookup_elem(map, key);
-		if (!after)
-			return NULL;
-		if (before == entry && entry == after && same &&
-		    entry_id_at(copy, id_at) == id &&
-		    entry_id_at(after, id_at) == id)
-			return after;
-		count(STAT_ENTRY_REUSED);
-	}
-	return NULL;
+	if (NOTED_BITS(was) & NOTED_GONE ||
+	    __sync_val_compare_and_swap(&n->state, was,
+					was | (__u64)NOTED_GONE << 32) != was)
+		return false;
+	bpf_map_delete_elem(map, key);
+	return true;
 }
 
-/* value: the type of the map's values, an ENTRY() */
-#define entry_read_as(value, map, key_, copy)                                  \
-	((typeof(copy))entry_copy(map, key_, sizeof(*(key_)),                  \
-				  offsetof(value, key), copy, sizeof(*(copy)), \
-				  offsetof(typeof(*(copy)), id)))
-#define entry_read(map, key, copy) \
-	entry_read_as(typeof(*(map)->value), map, key, copy)
-
-static __always_inline __u64 entry_new_id(void)
+/* The daemon makes room as soon as it hears of it, and it need not hear of every
+ * packet that finds none.
+ */
+static __noinline __maybe_unused int tell_full(void)
 {
-	__u32 zero = 0;
-	__u64 *last = bpf_map_lookup_elem(&entry_ids, &zero);
+	__u64 now = bpf_ktime_get_ns();
+	__u32 what = WAKE_FULL;
 
-	return last ? __sync_fetch_and_add(last, 1) + 1 : 0;
+	if (now - full_told < FULL_TOLD_NS)
+		return 0;
+	full_told = now;
+	bpf_ringbuf_output(&wakeups, &what, sizeof(what), 0);
+	return 0;
 }
 
-static __always_inline void entry_put(void *map, const void *key,
-				      const void *value, __u64 flags)
+/* Adds an entry; it never takes the place of one. */
+static __always_inline long noted_add(void *map, const void *key,
+				      const void *value)
 {
-	long err = bpf_map_update_elem(map, key, value, flags);
+	long err = bpf_map_update_elem(map, key, value, BPF_NOEXIST);
 
-	if (err && err != -EEXIST)
+	if (err && err != -EEXIST) {
 		count(STAT_INSERT_FAILED);
+		if (err == -E2BIG)
+			tell_full();
+	}
+	return err;
 }
-
-/* what is noted has its id already */
-#define entry_put_as(value, map, key_, noted, flags)    \
-	({                                              \
-		value __e;                              \
-                                                        \
-		__builtin_memset(&__e, 0, sizeof(__e)); \
-		__e.data = *(noted);                    \
-		__e.key = *(key_);                      \
-		entry_put(map, key_, &__e, flags);      \
-	})
-
-/* flags may leave a key that is there as it is */
-#define entry_write(map, key, noted, flags)                                \
-	({                                                                 \
-		typeof(noted) __v = (noted);                               \
-		__v->id = entry_new_id();                                  \
-		entry_put_as(typeof(*(map)->value), map, key, __v, flags); \
-	})
 
 #endif

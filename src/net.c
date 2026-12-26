@@ -412,7 +412,7 @@ static void on_link(struct nlmsghdr *h)
 	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)
 		ok = ok &&
-		     map_publish(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
+		     map_set(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
 		     prog_attach(skel->progs.lan_ingress, AT_TCX, ifc->index,
 				 "lan_ingress_%u", ifc->index) &&
 		     prog_attach(skel->progs.lan_egress, AT_TCX, ifc->index,
@@ -422,7 +422,7 @@ static void on_link(struct nlmsghdr *h)
 	ok = ok &&
 	     prog_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
 			 "uplink_egress_%u", ifc->index) &&
-	     map_publish(skel->maps.uplinks, &ifc->index, &how);
+	     map_set(skel->maps.uplinks, &ifc->index, &how);
 	err = errno;
 	if (ok) {
 		pr_info("%s (%d): attached%s%s", name, m->ifi_index,
@@ -439,19 +439,46 @@ static void on_link(struct nlmsghdr *h)
 		 name, m->ifi_index, strerror(err), RETRY);
 }
 
+/* This host's addresses, as they are in the kernel's table as well. */
+static struct own_addr {
+	struct ip ip;
+	__u32 gen;
+} own_addrs[ADDRS_MAX];
+static unsigned int nown;
+
+static void add_addr(const struct ip *ip)
+{
+	__u8 one = 1;
+	unsigned int i;
+
+	for (i = 0; i < nown && memcmp(&own_addrs[i].ip, ip, sizeof(*ip)); i++)
+		;
+	if (i == nown) {
+		if (nown == ADDRS_MAX) {
+			pr_warn_ratelimited(
+				"too many addresses, only first %d are known",
+				ADDRS_MAX);
+			return;
+		}
+		if (!map_set(skel->maps.local_addrs, ip, &one))
+			return;
+		own_addrs[nown++].ip = *ip;
+	}
+	own_addrs[i].gen = gen;
+}
+
 static void sweep_addrs(void)
 {
-	int fd = bpf_map__fd(skel->maps.local_addrs);
-	struct ip key, next;
-	bool more;
-	__u32 seen;
+	unsigned int i = 0;
 
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (published(fd, &key, &seen) && seen != gen)
-			unpublish(fd, &key);
-		key = next;
+	while (i < nown) {
+		if (own_addrs[i].gen == gen) {
+			i++;
+			continue;
+		}
+		unpublish(bpf_map__fd(skel->maps.local_addrs),
+			  &own_addrs[i].ip);
+		own_addrs[i] = own_addrs[--nown];
 	}
 }
 
@@ -510,7 +537,7 @@ static void on_addr(struct nlmsghdr *h)
 		ip.a[2] = MAPPED;
 		if (broadcast) {
 			memcpy(&ip.a[3], broadcast, 4);
-			map_publish(skel->maps.local_addrs, &ip, &gen);
+			add_addr(&ip);
 		}
 		memcpy(&ip.a[3], local, 4);
 	} else if (m->ifa_family == AF_INET6) {
@@ -518,7 +545,7 @@ static void on_addr(struct nlmsghdr *h)
 	} else {
 		return;
 	}
-	map_publish(skel->maps.local_addrs, &ip, &gen);
+	add_addr(&ip);
 
 	if (!ifc)
 		return;

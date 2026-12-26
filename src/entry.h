@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* The same from user space: see bpf/entry.h. */
+/* Reading a whole table from user space. */
 #ifndef ENTRY_H
 #define ENTRY_H
 
@@ -7,22 +7,19 @@
 #include <stddef.h>
 #include "bpf/abi.h"
 
-bool entry_copy(int fd, const void *key, size_t key_size, void *copy,
-		size_t size, size_t id_at);
-bool entry_put(int fd, const void *key, size_t key_size, const void *noted,
-	       size_t size, __u64 flags);
-__u64 entry_new_id(void);
+/* A value that begins with struct noted; false if there is none for the key. */
+bool noted_read(int fd, const void *key, void *value);
 
-/* whether there is an entry, copied to *copy */
-#define entry_read(fd, key, copy)                                  \
-	entry_copy(fd, key, sizeof(*(key)), copy, sizeof(*(copy)), \
-		   offsetof(__typeof__(*(copy)), id))
+/* The same, and it is there no more. */
+bool noted_take(int fd, const void *key, void *value);
 
-#define entry_write(fd, key, noted, flags)                                    \
-	({                                                                    \
-		__typeof__(noted) __v = (noted);                              \
-		__v->id = entry_new_id();                                     \
-		entry_put(fd, key, sizeof(*(key)), __v, sizeof(*__v), flags); \
-	})
+/* Every entry is passed to each, one may be twice. While the table grows or
+ * shrinks some are missed: lib/rhashtable.c, rhashtable_next_key(). So each may
+ * not delete any. False if the table changes faster than it can be read, or
+ * cannot be.
+ */
+bool entries_each(int fd, size_t key_size, size_t value_size,
+		  void (*each)(void *ctx, const void *key, const void *value),
+		  void *ctx);
 
 #endif

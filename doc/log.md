@@ -94,7 +94,10 @@ LogLevelMax=debug
 | `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由被别的程序删掉，已经补回 |
 | `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down` | 补不回去，5 秒后再试；重试时是 `debug` |
 | `notice` | `net: netlink receive buffer overrun, re-reading everything` | 短时间里接口和地址变化太多 |
-| `warning` | `load: map local_addrs: Argument list too long` | 表满了或者内核没有内存 |
+| `notice` | `sweep: table lan_flows full, dropped 32768 oldest entries` | 一张表到了 65536 条，占得最多的让出了最旧的 |
+| `warning` | `sweep: lan_flows: Operation not permitted` | 内核不让看或者不让删这张表里的记录，60 秒后再试 |
+| `warning` | `net: too many addresses, only first 4096 are known` | 本机的地址太多，后面的不认作本机的 |
+| `warning` | `load: map uplinks: Cannot allocate memory` | 内核没有内存 |
 | `warning` | `load: socket iterator: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
 | `warning` | `dns: failed to record address: Cannot allocate memory` | `domain()` 对这个地址不成立 |
 | `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 这个 TCP 查询没有回答 |

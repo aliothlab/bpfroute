@@ -54,8 +54,6 @@ static const struct {
 } stats[STAT_MAX] = {
 	[STAT_INSERT_FAILED] = { "insert_failed",
 				 "entries a full table did not take" },
-	[STAT_ENTRY_REUSED] = { "entry_reused",
-				"entries replaced while they were read" },
 	[STAT_NO_STORAGE] = { "no_storage",
 			      "sockets left without storage of their own" },
 	[STAT_NO_FLOW] = { "no_flow", "packets of a connection not known" },
@@ -185,6 +183,18 @@ static void lines_free(struct lines *l)
 	*l = (struct lines){};
 }
 
+/* A table may show the same entry twice while it changes. */
+static bool is_repeated(const struct lines *l, size_t i)
+{
+	int c;
+
+	for (c = 0; i && c < CELLS && l->cells[i][c]; c++)
+		if (!l->cells[i - 1][c] ||
+		    strcmp(l->cells[i][c], l->cells[i - 1][c]))
+			return false;
+	return i;
+}
+
 static void lines_print(const struct lines *l, const char *title, int indent)
 {
 	int width[CELLS] = {}, gap, c;
@@ -197,6 +207,8 @@ static void lines_print(const struct lines *l, const char *title, int indent)
 			if (width[c] < (int)strlen(l->cells[i][c]))
 				width[c] = strlen(l->cells[i][c]);
 	for (i = 0; i < l->n; i++) {
+		if (is_repeated(l, i))
+			continue;
 		gap = indent + 2;
 		for (c = 0; c < CELLS && l->cells[i][c]; c++) {
 			printf("%*s%s", gap, "", l->cells[i][c]);
@@ -220,36 +232,43 @@ static char **add_connection(struct lines *l, __u8 proto, const char *from,
 	return at;
 }
 
-static void find_flows(struct lines *l, const char *map, int names,
-		       const struct ip *dst)
-{
-	struct flow_key key, next;
-	char dev[IF_NAMESIZE];
-	int fd = pin_open(map);
-	struct timespec ts;
-	struct flow f;
-	bool more;
-	int idle;
+struct search {
+	struct lines *lines;
+	const struct ip *dst;
+	int names;
+	int diag;
+	__u32 now;
+};
 
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		idle = 0;
-		if (!memcmp(&key.daddr, dst, sizeof(*dst)) &&
-		    entry_read(fd, &key, &f) && f.kind == FLOW_DECIDED &&
-		    is_current(f.out, f.gen) &&
-		    FLOW_DONE(f.state) != FLOW_OVER &&
-		    (!key.ifindex || if_indextoname(key.ifindex, dev)))
-			idle = (int)((__u32)ts.tv_sec - FLOW_SEEN(f.state)) + 1;
-		if (idle && (key.proto != IPPROTO_UDP || idle <= UDP_IDLE))
-			cell(&add_connection(l, key.proto,
-					     key.ifindex ? dev : "host",
-					     &key.saddr, key.sport, key.dport,
-					     out_name(names, f.out))[4],
-			     "idle %d s", idle - 1);
-		key = next;
-	}
+static void each_flow(void *ctx, const void *k, const void *value)
+{
+	const struct flow_key *key = k;
+	const struct flow *f = value;
+	__u32 bits = NOTED_BITS(f->noted.state);
+	struct search *s = ctx;
+	char dev[IF_NAMESIZE];
+	int idle = (int)(s->now - NOTED_SEEN(f->noted.state));
+
+	if (memcmp(&key->daddr, s->dst, sizeof(*s->dst)) ||
+	    f->kind != FLOW_DECIDED || !is_current(f->out, f->gen) ||
+	    (bits & FLOW_OVER) == FLOW_OVER || bits & NOTED_GONE ||
+	    (key->proto == IPPROTO_UDP && idle > UDP_IDLE) ||
+	    (key->ifindex && !if_indextoname(key->ifindex, dev)))
+		return;
+	cell(&add_connection(s->lines, key->proto, key->ifindex ? dev : "host",
+			     &key->saddr, key->sport, key->dport,
+			     out_name(s->names, f->out))[4],
+	     "idle %d s", idle > 0 ? idle : 0);
+}
+
+static void
+read_all(const char *map, size_t key_size, size_t value_size,
+	 void (*each)(void *ctx, const void *key, const void *value), void *ctx)
+{
+	int fd = pin_open(map);
+
+	if (!entries_each(fd, key_size, value_size, each, ctx))
+		die("map %s: %s", map, strerror(errno));
 	close(fd);
 }
 
@@ -296,31 +315,38 @@ static bool connected(int diag, const struct redirect_key *key)
 	       answer.msg.idiag_timer != IDIAG_TIMER_TIMEWAIT;
 }
 
-static void find_clients(struct lines *l, int names, const struct ip *dst)
+static void each_client(void *ctx, const void *k, const void *value)
 {
-	int diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
-			  NETLINK_SOCK_DIAG);
-	struct redirect_key key, next;
-	int fd = pin_open("tcp_redirects");
-	struct redirect c;
-	bool more;
+	const struct redirect_key *key = k;
+	const struct redirect *c = value;
+	struct search *s = ctx;
 
-	if (diag < 0)
+	if (c->out < OUT_MAX && is_current(c->out, c->gen) &&
+	    !memcmp(&c->to.ip, s->dst, sizeof(*s->dst)) &&
+	    connected(s->diag, key))
+		add_connection(s->lines, IPPROTO_TCP, "host", &key->ip,
+			       key->port, c->to.port,
+			       out_name(s->names, c->out));
+}
+
+static void find_connections(struct lines *l, int names, const struct ip *dst)
+{
+	struct search s = { .lines = l, .dst = dst, .names = names };
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	s.now = ts.tv_sec;
+	s.diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
+			NETLINK_SOCK_DIAG);
+	if (s.diag < 0)
 		die("sock_diag: %s", strerror(errno));
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (entry_read(fd, &key, &c) && c.out < OUT_MAX &&
-		    is_current(c.out, c.gen) &&
-		    !memcmp(&c.to.ip, dst, sizeof(*dst)) &&
-		    connected(diag, &key))
-			add_connection(l, IPPROTO_TCP, "host", &key.ip,
-				       key.port, c.to.port,
-				       out_name(names, c.out));
-		key = next;
-	}
-	close(diag);
-	close(fd);
+	read_all("tcp_redirects", sizeof(struct redirect_key),
+		 sizeof(struct redirect), each_client, &s);
+	read_all("host_flows", sizeof(struct flow_key), sizeof(struct flow),
+		 each_flow, &s);
+	read_all("lan_flows", sizeof(struct flow_key), sizeof(struct flow),
+		 each_flow, &s);
+	close(s.diag);
 }
 
 static void add_name(struct lines *l, const struct asked_name *a, bool must)
@@ -363,41 +389,57 @@ static void show_names(struct lines *found, int indent)
 	lines_free(&l);
 }
 
-/* The names that the address stands for, to a program or a LAN host: those with
- * must, and the last one if it is not one of them.
- */
-static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
-{
-	int domains = pin_open("config/domains");
-	int names = pin_open("domain_names");
-	int count = pin_open("flushes");
-	struct domain_key key, next;
-	struct known_domain known;
-	__u32 zero = 0, flushed, at;
-	struct asked_name a;
-	bool more, shown;
+struct names {
+	struct lines *lines;
+	const struct ip *dst;
+	int domains;
+	int names;
+	__u32 flushed;
+};
 
-	if (bpf_map_lookup_elem(count, &zero, &flushed))
-		die("map flushes: %s", strerror(errno));
-	close(count);
-	more = !bpf_map_get_next_key(domains, NULL, &key);
-	for (; more; key = next) {
-		more = !bpf_map_get_next_key(domains, &key, &next);
-		if (key.kind != kind || memcmp(&key.ip, dst, sizeof(*dst)) ||
-		    !published(domains, &key, &known) ||
-		    known.flushed != flushed)
-			continue;
-		shown = false;
-		for (at = known.must;
-		     at && record_name(names, &key, at - 1, &a); at = a.next) {
-			add_name(l, &a, true);
-			shown |= at - 1 == known.last;
-		}
-		if (!shown && record_name(names, &key, known.last, &a))
-			add_name(l, &a, false);
+/* The names that the address stands for, to a program or a LAN host: those with
+ * must, and the last one if it is not one of them. The value that came with the
+ * key was not read under its lock.
+ */
+static void each_domain(void *ctx, const void *k, const void *value)
+{
+	const struct domain_key *key = k;
+	struct known_domain known;
+	struct names *n = ctx;
+	struct asked_name a;
+	bool shown = false;
+	__u32 at;
+
+	(void)value;
+	if (key->kind == ASKED_BY_PROCESS ||
+	    memcmp(&key->ip, n->dst, sizeof(*n->dst)) ||
+	    !published(n->domains, key, &known) || known.flushed != n->flushed)
+		return;
+	for (at = known.must; at && record_name(n->names, key, at - 1, &a);
+	     at = a.next) {
+		add_name(n->lines, &a, true);
+		shown |= at - 1 == known.last;
 	}
-	close(domains);
-	close(names);
+	if (!shown && record_name(n->names, key, known.last, &a))
+		add_name(n->lines, &a, false);
+}
+
+static void find_names(struct lines *l, const struct ip *dst)
+{
+	struct names n = { .lines = l,
+			   .dst = dst,
+			   .domains = pin_open("config/domains"),
+			   .names = pin_open("domain_names") };
+	int flushes = pin_open("flushes");
+	__u32 zero = 0;
+
+	if (bpf_map_lookup_elem(flushes, &zero, &n.flushed))
+		die("map flushes: %s", strerror(errno));
+	read_all("config/domains", sizeof(struct domain_key),
+		 sizeof(PUBLISHED(struct known_domain)), each_domain, &n);
+	close(flushes);
+	close(n.domains);
+	close(n.names);
 }
 
 /* The outbound of a connection to the address from somebody that no condition
@@ -420,13 +462,10 @@ static void route_address(const struct ip *dst, __u64 bits, int indent)
 		die("route: %s", strerror(errno));
 	printf("%*s%s -> %s\n", indent, "", ip_str(dst),
 	       out_name(names, run.retval));
-	find_names(&asked, ASKED_BY_PROGRAM, dst);
-	find_names(&asked, ASKED_BY_LAN, dst);
+	find_names(&asked, dst);
 	show_names(&asked, indent + 2);
 	lines_free(&asked);
-	find_clients(&connections, names, dst);
-	find_flows(&connections, "host_flows", names, dst);
-	find_flows(&connections, "lan_flows", names, dst);
+	find_connections(&connections, names, dst);
 	lines_sort(&connections);
 	lines_print(&connections, "connections", indent + 2);
 	lines_free(&connections);
