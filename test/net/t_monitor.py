@@ -330,8 +330,8 @@ def tests_monitor():
         check("the child can gain none", field("NoNewPrivs") == "1", field("NoNewPrivs"))
         fds = [os.readlink(f"/proc/{kids[0]}/fd/{f}") for f in os.listdir(f"/proc/{kids[0]}/fd")]
         bpf = sorted(f for f in fds if "bpf" in f)
-        check("of the kernel programs the child holds the event stream and eight tables to read",
-              bpf == ["anon_inode:bpf-map"] * 9, bpf)
+        check("of the kernel programs the child holds the event stream and seven tables to read",
+              bpf == ["anon_inode:bpf-map"] * 8, bpf)
         check("the child holds no file", not [f for f in fds if f.startswith("/") and not f.startswith("/dev/null")], fds)
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",

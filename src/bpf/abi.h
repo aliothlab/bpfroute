@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 14
+#define ABI 15
 
 #define LOOPBACK_IFINDEX 1
 
@@ -21,6 +21,7 @@
 #define RULE_MAX 256
 #define PROC_NAME 64
 #define DNS_NAME 256
+#define DOMAINS_MAX 32768
 #define UNIT_NAME 256
 #define CGROUP_PATH 1024
 #define CGROUPS_MAX 65536
@@ -168,36 +169,42 @@ struct udp_local_addr {
 	__u64 id;
 };
 
-/* An address and who was answered with it: a process, or a LAN host's MAC. */
+/* An address and who was answered with it: a process, a program whichever of its
+ * processes it was, or a LAN host. The number of the process and the MAC stand
+ * in place of the cgroup.
+ */
+enum { ASKED_BY_PROCESS, ASKED_BY_PROGRAM, ASKED_BY_LAN };
+
 struct domain_key {
 	struct ip ip;
-	__u64 who;
+	__u32 kind;
+	__u32 pad;
+	struct program who;
 };
 
-/* the same for whichever process of a program was the last */
-struct program_key {
-	struct ip ip;
-	struct program program;
-};
-
-/* The conditions of route that name the domain that the address was last
- * answered for, if any. It counts while flushed is what the table flushes
- * says. order and place are the daemon's, see records.c.
+/* The conditions of route that name the domain that an address was last answered
+ * for, if any. It counts while flushed is what the table flushes says. last is
+ * where the name stands in domain_names.
  */
 struct known_domain {
 	__u64 bits;
-	__u64 order;
 	__u32 flushed;
-	__u32 place;
+	__u32 last;
 };
 
-/* The programs read known alone; the name is there for the next configuration
- * to find its own conditions, and who asked, a program or a LAN host by its MAC
- * in place of the cgroup, for the daemon.
+/* A name that an address was answered for, the last one or not. order: 0 if
+ * nothing stands here, otherwise the greater the later. who: the process or the
+ * MAC.
  */
-struct addr_domain {
-	struct known_domain known;
-	struct program who;
+struct asked_name {
+	__u64 order;
+	__u32 flushed;
+	__u32 pad0;
+	struct ip ip;
+	__u32 kind;
+	__u32 pad;
+	__u64 who;
+	struct program program;
 	char name[DNS_NAME];
 };
 
@@ -277,8 +284,8 @@ struct dns_query_key {
 	__u32 number;
 };
 
-/* Who sent a hijacked query: its conditions, who it is in a domain_key, the
- * program, if it is one of this host, and the interface it came in on if not.
+/* Who sent a hijacked query: its conditions, the process and the program, or the
+ * MAC and the interface it came in on.
  */
 struct dns_query_src {
 	__u64 bits;

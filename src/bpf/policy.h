@@ -54,49 +54,43 @@ static __noinline __maybe_unused __u64 addr_bits(const struct ip *ip)
 	return bits ? *bits : 0;
 }
 
-static __always_inline bool known_bits(const struct known_domain *known,
+static __always_inline bool known_bits(const struct domain_key *key,
 				       __u64 *bits)
 {
 	__u32 zero = 0, *flushed = bpf_map_lookup_elem(&flushes, &zero);
+	struct known_domain known;
 
-	*bits = known->bits;
-	return flushed && *flushed == known->flushed;
+	if (!published(&domains, key, &known) || !flushed ||
+	    *flushed != known.flushed)
+		return false;
+	*bits = known.bits;
+	return true;
 }
 
-/* The conditions on the domain that this address was last answered for to who
- * connects now. A process that has not asked itself may be one of several that
- * a program consists of, so the last answer to any of its own counts, and no
- * other program's. Without a program who is a LAN host.
+/* The conditions on the domains that count for this address to who connects now.
+ * A process that has not asked itself may be one of several that a program
+ * consists of, so what was answered to any of its own counts, and no other
+ * program's. Without a program who is a LAN host.
  */
 static __noinline __maybe_unused __u64
 domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 {
-	struct known_domain known;
+	struct domain_key key = {
+		.kind = program ? ASKED_BY_PROCESS : ASKED_BY_LAN,
+		.who.cgroup = who,
+	};
 	__u64 bits = 0;
-	union {
-		struct domain_key domain;
-		struct program_key program;
-	} key;
 
 	if (!ip)
 		return 0;
-	key.domain.ip = *ip;
-	key.domain.who = who;
-	if (!program) {
-		if (published(&lan_domains, &key.domain, &known) &&
-		    known_bits(&known, &bits))
-			return bits;
+	key.ip = *ip;
+	if ((who || !program) && known_bits(&key, &bits))
+		return bits;
+	if (!program || !program->proc[0])
 		return 0;
-	}
-	if (who && published(&process_domains, &key.domain, &known) &&
-	    known_bits(&known, &bits))
-		return bits;
-	key.program.program = *program;
-	if (program->proc[0] &&
-	    published(&program_domains, &key.program, &known) &&
-	    known_bits(&known, &bits))
-		return bits;
-	return 0;
+	key.kind = ASKED_BY_PROGRAM;
+	key.who = *program;
+	return known_bits(&key, &bits) ? bits : 0;
 }
 
 static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,

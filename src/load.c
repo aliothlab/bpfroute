@@ -297,34 +297,6 @@ static void place_outbounds(void)
 	conf.nouts = OUT_MAX;
 }
 
-static int pinned_map(const char *name)
-{
-	char path[64];
-
-	snprintf(path, sizeof(path), CONFIG_DIR "/%s", name);
-	return bpf_obj_get(path);
-}
-
-static void carry_records(void)
-{
-	struct record_maps maps = {
-		.process = bpf_map__fd(skel->maps.process_domains),
-		.program = bpf_map__fd(skel->maps.program_domains),
-		.lan = bpf_map__fd(skel->maps.lan_domains),
-		.flushes = bpf_map__fd(skel->maps.flushes),
-	}, before = {
-		.process = pinned_map("process_domains"),
-		.program = pinned_map("program_domains"),
-		.lan = pinned_map("lan_domains"),
-	};
-
-	records_init(&maps);
-	records_carry(&before);
-	close(before.process);
-	close(before.program);
-	close(before.lan);
-}
-
 /* What belongs to this configuration alone takes the place of what belonged
  * to the one before in one step: whoever opens it finds all of the one or all
  * of the other. The programs that are still attached keep theirs.
@@ -333,9 +305,7 @@ static void exchange_maps(void)
 {
 	struct bpf_map *const maps[] = { skel->maps.outbound_names,
 					 skel->maps.outbounds,
-					 skel->maps.process_domains,
-					 skel->maps.program_domains,
-					 skel->maps.lan_domains };
+					 skel->maps.domains };
 	char path[64];
 	unsigned int i;
 
@@ -590,7 +560,9 @@ void prog_load(void)
 	drop_stale_pins(&was);
 	place_outbounds();
 	fill();
-	carry_records();
+	records_init(bpf_map__fd(skel->maps.domains),
+		     bpf_map__fd(skel->maps.domain_names),
+		     bpf_map__fd(skel->maps.flushes));
 
 	cfg = &skel->bss->cfg;
 	cfg->netns = netns;

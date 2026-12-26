@@ -304,14 +304,12 @@ static void tell_monitor(const struct ip *client,
 static void record(const struct ip *client, const struct dns_query_src *query,
 		   const struct answer *a)
 {
-	__u64 bits = conf_domain_bits(&conf, a->name);
 	bool conflict = false;
 	int i;
 
 	for (i = 0; i < a->n; i++)
 		if (global_unicast(&a->ips[i]))
-			conflict |=
-				records_put(query, &a->ips[i], bits, a->name);
+			conflict |= records_put(query, &a->ips[i], a->name);
 	if (conflict)
 		stats_count(STAT_DOMAIN_CONFLICT);
 	if (notes_fd >= 0)
