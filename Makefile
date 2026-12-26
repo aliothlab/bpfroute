@@ -13,15 +13,26 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
 
 SOURCES = $(wildcard src/*.c)
-HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
+HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h \
+	  src/bpf/origin.h
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
 BPF = data socket host lan proxy older unix unit query
+
+all: bpfroute shadowsocks
 
 bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 	  src/monitor.html
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
 		-fPIE $(SOURCES) -o $@ \
 		$(LDFLAGS) -pie -lbpf -lsystemd
+
+# a program of its own, which bpfroute only gives a configuration
+SS_SOURCES = $(wildcard src/ss/*.c)
+SS_HEADERS = $(wildcard src/ss/*.h) src/bpf/origin.h
+
+shadowsocks: $(SS_SOURCES) $(SS_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
+		-fPIE $(SS_SOURCES) -o $@ $(LDFLAGS) -pie -lcrypto
 
 src/bpfroute.skel.h: $(BPF:%=src/bpf/%.o)
 	$(BPFTOOL) gen object src/bpfroute.o $^
@@ -43,7 +54,7 @@ UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check d
 SANITIZE ?=
 check: export UBSAN_OPTIONS = halt_on_error=1
 
-check: $(UNIT:%=test/unit/%)
+check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/unit/conf.sh test/unit/conf-check
 	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
 	test/unit/domain-check
@@ -53,6 +64,8 @@ check: $(UNIT:%=test/unit/%)
 	test/unit/dns-check
 	test/unit/log-check
 	test/unit/sweep-check
+	test/ss/unit
+	test/ss/conf.sh ./shadowsocks
 
 test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
@@ -74,6 +87,41 @@ test/unit/sweep-check: src/sweep.c
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
 		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
+
+SS_PARTS = $(filter-out src/ss/main.c src/ss/net.c src/ss/tcp.c src/ss/udp.c, \
+	   $(SS_SOURCES))
+SS_SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+	 -fno-sanitize-recover=undefined
+
+test/ss/unit: test/ss/unit.c $(SS_PARTS) $(SS_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
+		$< $(SS_PARTS) -o $@ $(LDFLAGS) -lcrypto
+
+test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
+	$(CLANG) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
+		-lcrypto
+
+# finds its own memory errors, and at SIGUSR1 what it has lost
+shadowsocks-san: $(SS_SOURCES) test/ss/leak.c $(SS_HEADERS)
+	$(CC) $(SS_SAN) $(WARN) -DVERSION='"$(VERSION)"' $(SS_SOURCES) \
+		test/ss/leak.c -o $@ -lcrypto
+
+test/ss/origin.bpf.o: test/ss/origin.bpf.c src/bpf/origin.h
+	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
+
+FUZZ_SECONDS ?= 60
+fuzz-shadowsocks: test/ss/fuzz
+	mkdir -p test/ss/corpus
+	test/ss/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 \
+		-print_final_stats=1 test/ss/corpus
+
+# needs root, python3 with cryptography, and a machine that is there for this
+# alone
+check-shadowsocks: shadowsocks test/ss/origin.bpf.o
+	test/ss/run.py
+
+check-shadowsocks-san: shadowsocks-san test/ss/origin.bpf.o
+	SHADOWSOCKS=$(CURDIR)/shadowsocks-san test/ss/run.py
 
 # make check-plan KERNEL_SOURCE=...
 check-plan:
@@ -104,10 +152,16 @@ test/bpf/prog: test/bpf/prog.c src/table.c src/entry.c src/publish.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
 		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf
 
-install: bpfroute
+UNITS = bpfroute.service bpfroute-server.path bpfroute-server.service \
+	bpfroute-client.path bpfroute-client.service
+
+install: bpfroute shadowsocks
 	install -Dm755 bpfroute $(DESTDIR)$(PREFIX)/bin/bpfroute
-	install -Dm644 systemd/bpfroute.service \
-		$(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service
+	install -Dm755 shadowsocks $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/lib/systemd/system \
+		$(UNITS:%=systemd/%)
+	install -Dm644 systemd/bpfroute.sysusers \
+		$(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf
 	install -Dm644 systemd/bpfroute.tmpfiles \
 		$(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
 	install -Dm644 shell-completion/bash/bpfroute \
@@ -119,19 +173,24 @@ install: bpfroute
 	test -e $(DESTDIR)/etc/bpfroute/bpfroute.conf || \
 		install -Dm644 etc/bpfroute.conf \
 			$(DESTDIR)/etc/bpfroute/bpfroute.conf
+	test -n "$(DESTDIR)" || systemd-sysusers bpfroute.conf
 	test -n "$(DESTDIR)" || systemd-tmpfiles --create bpfroute.conf
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
-	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
+	      $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks \
+	      $(UNITS:%=$(DESTDIR)$(PREFIX)/lib/systemd/system/%) \
+	      $(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute \
 	      $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_bpfroute \
 	      $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/bpfroute.fish
 
 clean:
-	rm -f bpfroute src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
+	rm -f bpfroute shadowsocks shadowsocks-san test/ss/unit test/ss/fuzz \
+	      test/ss/origin.bpf.o \
+	      src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
 	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)
 
-.PHONY: check check-plan check-page check-completion check-bpf install uninstall clean
+.PHONY: all check check-shadowsocks check-shadowsocks-san fuzz-shadowsocks check-plan check-page check-completion check-bpf install uninstall clean

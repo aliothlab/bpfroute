@@ -8,3 +8,9 @@
 __pycache__/
 /test/bpf/*.o
 /test/bpf/*.skel.h
+/shadowsocks
+/shadowsocks-san
+/test/ss/unit
+/test/ss/fuzz
+/test/ss/corpus/
+/test/ss/*.o

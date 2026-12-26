@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* What can be tested without a network. The names are those of
+ * doc/shadowsocks-test-plan.md, the output is KTAP.
+ */
+#include <arpa/inet.h>
+#include <endian.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "../../src/ss/blake3.h"
+#include "../../src/ss/dns.h"
+#include "../../src/ss/log.h"
+#include "../../src/ss/loop.h"
+#include "../../src/ss/proto.h"
+
+static int count, failed;
+
+static void ok(const char *name, bool good, const char *what)
+{
+	failed += !good;
+	printf("%s %d [%s] %s\n", good ? "ok" : "not ok", ++count, name, what);
+}
+
+static void unhex(uint8_t *out, const char *s)
+{
+	for (; *s; s += 2)
+		sscanf(s, "%2hhx", out++);
+}
+
+static struct key key_of(uint8_t first)
+{
+	uint8_t raw[KEY];
+	char text[64];
+	struct key k = {};
+	int i;
+
+	for (i = 0; i < KEY; i++)
+		raw[i] = first + i;
+	EVP_EncodeBlock((uint8_t *)text, raw, KEY);
+	if (!key_set(&k, text, strlen(text)))
+		die("the key is not taken");
+	return k;
+}
+
+/* ---- crypto ---- */
+
+static void test_blake3(void)
+{
+	/* test_vectors.json of BLAKE3, those of one block */
+	static const struct {
+		size_t n;
+		const char *out;
+	} cases[] = {
+		{ 0,
+		  "2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d" },
+		{ 1,
+		  "b3e2e340a117a499c6cf2398a19ee0d29cca2bb7404c73063382693bf66cb06c" },
+		{ 2,
+		  "1f166565a7df0098ee65922d7fea425fb18b9943f19d6161e2d17939356168e6" },
+		{ 3,
+		  "440aba35cb006b61fc17c0529255de438efc06a8c9ebf3f2ddac3b5a86705797" },
+		{ 4,
+		  "f46085c8190d69022369ce1a18880e9b369c135eb93f3c63550d3e7630e91060" },
+		{ 5,
+		  "1f24eda69dbcb752847ec3ebb5dd42836d86e58500c7c98d906ecd82ed9ae47f" },
+		{ 6,
+		  "be96b30b37919fe4379dfbe752ae77b4f7e2ab92f7ff27435f76f2f065f6a5f4" },
+		{ 7,
+		  "dc3b6485f9d94935329442916b0d059685ba815a1fa2a14107217453a7fc9f0e" },
+		{ 8,
+		  "2b166978cef14d9d438046c720519d8b1cad707e199746f1562d0c87fbd32940" },
+		{ 63,
+		  "b6451e30b953c206e34644c6803724e9d2725e0893039cfc49584f991f451af3" },
+		{ 64,
+		  "a5c4a7053fa86b64746d4bb688d06ad1f02a18fce9afd3e818fefaa7126bf73e" },
+	};
+	struct blake3_context c;
+	uint8_t in[BLAKE3_BLOCK] = {}, out[32], want[32];
+	bool good = true;
+	size_t i, j;
+
+	c = blake3_context("BLAKE3 2019-12-27 16:29:52 test vectors context");
+	for (i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+		memset(in, 0, sizeof(in));
+		for (j = 0; j < cases[i].n; j++)
+			in[j] = j;
+		blake3_derive(&c, in, cases[i].n, out);
+		unhex(want, cases[i].out);
+		good &= !memcmp(out, want, sizeof(out));
+	}
+	ok("CR-02", good, "BLAKE3 as its authors' test vectors have it");
+}
+
+static void test_crypto(void)
+{
+	/* key 00..1f, salt 80..9f; made with the reference implementation of
+	 * BLAKE3 and python-cryptography
+	 */
+	static const char first[] =
+		"26845c543e620461e5de5f7806826948a2cda3ed6f";
+	static const char second[] =
+		"0f2f3612e9a18f2dbcb89333075a7b068ddd749de8";
+	static struct key k, bad; /* they stay, as in the program */
+	uint8_t salt[SALT], p[5 + TAG], q[5 + TAG], want[2][5 + TAG];
+	struct aead a, b;
+	bool good;
+	int i;
+
+	k = key_of(0);
+	for (i = 0; i < SALT; i++)
+		salt[i] = 0x80 + i;
+	unhex(want[0], first);
+	unhex(want[1], second);
+	aead_open(&a, &k, salt, SALT, true);
+	aead_open(&b, &k, salt, SALT, false);
+	good = true;
+	for (i = 0; i < 2; i++) {
+		memcpy(p, "hello", 5);
+		seal(&a, p, 5);
+		good &= !memcmp(p, want[i], sizeof(p));
+		good &= unseal(&b, p, 5) && !memcmp(p, "hello", 5);
+	}
+	ok("CR-01", good, "a sealed stream is as others make it");
+	good = true;
+	for (i = 0; i < 5 + TAG; i++) {
+		b.n = 0;
+		memcpy(q, want[0], sizeof(q));
+		q[i] ^= 1;
+		good &= !unseal(&b, q, 5);
+	}
+	b.n = 1;
+	memcpy(q, want[0], sizeof(q));
+	good &= !unseal(&b, q, 5);
+	ok("CR-05", good, "each changed byte is found, and a wrong place");
+	aead_close(&a);
+	aead_close(&b);
+
+	good = !key_set(&bad, "", 0) &&
+	       !key_set(&bad, "AAECAwQFBgcICQoLDA0ODw==", 24) &&
+	       /* bits behind the last byte that are not 0 */
+	       !key_set(&bad,
+			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh9=", 44) &&
+	       !key_set(&bad, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8A",
+			44) &&
+	       !key_set(&bad,
+			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh!=", 44) &&
+	       key_set(&bad,
+		       "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", 44);
+	ok("CF-04", good, "only the base64 of 32 bytes is a key");
+}
+
+/* ---- the window ---- */
+
+static void test_window(void)
+{
+	/* the same, in the simplest way there is */
+	static bool seen[1 << 20];
+	struct window w = {};
+	uint64_t top = 0, id;
+	bool good = true, fits;
+	int i, step;
+
+	for (i = 0; i < 2000000 && top < (1 << 20) - 5000; i++) {
+		step = random() % 100;
+		if (step < 60)
+			id = top + random() % 4;
+		else if (step < 98)
+			id = top -
+			     (top ? random() % (top < 2200 ? top : 2200) : 0);
+		else
+			id = top + random() % 4500;
+		fits = !seen[id] && (id >= top || top - id <= WINDOW);
+		if (window_fits(&w, id) != fits) {
+			good = false;
+			break;
+		}
+		if (!fits)
+			continue;
+		window_add(&w, id);
+		seen[id] = true;
+		if (id >= top)
+			top = id + 1;
+	}
+	ok("US-05", good, "the window does what a list of all would");
+	w = (struct window){};
+	good = window_fits(&w, 0) && !window_fits(&w, UINT64_MAX);
+	window_add(&w, UINT64_MAX - 1);
+	good &= !window_fits(&w, UINT64_MAX - 1) && !window_fits(&w, 0) &&
+		!window_fits(&w, UINT64_MAX) &&
+		window_fits(&w, UINT64_MAX - WINDOW) &&
+		!window_fits(&w, UINT64_MAX - WINDOW - 2);
+	ok("US-05", good, "it ends where the numbers do");
+}
+
+/* ---- the header ---- */
+
+static void test_header(void)
+{
+	static struct key k;
+	struct target t = {}, got;
+	struct request r;
+	uint8_t salt[SALT], out[REQUEST_MAX + 1000], *payload, data[1000] = {};
+	bool good = true, padded = true;
+	size_t len, n, i;
+
+	k = key_of(7);
+	strcpy(t.name, "example.com");
+	t.addr.sin6_port = htons(443);
+	for (i = 0; i <= 1000; i++) {
+		struct aead a;
+
+		n = request_make(&k, &a, &t, data, i, salt, out);
+		aead_close(&a);
+		good &= !request_first(&k, out, &r) &&
+			n == REQUEST_FIRST + r.rest + TAG &&
+			!request_second(&r, out + REQUEST_FIRST, &got, &payload,
+					&len) &&
+			len == i && !strcmp(got.name, t.name) &&
+			got.addr.sin6_port == t.addr.sin6_port;
+		aead_close(&r.aead);
+		padded &= i >= PAD_MAX ? r.rest == 15 + 2 + i :
+					 r.rest > 15 + 2 + i;
+	}
+	ok("TC-02", good, "what is made can be read, 0 to 1000 bytes");
+	ok("TC-02", padded, "padding for what is shorter than 900 only");
+}
+
+/* ---- names ---- */
+
+/* An answer with these records behind the question. */
+static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
+		     const void *records, size_t n, int count)
+{
+	qlen -= 11;
+	memcpy(p, q, qlen);
+	p[2] = 0x81;
+	p[3] = 0x80;
+	p[7] = count;
+	p[11] = 0;
+	memcpy(p + qlen, records, n);
+	return qlen + n;
+}
+
+static void test_dns(void)
+{
+	static const uint8_t records[] = {
+		0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 0xc0, 16,
+		/* the name written out, another kind, too short, too long */
+		1, 'b', 2, 't', 't', 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 192, 0, 2,
+		1, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 9, 0, 3, 2, 'h', 'i', 0xc0,
+		12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 3, 1, 2, 3, 0xc0, 12, 0, 1, 0, 1,
+		0, 0, 0, 9, 0, 4, 192, 0, 2, 2
+	};
+	uint8_t q[DNS_QUESTION_MAX], p[512], *exact;
+	struct in6_addr a[DNS_ADDRS];
+	size_t qlen, n, i;
+	bool good = true;
+	int r, last = -1;
+
+	qlen = dns_question(q, 0x1234, "a.tt", 1);
+	n = answer(p, q, qlen, records, sizeof(records), 5);
+	ok("DN-01",
+	   dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 2 &&
+		   a[0].s6_addr[15] == 1 && a[1].s6_addr[15] == 2 &&
+		   IN6_IS_ADDR_V4MAPPED(&a[0]),
+	   "behind an alias, between other records");
+	ok("DN-01", dns_answer(p, n, q, qlen, a, 1) == 1, "no more than asked");
+	for (i = 0; i <= n; i++) {
+		/* on the heap, where reading too far is noticed */
+		exact = malloc(i ? i : 1);
+		if (!exact)
+			die("no memory");
+		memcpy(exact, p, i);
+		r = dns_answer(exact, i, q, qlen, a, DNS_ADDRS);
+		free(exact);
+		good &= r >= last && (i >= qlen - 11 || r == -1);
+		last = r;
+	}
+	ok("DN-06", good, "cut anywhere: what is whole counts");
+	p[12 + 1] = 'A';
+	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 2;
+	p[12 + 1] = 'c';
+	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS) == -1;
+	p[12 + 1] = 'a';
+	p[3] = 0x83;
+	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 0;
+	ok("DN-06", good, "case, another name, an error");
+}
+
+/* ---- time ---- */
+
+static int fired[4], nfired;
+
+static void fire(struct timer *t);
+static struct timers queue = { .ms = 30, .fire = fire };
+static struct timer timers[4];
+
+static void fire(struct timer *t)
+{
+	fired[nfired++] = t - timers;
+	/* one that stops another that is due as well */
+	if (t == &timers[1])
+		timer_stop(&queue, &timers[3]);
+}
+
+static void test_timers(void)
+{
+	int64_t start;
+	int i;
+
+	loop_init();
+	timers_add(&queue);
+	for (i = 0; i < 4; i++)
+		timer_set(&queue, &timers[i]);
+	timer_stop(&queue, &timers[2]);
+	timer_stop(&queue, &timers[2]);
+	start = loop_now();
+	while (nfired < 2)
+		loop_once(1000);
+	loop_once(50);
+	ok("LF-07",
+	   nfired == 2 && !fired[0] && fired[1] == 1 &&
+		   loop_now() - start >= 30,
+	   "timers fire in turn, once, not when stopped");
+}
+
+int main(void)
+{
+	crypto_init();
+	puts("KTAP version 1");
+	test_blake3();
+	test_crypto();
+	test_window();
+	test_header();
+	test_dns();
+	test_timers();
+	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
+	       failed);
+	return !!failed;
+}

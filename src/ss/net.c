@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#define pr_fmt(fmt) "net: " fmt
+#include <arpa/inet.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include "log.h"
+#include "net.h"
+
+static int helper = -1;
+
+const char *show(const struct sockaddr_in6 *a)
+{
+	static char out[INET6_ADDRSTRLEN + 8];
+	char ip[INET6_ADDRSTRLEN];
+	const struct in6_addr *i = &a->sin6_addr;
+
+	if (IN6_IS_ADDR_V4MAPPED(i)) {
+		inet_ntop(AF_INET, i->s6_addr + 12, ip, sizeof(ip));
+		snprintf(out, sizeof(out), "%s:%d", ip, ntohs(a->sin6_port));
+	} else {
+		inet_ntop(AF_INET6, i, ip, sizeof(ip));
+		snprintf(out, sizeof(out), "[%s]:%d", ip, ntohs(a->sin6_port));
+	}
+	return out;
+}
+
+/* For options that every kernel this runs on has. */
+void set(int fd, int level, int option, int value)
+{
+	if (setsockopt(fd, level, option, &value, sizeof(value)))
+		pr_warn_ratelimited("setsockopt %d %d: %s", level, option,
+				    strerror(errno));
+}
+
+int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
+	       const char *what, const char *name)
+{
+	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	int on = 1;
+
+	if (fd < 0)
+		die("%s '%s': socket: %s", what, name, strerror(errno));
+	/* also where net.ipv6.bindv6only is 1 */
+	set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
+	/* A connection may still be on its way out. A client answers from other
+	 * addresses with any port, this one too: both sockets have to allow
+	 * that. That nobody else makes use of it, the kernel programs see to.
+	 */
+	set(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+	/* this one is for IPv6 too: both are the same bit */
+	if (transparent &&
+	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)))
+		die("%s '%s': IPV6_TRANSPARENT: %s, it needs CAP_NET_RAW", what,
+		    name, strerror(errno));
+	if (bind(fd, (const void *)at, sizeof(*at)) ||
+	    (type == SOCK_STREAM && listen(fd, SOMAXCONN)))
+		die("%s '%s': %s %s: %s", what, name,
+		    type == SOCK_STREAM ? "tcp" : "udp", show(at),
+		    strerror(errno));
+	return fd;
+}
+
+bool net_inside(const struct in6_addr *a)
+{
+	const uint8_t *v4 = a->s6_addr + 12;
+
+	if (IN6_IS_ADDR_V4MAPPED(a))
+		return !v4[0] || v4[0] == 127 || v4[0] >= 224 ||
+		       (v4[0] == 169 && v4[1] == 254);
+	return IN6_IS_ADDR_UNSPECIFIED(a) || IN6_IS_ADDR_LOOPBACK(a) ||
+	       IN6_IS_ADDR_V4COMPAT(a) || IN6_IS_ADDR_LINKLOCAL(a) ||
+	       IN6_IS_ADDR_MULTICAST(a);
+}
+
+bool net_itself(const struct client *c, const struct sockaddr_in6 *to)
+{
+	struct sockaddr_in6 a = *to;
+	bool own;
+	int fd;
+
+	if (net_inside(&a.sin6_addr))
+		return true;
+	if (ntohs(a.sin6_port) != c->port)
+		return false;
+	/* only an address of this machine can be bound */
+	a.sin6_port = 0;
+	fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	own = fd < 0 || !bind(fd, (void *)&a, sizeof(a));
+	if (fd >= 0)
+		close(fd);
+	return own;
+}
+
+/* A socket bound to at, or -errno. It is an address of someone else: the server
+ * says which, and must not get to speak for this machine, or to hear what is
+ * sent to a program of it.
+ */
+static int helper_bind(const struct sockaddr_in6 *at)
+{
+	int fd, on = 1, error;
+
+	if (net_inside(&at->sin6_addr))
+		return -EACCES;
+	fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -errno;
+	/* another proxy may answer from the same address, and allows it too */
+	set(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+	if (!bind(fd, (const void *)at, sizeof(*at)) ||
+	    errno != EADDRNOTAVAIL) {
+		close(fd);
+		return -EACCES;
+	}
+	/* this one is for IPv4 too: both are the same bit */
+	if (!setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)) &&
+	    !bind(fd, (const void *)at, sizeof(*at)))
+		return fd;
+	error = errno;
+	close(fd);
+	return -error;
+}
+
+union passed {
+	char buf[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr align;
+};
+
+static void helper_run(int ask)
+{
+	struct sockaddr_in6 at;
+	int fd;
+
+	while (read(ask, &at, sizeof(at)) == sizeof(at)) {
+		union passed passed = {};
+		struct iovec v = { &fd, sizeof(fd) };
+		struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1 };
+		struct cmsghdr *c;
+
+		fd = helper_bind(&at);
+		if (fd >= 0) {
+			m.msg_control = passed.buf;
+			m.msg_controllen = sizeof(passed.buf);
+			c = CMSG_FIRSTHDR(&m);
+			c->cmsg_level = SOL_SOCKET;
+			c->cmsg_type = SCM_RIGHTS;
+			c->cmsg_len = CMSG_LEN(sizeof(int));
+			memcpy(CMSG_DATA(c), &fd, sizeof(fd));
+		}
+		if (sendmsg(ask, &m, MSG_NOSIGNAL) < 0)
+			break;
+		if (fd >= 0)
+			close(fd);
+	}
+	_exit(0);
+}
+
+void helper_start(void)
+{
+	int pair[2];
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+		die("socketpair: %s", strerror(errno));
+	switch (fork()) {
+	case -1:
+		die("fork: %s", strerror(errno));
+	case 0:
+		close(pair[0]);
+		signal(SIGTERM, SIG_IGN); /* it ends when the other does */
+		signal(SIGINT, SIG_IGN);
+		helper_run(pair[1]);
+	}
+	close(pair[1]);
+	helper = pair[0];
+}
+
+/* It answers at once: neither call of helper_bind() waits. */
+int helper_socket(const struct sockaddr_in6 *at)
+{
+	union passed passed;
+	int fd;
+	struct iovec v = { &fd, sizeof(fd) };
+	struct msghdr m = { .msg_iov = &v,
+			    .msg_iovlen = 1,
+			    .msg_control = passed.buf,
+			    .msg_controllen = sizeof(passed.buf) };
+	struct cmsghdr *c;
+
+	if (send(helper, at, sizeof(*at), MSG_NOSIGNAL) != sizeof(*at) ||
+	    recvmsg(helper, &m, MSG_CMSG_CLOEXEC) != sizeof(fd))
+		die("the helper has gone");
+	if (fd < 0) {
+		errno = -fd;
+		return -1;
+	}
+	c = CMSG_FIRSTHDR(&m);
+	if (!c || c->cmsg_type != SCM_RIGHTS) {
+		/* no descriptor was left for it here */
+		errno = EMFILE;
+		return -1;
+	}
+	memcpy(&fd, CMSG_DATA(c), sizeof(fd));
+	return fd;
+}

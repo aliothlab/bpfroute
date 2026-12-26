@@ -1,0 +1,1183 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""What the world sees. As root, in a throwaway virtual machine; the names are
+those of doc/shadowsocks-test-plan.md, the output is KTAP. run.py [SECTION...]"""
+import collections, hashlib, json, os, random, resource, signal, socket, struct, subprocess, sys, threading, time, traceback
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from env import *
+import wire
+
+REPO = os.path.realpath(os.path.dirname(os.path.abspath(__file__)) + "/../..")
+BIN = os.environ.get("SHADOWSOCKS", REPO + "/shadowsocks")
+SAN = BIN.endswith("-san")   # it takes more memory
+KEY, KEY2, FARKEY, FAKEKEY = (wire.new_key() for _ in range(4))
+SERVER, SERVER6 = (HOME4, 10000), (HOME6, 10000)
+FAKE = "2001:db8:2::2"
+CONF = f"""
+server main {{
+	listen = 10000
+	key    = {wire.b64(KEY)}
+}}
+server second {{
+	listen = 10.9.0.2:10001
+	key    = {wire.b64(KEY2)}
+}}
+client far {{
+	port   = 34684
+	server = {FAR}:8443
+	key    = {wire.b64(FARKEY)}
+}}
+client fake {{
+	port   = 34685
+	server = [{FAKE}]:8444
+	key    = {wire.b64(FAKEKEY)}
+}}
+"""
+results, sections = [], []
+
+
+def ok(name, good, what=""):
+    results.append(bool(good))
+    print(f"{'ok' if good else 'not ok'} {len(results)} [{name}] {what}", flush=True)
+
+
+def section(f):
+    sections.append(f)
+    return f
+
+
+def write(name, text):
+    path = f"{RUN}/{name}"
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=()):
+    return start(ns, BIN, "-c", write(log + ".conf", conf), log=log, wait=ports, prefix=prefix)
+
+
+def read_all(s, limit=1 << 30):
+    out = b""
+    while len(out) < limit:
+        p = s.recv(1 << 18)
+        if not p:
+            break
+        out += p
+    return out
+
+
+def exactly(s, n):
+    out = bytearray()
+    while len(out) < n:
+        p = s.recv(min(1 << 18, n - len(out)))
+        if not p:
+            raise EOFError(f"{len(out)} of {n}")
+        out += p
+    return bytes(out)
+
+
+def how_it_ends(s, timeout=3):
+    """What a prober sees: bytes and then reset, closed or still open."""
+    s.settimeout(timeout)
+    got = b""
+    try:
+        while True:
+            p = s.recv(65536)
+            if not p:
+                return got, "closed"
+            got += p
+    except ConnectionResetError:
+        return got, "reset"
+    except TimeoutError:
+        return got, "open"
+
+
+class Client:
+    """Speaks to our server by hand."""
+    def __init__(self, to, payload=b"", server=SERVER, key=KEY, ns="device", **more):
+        self.s = tcp(ns, server, bind=more.pop("bind", None))
+        data, self.up, self.salt = wire.request(key, to, payload, **more)
+        self.down = wire.Response(key, self.salt)
+        self.s.sendall(data)
+
+    def send(self, data):
+        self.s.sendall(self.up.chunk(data))
+
+    def want(self, n):
+        while len(self.down.data) < n:
+            p = self.s.recv(1 << 18)
+            if not p:
+                raise EOFError(f"{len(self.down.data)} of {n}")
+            self.down.feed(p)
+        out, self.down.data = self.down.data[:n], self.down.data[n:]
+        return out
+
+    def rest(self):
+        while p := self.s.recv(1 << 18):
+            self.down.feed(p)
+        out, self.down.data = self.down.data, b""
+        return out
+
+
+def fails(f, *errors):
+    try:
+        f()
+    except errors or (OSError, EOFError):
+        return True
+    return False
+
+
+def echo(s):
+    while p := s.recv(1 << 18):
+        s.sendall(p)
+    s.shutdown(socket.SHUT_WR)
+
+
+seen = collections.defaultdict(list)   # what reached a target, by port
+
+
+def targets():
+    def note(s):
+        port = s.getsockname()[1]
+        while p := s.recv(1 << 18):
+            seen[port].append(p)
+        seen[port].append(b"")
+
+    def first(s):       # speaks first, like SSH
+        s.sendall(b"hello")
+        echo(s)
+
+    def late(s):        # hears all, then answers
+        data = read_all(s)
+        s.sendall(hashlib.sha256(data).digest() * 1000)
+
+    def early(s):       # says it is done, and goes on listening
+        s.sendall(b"bye")
+        s.shutdown(socket.SHUT_WR)
+        seen[13].append(read_all(s))
+
+    def abort(s):
+        s.recv(100)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    def slow(s):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        time.sleep(3)
+        s.sendall(hashlib.sha256(exactly(s, 30_000_000)).digest())
+    for a in (T4, T6):
+        serve("out", (a, 7), echo)
+        serve("out", (a, 9), note)
+        serve("out", (a, 22), first)
+        serve("out", (a, 11), late)
+        serve("out", (a, 13), early)
+        serve("out", (a, 15), abort)
+        serve("out", (a, 17), slow)
+        serve("out", (a, 19), lambda s: None)                    # nothing to say
+        serve_udp("out", (a, 7), lambda s, p, w: s.sendto(p, w))
+        serve_udp("out", (a, 9), lambda s, p, w: seen["udp"].append((p, w)))
+        serve_udp("out", (a, 21), lambda s, p, w: [s.sendto(bytes([i]) + p, w) for i in range(3)])
+    serve("home", ("127.0.0.1", 7), echo)
+
+
+# ---- server, TCP ----
+
+@section
+def server_tcp():
+    for what, to in ("IPv4", (T4, 7)), ("IPv6", (T6, 7)), ("name", (b"both.test", 7)):
+        c = Client(to, b"abc")
+        first = c.want(3)
+        c.send(b"def")
+        ok("TS-01", first == b"abc" and c.want(3) == b"def", f"{what}: first and later data come back, the answer names the request")
+    c = Client((T4, 7), b"x", server=SERVER6)
+    ok("TS-01", c.want(1) == b"x", "server reached by IPv6")
+    c = Client((T4, 7), b"x", server=(HOME4, 10001), key=KEY2)
+    ok("TS-01", c.want(1) == b"x", "second server, its own key")
+    ok("TS-01", how_it_ends(Client((T4, 7), b"x", key=KEY2).s) == (b"", "reset"), "the key of the other one is refused")
+    seen.clear()
+    c = Client((T4, 9), b"payload", pad=0)
+    c.s.shutdown(socket.SHUT_WR)
+    c.rest()
+    ok("TS-02", b"".join(seen[9]) == b"payload", "payload without padding")
+    seen.clear()
+    c = Client((T4, 9), b"", pad=300)
+    c.send(b"later")
+    c.s.shutdown(socket.SHUT_WR)
+    c.rest()
+    ok("TS-03", b"".join(seen[9]) == b"later", "padding is thrown away")
+    seen.clear()
+    c = Client((T4, 9), b"data", pad=300)
+    c.s.shutdown(socket.SHUT_WR)
+    c.rest()
+    ok("TS-03", b"".join(seen[9]) == b"data", "padding and payload")
+    good = wire.address(T4, 7)
+    bad = {
+        "TS-04": {"neither payload nor padding": good + b"\0\0"},
+        "TS-05": {"padding longer than the header": good + b"\xff\xff" + b"x" * 50, "by one": good + b"\0\x33" + b"x" * 50,
+                  "no padding length": good, "half of it": good + b"\0"},
+        "TS-06": {"type 0": b"\0" + good[1:] + b"\0\1x", "type 2": b"\2" + good[1:] + b"\0\1x", "type 255": b"\xff" + good[1:] + b"\0\1x",
+                  "empty name": b"\3\0\0\7\0\1x", "name beyond the end": b"\3\xffabc\0\7\0\1x", "port 0": good[:-2] + b"\0\0\0\1x",
+                  "name with a zero": b"\3\5a\0.tt\0\7\0\1x", "name with a space": b"\3\5a .tt\0\7\0\1x", "empty label": b"\3\4a..b\0\7\0\1x",
+                  "two dots at the end": b"\3\3a..\0\7\0\1x", "only a dot": b"\3\1.\0\7\0\1x",
+                  "label of 64": b"\3\x42" + b"a" * 64 + b".b\0\7\0\1x", "name of 254": b"\3\xfe" + b"a." * 127 + b"\0\7\0\1x",
+                  "nothing": b"", "one byte": b"\1", "IPv6 cut short": b"\4" + bytes(10)},
+    }
+    for name, cases in bad.items():
+        for what, var in cases.items():
+            ok(name, how_it_ends(Client(None, var=var).s) == (b"", "reset"), what)
+    blob = os.urandom(3_200_000)
+    for size in 1, 2, 1000, 0xffff:
+        c = Client((T4, 7), b"!")
+        n = min(len(blob), size * 3000)
+
+        def feed():
+            for i in range(0, n, size):
+                c.send(blob[i:i + size])
+        t = threading.Thread(target=feed)
+        t.start()
+        c.want(1)
+        ok("TS-07", c.want(n) == blob[:n], f"{n} bytes in chunks of {size}")
+        t.join()
+    data, s, salt = wire.request(KEY, (T4, 7), b"first")
+    data += s.chunk(b"second") + s.chunk(b"") + s.chunk(b"third")
+    good = True
+    for cut in range(59, len(data)):
+        c = tcp("device", SERVER)
+        c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # a new salt each time: this one has been seen
+        data, s, salt = wire.request(KEY, (T4, 7), b"first", pad=30)
+        data += s.chunk(b"second") + s.chunk(b"") + s.chunk(b"third")
+        r = wire.Response(KEY, salt)
+        c.sendall(data[:cut])
+        time.sleep(0.01)
+        c.sendall(data[cut:])
+        while len(r.data) < 16:
+            r.feed(c.recv(4096) or exactly(c, 1))
+        good &= r.data == b"firstsecondthird"
+    ok("TS-08", good, "cut anywhere behind the fixed header")
+    good = True
+    for cut in 1, 16, 31, 32, 33, 43, 58:
+        data, _, _ = wire.request(KEY, (T4, 7), b"first")
+        c = tcp("device", SERVER)
+        c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        c.sendall(data[:cut])
+        good &= how_it_ends(c) == (b"", "reset")
+    ok("TS-08", good, "the fixed header not in one piece is refused at once")
+    c = Client((T4, 22))
+    ok("TS-09", c.want(5) == b"hello", "a target that speaks first is heard")
+    for what, to in ("refused", (T4, 4)), ("no route", ("240.0.0.1", 7)), ("closes with a reset", (T4, 15)):
+        got, end = how_it_ends(Client(to, b"x").s)
+        ok("TS-10", not got and end == "reset", f"{what}: the client is reset")
+    ok("TS-11", how_it_ends(Client((b"none.test", 7), b"x").s) == (b"", "reset"), "a name without address")
+    names.names["two.test"] = ["203.0.113.2", T4]
+    t = time.time()
+    c = Client((b"two.test", 7), b"x")
+    ok("TS-12", c.want(1) == b"x", f"the first address refuses, the second is used, {time.time() - t:.1f}s")
+    sh("ip netns exec out nft add table ip t; ip netns exec out nft 'add chain ip t c { type filter hook input priority 0; }';"
+       "ip netns exec out nft add rule ip t c ip daddr 203.0.113.2 drop")
+    t = time.time()
+    c = Client((b"two.test", 7), b"x")
+    ok("TS-12", c.want(1) == b"x" and 1.5 < time.time() - t < 4, f"the first address is silent, the second is used, {time.time() - t:.1f}s")
+    sh("ip netns exec out nft delete table ip t")
+    c = Client((T4, 11), b"x" * 1000)
+    c.s.shutdown(socket.SHUT_WR)
+    ok("TS-13", c.rest() == hashlib.sha256(b"x" * 1000).digest() * 1000, "client is done first, the answer comes whole")
+    seen.clear()
+    c = Client((T4, 13), b"a")
+    got = c.want(3)
+    end = c.s.recv(10)
+    c.send(b"still here")
+    c.s.shutdown(socket.SHUT_WR)
+    time.sleep(0.5)
+    ok("TS-14", got == b"bye" and end == b"" and seen[13] == [b"astill here"], "target is done first, the client goes on")
+    seen.clear()
+    c = Client((T4, 9), b"a")
+    time.sleep(0.3)
+    c.s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.s.close()
+    time.sleep(0.5)
+    ok("TS-15", seen[9] == [b"a"], "client resets: the target sees a reset, not an end")
+    blob = os.urandom(30_000_000)
+    c = Client((T4, 17), b"")
+
+    def feed():
+        for i in range(0, len(blob), 50000):
+            c.send(blob[i:i + 50000])
+    before = memory(ours)
+    t = threading.Thread(target=feed, daemon=True)
+    t.start()
+    time.sleep(2)
+    during = memory(ours)
+    c.s.settimeout(60)
+    ok("TS-16", c.want(32) == hashlib.sha256(blob).digest() and (SAN or during - before < 1500), f"slow target: nothing lost, {during - before} KB more")
+    t.join()
+    c = Client((T4, 19), b"x")
+    ok("TS-17", how_it_ends(c.s) in ((b"", "closed"), (b"", "reset")), "target ends without a word")
+    c = Client((T4, 7), b"x")
+    c.want(1)
+    data = bytearray(c.up.chunk(b"damaged"))
+    data[25] ^= 1
+    c.s.sendall(data)
+    ok("CR-05", how_it_ends(c.s) == (b"", "reset"), "a damaged chunk")
+    seen.clear()
+    c = Client((T4, 9), b"x")
+    time.sleep(0.3)
+    c.s.sendall(c.up.chunk(b"cut short")[:-3])
+    c.s.shutdown(socket.SHUT_WR)
+    end = how_it_ends(c.s)
+    ok("TS-15", end == (b"", "reset") and seen[9] == [b"x"], "an end within a chunk is not passed on as an end")
+
+
+def memory(p):
+    """KB that this process has written to, the helper left out."""
+    pid = sh(f"pgrep -f '^{BIN}' -o").strip() if p.poll() is None else None
+    pid = p.pid
+    return sum(int(l.split()[1]) for l in open(f"/proc/{pid}/smaps_rollup") if l.startswith("Private_Dirty"))
+
+
+# ---- replays and probes ----
+
+@section
+def replay():
+    data, s, salt = wire.request(KEY, (T4, 7), b"x")
+    a, b = tcp("device", SERVER), tcp("device", SERVER)
+    a.sendall(data)
+    r = wire.Response(KEY, salt)
+    r.feed(a.recv(4096))
+    b.sendall(data)
+    ok("RP-01", r.data == b"x" and how_it_ends(b) == (b"", "reset"), "the same request again")
+    # in its first minute it takes nothing from before its start, RP-06
+    time.sleep(max(0, ours.born + 62 - time.time()))
+    for ts, good in (-29, True), (29, True), (-32, False), (32, False), (-3600, False), (1 << 40, False):
+        c = Client((T4, 7), b"x", ts=ts)
+        ok("RP-03", (c.want(1) == b"x") if good else how_it_ends(c.s) == (b"", "reset"), f"clock off by {ts} s: {'taken' if good else 'refused'}")
+    salt = os.urandom(32)
+    ends = [how_it_ends(Client((T4, 7), b"x", salt=salt, ts=99).s), Client((T4, 7), b"x", salt=salt).want(1)]
+    ok("RP-04", ends == [(b"", "reset"), b"x"], "the salt of a refused request is not remembered")
+    ends = collections.Counter()
+    for n in [*range(1, 80), 100, 500, 1500, 5000, 70000]:
+        s = tcp("device", SERVER)
+        try:
+            s.sendall(os.urandom(n))
+        except ConnectionError:
+            pass
+        ends[how_it_ends(s)] += 1
+    ok("RP-09", set(ends) == {(b"", "reset")}, f"noise of 84 lengths: {dict(ends)}")
+    ends = {}
+    full, _, _ = wire.request(KEY, (T4, 7), b"x")
+    for what, data in {"salt": bytes([full[0] ^ 1]) + full[1:], "header": full[:40] + bytes([full[40] ^ 1]) + full[41:],
+                       "second header": full[:-1] + bytes([full[-1] ^ 1]), "type": wire.request(KEY, (T4, 7), b"x", kind=1)[0],
+                       "type 7": wire.request(KEY, (T4, 7), b"x", kind=7)[0],
+                       "time": wire.request(KEY, (T4, 7), b"x", ts=60)[0], "address": wire.request(KEY, None, var=b"\5" + bytes(30))[0]}.items():
+        s = tcp("device", SERVER)
+        s.sendall(data)
+        ends[what] = how_it_ends(s)
+    ok("RP-10", set(ends.values()) == {(b"", "reset")}, f"{ends}")
+    s = tcp("device", SERVER)
+    t = time.time()
+    end = how_it_ends(s, 15)
+    ok("RP-11", end == (b"", "reset") and 9 < time.time() - t < 12, f"silence: {end} after {time.time() - t:.0f}s")
+    c = Client((T4, 7), b"x")
+    raw = c.s.recv(4096)
+    s = tcp("device", SERVER)
+    s.sendall(raw)
+    ok("RP-12", how_it_ends(s) == (b"", "reset"), "its own answer sent back to it")
+
+
+# ---- server, UDP ----
+
+class Packets:
+    def __init__(self, server=SERVER, key=KEY, **more):
+        self.s, self.server, self.key = udp("device", ":" in server[0], **more), server, key
+        self.id, self.n = random.getrandbits(64), 0
+
+    def send(self, to, payload, n=None, **more):
+        n = self.n if n is None else n
+        self.n = max(self.n, n) + 1
+        self.last = wire.packet(self.key, self.id, n, to, payload, **more)
+        self.s.sendto(self.last, self.server)
+
+    def get(self, timeout=3, s=None):
+        s = s or self.s
+        s.settimeout(timeout)
+        try:
+            session, n, client, frm, payload = wire.parse_packet(self.key, s.recv(70000), answer=True)
+        except TimeoutError:
+            return None
+        assert client == self.id
+        self.theirs, self.their_n = session, n
+        return frm, payload
+
+    def ask(self, to, payload, **more):
+        self.send(to, payload, **more)
+        return self.get()
+
+
+@section
+def server_udp():
+    c = Packets()
+    for size in 0, 1, 1200, 9000, 60000:
+        p = os.urandom(size)
+        ok("US-01", c.ask((T4, 7), p) == ((T4, 7), p), f"{size} bytes, IPv4")
+    ok("US-01", c.ask((T6, 7), b"six") == ((T6, 7), b"six"), "IPv6")
+    ok("US-01", c.ask((b"both.test", 7), b"name")[1] == b"name", "name")
+    ok("US-01", c.ask((T4, 7), b"padded", pad=500) == ((T4, 7), b"padded"), "padding")
+    ok("US-01", Packets(SERVER6).ask((T4, 7), b"x") == ((T4, 7), b"x"), "server reached by IPv6")
+    ok("US-01", Packets((HOME4, 10001), KEY2).ask((T4, 7), b"x") == ((T4, 7), b"x"), "second server")
+    seen.clear()
+    c = Packets()
+    c.send((T4, 9), b"1")
+    c.send((T4, 9), b"2")
+    d = Packets()
+    d.send((T4, 9), b"3")
+    time.sleep(0.5)
+    ports = {p: w[1] for p, w in seen["udp"]}
+    ok("US-02", ports[b"1"] == ports[b"2"] != ports[b"3"], "one session, one port towards the world")
+    c.send((T4, 21), b"x")
+    got = {c.get()[1] for _ in range(3)}
+    ok("US-02", got == {b"\0x", b"\1x", b"\2x"}, "three answers to one packet")
+    # it is asked at an address that the kernel would not answer from
+    for at, to in (("192.0.2.3", "203.0.113.2"), ("2001:db8:1::3", FAKE)):
+        sh(f"ip -n home addr add {at}/{64 if ':' in at else 24} dev isp {'nodad' if ':' in at else ''}")
+        s = udp("out", ":" in at, bind=(to, 0))
+        s.connect((at, 10000))
+        for i in range(3):
+            s.send(wire.packet(KEY, 4000 + (":" in at), i, (T4, 7), b"where"))
+        got = 0
+        try:
+            while got < 3:
+                got += wire.parse_packet(KEY, s.recv(2000), answer=True)[4] == b"where"
+        except OSError:
+            pass
+        ok("US-08", got == 3, f"an answer comes from where it was asked: {at}")
+        sh(f"ip -n home addr del {at}/{64 if ':' in at else 24} dev isp")
+    port, stranger = ports[b"1"], udp("out", bind=("203.0.113.2", 5555))
+    stranger.sendto(b"from someone else", ("192.0.2.2", port))
+    ok("US-02", c.get() == (("203.0.113.2", 5555), b"from someone else"), "anyone may answer, and is named")
+    moved = udp("device", bind=("10.9.0.3", 0))
+    moved.sendto(wire.packet(KEY, c.id, 50, (T4, 7), b"moved"), SERVER)
+    ok("US-03", c.get(s=moved) == ((T4, 7), b"moved"), "a client that has moved is answered there")
+    for v, new in (6, udp("device", True)), (4, udp("device")):
+        new.sendto(wire.packet(KEY, c.id, 60 - v, (T6, 7), b"family"), SERVER6 if v == 6 else SERVER)
+        ok("US-03", c.get(s=new) == ((T6, 7), b"family"), f"and one that comes by IPv{v} from now on")
+    moved.sendto(wire.packet(KEY, c.id, 57, (T4, 7), b"back"), SERVER)
+    c.get(s=moved)
+    thief = udp("device")
+    raw = bytearray(wire.packet(KEY, c.id, 58, (T4, 7), b"theft"))
+    raw[-1] ^= 1
+    thief.sendto(raw, SERVER)
+    stranger.sendto(b"where to", ("192.0.2.2", port))
+    ok("US-04", c.get(s=moved)[1] == b"where to" and c.get(0.3, thief) is None, "a damaged packet does not move it")
+    raw = c.last
+    c = Packets()
+    ok("US-05", c.ask((T4, 7), b"once")[1] == b"once", "first time")
+    c.s.sendto(c.last, SERVER)
+    ok("US-05", c.get(0.5) is None, "the same packet again")
+    ok("US-05", c.ask((T4, 7), b"far", n=5000)[1] == b"far", "a jump ahead")
+    ok("US-05", [c.ask((T4, 7), b"old", n=n) and 1 for n in (5000 - 2047, 5000 - 2048)] == [1, None], "2047 back is taken, 2048 is not")
+    order = list(range(6000, 6100))
+    random.shuffle(order)
+    got = [c.ask((T4, 7), str(n).encode(), n=n) for n in order]
+    ok("US-06", all(g and g[1] == str(n).encode() for g, n in zip(got, order)), "100 out of order")
+    raw = bytearray(wire.packet(KEY, c.id, 1 << 40, (T4, 7), b"x"))
+    raw[-1] ^= 1
+    c.s.sendto(raw, SERVER)
+    c.send((T4, 7), b"x", n=1 << 41, ts=100)
+    ok("US-07", c.get(0.3) is None and c.ask((T4, 7), b"on", n=6200)[1] == b"on", "refused ones do not move the window")
+    bad = {"late": dict(ts=-32), "early": dict(ts=32), "type": dict(kind=1), "no body": dict(body=b""), "short body": dict(body=bytes(10)),
+           "padding beyond": dict(body=struct.pack(">BQH", 0, int(time.time()), 999) + wire.address(T4, 7)),
+           "bad address": dict(body=struct.pack(">BQH", 0, int(time.time()), 0) + b"\7abcdefgh")}
+    for what, more in bad.items():
+        d = Packets()
+        ok("US-09", d.ask((T4, 7), b"x", **more) is None if False else (d.send((T4, 7), b"x", **more), d.get(0.3))[1] is None, f"{what}: silence")
+    d = Packets()
+    for n in [*range(0, 60), 1000]:
+        d.s.sendto(os.urandom(n), SERVER)
+    ok("US-09", d.get(0.3) is None and d.ask((T4, 7), b"x")[1] == b"x", "noise: silence")
+    c = Packets()
+    c.send((T4, 4), b"x")
+    time.sleep(0.2)
+    ok("US-11", c.ask((T4, 7), b"on")[1] == b"on", "an ICMP error does not end the session")
+    names.names["late.test"] = f"late 0.5 {T4}"
+    c = Packets()
+    for i in range(12):
+        c.send((b"late.test", 7), bytes([i]))
+    got = []
+    while g := c.get(2):
+        got.append(g[1][0])
+    ok("US-13", got == list(range(8)), "eight wait for the address of their name, more are lost")
+    ok("US-13", (b"late.test", 7) and c.ask((b"late.test", 7), b"known")[1] == b"known", "then it is known")
+    for to in ("127.0.0.1", 7), ("::1", 7), ("0.0.0.0", 7), ("224.0.0.1", 7), ("255.255.255.255", 7), ("fe80::1", 7), (b"inside.test", 7):
+        c = Packets()
+        c.send(to, b"x")
+        ok("PR-04", c.get(0.3) is None, f"udp to {to[0]}")
+
+
+# ---- names ----
+
+@section
+def names_():
+    n = names
+    before = len(n.asked)
+    ok("DN-01", Client((b"both.test", 7), b"x").want(1) == b"x" and {k for a, k in n.asked[before:]} == {1, 28}, "both kinds are asked for")
+    n.names.update({"four.test": [T4], "six.test": [T6], "cut4.test": "silent 1", "cut6.test": "silent 28", "forged.test": "forged",
+                    "dead.test": "silent", "empty.test": "nothing", "loop.test": ["127.0.0.1"], "mapped.test": ["::ffff:127.0.0.1"]})
+    for name in b"four.test", b"six.test", b"FOUR.test", b"four.test.":
+        ok("DN-01", Client((name, 7), b"x").want(1) == b"x", name.decode())
+    for name in b"cut4.test", b"cut6.test":
+        t = time.time()
+        ok("DN-06", Client((name, 7), b"x").want(1) == b"x" and time.time() - t < 4, f"{name.decode()}: one kind is never answered, {time.time() - t:.1f}s")
+    ok("DN-06", Client((b"forged.test", 7), b"x").want(1) == b"x", "forged answers are passed over")
+    ok("DN-06", how_it_ends(Client((b"empty.test", 7), b"x").s) == (b"", "reset"), "a name with no address at all")
+    c = Client((b"dead.test", 7), b"x")
+    good = Client((T4, 7), b"x").want(1) == b"x"
+    t = time.time()
+    ok("DN-06", good and how_it_ends(c.s, 10) == (b"", "reset") and time.time() - t < 8, f"no answer: given up after {time.time() - t:.0f}s, others go on")
+    ok("DN-06", [a for a, k in n.asked].count("dead.test") == 6 and len({s for s in n.sources}) == len(n.sources) // 2 or
+       len({w[1] for (a, k), w in zip(n.asked, n.sources) if a == "dead.test"}) == 3, "three tries, each from a port of its own")
+    before = len(n.asked)
+    for a in b"203.0.113.1", b"2001:db8:2::1", b"::ffff:203.0.113.1":
+        ok("DN-07", Client((a, 7), b"x").want(1) == b"x" and len(n.asked) == before, f"{a.decode()} as a name is an address")
+    for to in ("127.0.0.1", 7), ("127.9.9.9", 7), ("0.0.0.0", 7), ("::1", 7), ("::", 7), ("::ffff:127.0.0.1", 7), ("::127.0.0.1", 7), ("169.254.1.1", 7), ("fe80::1", 7):
+        ok("PR-04", how_it_ends(Client(to, b"x").s) == (b"", "reset"), f"tcp to {to[0]}")
+    for name in b"loop.test", b"mapped.test", b"127.0.0.1", b"::1":
+        ok("DN-08", how_it_ends(Client((name, 7), b"x").s) == (b"", "reset"), f"tcp to {name.decode()}")
+
+
+# ---- client, against a server that is made up ----
+
+class Fake:
+    """Takes one connection at a time and does what how says."""
+    def __init__(self):
+        self.how, self.got = None, []
+        serve("out", (FAKE, 8444), self.one)
+
+    def one(self, s):
+        data = s.recv(65536)
+        try:
+            to, payload, stream, rest, salt, pad = wire.parse_request(FAKEKEY, data)
+        except Exception as e:
+            self.got.append(e)
+            return
+        self.got.append((to, payload, pad, len(data)))
+        self.how(s, salt, payload)
+
+
+TO = ("203.0.113.2", 77)
+
+
+@section
+def client_tcp():
+    fake = Fake()
+
+    def plain(s, salt, payload):
+        s.sendall(wire.answer(FAKEKEY, salt, b"<" + payload + b">")[0])
+    fake.how = plain
+    s = tcp("lan", TO)
+    s.sendall(b"at once")
+    got = exactly(s, 9)
+    to, payload, pad, n = fake.got[-1]
+    ok("TC-01", got == b"<at once>" and to == TO, f"asked for {to}")
+    ok("TC-02", payload == b"at once" and pad, "the first data goes with the header, short ones are padded")
+    s = tcp("lan", TO)
+    s.sendall(b"y" * 5000)
+    exactly(s, 5002)
+    ok("TC-02", fake.got[-1][1:3] == (b"y" * 5000, 0), "long ones are not")
+    s = tcp("lan", TO)
+    t = time.time()
+    got = exactly(s, 2)
+    ok("TC-03", got == b"<>" and fake.got[-1][2] and time.time() - t < 1, f"silent program: header with padding after {time.time() - t:.2f}s")
+    pads = {fake.got[-1][2]}
+    for _ in range(8):
+        exactly(tcp("lan", TO), 2)
+        pads.add(fake.got[-1][2])
+    ok("TC-03", len(pads) > 5, f"padding varies: {sorted(pads)}")
+    hows = {
+        "TC-04": {"answer to another request": dict(to=bytes(32))},
+        "TC-05": {"type 0": dict(kind=0), "late": dict(ts=-32), "early": dict(ts=32)},
+    }
+    for name, cases in hows.items():
+        for what, more in cases.items():
+            fake.how = lambda s, salt, p: (s.sendall(wire.answer(FAKEKEY, salt, b"evil", **more)[0]), time.sleep(1))
+            s = tcp("lan", TO)
+            s.sendall(b"x")
+            ok(name, how_it_ends(s) == (b"", "reset"), what)
+    fake.how = lambda s, salt, p: (s.sendall(wire.answer(FAKEKEY, salt, b"evil")[0][:60]), time.sleep(1))
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    ok("TC-05", how_it_ends(s) == (b"", "reset"), "a header that is not in one piece")
+    fake.how = lambda s, salt, p: (s.sendall(os.urandom(500)), time.sleep(1))
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    ok("TC-05", how_it_ends(s) == (b"", "reset"), "noise")
+
+    def pieces(s, salt, p):
+        data, a = wire.answer(FAKEKEY, salt, b"one")
+        data += a.chunk(b"two") + a.chunk(b"") + a.chunk(b"three")
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        s.sendall(data[:91])
+        for i in range(91, len(data)):
+            s.sendall(data[i:i + 1])
+            time.sleep(0.002)
+    fake.how = pieces
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    ok("TC-09", how_it_ends(s) == (b"onetwothree", "closed"), "an answer byte by byte")
+
+    def damaged(s, salt, p):
+        data, a = wire.answer(FAKEKEY, salt, b"good")
+        s.sendall(data + a.chunk(b"bad")[:-1] + b"!")
+        time.sleep(1)
+    fake.how = damaged
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    got, end = how_it_ends(s)
+    ok("CR-05", end == "reset" and b"bad" not in got, "a damaged chunk")
+    fake.how = lambda s, salt, p: s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    ok("TC-06", how_it_ends(s) == (b"", "reset"), "the server resets")
+    fake.how = plain
+    s = tcp("lan", TO)
+    s.sendall(b"x")
+    ok("TC-06", exactly(s, 3) == b"<x>", "the next one goes")
+    for a in "10.8.0.2", "fd08::2":
+        s = tcp("lan", (a, 34684))
+        ok("TC-08", how_it_ends(s) == (b"", "reset"), f"asked for itself, {a}")
+
+
+@section
+def client_udp():
+    got, how = [], {}
+
+    def one(s, p, who):
+        session, n, _, to, payload = wire.parse_packet(FAKEKEY, p)
+        got.append((session, n, to, payload, who))
+        for data in how["f"](session, n, to, payload):
+            s.sendto(data, who)
+    mine = [random.getrandbits(64), 0]
+
+    def answer(session, to, payload, client=None, n=None, **more):
+        mine[1] += 1
+        return wire.packet(FAKEKEY, mine[0], mine[1] if n is None else n, to, payload, kind=more.pop("kind", 1), client=session if client is None else client, **more)
+    how["f"] = lambda session, n, to, p: [answer(session, to, p)]
+    serve_udp("out", (FAKE, 8444), one)
+    s = udp("lan", timeout=2)
+
+    def ask(p, to=TO, s=s):
+        s.sendto(p, to)
+        try:
+            return s.recvfrom(70000)
+        except TimeoutError:
+            return None
+    ok("UC-01", ask(b"x") == (b"x", TO) and got[-1][2] == TO, "it went where it was sent to, the answer comes from there")
+    ok("UC-02", ask(b"y", ("203.0.113.2", 78)) == (b"y", ("203.0.113.2", 78)), "another port")
+    t = udp("lan", timeout=2)
+    ask(b"z", s=t)
+    ok("UC-01", got[0][0] == got[1][0] != got[2][0] and [g[1] for g in got[:2]] == [0, 1], "one session for each socket, numbers count up")
+    how["f"] = lambda session, n, to, p: [answer(session, to, b"a"), answer(session, to, b"b", n=mine[1])]
+    a = ask(b"x")
+    ok("UC-05", a and a[0] == b"a" and fails(lambda: s.recvfrom(100)), "the same number twice is one answer")
+    top = mine[1] + 100
+    how["f"] = lambda session, n, to, p: [answer(session, to, bytes([i]), n=top - i) for i in range(20)]
+    s.sendto(b"x", TO)
+    ok("UC-05", [s.recvfrom(100)[0][0] for _ in range(20)] == list(range(20)), "out of order")
+    mine[1] += 200
+    for name, what, more in (("UC-04", "for another session", dict(client=1)), ("UC-05", "type 0", dict(kind=0)), ("UC-05", "late", dict(ts=-40))):
+        how["f"] = lambda session, n, to, p: [answer(session, to, b"evil", **more)]
+        ok(name, ask(b"x") is None, what)
+    old = list(mine)
+    mine[:] = [random.getrandbits(64), 0]
+    how["f"] = lambda session, n, to, p: [answer(session, to, b"new")]
+    first = ask(b"x")
+    new = list(mine)
+    mine[:] = [old[0], old[1] + 50]
+    second = ask(b"x")
+    ok("UC-03", first and first[0] == b"new" and second, "a server started anew is heard, the one before too")
+    mine[:] = [random.getrandbits(64), 0]
+    ok("UC-03", ask(b"x") is None, "a third one within a minute is not")
+    mine[:] = new
+    how["f"] = lambda session, n, to, p: [answer(session, to, p)]
+    good = True
+    for port in range(1000, 1200):
+        good &= ask(str(port).encode(), ("203.0.113.2", port)) == (str(port).encode(), ("203.0.113.2", port))
+    ok("UC-06", good and len({g[0] for g in got[-200:]}) == 1, "200 targets, one session")
+    big = os.urandom(20000)
+    ok("UC-01", (ask(big) or [0])[0] == big, "20000 bytes")
+    to = ("203.0.113.2", 1300)
+    with inside("home"):
+        other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    other.setsockopt(socket.SOL_IP, socket.IP_TRANSPARENT, 1)
+    other.bind(to)
+    ok("UC-07", ask(b"both", to) == (b"both", to), "another proxy answers from the same address")
+    other.close()
+    for at in ("127.0.0.1", 53), ("10.8.0.2", 5353), ("fd08::2", 5353), ("::1", 53), ("224.0.0.251", 5353), ("fe80::1", 53):
+        how["f"] = lambda session, n, to, p: [answer(session, at, b"evil"), answer(session, to, b"good")]
+        a = ask(b"x")
+        bound = sh(f"ip netns exec home ss -Hulna sport = {at[1]}")
+        ok("UC-08", a and a[0] == b"good" and not bound, f"an answer from {at[0]} is dropped, and no socket is bound to it")
+    how["f"] = lambda session, n, to, p: [answer(session, to, p)]
+    before = len(got)
+    x = udp("lan")
+    x.sendto(b"x", ("10.8.0.2", 34684))
+    time.sleep(0.3)
+    ok("TC-08", len(got) == before, "udp for itself goes nowhere")
+
+
+# ---- with shadowsocks-rust, sing-box ----
+
+def rust_server(port, key, ns="out", at=(FAR, FAR6)):
+    """On these addresses, not on any: its udp answers come from whichever the
+    kernel takes otherwise."""
+    one = {"server_port": port, "method": "2022-blake3-aes-256-gcm", "password": wire.b64(key)}
+    conf = {"servers": [{"server": a, **one} for a in at], "mode": "tcp_and_udp", "no_delay": True}
+    return start(ns, "ssserver", "-c", write(f"rust-{port}.json", json.dumps(conf)), log=f"rust-{port}", wait=[port])
+
+
+def exchange(name, what, connect, packet, half=True, big=9000):
+    """half: it can be done sending and still listen. big: the largest packet it sends."""
+    for n in 1, 1000, 65535, 65536, 3_000_000:
+        blob = os.urandom(n)
+        s = connect((T4, 7))
+        t = threading.Thread(target=lambda: (s.sendall(blob), half and s.shutdown(socket.SHUT_WR)))
+        t.start()
+        try:
+            good = exactly(s, n) == blob and (not half or s.recv(1) == b"")
+        except (OSError, EOFError) as e:
+            good = False
+            what += f" ({e})"
+        ok(name, good, f"{what}: tcp {n} there and back")
+        t.join()
+    s = connect((T4, 22))
+    ok(name, exactly(s, 5) == b"hello", f"{what}: target speaks first")
+    s = connect((T6, 7))
+    s.sendall(b"six")
+    ok(name, exactly(s, 3) == b"six", f"{what}: IPv6 target")
+    blob, bad = os.urandom(100_000), []
+
+    def one():
+        try:
+            s = connect((T4, 7))
+            threading.Thread(target=s.sendall, args=(blob,)).start()
+            if exactly(s, len(blob)) != blob:
+                bad.append("differs")
+        except Exception as e:
+            bad.append(e)
+    many = [threading.Thread(target=one) for _ in range(50)]
+    [t.start() for t in many]
+    [t.join() for t in many]
+    ok(name, not bad, f"{what}: 50 at once {bad[:2]}")
+    for n in 1, 1200, big:
+        p = os.urandom(n)
+        ok(name, packet((T4, 7), p) == p, f"{what}: udp {n}")
+    ok(name, packet((T6, 7), b"six") == b"six", f"{what}: udp to IPv6")
+
+
+def socks(at, to, ns="device", name=False):
+    s = tcp(ns, at, timeout=20)
+    s.sendall(b"\5\1\0")
+    exactly(s, 2)
+    s.sendall(b"\5\1\0" + wire.address(b"four.test" if name else to[0], to[1]))
+    r = exactly(s, 4)
+    assert r[1] == 0, r
+    exactly(s, {1: 6, 4: 18}[r[3]])
+    return s
+
+
+def socks_udp(at, to, payload, ns="device"):
+    c = tcp(ns, at)
+    c.sendall(b"\5\1\0")
+    exactly(c, 2)
+    c.sendall(b"\5\3\0\1" + bytes(6))
+    r = exactly(c, 4)
+    host, port, _ = wire.parse_address(r[3:] + exactly(c, {1: 6, 4: 18}[r[3]]))
+    s = udp(ns, ":" in at[0])
+    s.sendto(b"\0\0\0" + wire.address(*to) + payload, (at[0], port))
+    try:
+        return wire.parse_address(s.recv(70000)[3:])[2]
+    except TimeoutError:
+        return None
+
+
+def with_server(at):
+    """Our clients again, with another address of the far server."""
+    global ours
+    stop(ours)
+    ours = run_ours(CONF.replace(f"server = {FAR}:8443", f"server = {at}:8443"))
+
+
+def by_socks(name, what, port, big=1400, **more):
+    at = ("127.0.0.1", port)
+    exchange(name, what, lambda to: socks(at, to), lambda to, p: socks_udp(at, to, p), big=big, **more)
+    s = socks(at, (T4, 7), name=True)
+    s.sendall(b"x")
+    ok(name, exactly(s, 1) == b"x", f"{what}: by name")
+
+
+def ours_as_client(name, what, **more):
+    exchange(name, what, lambda to: tcp("lan", to, timeout=20), lambda to, p: ask_udp("lan", to, p), **more)
+
+
+@section
+def interop():
+    names.names["four.test"] = [T4]
+    for v, at, home in (4, FAR, HOME4), (6, f"[{FAR6}]", f"[{HOME6}]"):
+        with_server(at)
+        ours_as_client("IO-02", f"IPv{v}: our client, shadowsocks-rust server", big=1300)
+        p = start("device", "sslocal", "-b", "127.0.0.1:1080", "-U", "-s", f"{home}:10000", "-m", "2022-blake3-aes-256-gcm", "-k", wire.b64(KEY), log="sslocal", wait=[1080])
+        by_socks("IO-01", f"IPv{v}: shadowsocks-rust client, our server", 1080)
+        stop(p)
+        box = os.environ.get("SING_BOX", "/mnt/host/sing-box")
+        if not os.path.exists(box):
+            print("# IO-04 skipped: no sing-box")
+            continue
+        conf = write("box.json", """{"log":{"level":"warn"},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":1081}],
+          "outbounds":[{"type":"shadowsocks","server":"%s","server_port":10000,"method":"2022-blake3-aes-256-gcm","password":"%s"}]}""" % (home.strip("[]"), wire.b64(KEY)))
+        p = start("device", box, "run", "-c", conf, log="box", wait=[1081])
+        by_socks("IO-04", f"IPv{v}: sing-box client, our server", 1081, half=False)
+        stop(p)
+
+
+def ask_udp(ns, to, p):
+    s = udp(ns, ":" in to[0])
+    s.sendto(p, to)
+    try:
+        got, frm = s.recvfrom(70000)
+        return got if frm[:2] == to else None
+    except TimeoutError:
+        return None
+
+
+@section
+def ourselves():
+    """Our client to our server: what lan sends to 203.0.113.2 through a pair of
+    ours. The far server is stopped and ours takes its place."""
+    global far
+    stop(far)
+    p = run_ours(f"server far {{\nlisten = 8443\nkey = {wire.b64(FARKEY)}\n}}\n", log="ours-far", ports=[8443], ns="out")
+    for v, at in (4, FAR), (6, f"[{FAR6}]"):
+        with_server(at)
+        ours_as_client("IO-03", f"IPv{v}: our client, our server")
+    # the way to the far server is narrower than the links at both ends
+    narrow(1280)
+    for v, at in (4, FAR), (6, f"[{FAR6}]"):
+        with_server(at)
+        for to in (T4, 7), (T6, 7):
+            # the first ones find out about it and are lost
+            for size in 1300, 9000:
+                good = [ask_udp("lan", to, bytes(size)) == bytes(size) for _ in range(4)]
+                ok("MTU-01", good[-1], f"IPv{v}, udp {size} to {to[0]}, tries: {good}")
+        ours_as_client("MTU-02", f"IPv{v}, path of 1280: our client, our server")
+    narrow(1500)
+    stop(p)
+    far = rust_server(8443, FARKEY)
+    with_server(FAR)
+
+
+@section
+def narrow_target():
+    """The same between our server and a target."""
+    narrow(1280)
+    c4, c6 = Packets(), Packets(SERVER6)
+    for v, c, to in (4, c4, (T4, 7)), (6, c6, (T6, 7)):
+        for size in 1300, 9000:
+            good = [(c.ask(to, bytes(size)) or [0, b""])[1] == bytes(size) for _ in range(4)]
+            ok("MTU-01", good[-1], f"server: IPv{v}, udp {size}, tries: {good}")
+        blob = os.urandom(2_000_000)
+        s = Client(to, b"!", server=SERVER if v == 4 else SERVER6)
+        t = threading.Thread(target=lambda: [s.send(blob[i:i + 60000]) for i in range(0, len(blob), 60000)])
+        t.start()
+        s.want(1)
+        ok("MTU-02", s.want(len(blob)) == blob, f"server: IPv{v}, tcp 2 MB both ways")
+        t.join()
+    narrow(1500)
+
+
+# ---- whose traffic it is, src/bpf/origin.h ----
+
+class Origins:
+    """The BPF program that takes them, on the cgroup of all processes."""
+    def __enter__(self):
+        sh(f"mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; rm -rf /sys/fs/bpf/t; mkdir -p /sys/fs/bpf/t;"
+           f"bpftool prog loadall {REPO}/test/ss/origin.bpf.o /sys/fs/bpf/t/p pinmaps /sys/fs/bpf/t/m;"
+           f"bpftool cgroup attach /sys/fs/cgroup cgroup_setsockopt pinned /sys/fs/bpf/t/p/take multi")
+        self.at = 0
+        return self
+
+    def __exit__(self, *_):
+        sh("bpftool cgroup detach /sys/fs/cgroup cgroup_setsockopt pinned /sys/fs/bpf/t/p/take multi; rm -rf /sys/fs/bpf/t")
+
+    @staticmethod
+    def lookup(name, i):
+        got = json.loads(sh(f"bpftool -j map lookup pinned /sys/fs/bpf/t/m/{name} key hex {' '.join(f'{b:02x}' for b in struct.pack('<I', i))}"))
+        return bytes(int(b, 16) for b in got["value"])
+
+    def new(self):
+        """What was declared since the last time."""
+        out, end = [], struct.unpack("<I", self.lookup("count", 0))[0]
+        for i in range(self.at, end):
+            family, protocol, addr, port, mac, inbound = struct.unpack("<II16s2s6s32s", self.lookup("entries", i % 256))
+            out.append(("tcp" if protocol == 6 else "udp", socket.inet_ntop(socket.AF_INET6, addr).removeprefix("::ffff:"),
+                        struct.unpack(">H", port)[0], mac.hex(":"), inbound.rstrip(b"\0").decode()))
+        self.at = end
+        return out
+
+
+@section
+def origin():
+    global ours
+    stop(ours)
+    ours = run_ours("origin = yes\n" + CONF)
+    c = Client((T4, 7), b"x")
+    ok("ORG-08", how_it_ends(c.s) == (b"", "reset"), "nobody takes it: tcp is refused")
+    ok("ORG-08", Packets().ask((T4, 7), b"x") is None, "nobody takes it: udp is dropped")
+    mac = sh("ip -n device -br link show home").split()[-2]
+    none = "00:00:00:00:00:00"
+    with Origins() as o:
+        c = Client((T4, 7), b"x")
+        c.want(1)
+        me = c.s.getsockname()
+        got = o.new()
+        ok("ORG-01", got == [("tcp", DEV4, me[1], mac, "main")], f"tcp to an address: {got}")
+        c = Client((b"both.test", 7), b"x", server=(HOME4, 10001), key=KEY2)
+        c.want(1)
+        me, got = c.s.getsockname(), o.new()
+        want = ("tcp", DEV4, me[1], mac, "second")
+        ok("ORG-02", got == [("udp", *want[1:]), want], f"tcp to a name, the question for it too: {got}")
+        c = Client((T4, 7), b"x", bind="10.9.0.3")
+        c.want(1)
+        got = o.new()
+        ok("ORG-03", [(g[1], g[3]) for g in got] == [("10.9.0.3", mac)], "another address of the same device: the same MAC")
+        c = Client((T4, 7), b"x", server=SERVER6)
+        c.want(1)
+        got = o.new()
+        ok("ORG-03", [(g[1], g[3]) for g in got] == [(DEV6, mac)], "by IPv6: the same MAC")
+        link = sh("ip -n home -6 -br addr show dev device scope link").split()[2].split("/")[0]
+        with inside("device"):
+            index = socket.if_nametoindex("home")
+        s = udp("device", True)
+        s.sendto(wire.packet(KEY, 77, 0, (T4, 7), b"link"), (link, 10000, 0, index))
+        got = [s.recv(100) and 1, [g[3] for g in o.new()]]
+        ok("ORG-03", got == [1, [mac]], "udp by link-local addresses: answered, the same MAC")
+        c = Client((T4, 7), b"x", server=("192.0.2.2", 10000), ns="out", bind="203.0.113.2")
+        c.want(1)
+        got = o.new()
+        ok("ORG-04", [(g[1], g[3]) for g in got] == [("203.0.113.2", none)], "from behind a router: no MAC, not that of the router")
+        c = Client((T4, 7), b"x", ns="home", server=("127.0.0.1", 10000))
+        c.want(1)
+        got = o.new()
+        ok("ORG-04", [(g[1], g[3]) for g in got] == [("127.0.0.1", none)], "from this machine: no MAC")
+        p = Packets()
+        p.ask((T4, 7), b"x")
+        p.ask((T6, 7), b"y")
+        me, got = p.s.getsockname(), o.new()
+        ok("ORG-05", [(*g[:2], *g[3:]) for g in got] == [("udp", DEV4, mac, "main")], f"udp: once for a session: {got}")
+        p.ask((b"both.test", 7), b"y")
+        got = o.new()
+        ok("ORG-05", [(*g[:2], *g[3:]) for g in got] == [("udp", DEV4, mac, "main")], "udp to a name: the question for it")
+        moved = udp("device", bind=("10.9.0.3", 0))
+        moved.sendto(wire.packet(KEY, p.id, 50, (T4, 7), b"moved"), SERVER)
+        good, got = p.get(s=moved), o.new()
+        ok("ORG-05", good and [g[1] for g in got] == ["10.9.0.3"], "udp: declared anew when the client has moved")
+        s = tcp("lan", (T4, 7))
+        s.sendall(b"x")
+        exactly(s, 1)
+        ask_udp("lan", (T4, 7), b"x")
+        ok("ORG-06", o.new() == [], "a client declares nothing")
+        sh("ip -n home neigh flush all; ip -n device neigh flush all")
+        ok("ORG-07", Client((T4, 7), b"x").want(1) == b"x" and o.new()[0][3] == mac, "tcp after all neighbours were forgotten")
+        sh("ip -n home neigh flush all; ip -n device neigh flush all")
+        ok("ORG-07", Packets().ask((T4, 7), b"x") and o.new()[0][3] == mac, "udp after all neighbours were forgotten")
+        sh("ip -n home neigh flush all")
+        good = bool(Packets().ask((T4, 7), b"x"))
+        first = o.new()[0]
+        ok("ORG-07", good and first[1] == DEV4 and first[3] in (mac, none), f"udp after only home forgot: address, MAC {first[3]}")
+    stop(ours)
+    ours = run_ours()
+
+
+# ---- living with it ----
+
+@section
+def life():
+    global ours
+    pid = ours.pid
+    status = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
+    ok("PR-01", all(int(status[c], 16) == 0 for c in ("CapInh", "CapPrm", "CapEff", "CapAmb")) and status["NoNewPrivs"].strip() == "1", "no capability, no way to a new one")
+    kids = sh(f"pgrep -P {pid}").split()
+    ok("PR-01", len(kids) == 1, "one helper")
+    idle = memory(ours)
+    fds = len(os.listdir(f"/proc/{pid}/fd"))
+    many = [Client((T4, 7), b"x") for _ in range(500)]
+    good = all(c.want(1) == b"x" for c in many)
+    used = memory(ours)
+    ok("PF-03", good and (SAN or (used - idle) / 500 < 20), f"500 open connections, {(used - idle) / 500:.1f} KB each, {idle} KB before")
+    for c in many:
+        c.s.close()
+    time.sleep(1)
+    ok("PF-04", len(os.listdir(f"/proc/{pid}/fd")) == fds, "all descriptors are back")
+    strangers = [tcp("device", SERVER) for _ in range(1100)]
+    good = Client((T4, 7), b"x").want(1) == b"x"
+    first = how_it_ends(strangers[0], 0.3)
+    ok("LF-01", good and first == (b"", "reset") and how_it_ends(strangers[-1], 0.3)[1] == "open", "1100 say nothing: the oldest make room, one with the key gets in")
+    for s in strangers:
+        s.close()
+    # descriptors run out
+    p = run_ours(f"server few {{\nlisten = 10005\nkey = {wire.b64(KEY)}\n}}\n", log="few", ports=[10005], prefix=("prlimit", "--nofile=40"))
+    one = Client((T4, 7), b"x", server=(HOME4, 10005))
+    one.want(1)
+    more = [tcp("device", (HOME4, 10005)) for _ in range(60)]
+    time.sleep(1)
+    ticks = cpu(p)
+    time.sleep(2)
+    ticks = cpu(p) - ticks
+    one.send(b"y")
+    good = one.want(1) == b"y"
+    for s in more:
+        s.close()
+    time.sleep(3)
+    ok("LF-03", good and ticks < 40 and Client((T4, 7), b"x", server=(HOME4, 10005)).want(1) == b"x",
+       f"no descriptors left: no spinning ({ticks} ticks in 2s), open ones go on, later new ones too")
+    stop(p)
+    # a start after which nothing from before is taken
+    data, _, _ = wire.request(KEY, (T4, 7), b"x")
+    again, _, _ = wire.request(KEY, (T4, 7), b"x", ts=-5)
+    s = tcp("device", SERVER)
+    s.sendall(data)
+    s.recv(100)
+    old = Packets()
+    old.ask((T4, 7), b"x")
+    time.sleep(1.1)
+    stop(ours)
+    t = time.time()
+    ours = run_ours()
+    s = tcp("device", SERVER)
+    s.sendall(data)
+    ok("RP-06", how_it_ends(s) == (b"", "reset"), "a request from before the start is refused")
+    old.s.sendto(old.last, SERVER)
+    ok("RP-08", old.get(0.5) is None, "so is a packet")
+    ok("RP-06", Client((T4, 7), b"x").want(1) == b"x", "a new one is not")
+    ok("LF-05", how_it_ends(Client((T4, 7), b"x").s, 0.5)[1] == "open", "and it goes on")
+    s = tcp("lan", (T4, 7), timeout=20)
+    s.sendall(b"x")
+    ok("LF-05", exactly(s, 1) == b"x", "the client works after a restart")
+    pid = ours.pid
+    kids = sh(f"pgrep -P {pid}").split()
+    ours.kill()
+    ours.wait()
+    time.sleep(0.5)
+    ok("LF-06", kids and not os.path.exists(f"/proc/{kids[0]}"), "killed: the helper goes too")
+    ours = run_ours()
+
+
+def cpu(p):
+    f = open(f"/proc/{p.pid}/stat").read().rsplit(")", 1)[1].split()
+    return int(f[11]) + int(f[12])
+
+
+# ---- with the real bpfroute in place of the rules of env.py ----
+
+ROUTES = f"""
+global {{
+	lan = lan
+	mark {{
+		tproxy = 1
+		direct = 2
+		hijack = 4
+	}}
+	rule {{
+		priority = 900
+		table = 100
+	}}
+}}
+outbound {{
+	direct {{
+		type = direct
+		dns = {DNS}
+	}}
+	main {{
+		type = tproxy
+		port = 34684
+		dns = {DNS}
+	}}
+}}
+dns {{
+	dport(53) -> hijack
+}}
+route {{
+	daddr({FAR}) -> direct
+	final -> main
+}}
+"""
+
+
+@section
+def bpfroute():
+    global ours
+    program = os.environ.get("BPFROUTE")
+    if not program:
+        print("# BR skipped: no BPFROUTE")
+        return
+    unredirect()
+    stop(ours)
+    # not by ip netns exec, which hides the cgroups and the pinned programs
+    log = open(f"{RUN}/bpfroute.log", "w+")
+    p = subprocess.Popen(["nsenter", "--net=/run/netns/home", program, "run", write("bpfroute.conf", ROUTES)], stdout=log, stderr=log)
+    try:
+        for _ in range(300):
+            if "bpfroute: ready" in open(log.name).read() or p.poll() is not None:
+                break
+            time.sleep(1)
+        ours = run_ours()
+        exchange("BR-01", "LAN host", lambda to: tcp("lan", to, timeout=20), lambda to, q: ask_udp("lan", to, q), big=1400)
+        exchange("BR-02", "local process", lambda to: tcp("home", to, timeout=20), lambda to, q: ask_udp("home", to, q), big=1400)
+        seen.clear()
+        udp("home").sendto(b"who", (T4, 9))
+        time.sleep(0.5)
+        ok("BR-02", [w[0] for _, w in seen["udp"]] == [T4], "the target sees the far server, not this machine")
+        stop(ours)
+        ok("BR-03", fails(lambda: tcp("home", (T4, 7), timeout=3)), "the client is gone: refused, not direct")
+        ours = run_ours()
+        time.sleep(1)
+        for ns in "home", "lan":
+            s = tcp(ns, (T4, 7))
+            s.sendall(b"x")
+            ok("BR-04", exactly(s, 1) == b"x" and ask_udp(ns, (T4, 7), b"x") == b"x", f"the client is back: {ns}")
+    finally:
+        p.terminate()
+        p.wait()
+        sh(f"nsenter --net=/run/netns/home {program} unload", check=False)
+        if ours.poll() is not None:
+            ours = run_ours()
+
+
+if __name__ == "__main__":
+    print("KTAP version 1")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (20000, 20000))
+    up()
+    names = Names("out", (DNS, 53))
+    names.names.update({"both.test": [T4, T6], "inside.test": ["127.0.0.1"]})
+    targets()
+    far = rust_server(8443, FARKEY)
+    ours = run_ours()
+    for f in sections:
+        if len(sys.argv) > 1 and f.__name__.strip("_") not in sys.argv[1:]:
+            continue
+        print(f"# {f.__name__.strip('_')}", flush=True)
+        try:
+            f()
+        except Exception:
+            ok("KERNEL-00", False, f"{f.__name__}: " + traceback.format_exc().replace("\n", " | "))
+        if ours.poll() is not None:
+            ok("LF-00", False, f"it has ended: {ours.returncode} " + open(ours.log).read()[-500:])
+            ours = run_ours()
+    if SAN:
+        for c in range(3):
+            os.kill(ours.pid, signal.SIGUSR1)
+            time.sleep(3)
+        text = open(ours.log).read()
+        ok("SEC-02", "no leak" in text and "LeakSanitizer" not in text, "no memory was lost")
+    print("# --- its log"), print("".join("# " + l for l in open(ours.log)))
+    print(f"1..{len(results)}\n# Totals: pass:{sum(results)} fail:{len(results) - sum(results)}")
+    sys.exit(not all(results))

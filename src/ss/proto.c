@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <endian.h>
+#include <string.h>
+#include <time.h>
+#include <arpa/inet.h>
+#include "proto.h"
+
+enum { TO_SERVER, TO_CLIENT };
+
+static struct timespec started_real, started_mono;
+
+static uint64_t get16(const uint8_t *p)
+{
+	return p[0] << 8 | p[1];
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+	p[0] = v >> 8;
+	p[1] = v;
+}
+
+static uint64_t get64(const uint8_t *p)
+{
+	uint64_t v;
+
+	memcpy(&v, p, sizeof(v));
+	return be64toh(v);
+}
+
+static void put64(uint8_t *p, uint64_t v)
+{
+	v = htobe64(v);
+	memcpy(p, &v, sizeof(v));
+}
+
+static uint64_t wall(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return ts.tv_sec;
+}
+
+void fresh_init(void)
+{
+	clock_gettime(CLOCK_REALTIME, &started_real);
+	clock_gettime(CLOCK_BOOTTIME, &started_mono);
+}
+
+static bool fresh(uint64_t ts)
+{
+	uint64_t now = wall();
+
+	return (ts > now ? ts - now : now - ts) <= TS_MAX;
+}
+
+/* A server has forgotten what it saw before it started, so it takes nothing
+ * from before that, as long as such a thing could still be in time. Later the
+ * start does not count: a clock that was ahead then must not keep everyone out.
+ */
+static bool fresh_request(uint64_t ts)
+{
+	struct timespec mono;
+
+	if (!fresh(ts))
+		return false;
+	clock_gettime(CLOCK_BOOTTIME, &mono);
+	return mono.tv_sec - started_mono.tv_sec > 2 * TS_MAX ||
+	       ts >= (uint64_t)started_real.tv_sec;
+}
+
+size_t addr_put(uint8_t *p, const struct target *t)
+{
+	const struct in6_addr *a = &t->addr.sin6_addr;
+	size_t n;
+
+	if (t->name[0]) {
+		n = strlen(t->name);
+		p[0] = 3;
+		p[1] = n;
+		memcpy(p + 2, t->name, n);
+		n += 2;
+	} else if (IN6_IS_ADDR_V4MAPPED(a)) {
+		p[0] = 1;
+		memcpy(p + 1, a->s6_addr + 12, 4);
+		n = 5;
+	} else {
+		p[0] = 4;
+		memcpy(p + 1, a, 16);
+		n = 17;
+	}
+	memcpy(p + n, &t->addr.sin6_port, 2);
+	return n + 2;
+}
+
+static void set_v4(struct in6_addr *a, const void *v4)
+{
+	memset(a, 0, 10);
+	memset(a->s6_addr + 10, 0xff, 2);
+	memcpy(a->s6_addr + 12, v4, 4);
+}
+
+/* A name as it can be asked for. One that is an address is an address. */
+static bool name_get(const uint8_t *p, size_t n, struct target *t)
+{
+	size_t i, label = 0;
+	struct in_addr v4;
+
+	if (n && p[n - 1] == '.')
+		n--;
+	if (!n || n > NAME_MAX_LEN)
+		return false;
+	memcpy(t->name, p, n);
+	t->name[n] = 0;
+	if (inet_pton(AF_INET, t->name, &v4) == 1)
+		set_v4(&t->addr.sin6_addr, &v4);
+	else if (inet_pton(AF_INET6, t->name, &t->addr.sin6_addr) != 1)
+		goto name;
+	memset(t->name, 0, sizeof(t->name));
+	return true;
+name:
+	for (i = 0; i < n; i++) {
+		if (p[i] == '.') {
+			if (!label)
+				return false;
+			label = 0;
+		} else if (p[i] <= ' ' || p[i] >= 0x7f || ++label > 63) {
+			return false;
+		}
+	}
+	return label > 0;
+}
+
+size_t addr_get(const uint8_t *p, size_t n, struct target *t)
+{
+	size_t len;
+
+	memset(t, 0, sizeof(*t));
+	t->addr.sin6_family = AF_INET6;
+	if (n < 2)
+		return 0;
+	switch (p[0]) {
+	case 1:
+		len = 5;
+		break;
+	case 3:
+		len = 2 + p[1];
+		break;
+	case 4:
+		len = 17;
+		break;
+	default:
+		return 0;
+	}
+	if (n < len + 2)
+		return 0;
+	if (p[0] == 1)
+		set_v4(&t->addr.sin6_addr, p + 1);
+	else if (p[0] == 4)
+		memcpy(&t->addr.sin6_addr, p + 1, 16);
+	else if (!name_get(p + 2, p[1], t))
+		return 0;
+	memcpy(&t->addr.sin6_port, p + len, 2);
+	return t->addr.sin6_port ? len + 2 : 0;
+}
+
+/* For what is short, so that its length does not tell what it is. */
+static uint16_t padding(size_t len)
+{
+	uint16_t n;
+
+	if (len >= PAD_MAX)
+		return 0;
+	random_bytes(&n, sizeof(n));
+	return n % (PAD_MAX - len) + 1;
+}
+
+/* ---- streams ---- */
+
+refusal request_first(const struct key *key, uint8_t *p, struct request *r)
+{
+	r->aead.ctx = NULL;
+	memcpy(r->salt, p, SALT);
+	p += SALT;
+	if (!aead_open(&r->aead, key, r->salt, SALT, false))
+		return "no memory";
+	if (!unseal(&r->aead, p, REQUEST_FIXED))
+		return "wrong key";
+	if (p[0] != TO_SERVER)
+		return "not a request";
+	if (!fresh_request(get64(p + 1)))
+		return "wrong time";
+	r->rest = get16(p + 9);
+	return NULL;
+}
+
+refusal request_second(struct request *r, uint8_t *p, struct target *t,
+		       uint8_t **payload, size_t *len)
+{
+	size_t n = r->rest, at, pad;
+
+	if (!unseal(&r->aead, p, n))
+		return "damaged";
+	at = addr_get(p, n, t);
+	if (!at)
+		return "bad address";
+	if (n - at < 2)
+		return "bad header";
+	pad = get16(p + at);
+	at += 2;
+	if (n - at < pad)
+		return "bad header";
+	*payload = p + at + pad;
+	*len = n - at - pad;
+	return pad || *len ? NULL : "neither payload nor padding";
+}
+
+size_t request_make(const struct key *key, struct aead *a,
+		    const struct target *t, const void *payload, size_t len,
+		    uint8_t salt[SALT], uint8_t *out)
+{
+	uint16_t pad = padding(len);
+	uint8_t *p = out, *fixed;
+	size_t n;
+
+	random_bytes(salt, SALT);
+	memcpy(p, salt, SALT);
+	p += SALT;
+	if (!aead_open(a, key, salt, SALT, true))
+		return 0;
+	fixed = p;
+	p += REQUEST_FIXED + TAG;
+	n = addr_put(p, t);
+	put16(p + n, pad);
+	n += 2;
+	memset(p + n, 0, pad);
+	n += pad;
+	if (len)
+		memcpy(p + n, payload, len);
+	n += len;
+	fixed[0] = TO_SERVER;
+	put64(fixed + 1, wall());
+	put16(fixed + 9, n);
+	seal(a, fixed, REQUEST_FIXED);
+	seal(a, p, n);
+	return p + n + TAG - out;
+}
+
+refusal response_first(const struct key *key, const uint8_t request[SALT],
+		       struct aead *a, uint8_t *p, size_t *next)
+{
+	if (!aead_open(a, key, p, SALT, false))
+		return "no memory";
+	p += SALT;
+	if (!unseal(a, p, RESPONSE_FIXED))
+		return "wrong key";
+	if (p[0] != TO_CLIENT)
+		return "not a response";
+	if (!fresh(get64(p + 1)))
+		return "wrong time";
+	if (memcmp(p + 9, request, SALT))
+		return "answers another request";
+	*next = get16(p + 9 + SALT);
+	return NULL;
+}
+
+bool response_make(const struct key *key, const uint8_t request[SALT],
+		   struct aead *a, size_t len, uint8_t *out)
+{
+	random_bytes(out, SALT);
+	if (!aead_open(a, key, out, SALT, true))
+		return false;
+	out += SALT;
+	out[0] = TO_CLIENT;
+	put64(out + 1, wall());
+	memcpy(out + 9, request, SALT);
+	put16(out + 9 + SALT, len);
+	seal(a, out, RESPONSE_FIXED);
+	return true;
+}
+
+/* ---- packets ---- */
+
+refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
+		    struct packet *k)
+{
+	if (n < BLOCK + TAG)
+		return "too short";
+	key_block(key->decrypt, p, k->head);
+	k->session = get64(k->head);
+	k->id = get64(k->head + 8);
+	return NULL;
+}
+
+refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
+		    struct packet *k)
+{
+	size_t at = 1 + 8, pad;
+
+	p += BLOCK;
+	n -= BLOCK + TAG;
+	if (!unseal_with(a, k->head + 4, p, n))
+		return "wrong key";
+	if (n < at + (answer ? 8 : 0) + 2)
+		return "bad header";
+	if (p[0] != (answer ? TO_CLIENT : TO_SERVER))
+		return "wrong direction";
+	if (!(answer ? fresh : fresh_request)(get64(p + 1)))
+		return "wrong time";
+	if (answer) {
+		k->client = get64(p + at);
+		at += 8;
+	}
+	pad = get16(p + at);
+	at += 2;
+	if (n - at < pad)
+		return "bad header";
+	at += pad;
+	pad = addr_get(p + at, n - at, &k->target);
+	if (!pad)
+		return "bad address";
+	at += pad;
+	k->payload = p + at;
+	k->len = n - at;
+	return NULL;
+}
+
+uint8_t *packet_make(const struct key *key, struct aead *a, bool answer,
+		     uint64_t session, uint64_t id, uint64_t client,
+		     const struct target *t, uint8_t *p, size_t *n)
+{
+	uint8_t address[ADDR_MAX], head[BLOCK], *q = p;
+	size_t len = addr_put(address, t);
+	uint16_t pad = t->addr.sin6_port == htons(53) ? padding(*n) : 0;
+
+	q -= len;
+	memcpy(q, address, len);
+	q -= pad;
+	memset(q, 0, pad);
+	q -= 2;
+	put16(q, pad);
+	if (answer) {
+		q -= 8;
+		put64(q, client);
+	}
+	q -= 8;
+	put64(q, wall());
+	*--q = answer ? TO_CLIENT : TO_SERVER;
+	put64(head, session);
+	put64(head + 8, id);
+	seal_with(a, head + 4, q, p + *n - q);
+	q -= BLOCK;
+	key_block(key->encrypt, head, q);
+	*n += p - q + TAG;
+	return q;
+}
+
+bool window_fits(const struct window *w, uint64_t id)
+{
+	const int words = WINDOW / 64 + 1;
+
+	if (id == UINT64_MAX)
+		return false; /* there is no next one */
+	if (id >= w->next)
+		return true;
+	if (w->next - id > WINDOW)
+		return false;
+	return !(w->seen[id / 64 % words] >> id % 64 & 1);
+}
+
+/* One word more than the window has, so that the word being cleared is never
+ * one that still counts.
+ */
+void window_add(struct window *w, uint64_t id)
+{
+	const int words = WINDOW / 64 + 1;
+	uint64_t at, last;
+
+	if (id >= w->next) {
+		last = id / 64;
+		at = w->next ? (w->next - 1) / 64 : 0;
+		if (last - at > (uint64_t)words)
+			at = last - words;
+		while (at < last)
+			w->seen[++at % words] = 0;
+		w->next = id + 1;
+	}
+	w->seen[id / 64 % words] |= 1ull << id % 64;
+}

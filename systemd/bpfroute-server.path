@@ -1,0 +1,7 @@
+[Unit]
+Description=Whether bpfroute has shadowsocks servers to run
+
+# written by bpfroute if its configuration has an inbound. Looked at
+# again when the service has ended, which may be long after it went and came back
+[Path]
+PathExists=/run/bpfroute/server.conf

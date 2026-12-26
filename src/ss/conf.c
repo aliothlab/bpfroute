@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* file = INODE
+ * origin = yes
+ * server NAME {
+ *	listen = PORT | ADDRESS:PORT
+ *	key    = BASE64
+ * }
+ * client NAME {
+ *	port   = PORT
+ *	server = ADDRESS:PORT
+ *	key    = BASE64
+ * }
+ */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "conf.h"
+#include "log.h"
+
+struct conf conf;
+
+static const char *path;
+static int line;
+
+#define bad(fmt, ...) die("config: %s:%d: " fmt, path, line, ##__VA_ARGS__)
+
+static void *grow(void *p, int n, size_t size)
+{
+	p = realloc(p, (n + 1) * size);
+	if (!p)
+		die("config: no memory");
+	memset((char *)p + n * size, 0, size);
+	return p;
+}
+
+/* As the configuration of bpfroute has it, in which any word is a name. */
+static void name_set(char out[NAME], const char *s)
+{
+	size_t i, n = strlen(s);
+
+	if (!n || n >= NAME)
+		bad("a name has 1 to %d characters", NAME - 1);
+	for (i = 0; i < n; i++)
+		if ((unsigned char)s[i] <= ' ' || s[i] == 0x7f)
+			bad("a name is one word");
+	strcpy(out, s);
+}
+
+static in_port_t port_get(const char *s)
+{
+	unsigned long n;
+	char *end;
+
+	n = strtoul(s, &end, 10);
+	if (!isdigit((unsigned char)*s) || *end || !n || n > 65535)
+		bad("'%s' is not a port", s);
+	return n;
+}
+
+static void address_get(char *s, struct sockaddr_in6 *a)
+{
+	char *colon = strrchr(s, ':');
+	struct in_addr v4;
+
+	*a = (struct sockaddr_in6){ .sin6_family = AF_INET6 };
+	if (!colon)
+		bad("expected ADDRESS:PORT");
+	*colon = 0;
+	a->sin6_port = htons(port_get(colon + 1));
+	if (*s == '[' && colon[-1] == ']') {
+		colon[-1] = 0;
+		if (inet_pton(AF_INET6, s + 1, &a->sin6_addr) == 1)
+			return;
+	} else if (inet_pton(AF_INET, s, &v4) == 1) {
+		a->sin6_addr.s6_addr[10] = a->sin6_addr.s6_addr[11] = 0xff;
+		memcpy(a->sin6_addr.s6_addr + 12, &v4, 4);
+		return;
+	}
+	bad("not an address, write 192.0.2.1:8443 or [2001:db8::1]:8443");
+}
+
+/* Never says what stands there. */
+static void key_get(struct key *k, const char *s)
+{
+	if (!key_set(k, s, strlen(s)))
+		bad("a key is the base64 of 32 bytes: openssl rand -base64 32");
+}
+
+static void server_line(struct server *s, const char *key, char *value)
+{
+	if (!strcmp(key, "listen")) {
+		if (s->listen.sin6_port)
+			bad("'listen' is there twice");
+		if (strchr(value, ':')) {
+			address_get(value, &s->listen);
+		} else {
+			s->listen.sin6_family = AF_INET6;
+			s->listen.sin6_port = htons(port_get(value));
+		}
+	} else if (!strcmp(key, "key")) {
+		if (s->has_key)
+			bad("'key' is there twice");
+		key_get(&s->key, value);
+		s->has_key = true;
+	} else {
+		bad("unknown '%s', expected listen, key", key);
+	}
+}
+
+static void client_line(struct client *c, const char *key, char *value)
+{
+	if (!strcmp(key, "port")) {
+		if (c->port)
+			bad("'port' is there twice");
+		c->port = port_get(value);
+	} else if (!strcmp(key, "server")) {
+		if (c->server.sin6_port)
+			bad("'server' is there twice");
+		address_get(value, &c->server);
+	} else if (!strcmp(key, "key")) {
+		if (c->has_key)
+			bad("'key' is there twice");
+		key_get(&c->key, value);
+		c->has_key = true;
+	} else {
+		bad("unknown '%s', expected port, server, key", key);
+	}
+}
+
+static void server_end(const struct server *s)
+{
+	int i;
+
+	if (!s->listen.sin6_port || !s->has_key)
+		bad("server '%s' needs listen and key", s->name);
+	for (i = 0; i < conf.nservers - 1; i++)
+		if (!strcmp(conf.servers[i].name, s->name))
+			bad("there is a server '%s' already", s->name);
+}
+
+static void client_end(const struct client *c)
+{
+	int i;
+
+	if (!c->port || !c->server.sin6_port || !c->has_key)
+		bad("client '%s' needs port, server and key", c->name);
+	for (i = 0; i < conf.nclients - 1; i++)
+		if (!strcmp(conf.clients[i].name, c->name))
+			bad("there is a client '%s' already", c->name);
+}
+
+static char *trim(char *s)
+{
+	size_t n;
+
+	s += strspn(s, " \t");
+	n = strlen(s);
+	while (n && isspace((unsigned char)s[n - 1]))
+		s[--n] = 0;
+	return s;
+}
+
+void conf_read(const char *file)
+{
+	enum { TOP, SERVER, CLIENT } in = TOP;
+	char buf[1024], *s, *value;
+	size_t n;
+	FILE *f;
+
+	path = file;
+	line = 0;
+	f = fopen(file, "re");
+	if (!f)
+		die("config: %s: %s", file, strerror(errno));
+	while (fgets(buf, sizeof(buf), f)) {
+		line++;
+		n = strlen(buf);
+		if (n == sizeof(buf) - 1 && buf[n - 1] != '\n')
+			bad("line too long");
+		buf[strcspn(buf, "#")] = 0;
+		s = trim(buf);
+		if (!*s)
+			continue;
+		n = strlen(s);
+		if (in != TOP && !strcmp(s, "}")) {
+			if (in == SERVER)
+				server_end(&conf.servers[conf.nservers - 1]);
+			else
+				client_end(&conf.clients[conf.nclients - 1]);
+			in = TOP;
+			continue;
+		}
+		if (in == TOP && s[n - 1] == '{') {
+			s[n - 1] = 0;
+			value = s + strcspn(s, " \t");
+			if (*value)
+				*value++ = 0;
+			value = trim(value);
+			if (!strcmp(s, "server")) {
+				in = SERVER;
+				conf.servers = grow(conf.servers, conf.nservers,
+						    sizeof(*conf.servers));
+				name_set(conf.servers[conf.nservers++].name,
+					 value);
+			} else if (!strcmp(s, "client")) {
+				in = CLIENT;
+				conf.clients = grow(conf.clients, conf.nclients,
+						    sizeof(*conf.clients));
+				name_set(conf.clients[conf.nclients++].name,
+					 value);
+			} else {
+				bad("expected server NAME { or client NAME {");
+			}
+			continue;
+		}
+		value = strchr(s, '=');
+		if (!value)
+			bad("expected KEY = VALUE");
+		*value++ = 0;
+		s = trim(s);
+		value = trim(value);
+		if (!*value)
+			bad("'%s' has no value", s);
+		if (in == SERVER) {
+			server_line(&conf.servers[conf.nservers - 1], s, value);
+		} else if (in == CLIENT) {
+			client_line(&conf.clients[conf.nclients - 1], s, value);
+		} else if (!strcmp(s, "origin")) {
+			if (strcmp(value, "yes") && strcmp(value, "no"))
+				bad("origin is yes or no");
+			conf.origin = !strcmp(value, "yes");
+		} else if (!strcmp(s, "file")) {
+			conf.file = strtoull(value, NULL, 10);
+		} else {
+			bad("unknown '%s', expected origin, server, client", s);
+		}
+	}
+	OPENSSL_cleanse(buf, sizeof(buf));
+	if (ferror(f))
+		die("config: %s: %s", file, strerror(errno));
+	fclose(f);
+	if (in != TOP)
+		bad("the last block has no '}'");
+}

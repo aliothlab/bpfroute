@@ -1,0 +1,856 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* A connection has a side that speaks Shadowsocks and one that is plain. A
+ * server is connected to on the first and connects the second, a client the
+ * other way round. From then on they are the same: one flow opens chunks, one
+ * makes them.
+ *
+ * What is read goes through one buffer that all share. A connection has memory
+ * of its own only for a chunk that has not come whole, and for what the other
+ * side does not take yet; then nothing more is read until it does.
+ */
+#define pr_fmt(fmt) "tcp: " fmt
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include "conf.h"
+#include "dns.h"
+#include "log.h"
+#include "loop.h"
+#include "net.h"
+#include "origin.h"
+#include "proto.h"
+
+#define SEGS 4
+#define STRIDE (CHUNK_HEAD + CHUNK_MAX + TAG)
+#define CAP (SEGS * STRIDE)
+#define IOVS (2 * SEGS + 2)
+
+#define STRANGERS_MAX 1024
+
+struct held {
+	uint8_t *p;
+	size_t at, n;
+};
+
+struct flow {
+	struct aead aead;
+	bool started; /* the header is through */
+	bool eof; /* nothing more comes */
+	bool over; /* and that was passed on */
+	bool known; /* of the next chunk, the length */
+	size_t need;
+	struct held in, out;
+};
+
+enum stage {
+	FIRST, /* server: up to the header of known length */
+	SECOND, /* server: the rest of the header */
+	RESOLVE, /* server */
+	CONNECT,
+	RELAY,
+};
+
+struct conn {
+	struct watch ss, plain;
+	struct flow open, seal;
+	enum stage stage;
+	struct timers *queue;
+	struct timer timer;
+	struct garbage garbage;
+	const struct server *server; /* one of these */
+	const struct client *client;
+	struct sockaddr_in6 peer;
+	struct request request;
+	struct target target;
+	struct origin origin;
+	struct lookup *lookup;
+	struct in6_addr addrs[DNS_ADDRS];
+	int naddrs, tried;
+};
+
+struct listener {
+	struct watch w;
+	struct timer timer;
+	const struct server *server;
+	const struct client *client;
+};
+
+static void expired(struct timer *t);
+static void quiet(struct timer *t);
+static void resume(struct timer *t);
+
+/* until someone has shown that they know a key */
+static struct timers strangers = { .ms = 10000, .fire = expired };
+/* for an address when there is another one, and for the last */
+static struct timers next_try = { .ms = 2000, .fire = expired };
+static struct timers last_try = { .ms = 30000, .fire = expired };
+/* until a request goes out without anything to send */
+static struct timers silent = { .ms = 100, .fire = quiet };
+/* until accept() is tried again when there was no descriptor left */
+static struct timers full = { .ms = 1000, .fire = resume };
+
+static int nstrangers;
+static uint8_t scratch[CAP];
+static uint8_t head[REQUEST_MAX + REQUEST_PAYLOAD_MAX];
+
+static void wait_for(struct conn *c, struct timers *q)
+{
+	if (c->queue)
+		timer_stop(c->queue, &c->timer);
+	if (c->queue == &strangers)
+		nstrangers--;
+	c->queue = q;
+	if (q == &strangers)
+		nstrangers++;
+	if (q)
+		timer_set(q, &c->timer);
+}
+
+static void flow_free(struct flow *f)
+{
+	aead_close(&f->aead);
+	free(f->in.p);
+	free(f->out.p);
+}
+
+static void finish(struct conn *c)
+{
+	wait_for(c, NULL);
+	if (c->lookup)
+		dns_cancel(c->lookup);
+	watch_close(&c->ss);
+	watch_close(&c->plain);
+	flow_free(&c->open);
+	flow_free(&c->seal);
+	aead_close(&c->request.aead);
+	loop_free(&c->garbage, c);
+}
+
+/* RST to both, whatever has been read: how much that was is nobody's business,
+ * SIP022 3.1.3.
+ */
+static void reset(struct conn *c)
+{
+	struct linger l = { 1, 0 };
+
+	if (c->ss.fd >= 0)
+		setsockopt(c->ss.fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+	if (c->plain.fd >= 0)
+		setsockopt(c->plain.fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+	finish(c);
+}
+
+static void refuse(struct conn *c, refusal why)
+{
+	pr_info_ratelimited("server %s: refused %s: %s", c->server->name,
+			    show(&c->peer), why);
+	reset(c);
+}
+
+static void setup(int fd)
+{
+	set(fd, IPPROTO_TCP, TCP_NODELAY, 1);
+	/* finds out about phones that have left without a word */
+	set(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
+	set(fd, IPPROTO_TCP, TCP_KEEPIDLE, 600);
+	set(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
+	set(fd, IPPROTO_TCP, TCP_KEEPCNT, 4);
+}
+
+/* What each side is waited for follows from the state alone. */
+static bool arm(struct conn *c)
+{
+	uint32_t ss = 0, plain = 0;
+
+	switch (c->stage) {
+	case FIRST:
+	case SECOND:
+		ss = EPOLLIN;
+		break;
+	case RESOLVE:
+		break;
+	case CONNECT:
+		if (c->server)
+			plain = EPOLLOUT;
+		else
+			ss = EPOLLOUT;
+		break;
+	case RELAY:
+		if (!c->open.eof && !c->open.out.n)
+			ss |= EPOLLIN;
+		if (!c->seal.eof && !c->seal.out.n)
+			plain |= EPOLLIN;
+		if (c->seal.out.n)
+			ss |= EPOLLOUT;
+		if (c->open.out.n)
+			plain |= EPOLLOUT;
+	}
+	return watch_set(&c->ss, ss) && watch_set(&c->plain, plain);
+}
+
+static bool hold(struct held *h, const struct iovec *v, int n)
+{
+	size_t len = 0;
+	uint8_t *p;
+	int i;
+
+	for (i = 0; i < n; i++)
+		len += v[i].iov_len;
+	*h = (struct held){};
+	if (!len)
+		return true;
+	p = malloc(len);
+	if (!p)
+		return false;
+	h->p = p;
+	h->n = len;
+	for (i = 0; i < n; i++) {
+		memcpy(p, v[i].iov_base, v[i].iov_len);
+		p += v[i].iov_len;
+	}
+	return true;
+}
+
+/* Back to the beginning of the shared buffer. */
+static void unhold(struct held *h)
+{
+	if (h->n)
+		memcpy(scratch, h->p, h->n);
+	free(h->p);
+	*h = (struct held){};
+}
+
+/* Sends what it can and holds the rest. */
+static bool push(struct flow *f, int to, struct iovec *v, int n)
+{
+	struct msghdr m = { .msg_iov = v, .msg_iovlen = n };
+	ssize_t r;
+
+	while (m.msg_iovlen) {
+		r = sendmsg(to, &m, MSG_NOSIGNAL);
+		if (r < 0)
+			return errno == EAGAIN &&
+			       hold(&f->out, m.msg_iov, m.msg_iovlen);
+		while (m.msg_iovlen && (size_t)r >= m.msg_iov->iov_len) {
+			r -= m.msg_iov->iov_len;
+			m.msg_iov++;
+			m.msg_iovlen--;
+		}
+		if (m.msg_iovlen) {
+			m.msg_iov->iov_base =
+				(uint8_t *)m.msg_iov->iov_base + r;
+			m.msg_iov->iov_len -= r;
+		}
+	}
+	return true;
+}
+
+static bool flush(struct flow *f, int to)
+{
+	struct held *h = &f->out;
+	ssize_t r;
+
+	if (!h->n)
+		return true;
+	r = send(to, h->p + h->at, h->n, MSG_NOSIGNAL);
+	if (r < 0)
+		return errno == EAGAIN;
+	h->at += r;
+	h->n -= r;
+	if (!h->n) {
+		free(h->p);
+		*h = (struct held){};
+	}
+	return true;
+}
+
+/* A chunk of what stands at p, into the room before it and behind it. */
+static struct iovec chunk(struct flow *f, uint8_t *p, size_t n)
+{
+	uint8_t *q = p - CHUNK_HEAD;
+
+	q[0] = n >> 8;
+	q[1] = n;
+	seal(&f->aead, q, 2);
+	seal(&f->aead, p, n);
+	return (struct iovec){ q, CHUNK_HEAD + n + TAG };
+}
+
+/* The first that is sent has the header before it. */
+static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
+{
+	struct flow *f = &c->seal;
+	const struct client *cl = c->client;
+	size_t len;
+
+	f->started = true;
+	if (cl) {
+		wait_for(c, NULL);
+		len = request_make(&cl->key, &f->aead, &c->target, p, n,
+				   c->request.salt, head);
+		v[0] = (struct iovec){ head, len };
+		return len ? 1 : -1;
+	}
+	if (!response_make(&c->server->key, c->request.salt, &f->aead, n, head))
+		return -1;
+	seal(&f->aead, p, n);
+	v[0] = (struct iovec){ head, RESPONSE_FIRST };
+	v[1] = (struct iovec){ p, n + TAG };
+	return 2;
+}
+
+static bool pump_seal(struct conn *c)
+{
+	struct flow *f = &c->seal;
+	struct iovec in[SEGS], out[IOVS];
+	uint8_t *p;
+	size_t len;
+	ssize_t r;
+	int i, n = 0;
+
+	for (i = 0; i < SEGS; i++)
+		in[i] = (struct iovec){ scratch + i * STRIDE + CHUNK_HEAD,
+					CHUNK_MAX };
+	if (!f->started && c->client)
+		in[0].iov_len = REQUEST_PAYLOAD_MAX;
+	r = readv(c->plain.fd, in, SEGS);
+	if (r < 0)
+		return errno == EAGAIN;
+	if (!r) {
+		f->eof = true;
+		if (!f->started && c->client) {
+			/* the other end may still have something to say */
+			n = start_seal(c, NULL, 0, out);
+			return n > 0 && push(f, c->ss.fd, out, n);
+		}
+		return true;
+	}
+	for (i = 0; r; i++, r -= len) {
+		p = in[i].iov_base;
+		len = (size_t)r < in[i].iov_len ? (size_t)r : in[i].iov_len;
+		if (f->started) {
+			out[n++] = chunk(f, p, len);
+			continue;
+		}
+		n = start_seal(c, p, len, out);
+		if (n < 0)
+			return false;
+	}
+	return push(f, c->ss.fd, out, n);
+}
+
+/* Opens the chunks that are whole, at p, and passes them on. */
+static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
+{
+	struct flow *f = &c->open;
+	/* a chunk has at least one byte, or it is not passed on */
+	static struct iovec v[256];
+	struct iovec rest;
+	size_t at = 0;
+	int n = 0;
+
+	for (;;) {
+		if (!f->known) {
+			if (have - at < CHUNK_HEAD)
+				break;
+			if (!unseal(&f->aead, p + at, 2))
+				return false;
+			f->need = p[at] << 8 | p[at + 1];
+			f->known = true;
+			at += CHUNK_HEAD;
+		}
+		if (have - at < f->need + TAG)
+			break;
+		if (!unseal(&f->aead, p + at, f->need))
+			return false;
+		f->known = false;
+		if (f->need)
+			v[n++] = (struct iovec){ p + at, f->need };
+		at += f->need + TAG;
+		if (n == 256) {
+			/* very small ones: what cannot go now is held */
+			if (f->out.n || !push(f, c->plain.fd, v, n))
+				return false;
+			n = 0;
+			if (f->out.n)
+				break;
+		}
+	}
+	rest = (struct iovec){ p + at, have - at };
+	return hold(&f->in, &rest, 1) && push(f, c->plain.fd, v, n);
+}
+
+static bool pump_open(struct conn *c)
+{
+	struct flow *f = &c->open;
+	size_t held = f->in.n, next = 0;
+	ssize_t r;
+
+	/* behind the room for what is held */
+	r = recv(c->ss.fd, scratch + held, CAP - held, 0);
+	if (r < 0)
+		return errno == EAGAIN;
+	if (!r) {
+		f->eof = true;
+		/* it ended in the middle of a chunk */
+		return !held && !f->known;
+	}
+	r += held;
+	unhold(&f->in);
+	if (f->started)
+		return open_chunks(c, scratch, r);
+	/* client: everything up to here comes in one piece, SIP022 3.1.3 */
+	if (r < RESPONSE_FIRST || !c->seal.started ||
+	    response_first(&c->client->key, c->request.salt, &f->aead, scratch,
+			   &next)) {
+		pr_info_ratelimited(
+			"client %s: %s does not answer as it should",
+			c->client->name, show(&c->client->server));
+		return false;
+	}
+	f->started = true;
+	f->known = true;
+	f->need = next;
+	return open_chunks(c, scratch + RESPONSE_FIRST, r - RESPONSE_FIRST);
+}
+
+/* What was held can have whole chunks in it, and nothing more may come. */
+static bool drain(struct conn *c)
+{
+	size_t held = c->open.in.n;
+
+	if (!held || c->open.out.n || !c->open.started)
+		return true;
+	unhold(&c->open.in);
+	return open_chunks(c, scratch, held);
+}
+
+static bool end_of(struct flow *f, int to)
+{
+	if (f->eof && !f->over && !f->out.n) {
+		shutdown(to, SHUT_WR);
+		f->over = true;
+	}
+	return f->over;
+}
+
+/* After anything has happened. */
+static void settle(struct conn *c, bool ok)
+{
+	bool there, back;
+
+	if (!ok) {
+		reset(c);
+		return;
+	}
+	if (c->stage == RELAY) {
+		there = end_of(&c->open, c->plain.fd);
+		back = end_of(&c->seal, c->ss.fd);
+		if (there && back) {
+			finish(c);
+			return;
+		}
+	}
+	if (!arm(c))
+		reset(c);
+}
+
+static void no_server(struct conn *c, int err)
+{
+	pr_warn_ratelimited("client %s: cannot reach %s: %s", c->client->name,
+			    show(&c->client->server), strerror(err));
+	reset(c);
+}
+
+static void try_next(struct conn *c);
+
+static void connected(struct conn *c)
+{
+	struct watch *w = c->server ? &c->plain : &c->ss;
+	socklen_t len = sizeof(int);
+	int err = 0;
+
+	getsockopt(w->fd, SOL_SOCKET, SO_ERROR, &err, &len);
+	if (err && c->client) {
+		no_server(c, err);
+		return;
+	}
+	if (err) {
+		watch_close(w);
+		try_next(c);
+		return;
+	}
+	c->stage = RELAY;
+	/* a client waits for the first words, to send them with the header */
+	wait_for(c, c->client ? &silent : NULL);
+	settle(c, flush(&c->open, c->plain.fd) && drain(c));
+}
+
+static bool dial(struct conn *c, const struct sockaddr_in6 *to)
+{
+	struct watch *w = c->server ? &c->plain : &c->ss;
+
+	w->fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (w->fd < 0) {
+		pr_warn_ratelimited("socket: %s", strerror(errno));
+		return false;
+	}
+	setup(w->fd);
+	if (c->server && !origin_declare(w->fd, &c->origin))
+		return false;
+	return !connect(w->fd, (const void *)to, sizeof(*to)) ||
+	       errno == EINPROGRESS;
+}
+
+static void try_next(struct conn *c)
+{
+	struct sockaddr_in6 to = { .sin6_family = AF_INET6,
+				   .sin6_port = c->target.addr.sin6_port };
+
+	c->stage = CONNECT;
+	while (c->tried < c->naddrs) {
+		to.sin6_addr = c->addrs[c->tried++];
+		if (net_inside(&to.sin6_addr)) {
+			refuse(c, "asked for an address of this machine's own");
+			return;
+		}
+		if (dial(c, &to)) {
+			wait_for(c,
+				 c->tried < c->naddrs ? &next_try : &last_try);
+			settle(c, true);
+			return;
+		}
+		watch_close(&c->plain);
+	}
+	pr_debug("server %s: cannot reach %s", c->server->name,
+		 c->target.name[0] ? c->target.name :
+				      show(&c->target.addr));
+	reset(c);
+}
+
+static void resolved(void *of, const struct in6_addr *addrs, int n)
+{
+	struct conn *c = of;
+
+	c->lookup = NULL;
+	memcpy(c->addrs, addrs, n * sizeof(*addrs));
+	c->naddrs = n;
+	try_next(c);
+}
+
+static void go(struct conn *c)
+{
+	c->origin = origin_of(&c->peer, c->server->name);
+	if (!c->target.name[0]) {
+		c->addrs[0] = c->target.addr.sin6_addr;
+		c->naddrs = 1;
+		try_next(c);
+		return;
+	}
+	c->stage = RESOLVE;
+	wait_for(c, NULL);
+	c->lookup = dns_ask(c->target.name, &c->origin, resolved, c);
+	settle(c, c->lookup);
+}
+
+/* The rest of the header, once it is there; what follows it is held. */
+static void second(struct conn *c, uint8_t *p, size_t n)
+{
+	size_t whole = c->request.rest + TAG;
+	struct iovec v = { p, n };
+	uint8_t *payload;
+	refusal why;
+	size_t len;
+
+	if (n < whole) {
+		c->stage = SECOND;
+		settle(c, hold(&c->open.in, &v, 1));
+		return;
+	}
+	why = request_second(&c->request, p, &c->target, &payload, &len);
+	if (why) {
+		refuse(c, why);
+		return;
+	}
+	c->open.aead = c->request.aead;
+	c->request.aead.ctx = NULL;
+	c->open.started = true;
+	v = (struct iovec){ payload, len };
+	if (!hold(&c->open.out, &v, 1)) {
+		reset(c);
+		return;
+	}
+	v = (struct iovec){ p + whole, n - whole };
+	if (!hold(&c->open.in, &v, 1)) {
+		reset(c);
+		return;
+	}
+	go(c);
+}
+
+/* ---- salts of the last minute, SIP022 3.1.4 ---- */
+
+struct salt {
+	struct timer timer;
+	struct salt *chain;
+	uint8_t salt[SALT];
+};
+
+static void forget(struct timer *t);
+static struct timers salts = { .ms = 2 * TS_MAX * 1000, .fire = forget };
+static struct salt *seen[4096];
+
+/* They are random, so any part of them is a hash. */
+static struct salt **salt_slot(const uint8_t *salt)
+{
+	return &seen[(salt[0] << 8 | salt[1]) % 4096];
+}
+
+static void forget(struct timer *t)
+{
+	struct salt *s = container_of(t, struct salt, timer), **at;
+
+	for (at = salt_slot(s->salt); *at != s;)
+		at = &(*at)->chain;
+	*at = s->chain;
+	free(s);
+}
+
+static refusal remember(const uint8_t salt[SALT])
+{
+	struct salt **slot = salt_slot(salt), *s;
+
+	for (s = *slot; s; s = s->chain)
+		if (!memcmp(s->salt, salt, SALT))
+			return "seen before";
+	s = calloc(1, sizeof(*s));
+	if (!s)
+		return "no memory";
+	memcpy(s->salt, salt, SALT);
+	s->chain = *slot;
+	*slot = s;
+	timer_set(&salts, &s->timer);
+	return NULL;
+}
+
+static void first(struct conn *c)
+{
+	refusal why = "not Shadowsocks";
+	ssize_t n;
+
+	/* one read, and it is all there or it is nothing, SIP022 3.1.3 */
+	n = recv(c->ss.fd, scratch, CHUNK_MAX, 0);
+	if (n < 0 && errno == EAGAIN)
+		return;
+	if (n <= 0) {
+		reset(c);
+		return;
+	}
+	if (n >= REQUEST_FIRST)
+		why = request_first(&c->server->key, scratch, &c->request);
+	if (!why)
+		why = remember(c->request.salt);
+	if (why)
+		refuse(c, why);
+	else
+		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
+}
+
+static void more(struct conn *c)
+{
+	size_t held = c->open.in.n;
+	ssize_t n;
+
+	n = recv(c->ss.fd, scratch + held, CAP - held, 0);
+	if (n < 0 && errno == EAGAIN)
+		return;
+	if (n <= 0) {
+		reset(c);
+		return;
+	}
+	unhold(&c->open.in);
+	second(c, scratch, held + n);
+}
+
+static void ss_ready(struct watch *w, uint32_t events)
+{
+	struct conn *c = container_of(w, struct conn, ss);
+	bool ok = true;
+
+	switch (c->stage) {
+	case FIRST:
+		first(c);
+		return;
+	case SECOND:
+		more(c);
+		return;
+	case CONNECT:
+		connected(c);
+		return;
+	default:
+		break;
+	}
+	if (c->seal.out.n && events & ~EPOLLIN)
+		ok = flush(&c->seal, w->fd);
+	if (ok && w->events & EPOLLIN && events & ~EPOLLOUT)
+		ok = pump_open(c);
+	settle(c, ok);
+}
+
+static void plain_ready(struct watch *w, uint32_t events)
+{
+	struct conn *c = container_of(w, struct conn, plain);
+	bool ok = true;
+
+	if (c->stage == CONNECT) {
+		connected(c);
+		return;
+	}
+	if (c->open.out.n && events & ~EPOLLIN)
+		ok = flush(&c->open, w->fd) && drain(c);
+	if (ok && w->events & EPOLLIN && events & ~EPOLLOUT)
+		ok = pump_seal(c);
+	settle(c, ok);
+}
+
+static void expired(struct timer *t)
+{
+	struct conn *c = container_of(t, struct conn, timer);
+
+	if (c->stage != CONNECT) {
+		reset(c);
+		return;
+	}
+	if (c->client) {
+		no_server(c, ETIMEDOUT);
+		return;
+	}
+	watch_close(&c->plain);
+	try_next(c);
+}
+
+static void quiet(struct timer *t)
+{
+	struct conn *c = container_of(t, struct conn, timer);
+	struct iovec v[2];
+	int n = start_seal(c, NULL, 0, v);
+
+	settle(c, n > 0 && push(&c->seal, c->ss.fd, v, n));
+}
+
+static void resume(struct timer *t)
+{
+	struct listener *l = container_of(t, struct listener, timer);
+
+	if (!watch_set(&l->w, EPOLLIN))
+		timer_set(&full, t);
+}
+
+static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
+{
+	struct conn *c = calloc(1, sizeof(*c));
+	socklen_t len = sizeof(c->target.addr);
+
+	if (!c) {
+		close(fd);
+		return;
+	}
+	c->ss = (struct watch){ .fd = -1, .ready = ss_ready };
+	c->plain = (struct watch){ .fd = -1, .ready = plain_ready };
+	c->server = l->server;
+	c->client = l->client;
+	c->peer = *peer;
+	setup(fd);
+	if (c->server) {
+		c->ss.fd = fd;
+		/* whoever has waited longest makes room */
+		if (nstrangers >= STRANGERS_MAX)
+			reset(container_of(strangers.first, struct conn,
+					   timer));
+		wait_for(c, &strangers);
+		settle(c, true);
+		return;
+	}
+	c->plain.fd = fd;
+	/* where it wanted to go before it was redirected */
+	if (getsockname(fd, (void *)&c->target.addr, &len) ||
+	    net_itself(c->client, &c->target.addr)) {
+		reset(c);
+		return;
+	}
+	if (!dial(c, &c->client->server)) {
+		no_server(c, errno);
+		return;
+	}
+	c->stage = CONNECT;
+	wait_for(c, &last_try);
+	settle(c, true);
+}
+
+static void accept_ready(struct watch *w, uint32_t events)
+{
+	struct listener *l = container_of(w, struct listener, w);
+	struct sockaddr_in6 peer;
+	socklen_t len;
+	int fd, i;
+
+	(void)events;
+	for (i = 0; i < 64; i++) {
+		len = sizeof(peer);
+		fd = accept4(w->fd, (void *)&peer, &len,
+			     SOCK_NONBLOCK | SOCK_CLOEXEC);
+		if (fd >= 0) {
+			welcome(l, fd, &peer);
+			continue;
+		}
+		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
+		    errno == ENOMEM) {
+			pr_warn_ratelimited("accept4: %s", strerror(errno));
+			watch_set(w, 0);
+			timer_set(&full, &l->timer);
+		}
+		return;
+	}
+}
+
+static void listen_to(struct listener *l, const struct server *s,
+		      const struct client *c)
+{
+	struct sockaddr_in6 at = { .sin6_family = AF_INET6 };
+
+	if (c)
+		at.sin6_port = htons(c->port);
+	l->server = s;
+	l->client = c;
+	l->w.ready = accept_ready;
+	l->w.fd = net_listen(s ? &s->listen : &at, SOCK_STREAM, c,
+			     s ? "server" : "client", s ? s->name : c->name);
+	if (!watch_set(&l->w, EPOLLIN))
+		die("no memory");
+}
+
+void tcp_init(void)
+{
+	int i, n = conf.nservers + conf.nclients;
+	/* they stay */
+	static struct listener *l;
+
+	timers_add(&strangers);
+	timers_add(&next_try);
+	timers_add(&last_try);
+	timers_add(&silent);
+	timers_add(&full);
+	timers_add(&salts);
+	l = calloc(n, sizeof(*l));
+	if (!l)
+		die("no memory");
+	for (i = 0; i < conf.nservers; i++)
+		listen_to(&l[i], &conf.servers[i], NULL);
+	for (i = 0; i < conf.nclients; i++)
+		listen_to(&l[conf.nservers + i], NULL, &conf.clients[i]);
+}
