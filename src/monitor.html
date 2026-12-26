@@ -32,50 +32,22 @@
 }}
 *{box-sizing:border-box;margin:0}
 html,body{height:100%}
-body{background:var(--bg);color:var(--on);font:400 16px/24px var(--sans);display:grid;grid-template-columns:304px 1fr;overflow:hidden;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+body{background:var(--bg);color:var(--on);font:400 16px/24px var(--sans);overflow:hidden;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 button,input{font:inherit;color:inherit}
 button{background:none;border:0;padding:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid var(--main);outline-offset:2px}
 
-aside{display:flex;flex-direction:column;min-height:0}
-.brand{height:84px;padding:0 24px;display:flex;align-items:center;gap:14px}
-.brand svg{flex:none;width:56px;height:40px;fill:none;stroke-width:2.5;stroke-linecap:round;transition:filter .3s,opacity .3s}
+main{height:calc(100% - 24px);margin:12px;background:var(--card);border-radius:24px;display:flex;flex-direction:column;overflow:hidden}
+.bar{display:flex;align-items:center;gap:8px;padding:16px 28px}
+.brand{display:flex;align-items:center;gap:14px;margin-right:16px}
+.brand svg{flex:none;width:44px;height:32px;fill:none;stroke-width:2.5;stroke-linecap:round;transition:filter .3s,opacity .3s}
 .brand svg circle{stroke:none}
 .brand .src{fill:var(--on)}
 .brand .a{stroke:var(--main)}.brand circle.a{fill:var(--main)}
 .brand .b{stroke:var(--direct)}.brand circle.b{fill:var(--direct)}
 .brand .c{stroke:var(--proton)}.brand circle.c{fill:var(--proton)}
 .brand:not(.on) svg{filter:grayscale(1);opacity:.45}
-.brand div{display:flex;flex-direction:column;min-width:0}
-.brand b{font-size:22px;line-height:28px;font-weight:500;letter-spacing:-.01em}
-.brand small{font-size:14px;line-height:20px;color:var(--var);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-nav{overflow-y:auto;padding:0 12px 24px;flex:1}
-.host{background:var(--card);border-radius:20px;padding:6px}
-.host+.host{margin-top:8px}
-nav button{display:flex;align-items:center;gap:12px;width:100%;height:52px;padding:0 16px 0 8px;border-radius:16px}
-nav button:hover{background:var(--state)}
-nav button.on{background:var(--sel);color:var(--on-sel);font-weight:500}
-nav button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-nav button span small{display:block;font-size:13px;line-height:16px;font-weight:400;color:var(--var);overflow:hidden;text-overflow:ellipsis}
-nav button:has(small){height:60px}
-nav button.on small{color:inherit;opacity:.8}
-nav button.fold{height:40px;padding-left:56px;font-size:14px;font-weight:500;color:var(--main)}
-nav .procs{display:flex;flex-direction:column;gap:2px;margin:2px 0 0 56px}
-nav .procs button{height:40px;padding-left:14px;border-radius:4px;background:var(--tile);font-size:14px}
-nav .procs button:first-child{border-top-left-radius:14px;border-top-right-radius:14px}
-nav .procs button:last-child{border-bottom-left-radius:14px;border-bottom-right-radius:14px}
-nav .procs button:hover{background:var(--tile-hover)}
-nav .procs button.on{background:var(--sel)}
-nav .procs em{font-weight:400}
-nav button u{display:flex;gap:4px;text-decoration:none}
-nav button u i{width:8px;height:8px;border-radius:50%;background:var(--c)}
-nav button em{font-style:normal;font-size:14px;font-weight:500;min-width:1.4em;text-align:right}
-.av{flex:none;font-style:normal;width:36px;height:36px;border-radius:50%;background:var(--plain-c);color:var(--plain-o);display:grid;place-items:center}
-.on .av{background:var(--card);color:var(--on-sel)}
-.av svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-
-main{background:var(--card);border-radius:24px;margin:12px 12px 12px 0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
-.bar{display:flex;align-items:center;gap:8px;padding:16px 32px}
+.brand b{font-size:20px;font-weight:500;letter-spacing:-.01em}
 .tabs{display:flex;gap:4px;flex:1}
 .tabs button{height:40px;padding:0 16px;border-radius:20px;font-size:15px;font-weight:500;color:var(--var);white-space:nowrap}
 .tabs button:hover{background:var(--state)}
@@ -87,79 +59,87 @@ main{background:var(--card);border-radius:24px;margin:12px 12px 12px 0;display:f
 .text{height:40px;padding:0 14px;border-radius:20px;font-size:14px;font-weight:500;color:var(--main);white-space:nowrap}
 .text:hover{background:var(--state)}
 .text.on{background:var(--sel);color:var(--on-sel)}
-.picked{display:flex;flex-wrap:wrap;gap:8px;padding:0 32px 8px}
+.picked{display:flex;flex-wrap:wrap;gap:8px;padding:0 28px 8px}
 .picked:empty{display:none}
 .picked button::after{content:"×";margin-left:2px;font-size:16px}
 .picked .lost{margin-left:auto;font-size:14px;line-height:32px;color:var(--var)}
 
 section{overflow-y:auto;flex:1}
-.page{padding:4px 32px 60px}
+.page{padding:4px 28px 60px}
 h1{font-size:28px;line-height:36px;font-weight:400;padding:60px 4px}
-table{width:100%;border-collapse:separate;border-spacing:0 2px;table-layout:fixed}
-th{padding:0 16px 8px;text-align:left}
+/* a block is a machine; .s is a source and opens, .c is what it has open. The last column is for the arrow. */
+table,thead,tbody{display:block}
+tr{display:grid;grid-template-columns:var(--cols);gap:0 16px;align-items:center;padding:0 16px}
+table{--cols:minmax(0,22fr) minmax(0,38fr) minmax(0,14fr) minmax(0,17fr) 84px 84px 20px}
+table.dns{--cols:minmax(0,22fr) minmax(0,28fr) minmax(0,24fr) minmax(0,17fr) 84px 84px 20px}
+thead{padding:0 6px 8px}
+th{padding:0;text-align:left}
 th button{font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
 th button:hover,th[aria-sort] button{color:var(--on)}
 th[aria-sort=descending] button::after{content:" ↓"}
 th[aria-sort=ascending] button::after{content:" ↑"}
-td{background:var(--tile);padding:11px 16px;vertical-align:middle;overflow:hidden}
-tr.new td{animation:in 1.2s ease-out}
-@keyframes in{from{background:var(--sel)}to{background:var(--tile)}}
-td:first-child,th:first-child{padding-left:22px}
-td:last-child,th:last-child{padding-right:22px}
+tbody{background:var(--tile);border-radius:20px;padding:6px;margin-bottom:10px}
+tbody.more{background:none;padding:0}
+td{padding:0;font-size:15px;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td small{margin-left:10px;font-size:14px;color:var(--var)}
+.m,.s{min-height:48px;border-radius:14px}
+.s{cursor:pointer}
+.s:hover{background:var(--state)}
+.m{min-height:54px}
+.m .p,.m .num{font-size:19px;font-weight:500}
+.c{min-height:44px;background:var(--card)}
+.c .p{font-weight:500}
+tr:not(.c)+.c{margin-top:2px;border-radius:14px 14px 0 0}
+.c:not(:has(+.c)){margin-bottom:6px;border-radius:0 0 14px 14px}
+tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
+.new{animation:in 1.2s ease-out}
+@keyframes in{from{background:var(--sel)}}
+.wide2{grid-column:span 2}.wide3{grid-column:span 3}
 .r{text-align:right}
-tbody tr:first-child td:first-child{border-top-left-radius:18px}
-tbody tr:first-child td:last-child{border-top-right-radius:18px}
-tbody tr:last-child td:first-child{border-bottom-left-radius:18px}
-tbody tr:last-child td:last-child{border-bottom-right-radius:18px}
-.p,.q{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.p{font-size:16px;line-height:23px;font-weight:500}
-.q{font-size:14px;line-height:20px;color:var(--var)}
-button.p:hover,button.rule:hover{text-decoration:underline}
+.q,.time{font-size:14px;color:var(--var)}
+.outs{display:flex;flex-wrap:wrap;gap:4px 6px;padding:4px 0}
+.arrow svg{display:block;width:20px;height:20px;fill:none;stroke:var(--var);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.open .arrow svg{transform:rotate(180deg)}
+.rule:hover{text-decoration:underline}
 .tag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:9px;background:var(--plain-c);color:var(--plain-o);font:500 12px/18px var(--sans);vertical-align:1px}
-.rule,.ans,.time{font-size:14px;line-height:20px;color:var(--var);overflow-wrap:anywhere}
-.ans{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.time{white-space:nowrap}
-.num{font-size:15px;font-weight:500}
 .no{color:var(--dim)}
 .bad{color:var(--reject);font-weight:500}
-.route{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:32px;padding:0 14px 0 12px;border-radius:16px;font-size:14px;font-weight:500;white-space:nowrap;background:var(--cc);color:var(--oc)}
+.route{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:28px;padding:0 12px 0 10px;border-radius:14px;font-size:13px;font-weight:500;white-space:nowrap;background:var(--cc);color:var(--oc)}
 .route::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;background:var(--c)}
 .route.code::before{display:none}
 .none{padding:64px 4px;color:var(--var);font-size:22px;line-height:28px}
-#more{margin-top:16px}
 
 .r-direct{--c:var(--direct);--cc:var(--direct-c);--oc:var(--direct-o)}.r-p0{--c:var(--main);--cc:var(--main-c);--oc:var(--main-o)}.r-p1{--c:var(--hk);--cc:var(--hk-c);--oc:var(--hk-o)}
 .r-p2{--c:var(--proton);--cc:var(--proton-c);--oc:var(--proton-o)}.r-p3{--c:var(--other);--cc:var(--other-c);--oc:var(--other-o)}.r-reject{--c:var(--reject);--cc:var(--reject-c);--oc:var(--reject-o)}
 .r-plain{--c:var(--plain);--cc:var(--plain-c);--oc:var(--plain-o)}
 
 @media (max-width:1200px){
-  body{grid-template-columns:252px 1fr}nav button u{display:none}nav .procs{margin-left:44px}
   .bar{padding:14px 20px;gap:4px}.bar input{width:140px}.tabs button{padding:0 12px}.text{padding:0 10px}
-  .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}td,th{padding-left:10px;padding-right:10px}
+  .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}tr{gap:0 12px}
+  table{--cols:minmax(0,25fr) minmax(0,29fr) minmax(0,12fr) minmax(0,21fr) 84px 76px 20px}
+  table.dns{--cols:minmax(0,25fr) minmax(0,22fr) minmax(0,19fr) minmax(0,21fr) 84px 76px 20px}
+  .m .p,.m .num{font-size:17px}
 }
 @media (max-width:760px){
-  body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}aside{max-height:34vh}main{border-radius:24px 24px 0 0;margin:0}
-  .bar{flex-wrap:wrap}.tabs{flex-basis:100%}.bar input{flex:1}
-  .wide{display:none}.route{padding:0 10px 0 8px;gap:6px}
-  /* three columns: what is .mid shares the second, what is .end the third, one above the other; .tall has its column alone */
-  table,thead,tbody{display:block}colgroup{display:none}
-  tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 84px;grid-auto-flow:row dense;align-items:center;gap:0 10px;padding:0 12px}
-  tbody tr{padding:11px 12px;margin-bottom:2px;background:var(--tile)}
-  tbody tr:first-child{border-radius:18px 18px 0 0}tbody tr:last-child{border-radius:0 0 18px 18px}tbody tr:only-child{border-radius:18px}
-  tr.new{animation:in 1.2s ease-out}tr.new td{animation:none}
-  th,td,th:first-child,td:first-child,th:last-child,td:last-child{padding:0;background:none}thead{padding-bottom:8px}
-  .mid{grid-column:2}.end{grid-column:3;text-align:right}.tall{grid-row:1/span 2}
+  main{height:100%;margin:0;border-radius:0}
+  .bar{flex-wrap:wrap;padding:14px 12px}.brand{flex-basis:100%;margin:0 0 4px 8px}.tabs{flex-basis:100%}.bar input{flex:1}
+  .picked{padding:0 12px 8px}.page{padding:4px 12px 40px}
+  /* what it is, the outbound, the number; under the name what else there is room for */
+  table,table.dns{--cols:minmax(0,1fr) auto 56px 20px}
+  thead,.wide,.s .wide2,.m .wide3{display:none}
+  tr{gap:0 10px;padding:0 12px}
+  .c{padding:8px 12px}.c .what{order:-3}.c .outs{order:-2}.c .num{order:-1}.c .under{grid-column:1/-1}
+  .m .num{grid-column:3}.c small{display:none}.c .under small{display:inline}
+  .s small{display:block;margin:0;overflow:hidden;text-overflow:ellipsis}.s:has(small){padding:8px 12px}
+  .s .route{width:10px;height:10px;padding:0;font-size:0}.s .outs{flex-wrap:nowrap}
 }
-@media (prefers-reduced-motion:reduce){tr.new,tr.new td{animation:none}}
+@media (prefers-reduced-motion:reduce){.new{animation:none}}
 </style>
 </head>
 <body>
-<aside>
-  <div class="brand" id="brand"><svg viewBox="0 0 56 40" aria-hidden="true"><path class="a" d="M7 20C27 20 25 6 45 6"/><path class="b" d="M7 20H45"/><path class="c" d="M7 20C27 20 25 34 45 34"/><circle class="src" cx="7" cy="20" r="4.5"/><circle class="a" cx="49" cy="6" r="4"/><circle class="b" cx="49" cy="20" r="4"/><circle class="c" cx="49" cy="34" r="4"/></svg><div><b>bpfroute</b><small><span id="host"></span></small></div></div>
-  <nav id="nav"></nav>
-</aside>
 <main>
   <div class="bar">
+    <div class="brand" id="brand"><svg viewBox="0 0 56 40" aria-hidden="true"><path class="a" d="M7 20C27 20 25 6 45 6"/><path class="b" d="M7 20H45"/><path class="c" d="M7 20C27 20 25 34 45 34"/><circle class="src" cx="7" cy="20" r="4.5"/><circle class="a" cx="49" cy="6" r="4"/><circle class="b" cx="49" cy="20" r="4"/><circle class="c" cx="49" cy="34" r="4"/></svg><b>bpfroute</b></div>
     <div class="tabs" id="tabs"></div>
     <input id="q" autocomplete="off" spellcheck="false">
     <button class="text" id="internal"></button>
@@ -171,31 +151,25 @@ button.p:hover,button.rule:hover{text-decoration:underline}
 </main>
 <script>
 const T = {
-  zh: {old: '程序已经更新，请刷新页面', other: 'EN', all: '全部来源', here: '本机', active: '活动', closed: '已关闭', dns: 'DNS 查询',
+  zh: {old: '程序已经更新，请刷新页面', other: 'EN', active: '活动', closed: '已关闭', dns: 'DNS 查询',
     source: '来源', target: '目标', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', name: '名称', type: '类型', answer: '应答', times: '次数', time: '时间',
-    filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', fewer: '收起', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
+    filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
     noActive: '无活动连接', noClosed: '暂无记录', noDns: '暂无查询', noMatch: '没有符合的',
     lost: n => `有 ${n} 条没有显示`, whyLost: '监测来不及取，内核里的事件环满了。原因见 bpfroute stat 的 event_lost 和 answer_lost',
     lan: '局域网', multicast: '组播', broadcast: '广播', loopback: '环回',
     span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
     ago: s => s < 5 ? '刚刚' : T.zh.span(s) + '前'},
-  en: {old: 'The program was updated, please reload this page', other: '中文', all: 'All sources', here: 'local', active: 'Active', closed: 'Closed', dns: 'DNS queries',
+  en: {old: 'The program was updated, please reload this page', other: '中文', active: 'Active', closed: 'Closed', dns: 'DNS queries',
     source: 'Source', target: 'Destination', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', name: 'Name', type: 'Type', answer: 'Answer', times: 'Count', time: 'Time',
-    filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', fewer: 'Show less', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
+    filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
     noActive: 'No active connections', noClosed: 'Nothing yet', noDns: 'No queries yet', noMatch: 'Nothing matches',
     lost: n => `${n} not shown`, whyLost: 'The monitor was too slow and the ring of events in the kernel was full: see event_lost and answer_lost of bpfroute stat',
     lan: 'LAN', multicast: 'multicast', broadcast: 'broadcast', loopback: 'loopback',
     span: s => s < 60 ? Math.floor(s) + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd',
     ago: s => s < 5 ? 'now' : T.en.span(s) + ' ago'},
 };
-const ICON = {
-  all: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  here: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
-  box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
-  lan: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
-  net: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
-};
-const VERSION = 1, ROWS = 120, KEEP = 5000, RAIL = 8, KINDS = ['here', 'box', 'lan', 'net'];
+const ARROW = '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>';
+const VERSION = 1, KEEP = 5000, STEP = 30, KINDS = ['here', 'box', 'lan', 'net'];
 /* IANA: DNS RCODEs, resource record types */
 const RCODE = ['', 'FORMERR', 'SERVFAIL', 'NXDOMAIN', 'NOTIMP', 'REFUSED'];
 const QTYPE = {1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: 'TXT', 28: 'AAAA', 33: 'SRV', 35: 'NAPTR', 43: 'DS', 48: 'DNSKEY', 64: 'SVCB', 65: 'HTTPS', 255: 'ANY'};
@@ -204,8 +178,9 @@ let lang = localStorage.getItem('lang') || (navigator.language.startsWith('zh') 
 let outs = {}, hostname = '', lost = 0, old = false;
 /* rows, queries: what is alike in every column is one; devices: by interface and card; byAddr: whose address it is */
 let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), queries = new Map();
-let tab = 'active', sel = null, fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, limit = ROWS, dirty = true, lastHtml = '';
-const sorts = {active: ['time', -1], closed: ['time', -1], dns: ['time', -1]}, unfolded = new Set();
+let tab = 'active', fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, dirty = true, lastHtml = '';
+/* turned: the sources that are not as they are by default, without and with a filter; asked: how often for more of what */
+const sorts = {active: null, closed: null, dns: null}, turned = [new Set(), new Set()], asked = new Map();
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -281,7 +256,7 @@ function hostOf(x) {
   const f = x.from, d = f.addr ? byAddr.get(f.addr) : devices.get(f.device);
   if (d) return {id: d.id, kind: d.machine ? 'box' : 'lan', name: d.machine || [...d.addrs].find(a => !a.includes(':')) || [...d.addrs][0] || d.id, sub: d.if, addrs: [...d.addrs]};
   if (f.addr) return {id: f.addr, kind: 'net', name: f.addr, sub: geoText(x.geo) || t[scope(f.addr)] || '', addrs: []};
-  return {id: '', kind: 'here', name: hostname, sub: t.here, addrs: []};
+  return {id: '', kind: 'here', name: hostname, sub: '', addrs: []};
 }
 const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
 const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
@@ -300,76 +275,76 @@ function candidates(which) {
   return all.filter(x => (fOut == null || x.out === fOut) && (fRule == null || x.rule === fRule || !x.live)).map(x => ({x, h: hostOf(x), n: which === 'active' ? x.live.size : which === 'closed' ? x.closed : x.times}))
     .filter(({x, h}) => { if (!words.length) return true; const text = textOf(x, h); return words.every(w => text.includes(w)); });
 }
-const chosen = i => !sel || (i.h.id === sel.host && (sel.proc == null || procOf(i.x, i.h) === sel.proc));
 const sum = list => list.reduce((a, i) => a + i.n, 0);
 const timeOf = x => tab === 'active' ? x.live.values().next().value : tab === 'closed' ? x.ended : x.last;
 const VALUE = {
-  source: i => `${i.h.name} ${procOf(i.x, i.h)}`, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
-  name: i => i.x.name, type: i => typeOf(i.x), answer: i => answerOf(i.x),
+  source: () => 0, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
+  name: i => i.x.name, answer: i => answerOf(i.x),
 };
+const compare = (a, b) => typeof a === 'number' ? a - b : order(a, b);
+/* until a column is pressed the newest is first */
 function sorted(list) {
-  const [by, dir] = sorts[tab], keyed = list.map(i => ({i, k: VALUE[by](i), ts: timeOf(i.x)}));
-  return keyed.sort((a, b) => dir * (typeof a.k === 'number' ? a.k - b.k : order(a.k, b.k)) || b.ts - a.ts).map(e => e.i);
+  const [by, dir] = sorts[tab] || ['time', -1], keyed = list.map(i => ({i, k: VALUE[by](i), ts: timeOf(i.x)}));
+  return keyed.sort((a, b) => dir * compare(a.k, b.k) || b.ts - a.ts).map(e => e.i);
 }
-
-/* ---- the rail: who starts it */
-
-const icon = kind => `<i class="av"><svg viewBox="0 0 24 24">${ICON[kind]}</svg></i>`;
-const dots = list => `<u>${[...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b).slice(0, 5).map(o => `<i class="${rcls(o)}"></i>`).join('')}</u>`;
-const pick = (host, proc) => esc(JSON.stringify(proc == null ? {host} : {host, proc}));
-const isSel = (host, proc) => sel && sel.host === host && sel.proc === proc;
-const by = (list, key) => { const m = new Map(); for (const i of list) { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return m; };
-function folded(what, list, html) {
-  const all = unfolded.has(what) || list.length <= RAIL + 1, shown = all ? list : list.slice(0, RAIL);
-  return shown.map(html).join('') + (list.length > RAIL + 1 ? `<button class="fold" data-fold="${what}">${all ? t.fewer : `${t.more} (${list.length - RAIL})`}</button>` : '');
-}
-const procHtml = host => ([proc, list]) => `<button class="proc${isSel(host, proc) ? ' on' : ''}" data-sel="${pick(host, proc)}"><span>${esc(proc)}</span>${dots(list)}<em>${sum(list)}</em></button>`;
-function hostHtml([id, list]) {
-  const h = list[0].h, procs = h.kind === 'here' ? [...by(list, i => procOf(i.x, h))].sort((a, b) => sum(b[1]) - sum(a[1]) || order(a[0], b[0])) : [];
-  return `<div class="host"><button class="${isSel(id) ? 'on' : ''}" data-sel="${pick(id)}" title="${esc(h.addrs.join('\n'))}">${icon(h.kind)}<span>${esc(h.name)}${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span>${dots(list)}<em>${sum(list) || ''}</em></button>`
-    + (procs.length ? `<div class="procs">${folded('procs', procs, procHtml(id))}</div>` : '') + '</div>';
-}
-function railHtml(list) {
-  const hosts = by(list, i => i.h.id);
-  const kinds = by([...hosts].sort((a, b) => sum(b[1]) - sum(a[1]) || order(a[1][0].h.name, b[1][0].h.name)), ([, l]) => l[0].h.kind);
-  return `<div class="host"><button class="${sel ? '' : 'on'}" data-sel="null">${icon('all')}<span>${t.all}</span><em>${sum(list) || ''}</em></button></div>`
-    + KINDS.map(k => folded(k, kinds.get(k) || [], hostHtml)).join('');
+const spanOf = list => (tab === 'active' ? Math.min : Math.max)(...list.map(i => timeOf(i.x)));
+/* and of the sources the one with the most, so that they keep their places while things come and go */
+function ranked(groups) {
+  const [by, dir] = sorts[tab] || ['conns', -1];
+  const key = g => by === 'source' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : VALUE[by](sorted(g.list)[0]);
+  return groups.map(g => ({g, k: key(g)})).sort((a, b) => dir * compare(a.k, b.k) || order(a.g.name, b.g.name)).map(e => e.g);
 }
 
 /* ---- the table */
 
-const NONE = '<span class="no">—</span>', LOCAL = () => ` <span class="tag">${t.here}</span>`;
+const NONE = '<span class="no">—</span>';
 const chip = (m, attr) => m == null ? NONE : `<button class="route ${rcls(m)}" ${attr}>${esc(rlabel(m))}</button>`;
 const few = (list, n) => list.slice(0, n).join(', ') + (list.length > n ? ` +${list.length - n}` : '');
-const line = (...parts) => `<span class="q">${parts.filter(Boolean).join(' · ')}</span>`;
-function sourceHtml({x, h}) {
-  if (h.kind === 'here') return `<button class="p" data-sel="${pick(h.id, procOf(x, h))}">${esc(procOf(x, h))}</button>${line(esc(h.name) + LOCAL())}`;
-  return `<button class="p" data-sel="${pick(h.id)}" title="${esc(h.addrs.join('\n'))}">${esc(h.name)}</button>${line(esc(h.sub))}`;
+const by = (list, key) => { const m = new Map(); for (const i of list) { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return m; };
+const cell = (cls, html, title) => `<td class="${cls}"${title ? ` title="${esc(title)}"` : ''}>${html}</td>`;
+const when = ts => `<span title="${esc(new Date(ts * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(ts)) : t.ago(since(ts))}</span>`;
+function whatHtml({x}) {
+  if (!x.live) return cell('what', `<span class="p">${esc(x.name)}</span>`, x.name);
+  const ips = [...x.ips], where = !x.toHere && !x.name && scope(ips[0] || '');
+  const more = x.toHere ? hostname : [x.name && few(ips, 1), geoText(x.geo)].filter(Boolean).join(' · ');
+  return cell('what', `<span class="p">${esc(target(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small>${esc(more)}</small>` : ''}`, [target(x), x.toHere ? hostname : ips.join(', '), geoText(x.geo)].join('\n'));
 }
-function targetHtml({x}) {
-  const ips = [...x.ips], where = !x.toHere && scope(ips[0] || '');
-  return `<span class="p" title="${esc(target(x))}">${esc(target(x))}${where && !x.name ? ` <span class="tag">${t[where]}</span>` : ''}</span>`
-    + (x.toHere ? line(esc(service(x)), esc(hostname) + LOCAL()) : line(esc(service(x)), x.name && esc(few(ips, 1)), esc(geoText(x.geo))));
-}
-const ruleHtml = ({x}) => x.rule ? `<button class="rule" data-rule="${esc(x.rule)}" title="${esc(x.rule)}">${esc(x.rule.replace(/ ?-> ?\S+$/, ''))}</button>` : NONE;
-const answerHtml = ({x}) => x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans" title="${esc(answerOf(x))}">${esc(answerOf(x)) || NONE}</span>`;
-const outHtml = ({x}) => chip(x.out, `data-out="${x.out}"`) + (x.cached ? line(t.cached) : '');
-const timeHtml = ({x}) => `<span class="time" title="${esc(new Date(timeOf(x) * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(timeOf(x))) : t.ago(since(timeOf(x)))}</span>`;
-const numHtml = i => `<span class="num">${i.n}</span>`;
-/* what is sorted by, its share of the width, its class, the cell */
-const COLS = {
-  flows: [['source', 20, 'tall', sourceHtml], ['target', 32, 'mid tall', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, 'end', outHtml], ['conns', 10, 'r end', numHtml], ['time', 10, 'r wide', timeHtml]],
-  dns: [['source', 19, 'tall', sourceHtml], ['name', 25, 'mid', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
-    ['answer', 19, 'mid', answerHtml], ['out', 11, 'end', outHtml], ['times', 8, 'r end', numHtml], ['time', 10, 'r wide', timeHtml]],
-};
+const ruleHtml = ({x}) => cell('q wide', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(x.rule.replace(/ ?-> ?\S+$/, ''))}</button>` : NONE, x.rule);
+const answerHtml = ({x}) => cell('q under', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x));
+/* the columns by what they are sorted by; the third is all that differs */
+const FLOWS = ['source', 'target', 'rule', 'out', 'conns', 'time'], COLS = {active: FLOWS, closed: FLOWS, dns: ['source', 'name', 'answer', 'out', 'times', 'time']};
 const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
+
+/* STEP of them, then four times as many each time more is asked for */
+function some(what, list, html, wrap = x => x) {
+  const n = STEP * 4 ** (asked.get(what) || 0);
+  return list.slice(0, n).map(html).join('') + (list.length > n ? wrap(`<tr class="rest"><td><button class="text" data-more="${esc(what)}">${t.more} (${list.length - n})</button></td></tr>`) : '');
+}
+const fresh = list => list.some(i => i.x.last > painted) ? ' new' : '';
+const rowHtml = i => `<tr class="c${fresh([i])}">${i.x.live ? cell('q under', esc(service(i.x))) : cell('q wide', typeOf(i.x))}${whatHtml(i)}${i.x.live ? ruleHtml(i) : answerHtml(i)}`
+  + `${cell('outs', chip(i.x.out, `data-out="${i.x.out}"`))}${cell('r num', i.n)}${cell('r time wide', when(timeOf(i.x)))}<td class="wide"></td></tr>`;
+const filtered = () => +(words.length > 0 || fOut != null || fRule != null);
+/* a source is closed, and says where it goes; with a filter it is open, since what was looked for is in it */
+function sourceHtml({key, name, sub, addrs, list}, cls) {
+  const open = turned[filtered()].has(key) !== !!filtered();
+  const to = [...by(list, ({x}) => x.live ? target(x) : x.name)].sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
+  const via = [...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b);
+  return `<tr class="${cls}${open ? ' open' : fresh(list)}" data-open="${esc(key)}">`
+    + cell('who', `<button class="p" data-open="${esc(key)}" aria-expanded="${open}">${esc(name)}</button>${sub ? `<small>${esc(sub)}</small>` : ''}`, [name, sub, ...addrs || []].filter(Boolean).join('\n'))
+    + `<td class="q wide2" colspan="2">${open ? '' : esc(few(to, 3))}</td>${cell('outs', via.map(o => chip(o, `data-out="${o}" title="${esc(rlabel(o))}"`)).join(''))}`
+    + `${cell('r num', sum(list))}${cell('r time wide', when(spanOf(list)))}${cell('arrow', ARROW)}</tr>` + (open ? some(key, sorted(list), rowHtml) : '');
+}
+/* this host has its processes below its name, another machine is itself the source */
+function hostHtml({h, key, name, list}) {
+  if (h.kind !== 'here') return `<tbody>${sourceHtml({key, name, sub: h.sub, addrs: h.addrs, list}, 'm s')}</tbody>`;
+  const procs = [...by(list, i => procOf(i.x, h))].map(([name, list]) => ({key: JSON.stringify([h.id, name]), name, list}));
+  return `<tbody><tr class="m">${cell('who', `<span class="p">${esc(name)}</span>`)}<td class="wide3" colspan="3"></td>${cell('r num', sum(list))}<td class="wide" colspan="2"></td></tr>${some('procs', ranked(procs), p => sourceHtml(p, 's'))}</tbody>`;
+}
 function tableHtml(list) {
-  if (!list.length) return `<div class="none">${words.length || sel || fOut != null || fRule != null ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
-  const cols = COLS[tab === 'dns' ? 'dns' : 'flows'], [key, dir] = sorts[tab];
-  return `<table><colgroup>${cols.map(([, w, c]) => `<col class="${c}" style="width:${w}%">`).join('')}</colgroup><thead><tr>`
-    + cols.map(([k, , c]) => `<th class="${c}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('') + '</tr></thead><tbody>'
-    + sorted(list).slice(0, limit).map(i => `<tr${i.x.last > painted ? ' class="new"' : ''}>${cols.map(([, , c, cell]) => `<td class="${c}">${cell(i)}</td>`).join('')}</tr>`).join('')
-    + `</tbody></table>${list.length > limit ? `<button class="text" id="more">${t.more}</button>` : ''}`;
+  if (!list.length) return `<div class="none">${filtered() ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
+  const [key, dir] = sorts[tab] || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, list}));
+  return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'conns' || k === 'times' || k === 'time' ? 'r' : ''}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}</tr></thead>`
+    + KINDS.map(k => some(k, ranked(hosts.filter(g => g.h.kind === k)), hostHtml, x => `<tbody class="more">${x}</tbody>`)).join('') + '</table>';
 }
 
 function put(id, html) { if ($(id).innerHTML !== html) $(id).innerHTML = html; }
@@ -380,39 +355,44 @@ function chrome() {
 function paint() {
   dirty = false;
   if (old) { $('page').innerHTML = `<h1>${t.old}</h1>`; return; }
-  const here = candidates(tab), count = k => sum((k === tab ? here : candidates(k)).filter(chosen));
+  const here = candidates(tab), count = k => sum(k === tab ? here : candidates(k));
   put('tabs', ['active', 'closed', 'dns'].map(k => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${t[k]}<b>${count(k)}</b></button>`).join(''));
-  put('nav', railHtml(here));
   put('picked', (fOut != null ? chip(fOut, 'data-out="off"') : '') + (fRule != null ? `<button class="route code r-plain" data-rule="">${esc(fRule)}</button>` : '')
     + (lost ? `<span class="lost" title="${esc(t.whyLost)}">${t.lost(lost)}</span>` : ''));
-  const html = tableHtml(here.filter(chosen));
-  if (html !== lastHtml) $('page').innerHTML = lastHtml = html;
+  const html = tableHtml(here), held = document.activeElement.dataset.open;
+  if (html !== lastHtml) {
+    $('page').innerHTML = lastHtml = html;
+    if (held) document.querySelector(`button[data-open="${CSS.escape(held)}"]`)?.focus({preventScroll: true});
+  }
   painted = now();
 }
 
 /* ---- what is pressed */
 
 function act(el) {
-  const d = el.dataset;
-  if (el.id === 'more') limit += ROWS;
-  else if (el.id === 'internal') { showInternal = !showInternal; el.classList.toggle('on', showInternal); }
+  const d = el.dataset, first = ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1, s = sorts[tab];
+  if (el.id === 'internal') { showInternal = !showInternal; el.classList.toggle('on', showInternal); }
   else if (el.id === 'pause') { paused = !paused; chrome(); }
   else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); chrome(); }
-  else if (d.fold) { if (!unfolded.delete(d.fold)) unfolded.add(d.fold); }
-  else if (d.sort) { const s = sorts[tab]; sorts[tab] = s[0] === d.sort ? [d.sort, -s[1]] : [d.sort, ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1]; }
+  else if (d.more) asked.set(d.more, (asked.get(d.more) || 0) + 1);
+  else if (d.open) { const set = turned[filtered()]; if (!set.delete(d.open)) set.add(d.open); }
+  else if (d.sort) sorts[tab] = !s || s[0] !== d.sort ? [d.sort, first] : s[1] === first ? [d.sort, -first] : null;
   else {
     if (d.tab) tab = d.tab;
-    else if (d.sel) sel = JSON.parse(d.sel);
     else if (d.out) fOut = d.out === 'off' || fOut === +d.out ? null : +d.out;
     else if (d.rule != null) fRule = d.rule && fRule !== d.rule ? d.rule : null;
-    limit = ROWS; $('scroll').scrollTop = 0;
+    anew();
   }
   painted = Infinity; paint();
 }
-const pressed = e => e.target.closest('[data-sel],[data-out],[data-rule],[data-tab],[data-sort],[data-fold],#more,#internal,#pause,#lang');
-document.addEventListener('pointerdown', e => { const el = pressed(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });
+/* something else is shown: from the top, and all that a filter finds */
+function anew() { turned[1].clear(); asked.clear(); $('scroll').scrollTop = 0; }
+const pressed = e => e.target.closest('[data-open],[data-out],[data-rule],[data-tab],[data-sort],[data-more],#internal,#pause,#lang');
+/* On the press, since the page may be drawn anew before the release. A finger may be about to scroll: when it is lifted, by where it is. */
+document.addEventListener('pointerdown', e => { const el = e.pointerType !== 'touch' && pressed(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });
+document.addEventListener('pointerup', e => { const at = e.pointerType === 'touch' && document.elementFromPoint(e.clientX, e.clientY), el = at && pressed({target: at}); if (el) act(el); });
 document.addEventListener('click', e => { const el = pressed(e); if (el && e.detail === 0) act(el); });
-function search(text) { words = text.toLowerCase().split(/\s+/).filter(Boolean); limit = ROWS; painted = Infinity; paint(); }
+function search(text) { words = text.toLowerCase().split(/\s+/).filter(Boolean); anew(); painted = Infinity; paint(); }
 $('q').addEventListener('input', e => search(e.target.value));
 document.addEventListener('keydown', e => {
   if (e.key === '/' && document.activeElement !== $('q')) { e.preventDefault(); $('q').focus(); }
@@ -422,7 +402,7 @@ document.addEventListener('keydown', e => {
 function onMessage(m) {
   const e = JSON.parse(m.data);
   if (e.t === 'hello') {
-    old = e.v !== VERSION; outs = e.outs || {}; lost = 0; $('host').textContent = hostname = e.host;
+    old = e.v !== VERSION; outs = e.outs || {}; lost = 0; hostname = e.host;
     for (const m of [rows, byId, devices, byAddr, queries]) m.clear();
   } else if (old) return;
   else if (e.t === 'begin') onBegin(e);
