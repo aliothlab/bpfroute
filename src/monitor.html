@@ -70,8 +70,8 @@ h1{font-size:28px;line-height:36px;font-weight:400;padding:60px 4px}
 /* a block is a machine; .s is a source and opens, .c is what it has open. The last column is for the arrow. */
 table,thead,tbody{display:block}
 tr{display:grid;grid-template-columns:var(--cols);gap:0 16px;align-items:center;padding:0 16px}
-table{--cols:minmax(0,38fr) minmax(0,19fr) 124px minmax(0,17fr) minmax(0,17fr) 84px 84px 20px}
-table.dns{--cols:minmax(0,32fr) minmax(0,25fr) 124px minmax(0,17fr) minmax(0,17fr) 84px 84px 20px}
+table{--cols:minmax(0,34fr) minmax(156px,23fr) 124px minmax(0,16fr) minmax(0,18fr) 104px 100px 20px}
+table.dns{--cols:minmax(0,27fr) minmax(0,25fr) 124px minmax(156px,22fr) minmax(0,18fr) 104px 100px 20px}
 thead{padding:0 6px 8px}
 th{padding:0;text-align:left}
 th button{font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
@@ -103,6 +103,7 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 .rule{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .rule:hover{text-decoration:underline}
 .tag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:9px;background:var(--plain-c);color:var(--plain-o);font:500 12px/18px var(--sans);vertical-align:1px}
+.answer{display:flex}.ans{overflow:hidden;text-overflow:ellipsis}.answer small{flex:none}
 .no{color:var(--dim)}
 .bad{color:var(--reject);font-weight:500}
 .route{display:inline-flex;align-items:center;gap:8px;max-width:100%;height:28px;padding:0 12px 0 10px;border-radius:14px;font-size:13px;font-weight:500;white-space:nowrap;background:var(--cc);color:var(--oc)}
@@ -117,18 +118,18 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 @media (max-width:1200px){
   .bar{padding:14px 20px;gap:4px}.bar input{width:140px}.tabs button{padding:0 12px}.text{padding:0 10px}
   .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}tr{gap:0 12px}
-  table{--cols:minmax(0,36fr) minmax(0,17fr) 72px minmax(0,14fr) minmax(0,20fr) 84px 76px 20px}
-  table.dns{--cols:minmax(0,30fr) minmax(0,23fr) 72px minmax(0,14fr) minmax(0,20fr) 84px 76px 20px}
+  table{--cols:minmax(0,36fr) 150px 104px minmax(0,14fr) minmax(0,20fr) 104px 92px 20px}
+  table.dns{--cols:minmax(0,30fr) minmax(0,23fr) 104px 150px minmax(0,20fr) 104px 92px 20px}
   .m .p,.m .num{font-size:17px}
 }
-@media (max-width:1000px){
-  table{--cols:minmax(0,42fr) 72px minmax(0,20fr) minmax(0,22fr) 84px 60px 20px}
-  table.dns{--cols:minmax(0,34fr) minmax(0,28fr) 72px minmax(0,22fr) 84px 60px 20px}
+@media (max-width:1100px){
+  table{--cols:minmax(0,42fr) 104px minmax(0,20fr) minmax(0,24fr) 104px 92px 20px}
+  table.dns{--cols:minmax(0,34fr) minmax(0,28fr) 104px minmax(0,24fr) 104px 92px 20px}
   .owner{display:none}.gap{grid-column:span 3}
 }
-@media (max-width:760px){
+@media (max-width:860px){
   main{height:100%;margin:0;border-radius:0}
-  .bar{flex-wrap:wrap;padding:14px 12px}.brand{flex-basis:100%;margin:0 0 4px 8px}.tabs{flex-basis:100%}.bar input{flex:1}
+  .bar{flex-wrap:wrap;padding:14px 12px}.brand{flex-basis:100%;margin:0 0 4px 8px}.tabs{flex-basis:100%;gap:0}.tabs button{padding:0 9px;font-size:14px}.bar input{flex:1;width:0;padding:0 14px}
   .picked{padding:0 12px 8px}.page{padding:4px 12px 40px}
   /* what it is, the outbound, the number; under the name what else there is room for */
   table,table.dns{--cols:minmax(0,1fr) auto 56px 20px}
@@ -156,23 +157,24 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
   <section id="scroll"><div class="page" id="page"></div></section>
 </main>
 <script>
+/* The same terms in each, those of the RFCs, of IANA's registries and of the kernel's documentation. */
 const T = {
-  zh: {old: '程序已经更新，请刷新页面', other: 'EN', active: '活动', closed: '已关闭', dns: 'DNS 查询',
-    name: '名称', owner: '归属', service: '协议', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', type: '类型', answer: '应答', times: '次数', time: '时间',
-    filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
-    noActive: '无活动连接', noClosed: '暂无记录', noDns: '暂无查询', noMatch: '没有符合的',
-    lost: n => `有 ${n} 条没有显示`, whyLost: '监测来不及取，内核里的事件环满了。原因见 bpfroute stat 的 event_lost 和 answer_lost',
+  zh: {old: '程序已更新，请重新加载此页面', other: 'EN', active: '活动', closed: '已关闭', dns: 'DNS 查询',
+    name: '名称', owner: 'AS · 国家/地区', service: '协议/端口', rule: '规则', out: '出站', conns: '连接数', age: '持续时间', ended: '最近关闭', type: '查询类型', answer: '响应', times: '查询数', time: '最近查询',
+    filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存命中',
+    noActive: '无活动连接', noClosed: '无已关闭的连接', noDns: '无 DNS 查询', noMatch: '无匹配项',
+    lost: n => `丢失 ${n} 个事件`, whyLost: 'BPF 环形缓冲区或 DNS 响应管道已满，事件未送达监测进程。参见 bpfroute stat 的 event_lost 和 answer_lost',
     lan: '局域网', multicast: '组播', broadcast: '广播', loopback: '环回',
     span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
-    ago: s => s < 5 ? '刚刚' : T.zh.span(s) + '前'},
-  en: {old: 'The program was updated, please reload this page', other: '中文', active: 'Active', closed: 'Closed', dns: 'DNS queries',
-    name: 'Name', owner: 'Network', service: 'Protocol', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', type: 'Type', answer: 'Answer', times: 'Count', time: 'Time',
-    filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
-    noActive: 'No active connections', noClosed: 'Nothing yet', noDns: 'No queries yet', noMatch: 'Nothing matches',
-    lost: n => `${n} not shown`, whyLost: 'The monitor was too slow and the ring of events in the kernel was full: see event_lost and answer_lost of bpfroute stat',
+    ago: s => (s < 5 ? '< 5 秒' : T.zh.span(s)) + '前'},
+  en: {old: 'The program has been updated. Reload this page', other: '中文', active: 'Active', closed: 'Closed', dns: 'DNS queries',
+    name: 'Name', owner: 'AS · Country/Region', service: 'Protocol/Port', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Last closed', type: 'Query type', answer: 'Response', times: 'Queries', time: 'Last query',
+    filter: 'Filter', internal: 'Internal traffic', pause: 'Pause', resume: 'Resume', more: 'Show more', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cache hit',
+    noActive: 'No active connections', noClosed: 'No closed connections', noDns: 'No DNS queries', noMatch: 'No matches',
+    lost: n => `${n} ${n === 1 ? 'event' : 'events'} lost`, whyLost: 'The BPF ring buffer or the pipe for DNS responses was full, and events did not reach the monitor process. See event_lost and answer_lost in bpfroute stat',
     lan: 'LAN', multicast: 'multicast', broadcast: 'broadcast', loopback: 'loopback',
-    span: s => s < 60 ? Math.floor(s) + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd',
-    ago: s => s < 5 ? 'now' : T.en.span(s) + ' ago'},
+    span: s => s < 60 ? Math.floor(s) + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : s < 86400 ? Math.floor(s / 3600) + ' h' : Math.floor(s / 86400) + ' d',
+    ago: s => (s < 5 ? '< 5 s' : T.en.span(s)) + ' ago'},
 };
 const ARROW = '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>';
 const VERSION = 1, KEEP = 5000, STEP = 30, KINDS = ['here', 'box', 'lan', 'net'];
@@ -328,7 +330,7 @@ const CELL = {
   service: ({x}) => text('under', service(x)),
   rule: ({x}) => cell('q wide', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(ruleOf(x))}</button>` : NONE, x.rule),
   type: ({x}) => text('wide', typeOf(x)),
-  answer: ({x}) => cell('q under', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x)),
+  answer: ({x}) => cell('q under answer', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x)),
   out: ({x}) => cell('outs', chip(x.out, `data-out="${x.out}"`)),
   conns: ({n}) => cell('r num', n), times: ({n}) => cell('r num', n),
   time: ({x}) => cell('r time wide', when(timeOf(x))),

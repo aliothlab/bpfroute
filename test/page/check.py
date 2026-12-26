@@ -329,7 +329,7 @@ def main():
     rows, sources, active, inner = show(t.list, ("tab", "dns"), "sources", ("tab", "active"), "internal")
     got = {(r["source"], r["name"], r["type"]): (r["answer"], r["out"], r.get("answer_")) for r in rows}
     check("every query stands with who asked, the answer and the outbound it came through", len(rows) == 8 and got == {
-        ("fox", "a.example", "A"): ("198.51.100.7", "main", None), ("fox", "kept.example", "A"): ("198.51.100.7, 198.51.100.8", "main", "缓存"),
+        ("fox", "a.example", "A"): ("198.51.100.7", "main", None), ("fox", "kept.example", "A"): ("198.51.100.7, 198.51.100.8", "main", "缓存命中"),
         ("192.168.9.5", "bad.example", "A"): ("NXDOMAIN", "main", None), ("192.168.9.5", "no.example", "A"): ("REFUSED", "拒绝", None),
         ("192.168.9.5", "odd.example", "A"): ("RCODE23", "main", None), (UNKNOWN, "nobody.example", "AAAA"): ("NODATA", "main", None),
         (UNKNOWN, "nobody.example", "HTTPS"): ("—", "main", None), (UNKNOWN, "nobody.example", "TYPE258"): ("—", "main", None)}, got)
@@ -348,7 +348,7 @@ def main():
         ask(cached=cached); stages.append(list(t.list))
     got = [seen(show(s, ("tab", "dns"))[0]) for s in stages]
     check("asked, asked again and answered from the cache, asked anew after that: one row that counts, and says cached of the last time alone",
-          got == [[row(1)], [row(2, "缓存")], [row(3)]], got)
+          got == [[row(1)], [row(2, "缓存命中")], [row(3)]], got)
     t.now += 90000; ask(pid=3)
     check("a day later, by another process of the program: the row is still there and it is the same", seen(show(t.list, ("tab", "dns"))[0]) == [row(4)], "")
     ask(ips=["198.51.100.8"]); ask(ips=["198.51.100.7", "198.51.100.8"]); ask(rcode=2, ips=[]); ask(ips=[]); ask(out=2); ask(qtype=28, ips=["2001:db8::7"])
@@ -372,7 +372,7 @@ def main():
     check("fields and types of a later version are passed over", as_text(show(newer, *whole), {}) == as_text(plain_page, {}), "")
     t = Told(); t.begin("out", proc="x", pid=1)
     got = show([{**HELLO, "v": 2, "outs": None}] + t.list[1:], "text")[0]
-    check("another version: the page says that it is old and shows nothing", "程序已经更新，请刷新页面" in got and "203.0.113.9" not in got, got)
+    check("another version: the page says that it is old and shows nothing", "程序已更新，请重新加载此页面" in got and "203.0.113.9" not in got, got)
 
     case("PAGE-09")
     t = Told()
@@ -415,7 +415,7 @@ def main():
     check("a filter finds a name, under every tab", [r["name"] for r in got[0]] == ["find.example"] and got[1] == {"active": 1, "closed": 0, "dns": 1}, got[:2])
     check("a country and a process together", sorted(sources(got[2])) == ["198.51.100.10", "198.51.100.9"], got[2])
     check("a rule; a port and an outbound", sources(got[3]) == ["many"] * 3 and sources(got[4]) == ["fox"], got[3:5])
-    check("nothing: it says so", not got[5] and "没有符合的" in got[6] and len(got[7]) == 6, got[6])
+    check("nothing: it says so", not got[5] and "无匹配项" in got[6] and len(got[7]) == 6, got[6])
     check("an outbound pressed: only what goes there, until it is dropped", sources(got[8]) == ["fox"] and got[9] == ["main"] and len(got[10]) == 6, got[8:11])
     check("a rule and an outbound pressed: both hold", sources(got[11]) == sources(got[12]) == ["many"] * 3 and got[13] == ["直连", "proc(many) -> direct"]
           and len(got[14]) == 3 and len(got[15]) == 6, got[11:16])
@@ -490,10 +490,11 @@ def main():
         id = t.begin("out", proc="fox", pid=1, name="a.example")
     t.end(id)
     t.end(t.begin("out", proc="fox", pid=1, dport=3478, out=254, rule="dport(3478) -> reject"))
-    got = show(t.list, ("tab", "active"), ("tab", "closed"), "lang", "text")
+    got = show(t.list, ("tab", "active"), ("tab", "closed"), "lang", "text", "terms")
     check("what is open is under active; what is over, and what was refused, under closed",
           [(r["name"], r["conns"]) for r in got[0]] == [("a.example", "2")] and sorted((r["name"], r["conns"], r["out"]) for r in got[1]) ==
           [("203.0.113.9", "1", "拒绝"), ("a.example", "1", "main")], got[:2])
+    check("both languages have the same terms, and none is empty", got[4]["zh"] == got[4]["en"] and all(got[4]["zh"].values()), got[4])
     check("the other language", all(w in got[3] for w in ("Name", "Protocol", "Outbound", "reject")) and not re.search(r"[\u4e00-\u9fff]", got[3].replace("中文", "")), got[3])
 
     case("PAGE-14")
@@ -501,7 +502,7 @@ def main():
     quiet = show(t.list, "lost")[0]
     t.add({"t": "lost", "ts": t.now, "n": 3}); t.add({"t": "lost", "ts": t.now, "n": 12})
     told, again = show(t.list, "lost")[0], show([t.list, t.list[:2]], "lost")[0]
-    check("events that were lost: how many, no matter when; a monitor that starts anew starts at none", (quiet, told, again) == ("", "有 12 条没有显示", ""), (quiet, told, again))
+    check("events that were lost: how many, no matter when; a monitor that starts anew starts at none", (quiet, told, again) == ("", "丢失 12 个事件", ""), (quiet, told, again))
 
     case("PAGE-15")
     t = Told()
