@@ -163,6 +163,18 @@ def tests_cache():
     again = at(HOST_DEFAULT, lookup, qname); n2 = len(asked(qname))
     check("getaddrinfo twice: the second time asked nowhere", n1 == n2 and n1 >= 1 and first == again and SITE[4] in again, f"{again} | asked {n1}, {n2}")
 
+    case("CACHE-09")
+    for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
+        qname = unique("baidu.com")
+        for when, change, resolver in (("asked for the first time", "true", NETWORK_DNS), ("the same again: systemd-resolved kept it", "true", None),
+                                       ("its cache emptied", "resolvectl flush-caches", NETWORK_DNS), ("the network has another resolver", "resolvectl dns eth0 8.8.8.8", "8.8.8.8"),
+                                       ("and the first one again", "resolvectl revert eth0", NETWORK_DNS)):
+            sh(change); before = len(asked(qname))
+            got = at(src, dns, server, qname); seen = [e["resolver"] for e in asked(qname)[before:]]
+            # what systemd-resolved has yet to learn of a resolver, it finds out by asking more than once
+            check(f"{who} through 127.0.0.53, {when}", CN[4] in got and set(seen) == ({resolver} if resolver else set()), f"{got} | {seen}")
+    sh(rig.flush)  # whoever asks here is the same program as in the tests after this one
+
 
 def flood(server, count, make):
     """many datagrams to a resolver, none of whose answers is read"""
