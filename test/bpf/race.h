@@ -2,6 +2,9 @@
 #ifndef RACE_H
 #define RACE_H
 
+/* what is done to a table that grows, in this order */
+enum { PUT, FIND, TAKE };
+
 #define WORDS 14
 
 struct words {

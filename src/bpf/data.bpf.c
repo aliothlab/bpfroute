@@ -10,5 +10,7 @@ __u16 lpm4_top[1 << 16];
 
 /* when the monitor was last called early */
 __u64 event_woken;
+/* when the daemon was last told that a table is full */
+__u64 full_told;
 
 char LICENSE[] SEC("license") = "GPL";

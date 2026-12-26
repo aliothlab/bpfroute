@@ -9,28 +9,15 @@
 
 #define VLAN_VID_MASK 0x0fff
 
-/* what the later fragments of a packet get */
-struct verdict {
-	__u32 mark;
-	__u32 refused;
-	__u64 id;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 4096);
-	__type(key, struct frag_key);
-	__type(value, ENTRY(struct verdict, struct frag_key));
-} frag_verdicts SEC(".maps");
-
 static __always_inline int drop(__u32 why)
 {
 	count(why);
 	return TCX_DROP;
 }
 
-static __noinline int rewrite(struct __sk_buff *skb, const struct pkt *p,
-			      bool source, const struct ip *ip, __be16 port)
+__noinline int rewrite(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
+		       bool source, const struct ip *ip __arg_nonnull,
+		       __be16 port)
 {
 	const struct ip *old_ip = source ? &p->key.saddr : &p->key.daddr;
 	__be16 old_port = source ? p->key.sport : p->key.dport;
@@ -87,13 +74,15 @@ static __always_inline __u8 closing(struct __sk_buff *skb, const struct pkt *p,
 	return flags & TCP_RST ? FLOW_OVER : flags & TCP_FIN ? side : 0;
 }
 
-static __noinline void flow_note(struct flow *entry, const struct flow *f,
-				 const struct flow_key *key, __u32 now,
-				 __u8 done)
+/* The flow was seen now, and what bits say holds for it as well. */
+static __noinline void flow_note(struct flow *f, const struct flow_key *key,
+				 __u32 now, __u32 bits)
 {
+	__u32 was = noted_change(&f->noted, now, bits);
 	struct flow_event *event;
 
-	if (!flow_change(entry, f, now, done))
+	if ((was & FLOW_OVER) == FLOW_OVER ||
+	    ((was | bits) & FLOW_OVER) != FLOW_OVER)
 		return;
 	event = event_reserve(EVENT_CLOSED);
 	if (event) {
@@ -105,8 +94,8 @@ static __noinline void flow_note(struct flow *entry, const struct flow *f,
 /* A LAN host speaks from an address that is routed to its interface. Link-local
  * and unspecified sources never leave the link.
  */
-static __noinline bool rp_filter(struct __sk_buff *skb, const struct pkt *p,
-				 __u32 ifindex)
+__noinline bool rp_filter(struct __sk_buff *skb,
+			  const struct pkt *p __arg_nonnull, __u32 ifindex)
 {
 	const struct ip *src = &p->key.saddr;
 	struct bpf_fib_lookup fib = {};
@@ -135,34 +124,16 @@ static __noinline bool rp_filter(struct __sk_buff *skb, const struct pkt *p,
 static __noinline __u64 lan_bits(__u32 ifindex, const struct mac *mac,
 				 const struct pkt *p)
 {
-	__u64 *more = bpf_map_lookup_elem(&by_mac, mac), bits = 0;
+	__u64 *more = bpf_map_lookup_elem(&by_iif, &ifindex), bits = 0;
 
-	published(&by_iif, &ifindex, &bits);
+	if (more)
+		bits |= *more;
+	more = bpf_map_lookup_elem(&by_mac, mac);
 	if (more)
 		bits |= *more;
 	if (cfg.saddr_mask)
 		bits |= addr_bits(&p->key.saddr) & cfg.saddr_mask;
 	return bits;
-}
-
-static __noinline void note_udp_local(const struct flow_key *k)
-{
-	struct udp_local_key key = {
-		.peer = k->saddr,
-		.peer_port = k->sport,
-		.port = k->dport,
-	};
-	struct udp_local_addr at;
-	bool known;
-
-	if (k->proto != IPPROTO_UDP ||
-	    !bpf_map_lookup_elem(&local_addrs, &k->daddr))
-		return;
-	known = entry_read(&udp_local_addrs, &key, &at);
-	if (known && same_ip(&at.ip, &k->daddr))
-		return;
-	at.ip = k->daddr;
-	entry_write(&udp_local_addrs, &key, &at, known ? BPF_ANY : BPF_NOEXIST);
 }
 
 static __always_inline __u64 sender(const struct mac *mac)
@@ -171,6 +142,33 @@ static __always_inline __u64 sender(const struct mac *mac)
 
 	__builtin_memcpy(&id, mac->a, ETH_ALEN);
 	return id;
+}
+
+static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
+{
+	struct udp_local_key key = {
+		.peer = k->saddr,
+		.peer_port = k->sport,
+		.port = k->dport,
+	};
+	struct udp_local_addr *there, at = {
+		.noted.state = NOTED_STATE(0, seconds()),
+		.noted.source = who,
+		.ip = k->daddr,
+	};
+
+	if (k->proto != IPPROTO_UDP ||
+	    !bpf_map_lookup_elem(&local_addrs, &k->daddr))
+		return;
+	there = noted_find(&udp_local_addrs, &key);
+	if (there && same_ip(&there->ip, &k->daddr)) {
+		noted_change(&there->noted, seconds(), 0);
+		return;
+	}
+	if (there)
+		noted_remove(&udp_local_addrs, &key, &there->noted,
+			     noted_state(&there->noted));
+	noted_add(&udp_local_addrs, &key, &at);
 }
 
 /* A rule of dns takes the query over: it goes to the relay, by the address of
@@ -194,67 +192,113 @@ static __noinline void send_to_relay(struct flow *nf, const struct pkt *p)
 }
 
 /* what the answers to the query must seem to come from; to: the relay */
-static __noinline void note_nat(const struct pkt *p, const struct endpoint *to)
+static __noinline bool note_nat(const struct pkt *p, const struct endpoint *to,
+				__u64 who, __u32 now)
 {
 	struct flow_key key = p->key;
-	struct flow back;
-	bool known;
+	struct flow back = {
+		.noted.source = who,
+		.to.ip = p->key.daddr,
+		.to.port = p->key.dport,
+		.out = OUT_LOCAL,
+		.kind = FLOW_NAT,
+	}, *there;
 
 	key.daddr = to->ip;
 	key.dport = to->port;
-	known = flow_read(&dns_nat, &key, &back);
-	if (known && same_ip(&back.to.ip, &p->key.daddr) &&
-	    back.to.port == p->key.dport)
-		return;
-	__builtin_memset(&back, 0, sizeof(back));
-	back.out = OUT_LOCAL;
-	back.to.ip = p->key.daddr;
-	back.to.port = p->key.dport;
-	flow_write(&dns_nat, &key, &back, 0, known);
+	there = flow_find(&dns_nat, &key);
+	if (there && there->noted.source == who &&
+	    same_addr(&there->to, &back.to) &&
+	    !(noted_change(&there->noted, now, 0) & NOTED_GONE))
+		return true;
+	return flow_write(&dns_nat, &key, &back, now, there) != FLOW_LOST;
 }
 
 static __noinline void note_verdict(const struct pkt *p, int kind,
 				    const struct mac *mac,
 				    struct verdict *verdict)
 {
+	struct verdict *there;
 	struct frag_key fk;
 
 	if (kind != PKT_FIRST)
 		return;
 	frag_key(&fk, p, p->key.ifindex, mac);
-	entry_write(&frag_verdicts, &fk, verdict, BPF_ANY);
+	verdict->noted.state = NOTED_STATE(0, seconds());
+	verdict->noted.source = sender(mac);
+	there = noted_find(&frag_verdicts, &fk);
+	if (there && there->mark == verdict->mark &&
+	    there->refused == verdict->refused) {
+		noted_change(&there->noted, seconds(), 0);
+		return;
+	}
+	if (there)
+		noted_remove(&frag_verdicts, &fk, &there->noted,
+			     noted_state(&there->noted));
+	noted_add(&frag_verdicts, &fk, verdict);
 }
 
 static __noinline int later_fragment(struct __sk_buff *skb, const struct pkt *p,
 				     const struct mac *mac)
 {
 	struct frag_key fk;
-	struct verdict verdict;
+	struct verdict *verdict;
 
 	frag_key(&fk, p, p->key.ifindex, mac);
-	if (!entry_read(&frag_verdicts, &fk, &verdict))
+	verdict = noted_find(&frag_verdicts, &fk);
+	if (!verdict || noted_idle(&verdict->noted, seconds(), FRAG_IDLE))
 		return addr_is_local(&p->key.daddr) ? TCX_NEXT :
 						      drop(STAT_FRAG_NO_FIRST);
-	if (verdict.refused)
+	if (verdict->refused)
 		return TCX_DROP;
-	if (verdict.mark)
-		skb->mark = verdict.mark;
+	if (verdict->mark)
+		skb->mark = verdict->mark;
 	return TCX_NEXT;
+}
+
+/* Whether what is noted decides over this packet. A SYN begins another connection. */
+static __always_inline bool holds(const struct flow *f, const struct pkt *p,
+				  __u64 who, bool syn, __u32 now)
+{
+	return !syn && flow_valid(f->out, f->gen) && f->noted.source == who &&
+	       !(p->key.proto == IPPROTO_UDP && flow_idle(f, now)) &&
+	       !(f->kind == FLOW_NAT &&
+		 f->to.port != bpf_htons(cfg.relay_port));
+}
+
+/* The query goes to the relay instead, which hears who asks. */
+__noinline bool take_over(struct __sk_buff *skb,
+			  const struct pkt *p __arg_nonnull,
+			  const struct mac *mac __arg_nonnull,
+			  const struct endpoint *to __arg_nonnull, __u32 now)
+{
+	struct asker asker = {
+		.bits = lan_bits(p->key.ifindex, mac, p),
+		.who = sender(mac),
+	};
+
+	if (!note_nat(p, to, asker.who, now) ||
+	    !note_query(skb, p, &to->ip, &asker))
+		return false;
+	if (rewrite(skb, p, false, &to->ip, to->port)) {
+		count(STAT_QUERY_DROPPED);
+		return false;
+	}
+	return true;
 }
 
 SEC("tcx/ingress")
 int lan_ingress(struct __sk_buff *skb)
 {
-	__u32 ifindex = skb->ifindex, rule = RULE_MAX, now;
-	bool here, syn, stale, quiet = false;
+	__u32 ifindex = skb->ifindex, rule = RULE_MAX, now, bits;
 	struct flow f = {}, *entry;
 	struct verdict verdict = {};
-	struct asker asker = {};
-	__u64 bits, matched;
-	struct mac mac = {};
+	bool here, syn, quiet = false;
+	__u64 from, matched, who;
 	struct flow_event *event;
+	struct mac mac = {};
+	int kind, noted;
 	struct pkt p;
-	int kind;
 
 	if (!bpf_map_lookup_elem(&by_iif, &ifindex))
 		return TCX_NEXT;
@@ -277,21 +321,16 @@ int lan_ingress(struct __sk_buff *skb)
 		return later_fragment(skb, &p, &mac);
 
 	now = seconds();
+	who = sender(&mac);
 	syn = opens_connection(skb, &p);
-	entry = syn ? NULL : flow_read(&lan_flows, &p.key, &f);
-	/* it may just be given another entry, for a SYN that came twice */
-	if (!entry && !syn && p.key.proto == IPPROTO_TCP)
-		entry = flow_read(&lan_flows, &p.key, &f);
-	stale = syn || entry;
-	if (entry &&
-	    (!flow_valid(f.out, f.gen) || f.source != sender(&mac) ||
-	     (p.key.proto == IPPROTO_UDP && flow_idle(&f, now)) ||
-	     (f.kind == FLOW_NAT && f.to.port != bpf_htons(cfg.relay_port))))
-		entry = NULL;
-	if (entry) {
-		quiet = FLOW_SEEN(f.state) == now;
-		flow_note(entry, &f, &p.key, now,
-			  closing(skb, &p, FLOW_FIN_ORIG));
+	entry = flow_find(&lan_flows, &p.key);
+	if (entry && holds(entry, &p, who, syn, now)) {
+		quiet = NOTED_SEEN(noted_state(&entry->noted)) == now;
+		bits = p.key.proto == IPPROTO_TCP ?
+			       FLOW_ANSWERED | closing(skb, &p, FLOW_FIN_ORIG) :
+			       0;
+		flow_note(entry, &p.key, now, bits);
+		copy_aligned(&f, entry, sizeof(f), 8);
 	} else {
 		if (!rp_filter(skb, &p, ifindex))
 			return drop(STAT_RP_FILTER);
@@ -300,16 +339,13 @@ int lan_ingress(struct __sk_buff *skb)
 			count(STAT_NO_FLOW);
 			return reject(skb, &p, kind, &mac);
 		}
-		bits = lan_bits(ifindex, &mac, &p);
-		matched = bits | dst_bits(&p.key.daddr, p.key.dport,
-					  p.key.proto, sender(&mac), NULL);
-		__builtin_memset(&f, 0, sizeof(f));
+		from = lan_bits(ifindex, &mac, &p);
+		matched = from | dst_bits(&p.key.daddr, p.key.dport,
+					  p.key.proto, who, NULL);
 		if (hijacks(matched)) {
 			send_to_relay(&f, &p);
-			if (f.kind == FLOW_NAT)
-				note_nat(&p, &f.to);
 		} else if (here) {
-			note_udp_local(&p.key);
+			note_udp_local(&p.key, who);
 			note_verdict(&p, kind, &mac, &verdict);
 			return TCX_NEXT;
 		} else {
@@ -317,11 +353,15 @@ int lan_ingress(struct __sk_buff *skb)
 			f.out = out_of(rule);
 			f.gen = gen_of(f.out);
 		}
-		f.source = sender(&mac);
-		flow_write(&lan_flows, &p.key, &f, now, stale);
-		event = f.kind == FLOW_NAT ? NULL : event_reserve(EVENT_LAN);
+		f.noted.source = who;
+		noted = flow_write(&lan_flows, &p.key, &f, now, entry);
+		if (noted == FLOW_LOST)
+			return TCX_DROP;
+		event = noted == FLOW_BEGUN && f.kind != FLOW_NAT ?
+				event_reserve(EVENT_LAN) :
+				NULL;
 		if (event) {
-			event->bits = bits;
+			event->bits = from;
 			event->key = p.key;
 			event->mac = mac;
 			event->rule = rule;
@@ -333,11 +373,8 @@ int lan_ingress(struct __sk_buff *skb)
 	if (f.kind == FLOW_NAT) {
 		if (kind != PKT_WHOLE)
 			return drop(STAT_QUERY_DROPPED);
-		asker.bits = lan_bits(ifindex, &mac, &p);
-		asker.who = sender(&mac);
-		note_query(skb, &p, &f.to.ip, &asker);
-		if (rewrite(skb, &p, false, &f.to.ip, f.to.port))
-			return drop(STAT_QUERY_DROPPED);
+		if (!take_over(skb, &p, &mac, &f.to, now))
+			return TCX_DROP;
 		verdict.mark = cfg.mark_hijack;
 	} else if (f.out >= OUT_MAX) {
 		verdict.refused = 1;
@@ -357,7 +394,8 @@ SEC("tcx/egress")
 int lan_egress(struct __sk_buff *skb)
 {
 	struct flow_key key;
-	struct flow *entry, f;
+	struct endpoint to;
+	struct flow *f;
 	struct pkt p;
 	__u8 done;
 
@@ -366,15 +404,18 @@ int lan_egress(struct __sk_buff *skb)
 	flow_reverse(&key, &p.key);
 	key.ifindex = skb->ifindex;
 	if (cfg.relay_port && p.key.sport == bpf_htons(cfg.relay_port)) {
-		if (flow_read(&dns_nat, &key, &f))
-			return rewrite(skb, &p, true, &f.to.ip, f.to.port) ?
+		f = flow_find(&dns_nat, &key);
+		if (f) {
+			to = f->to;
+			return rewrite(skb, &p, true, &to.ip, to.port) ?
 				       TCX_DROP :
 				       TCX_NEXT;
+		}
 	}
 	done = closing(skb, &p, FLOW_FIN_REPLY);
-	entry = done ? flow_lookup(&lan_flows, &key, &f) : NULL;
-	if (entry)
-		flow_note(entry, &f, &key, FLOW_SEEN(f.state), done);
+	f = done ? flow_lookup(&lan_flows, &key) : NULL;
+	if (f)
+		flow_note(f, &key, NOTED_SEEN(noted_state(&f->noted)), done);
 	return TCX_NEXT;
 }
 

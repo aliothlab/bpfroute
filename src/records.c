@@ -479,7 +479,7 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 {
 	__u64 bits = conf_domain_bits(&conf, name);
 	struct asked_name a = { .ip = *ip,
-				.who = query->who,
+				.who = query->noted.source,
 				.program = query->program };
 	bool other = false;
 
@@ -498,7 +498,7 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 		return put(&a, bits);
 	}
 	a.kind = ASKED_BY_PROCESS;
-	if (query->who)
+	if (query->noted.source)
 		other |= put(&a, bits);
 	a.kind = ASKED_BY_PROGRAM;
 	if (query->program.proc[0])

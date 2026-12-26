@@ -1,68 +1,61 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <errno.h>
-#include <string.h>
+#include <stdlib.h>
 #include <bpf/bpf.h>
 #include "entry.h"
 
-/* the longest value that has an id */
-#define VALUE_MAX 512
+#define BATCH 256
+#define KEY_MAX 128
 #define TRIES 16
 
-/* Only the daemon writes entries as well. None of its ids is one of the
- * programs', which count up from 1.
- */
-static __u64 last_id = 1ull << 63;
-
-__u64 entry_new_id(void)
+static bool there(const struct noted *n)
 {
-	return ++last_id;
+	return !(NOTED_BITS(n->state) & NOTED_GONE);
 }
 
-static __u64 id_from(const void *value, size_t at)
+bool noted_read(int fd, const void *key, void *value)
 {
-	__u64 id;
-
-	memcpy(&id, (const char *)value + at, sizeof(id));
-	return id;
+	return !bpf_map_lookup_elem(fd, key, value) && there(value);
 }
 
-/* A lookup from here is one and a copy at once: what the second one brings is
- * whole if all three have the same id. The key follows what is noted, as
- * ENTRY() has it.
- */
-bool entry_copy(int fd, const void *key, size_t key_size, void *copy,
-		size_t size, size_t id_at)
+bool noted_take(int fd, const void *key, void *value)
 {
-	char before[VALUE_MAX], value[VALUE_MAX], after[VALUE_MAX];
-	int i;
+	return !bpf_map_lookup_and_delete_elem(fd, key, value) && there(value);
+}
 
-	if (size + key_size > VALUE_MAX - sizeof(__u64))
-		return false;
-	for (i = 0; i < TRIES; i++) {
-		if (bpf_map_lookup_elem(fd, key, before) ||
-		    bpf_map_lookup_elem(fd, key, value) ||
-		    bpf_map_lookup_elem(fd, key, after))
-			return false;
-		if (id_from(before, id_at) == id_from(value, id_at) &&
-		    id_from(value, id_at) == id_from(after, id_at) &&
-		    !memcmp(value + size, key, key_size)) {
-			memcpy(copy, value, size);
-			return true;
+/* The kernel goes on from the entry that it stopped at. If that has gone, it
+ * cannot, and all begins anew.
+ */
+bool entries_each(int fd, size_t key_size, size_t value_size,
+		  void (*each)(void *ctx, const void *key, const void *value),
+		  void *ctx)
+{
+	char *keys = malloc(BATCH * key_size), at[KEY_MAX];
+	char *values = malloc(BATCH * value_size);
+	bool more = false;
+	int tries = 0, err = ENOMEM;
+	__u32 i, n;
+
+	while (keys && values && key_size <= sizeof(at)) {
+		n = BATCH;
+		err = bpf_map_lookup_batch(fd, more ? at : NULL, at, keys,
+					   values, &n, NULL) ?
+			      errno :
+			      0;
+		if (err == EAGAIN && ++tries < TRIES) {
+			more = false;
+			continue;
 		}
+		if (err && err != ENOENT)
+			break;
+		for (i = 0; i < n; i++)
+			each(ctx, keys + i * key_size, values + i * value_size);
+		if (err)
+			break;
+		more = true;
 	}
-	return false;
-}
-
-bool entry_put(int fd, const void *key, size_t key_size, const void *noted,
-	       size_t size, __u64 flags)
-{
-	char value[VALUE_MAX] = {};
-
-	if (size + key_size > VALUE_MAX - sizeof(__u64)) {
-		errno = E2BIG;
-		return false;
-	}
-	memcpy(value, noted, size);
-	memcpy(value + size, key, key_size);
-	return !bpf_map_update_elem(fd, key, value, flags);
+	free(keys);
+	free(values);
+	errno = err;
+	return err == ENOENT;
 }

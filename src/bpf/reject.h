@@ -248,8 +248,8 @@ static __always_inline bool one_host(const struct ip *ip)
  * port unreachable for anything else. RFC 1122 3.2.2 and RFC 4443 2.4: no
  * answer to what was not sent by one host to one host.
  */
-static __noinline int reject(struct __sk_buff *skb, const struct pkt *p,
-			     int kind, const struct mac *mac)
+__noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
+		      int kind, const struct mac *mac __arg_nonnull)
 {
 	__u32 plain = p->v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 

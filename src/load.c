@@ -22,6 +22,7 @@
 #include "records.h"
 #include "state.h"
 #include "stats.h"
+#include "sweep.h"
 #include "table.h"
 #include "not_ready.skel.h"
 
@@ -36,9 +37,9 @@ static bool new_place[OUT_MAX];
 static char *wanted[MAX_PINS];
 static int nwanted;
 static int nexchanged;
-static struct ring_buffer *binds;
+static struct ring_buffer *wakeups;
 static struct bpf_link *udp_iter;
-static bool bound;
+static bool bound, full;
 static struct state state;
 
 static bool map_written(const struct bpf_map *map, bool ok)
@@ -287,7 +288,11 @@ static void exchange_maps(void)
 {
 	struct bpf_map *const maps[] = { skel->maps.outbound_names,
 					 skel->maps.outbounds,
-					 skel->maps.domains };
+					 skel->maps.domains,
+					 skel->maps.dns_query_src,
+					 skel->maps.frag_verdicts };
+	struct bpf_program *const progs[] = { skel->progs.route,
+					      skel->progs.expire };
 	char path[64];
 	unsigned int i;
 
@@ -300,8 +305,12 @@ static void exchange_maps(void)
 		if (bpf_map__pin(maps[i], path))
 			die("%s: %s", path, strerror(errno));
 	}
-	if (bpf_program__pin(skel->progs.route, NEXT_DIR "/route"))
-		die(NEXT_DIR "/route: %s", strerror(errno));
+	for (i = 0; i < sizeof(progs) / sizeof(progs[0]); i++) {
+		snprintf(path, sizeof(path), NEXT_DIR "/%s",
+			 bpf_program__name(progs[i]));
+		if (bpf_program__pin(progs[i], path))
+			die("%s: %s", path, strerror(errno));
+	}
 	if (renameat2(AT_FDCWD, NEXT_DIR, AT_FDCWD, CONFIG_DIR,
 		      RENAME_EXCHANGE) &&
 	    (errno != ENOENT || rename(NEXT_DIR, CONFIG_DIR)))
@@ -388,12 +397,17 @@ static void block_host(void)
 	not_ready_bpf__destroy(not_ready);
 }
 
-/* What a run before left goes on from here. */
+/* What a run before left goes on from here. What was noted and has served its
+ * time goes at once: if this configuration turns out to be bad, no daemon stays
+ * to see to it.
+ */
 void prog_recover(void)
 {
 	if (mkdir(LINK_DIR, 0700) && errno != EEXIST)
 		die(LINK_DIR ": %s", strerror(errno));
 	state = state_read();
+	if (state_holds(&state) && sweep_open(-1))
+		sweep(false);
 }
 
 void prog_block_until_ready(const char *config)
@@ -519,7 +533,7 @@ static void fill(void)
 
 void prog_release(void)
 {
-	ring_buffer__free(binds);
+	ring_buffer__free(wakeups);
 	bpf_link__destroy(udp_iter);
 	bpfroute_bpf__destroy(skel);
 }
@@ -600,6 +614,8 @@ void prog_load(const char *config)
 		die("%s: %s", config, strerror(errno));
 	state_write(&state);
 	exchange_maps();
+	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs)))
+		die("map host_flows: %s", strerror(errno));
 }
 
 static bool run(struct bpf_link *iter)
@@ -636,22 +652,28 @@ static bool run_once(struct bpf_program *prog, struct bpf_map *map)
 	return ran;
 }
 
-static int on_bind(void *ctx, void *data, size_t size)
+static int on_wakeup(void *ctx, void *data, size_t size)
 {
 	(void)ctx;
-	(void)data;
-	(void)size;
-	bound = true;
+	if (size < sizeof(__u32))
+		return 0;
+	if (*(__u32 *)data == WAKE_FULL)
+		full = true;
+	else
+		bound = true;
 	return 0;
 }
 
-static void on_binds_ready(struct source *src)
+static void on_wakeups_ready(struct source *src)
 {
 	(void)src;
-	ring_buffer__consume(binds);
+	ring_buffer__consume(wakeups);
 	if (bound)
 		run(udp_iter);
+	if (full)
+		sweep(true);
 	bound = false;
+	full = false;
 }
 
 /* The monitor hears of every socket that listens. */
@@ -755,15 +777,15 @@ void prog_unload(void)
 	state_remove();
 }
 
-/* The sockets that proxies bind from now on. */
-void prog_watch_binds(void)
+/* The sockets that proxies bind from now on, and tables that are full. */
+void prog_watch_wakeups(void)
 {
-	static struct source rebound = { on_binds_ready, -1 };
+	static struct source woken = { on_wakeups_ready, -1 };
 
-	binds = ring_buffer__new(bpf_map__fd(skel->maps.bind_events), on_bind,
-				 NULL, NULL);
-	if (!binds)
+	wakeups = ring_buffer__new(bpf_map__fd(skel->maps.wakeups), on_wakeup,
+				   NULL, NULL);
+	if (!wakeups)
 		die("ring buffer: %s", strerror(errno));
-	rebound.fd = ring_buffer__epoll_fd(binds);
-	loop_add(&rebound);
+	woken.fd = ring_buffer__epoll_fd(wakeups);
+	loop_add(&woken);
 }

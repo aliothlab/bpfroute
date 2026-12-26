@@ -95,7 +95,7 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	__u16 port = ctx->local_port;
 	struct flow_key key = {};
 	__be32 remote4, local4;
-	struct flow *entry = NULL, f;
+	struct flow *entry = NULL;
 	bool lan;
 	__u8 *out;
 
@@ -120,16 +120,16 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	lan = bpf_map_lookup_elem(&by_iif, &ifindex);
 	if (lan) {
 		key.ifindex = ifindex;
-		entry = flow_lookup(&lan_flows, &key, &f);
+		entry = flow_lookup(&lan_flows, &key);
 	} else if (ifindex == LOOPBACK_IFINDEX) {
-		entry = flow_lookup(&host_flows, &key, &f);
+		entry = flow_lookup(&host_flows, &key);
 	}
 	if (entry) {
-		if (f.out == OUT_REJECT)
+		if (entry->out == OUT_REJECT)
 			return SK_DROP;
-		if (!proxy(f.out))
+		if (!proxy(entry->out))
 			return SK_PASS;
-		return to_registered(ctx, f.out);
+		return to_registered(ctx, entry->out);
 	}
 	if ((lan || ifindex == LOOPBACK_IFINDEX) &&
 	    !addr_is_local(&key.daddr)) {

@@ -1288,9 +1288,9 @@ static void on_note(struct dns_note *n)
 	if (n->nips > DNS_NOTE_IPS)
 		n->nips = DNS_NOTE_IPS;
 	if (lan) {
-		memcpy(who.mac.a, &n->query.who, sizeof(who.mac.a));
+		memcpy(who.mac.a, &n->query.noted.source, sizeof(who.mac.a));
 	} else {
-		who.pid = PROCESS_PID(n->query.who);
+		who.pid = PROCESS_PID(n->query.noted.source);
 		who.program = n->query.program;
 		who.program.proc[PROC_NAME - 1] = '\0';
 	}
@@ -1326,6 +1326,7 @@ static void expire(void)
 	const struct row *r;
 	struct timespec t;
 	struct flow f;
+	uint32_t done;
 	bool over;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -1341,13 +1342,14 @@ static void expire(void)
 			back.sport = key.dport;
 			back.dport = key.sport;
 		}
-		over = !entry_read(r->dir == DIR_LAN ? lan_flows : host_flows,
-				   &back, &f) ||
-		       (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
-		       FLOW_DONE(f.state) == FLOW_OVER ||
-		       ((r->proto == IPPROTO_UDP || FLOW_DONE(f.state)) &&
-			(int32_t)((uint32_t)t.tv_sec - FLOW_SEEN(f.state)) >
-				UDP_IDLE);
+		over = !noted_read(r->dir == DIR_LAN ? lan_flows : host_flows,
+				   &back, &f);
+		done = over ? 0 : NOTED_BITS(f.noted.state) & FLOW_OVER;
+		over = over || (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
+		       done == FLOW_OVER ||
+		       ((r->proto == IPPROTO_UDP || done) &&
+			(int32_t)((uint32_t)t.tv_sec -
+				  NOTED_SEEN(f.noted.state)) > UDP_IDLE);
 		if (over)
 			end_row(&by_flow, &key);
 	}

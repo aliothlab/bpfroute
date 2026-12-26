@@ -351,7 +351,7 @@ static void record_message(const struct sockaddr_in6 *to,
 static bool asked_by(const struct dns_query_key *key,
 		     struct dns_query_src *query)
 {
-	if (key->number && entry_read(dns_query_src_fd, key, query))
+	if (key->number && noted_take(dns_query_src_fd, key, query))
 		return true;
 	stats_count(STAT_RELAY_UNKNOWN);
 	return false;

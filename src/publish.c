@@ -1,47 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* The tables that the daemon alone writes, so that the programs always find
- * what stands there and never anything else.
- *
- * A lookup that runs beside bpf_map_update_elem() may find nothing where the
- * same key was before and is after: the kernel puts a new entry at the head of
- * the list, which the lookup may have passed, and takes the old one out. So a
- * key that is there is written in place, under the lock that its readers take:
- * that is what BPF_F_LOCK does, see htab_map_update_elem().
- *
- * An entry that was deleted goes to the next new key at once, while a program
- * may still be reading it. So nothing is added after a deletion until every
- * program that was running has ended. A change to a map of maps waits for just
- * that: maybe_wait_bpf_programs() in kernel/bpf/syscall.c.
+/* The tables that the daemon alone writes. A lookup finds a key that is there
+ * whatever happens beside it, and an entry that was deleted goes to another key
+ * only when no program can still be reading it: BPF_MAP_TYPE_RHASH in
+ * kernel/bpf/hashtab.c. A value is changed where it stands, under the lock that
+ * its readers take; one without a lock is never changed.
  */
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
 #include <bpf/bpf.h>
-#include "log.h"
 #include "publish.h"
 
-#define DATA_MAX 512
+#define DATA_MAX 256
+#define TRIES 5
 
-static bool deleted;
-
-static void wait_for_programs(void)
+/* A new entry comes from a small reserve of this CPU. The kernel refills it when
+ * it runs out, but only after it has turned somebody away.
+ */
+static bool update(int fd, const void *key, const void *value, __u64 flags)
 {
-	static int outer = -1, inner = -1;
+	int i;
 
-	if (outer < 0) {
-		LIBBPF_OPTS(bpf_map_create_opts, opts);
-
-		inner = bpf_map_create(BPF_MAP_TYPE_ARRAY, NULL, sizeof(__u32),
-				       sizeof(__u32), 1, NULL);
-		opts.inner_map_fd = inner;
-		outer = inner < 0 ? -1 :
-				    bpf_map_create(BPF_MAP_TYPE_ARRAY_OF_MAPS,
-						   NULL, sizeof(__u32),
-						   sizeof(__u32), 1, &opts);
+	for (i = 0; bpf_map_update_elem(fd, key, value, flags); i++) {
+		if (errno != ENOMEM || i == TRIES)
+			return false;
+		usleep(1000 << i);
 	}
-	if (outer < 0 ||
-	    bpf_map_update_elem(outer, &(__u32){ 0 }, &inner, BPF_ANY))
-		die("map of maps: %s", strerror(errno));
+	return true;
 }
 
 bool publish_data(int fd, const void *key, const void *data, size_t size)
@@ -56,14 +41,7 @@ bool publish_data(int fd, const void *key, const void *data, size_t size)
 		return false;
 	}
 	memcpy(value.data, data, size);
-	if (deleted) {
-		if (!bpf_map_update_elem(fd, key, &value,
-					 BPF_F_LOCK | BPF_EXIST))
-			return true;
-		wait_for_programs();
-		deleted = false;
-	}
-	return !bpf_map_update_elem(fd, key, &value, BPF_F_LOCK);
+	return update(fd, key, &value, BPF_F_LOCK);
 }
 
 bool published_data(int fd, const void *key, void *data, size_t size)
@@ -80,8 +58,12 @@ bool published_data(int fd, const void *key, void *data, size_t size)
 	return true;
 }
 
+bool publish_once(int fd, const void *key, const void *value)
+{
+	return update(fd, key, value, BPF_NOEXIST);
+}
+
 void unpublish(int fd, const void *key)
 {
 	bpf_map_delete_elem(fd, key);
-	deleted = true;
 }

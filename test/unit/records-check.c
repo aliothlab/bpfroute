@@ -212,7 +212,8 @@ static void reset(__u32 n)
 
 static struct dns_query_src process(__u64 pid, __u64 cgroup, const char *proc)
 {
-	struct dns_query_src q = { .who = pid, .program.cgroup = cgroup };
+	struct dns_query_src q = { .noted.source = pid,
+				   .program.cgroup = cgroup };
 
 	strcpy(q.program.proc, proc);
 	return q;
@@ -220,7 +221,7 @@ static struct dns_query_src process(__u64 pid, __u64 cgroup, const char *proc)
 
 static struct dns_query_src lan_host(__u64 mac)
 {
-	return (struct dns_query_src){ .who = mac, .ifindex = 3 };
+	return (struct dns_query_src){ .noted.source = mac, .ifindex = 3 };
 }
 
 static struct ip address(__u32 addr)
@@ -243,7 +244,7 @@ static struct domain_key key_by(int kind, const struct dns_query_src *q,
 	if (kind == ASKED_BY_PROGRAM)
 		key.who = q->program;
 	else
-		key.who.cgroup = q->who;
+		key.who.cgroup = q->noted.source;
 	return key;
 }
 
@@ -313,7 +314,7 @@ static void fair(void)
 		answer(&lan1, i, "lan");
 	}
 	for (i = 100; i < 4000; i++) {
-		many.who = i;
+		many.noted.source = i;
 		answer(&many, i, "a domain");
 		answer(&lan2, i, "a domain");
 		for (j = 0; j < 4; j++)

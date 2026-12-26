@@ -56,7 +56,6 @@ int cgroup_mkdir(__u64 *ctx)
 		bpf_map_lookup_elem(&cgroup_path, &(__u32){ 0 });
 	struct cgroup_root *root = cgrp->root;
 	struct kernfs_node *kn = cgrp->kn;
-	struct held held;
 	__u64 id;
 	long n;
 
@@ -72,8 +71,7 @@ int cgroup_mkdir(__u64 *ctx)
 	if (!p->bits)
 		return 0;
 	id = kn->id;
-	held.bits = p->bits;
-	entry_write(&by_cgroup, &id, &held, BPF_NOEXIST);
+	noted_add(&by_cgroup, &id, &p->bits);
 	return 0;
 }
 
