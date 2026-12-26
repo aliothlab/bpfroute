@@ -246,6 +246,7 @@
 | SOCK-10 | 套接字在一个组里创建，在另一个组里使用 | 按创建时的身份 | R3；与 `file->f_cred` 的规则相同 |
 | MPTCP-01 | MPTCP 套接字：代理、直连、按组、来自容器、被拒绝的端口 | 子流是内核建的套接字，照样判定；`getpeername()` 是要去的地址；被拒绝的失败且不外出 | `net/mptcp/subflow.c:mptcp_subflow_create_socket`、`net/mptcp/subflow.c:__mptcp_subflow_connect` |
 | MPTCP-02 | 监测看 MPTCP 连接 | 开着时在，关闭后消失 | `net/ipv4/tcp.c:tcp_set_state` 触发 `BPF_SOCK_OPS_STATE_CB` |
+| MPTCP-03 | 用 MPTCP 监听的服务，客户端用 TCP、用 MPTCP | 真正在听的是内核建的套接字，算作调用 `listen()` 的进程的：监测知道服务是谁；客户端关闭后有 `end` | `net/mptcp/protocol.c:mptcp_listen`；`net/ipv4/af_inet.c:__inet_listen_sk` 在调用者的进程里触发 `BPF_SOCK_OPS_TCP_LISTEN_CB` |
 | PORT-01 | 对面的端口号恰好等于转发器的端口：本机、容器、固定的组 | 和别的端口一样，答复也回得来 | R6；代理要绑定对面的地址和端口才能答复：`net/ipv4/af_inet.c:__inet_bind` |
 | PORT-02 | 对面的端口号恰好等于某个代理的 | 同上 | R6 |
 | PORT-03 | 普通用户在本机地址上绑定转发器的端口，守护进程在和不在时；之后守护进程重启 | 都绑不上；守护进程回到同一个端口 | R7；`net/ipv4/af_inet.c:__inet_bind` 的 `POST_BIND` 钩子 |

@@ -69,7 +69,7 @@ def tcp_other(dst, port, family, protocol):
     """A v4 destination through an AF_INET6 socket, or an MPTCP socket."""
     s = socket.socket(family, socket.SOCK_STREAM, protocol); s.settimeout(T)
     try:
-        s.connect(("::ffff:" + dst if family == socket.AF_INET6 else dst, port)); return s.recv(300).decode() or "closed"
+        s.connect(("::ffff:" + dst if family == socket.AF_INET6 and ver(dst) == 4 else dst, port)); return s.recv(300).decode() or "closed"
     except OSError as e:
         return "ERR " + name(e)
 
