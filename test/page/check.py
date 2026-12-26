@@ -46,6 +46,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/":
             self.reply("text/html; charset=utf-8", page.encode())
+        elif self.path == "/phone":
+            self.reply("text/html; charset=utf-8", b'<iframe src="/" style="width:360px;height:800px;border:0"></iframe>')
         elif self.path == "/steps":
             self.reply("application/json", json.dumps(self.server.steps).encode())
         elif self.path == "/events":
@@ -61,7 +63,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.server.result.put(json.loads(self.rfile.read(int(self.headers["Content-Length"])))); self.reply("text/plain", b"")
 
 
-def show(streams, *steps):
+def show(streams, *steps, path=""):
     """What the driver reads after each of the steps, in a browser that is told these streams one after the other."""
     streams = [streams] if isinstance(streams[0], dict) else streams
     later = time.time() - max(e["ts"] for s in streams for e in s if "ts" in e)
@@ -70,7 +72,7 @@ def show(streams, *steps):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         p = subprocess.Popen([browser, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server", "--lang=zh-CN",
-                              "--accept-lang=zh-CN", "--window-size=1400,1000", f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/"],
+                              "--accept-lang=zh-CN", "--window-size=1400,1000", f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/{path}"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             got = server.result.get(timeout=120)
@@ -407,6 +409,17 @@ def main():
     t.add({"t": "lost", "ts": t.now, "n": 3}); t.add({"t": "lost", "ts": t.now, "n": 12})
     told, again = show(t.list, "lost")[0], show([t.list, t.list[:2]], "lost")[0]
     check("events that were lost: how many, no matter when; a monitor that starts anew starts at none", (quiet, told, again) == ("", "有 12 条没有显示", ""), (quiet, told, again))
+
+    case("PAGE-15")
+    t = Told()
+    for n, out in enumerate((0, 1, 2, 254)):
+        for _ in range(120):
+            t.begin("out", proc="x", pid=1, dst=f"203.0.113.{n}", out=out, rule="final -> x")
+        t.dns("out", f"a-long-name-{n}.example", proc="x", pid=1, out=out)
+    for where in ("", "phone"):
+        rows, cut, _, cut_dns, _, cut_dns_en, _, cut_en = show(t.list, ("tab", "active"), "cut", ("tab", "dns"), "cut", "lang", "cut", ("tab", "active"), "cut", path=where)
+        check(f"{where or 'a wide window'}: the head, the outbounds and the numbers fit, in both languages",
+              len(rows) == 4 and (cut, cut_dns, cut_en, cut_dns_en) == ([], [], [], []), (cut, cut_dns, cut_en, cut_dns_en))
 
 
 if __name__ == "__main__":

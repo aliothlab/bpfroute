@@ -46,6 +46,11 @@
     lang: () => press(document.getElementById('lang')),
     filter: async words => { const q = document.getElementById('q'); q.value = words; q.dispatchEvent(new Event('input')); await wait(20); return everything(); },
     forget: () => { forget(); paint(); },
+    /* what of the head, the outbounds and the numbers reaches out of its cell, or has text that reaches out of it */
+    cut: () => all('th button, td .route, td .num').filter(el => {
+      const a = el.getBoundingClientRect(), b = el.closest('th, td').getBoundingClientRect();
+      return a.width && (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || a.left < b.left - 1 || a.right > b.right + 1 || a.top < b.top - 1 || a.bottom > b.bottom + 1);
+    }).map(text),
     text: () => text(document.body),
     ran: () => window.ran || false,
   };
