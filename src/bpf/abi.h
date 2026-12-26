@@ -74,6 +74,7 @@ struct program {
 #define PROCESS_ID(pid, began) \
 	((__u64)(pid) << 42 | ((began) >> 20 & ((1ull << 42) - 1)))
 #define PROCESS_PID(id) ((__u32)((id) >> 42))
+#define PROCESS_BEGAN(id) ((id) & ((1ull << 42) - 1))
 
 /* What is known of a socket. connect() and sendmsg() write it with the socket
  * locked; a packet on its way out reads it without the lock, so nothing a

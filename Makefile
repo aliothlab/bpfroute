@@ -15,7 +15,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 SOURCES = $(wildcard src/*.c)
 HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
-BPF = data socket host lan proxy unix unit query
+BPF = data socket host lan proxy older unix unit query
 
 bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 	  src/monitor.html

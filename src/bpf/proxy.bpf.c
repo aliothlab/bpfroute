@@ -3,10 +3,7 @@
  * a proxy.
  */
 #include "identity.h"
-#include "events.h"
 #include "flow.h"
-
-#define TCP_LISTEN 10
 
 static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 					   bool udp)
@@ -16,10 +13,7 @@ static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 	__u32 idx;
 	__u8 out;
 
-	if (skc->skc_family == AF_INET)
-		map4(&ip, skc->skc_rcv_saddr);
-	else
-		__builtin_memcpy(&ip, &skc->skc_v6_rcv_saddr, sizeof(ip));
+	local_address(&ip, skc);
 	if (!bound_here(&ip) || !proxy_on(port, uid, &out))
 		return;
 	idx = out * 2 + udp;
@@ -27,15 +21,16 @@ static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 		count(STAT_INSERT_FAILED);
 }
 
-/* Sockets older than these programs get their identity, and the proxy's UDP
- * sockets are registered: nothing in the kernel may do that when they bind.
+/* The proxy's UDP sockets are registered: nothing in the kernel may do that when
+ * they bind. One older than these programs that socket_owners() has not found
+ * is in no process now: only its user and group are known.
  */
 SEC("iter/udp")
 int udp_sockets(struct bpf_iter__udp *ctx)
 {
 	struct udp_sock *udp = ctx->udp_sk;
+	struct sock_info info = {};
 	const struct cred *cred;
-	struct sock_info *info;
 	struct socket *sock;
 	struct file *file;
 	struct sock *sk;
@@ -55,49 +50,23 @@ int udp_sockets(struct bpf_iter__udp *ctx)
 	cred = file ? file->f_cred : NULL;
 	if (!cred)
 		return 0;
-	info = bpf_sk_storage_get(&sock_info, sk, NULL,
-				  BPF_SK_STORAGE_GET_F_CREATE);
-	if (!info) {
+	set_owner(&info, cred);
+	info.bits = identity_bits(&info);
+	if (!bpf_sk_storage_get(&sock_info, sk, &info,
+				BPF_SK_STORAGE_GET_F_CREATE))
 		count(STAT_NO_STORAGE);
-		return 0;
-	}
-	info->uid = cred->fsuid.val;
-	info->gid = cred->fsgid.val;
-	info->kind = SOCK_NETNS_SELF;
-	info->config = cfg.id;
-	info->bits = identity_bits(info);
 	return 0;
 }
 
 /* The proxy's listeners that were there before these programs. */
 SEC("iter/tcp")
-int tcp_listeners(struct bpf_iter__tcp *ctx)
+int tcp_sockets(struct bpf_iter__tcp *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
 
-	struct sock_info *info;
-	struct flow_event *event;
-
-	if (!skc || skc->skc_state != TCP_LISTEN ||
-	    (skc->skc_family != AF_INET && skc->skc_family != AF_INET6))
-		return 0;
-	register_proxy(skc, ctx->uid, false);
-	info = bpf_sk_storage_get(&sock_info, skc, NULL, 0);
-	event = info && info->kind == SOCK_NETNS_SELF ?
-			event_reserve(EVENT_LISTEN) :
-			NULL;
-	if (event) {
-		event_set_sock(event, info, identity_bits(info));
-		event->cookie = bpf_get_socket_cookie(skc);
-		if (skc->skc_family == AF_INET)
-			map4(&event->key.daddr, skc->skc_rcv_saddr);
-		else
-			__builtin_memcpy(&event->key.daddr,
-					 &skc->skc_v6_rcv_saddr,
-					 sizeof(event->key.daddr));
-		event->key.dport = bpf_htons(skc->skc_num);
-		event_submit(event);
-	}
+	if (skc && skc->skc_state == TCP_LISTEN &&
+	    (skc->skc_family == AF_INET || skc->skc_family == AF_INET6))
+		register_proxy(skc, ctx->uid, false);
 	return 0;
 }
 
