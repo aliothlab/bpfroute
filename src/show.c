@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* The commands that ask what the kernel holds, beside the running daemon. */
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <net/if.h>
 #include <netdb.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -118,7 +121,104 @@ static const char *out_name(int names, __u8 out)
 	return name;
 }
 
-static void show_flows(const char *map, int names, const struct ip *dst)
+#define CELLS 5
+
+/* Lines of cells, to be printed with every column as wide as it has to be. The
+ * tables come in no order, so it is by the text of the cells.
+ */
+struct lines {
+	char *(*cells)[CELLS];
+	size_t n;
+};
+
+static char **lines_add(struct lines *l)
+{
+	if (!(l->n & (l->n - 1))) {
+		l->cells = reallocarray(l->cells, l->n ? 2 * l->n : 1,
+					sizeof(*l->cells));
+		if (!l->cells)
+			die("out of memory");
+	}
+	memset(l->cells[l->n], 0, sizeof(*l->cells));
+	return l->cells[l->n++];
+}
+
+static void __attribute__((format(printf, 2, 3))) cell(char **at,
+						       const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	if (vasprintf(at, fmt, ap) < 0)
+		die("out of memory");
+	va_end(ap);
+}
+
+static int by_cells(const void *a, const void *b)
+{
+	char *const *x = a, *const *y = b;
+	int i, order = 0;
+
+	for (i = 0; i < CELLS && x[i] && y[i] && !order; i++)
+		order = strverscmp(x[i], y[i]);
+	return order;
+}
+
+static void lines_sort(struct lines *l)
+{
+	if (l->n)
+		qsort(l->cells, l->n, sizeof(*l->cells), by_cells);
+}
+
+static void lines_free(struct lines *l)
+{
+	size_t i;
+	int c;
+
+	for (i = 0; i < l->n; i++)
+		for (c = 0; c < CELLS; c++)
+			free(l->cells[i][c]);
+	free(l->cells);
+	*l = (struct lines){};
+}
+
+static void lines_print(const struct lines *l, const char *title, int indent)
+{
+	int width[CELLS] = {}, gap, c;
+	size_t i;
+
+	if (l->n)
+		printf("%*s%s\n", indent, "", title);
+	for (i = 0; i < l->n; i++)
+		for (c = 0; c < CELLS && l->cells[i][c]; c++)
+			if (width[c] < (int)strlen(l->cells[i][c]))
+				width[c] = strlen(l->cells[i][c]);
+	for (i = 0; i < l->n; i++) {
+		gap = indent + 2;
+		for (c = 0; c < CELLS && l->cells[i][c]; c++) {
+			printf("%*s%s", gap, "", l->cells[i][c]);
+			gap = width[c] - (int)strlen(l->cells[i][c]) + 2;
+		}
+		putchar('\n');
+	}
+}
+
+static char **add_connection(struct lines *l, __u8 proto, const char *from,
+			     const struct ip *ip, __be16 port, __be16 to,
+			     const char *out)
+{
+	char **at = lines_add(l);
+
+	cell(&at[0], "%s", proto == IPPROTO_TCP ? "tcp" : "udp");
+	cell(&at[1], "%s", from);
+	cell(&at[2], is_v4(ip) ? "%s:%u -> %u" : "[%s]:%u -> %u", ip_str(ip),
+	     ntohs(port), ntohs(to));
+	cell(&at[3], "%s", out);
+	return at;
+}
+
+static void find_flows(struct lines *l, const char *map, int names,
+		       const struct ip *dst)
 {
 	struct flow_key key, next;
 	char dev[IF_NAMESIZE];
@@ -140,11 +240,11 @@ static void show_flows(const char *map, int names, const struct ip *dst)
 		    (!key.ifindex || if_indextoname(key.ifindex, dev)))
 			idle = (int)((__u32)ts.tv_sec - FLOW_SEEN(f.state)) + 1;
 		if (idle && (key.proto != IPPROTO_UDP || idle <= UDP_IDLE))
-			printf("      %s  %s %u -> %u  %s  %s  idle %d s\n",
-			       key.proto == IPPROTO_TCP ? "tcp" : "udp",
-			       ip_str(&key.saddr), ntohs(key.sport),
-			       ntohs(key.dport), key.ifindex ? dev : "host",
-			       out_name(names, f.out), idle - 1);
+			cell(&add_connection(l, key.proto,
+					     key.ifindex ? dev : "host",
+					     &key.saddr, key.sport, key.dport,
+					     out_name(names, f.out))[4],
+			     "idle %d s", idle - 1);
 		key = next;
 	}
 	close(fd);
@@ -193,7 +293,7 @@ static bool connected(int diag, const struct redirect_key *key)
 	       answer.msg.idiag_timer != IDIAG_TIMER_TIMEWAIT;
 }
 
-static void show_clients(int names, const struct ip *dst)
+static void find_clients(struct lines *l, int names, const struct ip *dst)
 {
 	int diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
 			  NETLINK_SOCK_DIAG);
@@ -211,32 +311,59 @@ static void show_clients(int names, const struct ip *dst)
 		    is_current(c.out, c.gen) &&
 		    !memcmp(&c.to.ip, dst, sizeof(*dst)) &&
 		    connected(diag, &key))
-			printf("      tcp  %s %u -> %u  host  %s\n",
-			       ip_str(&key.ip), ntohs(key.port),
-			       ntohs(c.to.port), out_name(names, c.out));
+			add_connection(l, IPPROTO_TCP, "host", &key.ip,
+				       key.port, c.to.port,
+				       out_name(names, c.out));
 		key = next;
 	}
 	close(diag);
 	close(fd);
 }
 
-static void show_name(const struct asked_name *a, bool must)
+static void add_name(struct lines *l, const struct asked_name *a, bool must)
 {
 	const __u8 *mac = (const __u8 *)&a->who;
+	char **at = lines_add(l);
 
-	printf("      %s  asked by ", a->name);
+	cell(&at[0], "%s%s", a->name, must ? " (must)" : "");
 	if (a->kind == ASKED_BY_LAN)
-		printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2],
-		       mac[3], mac[4], mac[5]);
+		cell(&at[1], "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
+		     mac[2], mac[3], mac[4], mac[5]);
 	else
-		printf("%s", a->program.proc);
-	printf("%s\n", must ? "  (must)" : "");
+		cell(&at[1], "%s", a->program.proc);
+}
+
+/* A name takes one line, whoever asked for it. A program that did in several
+ * units is one.
+ */
+static void show_names(struct lines *found, int indent)
+{
+	struct lines l = {};
+	char **at = NULL, *before = NULL, *who, *others;
+	size_t i;
+
+	lines_sort(found);
+	for (i = 0; i < found->n; i++) {
+		who = found->cells[i][1];
+		if (!at || strcmp(at[0], found->cells[i][0])) {
+			at = lines_add(&l);
+			cell(&at[0], "%s", found->cells[i][0]);
+			cell(&at[1], "asked by %s", who);
+		} else if (strcmp(before, who)) {
+			others = at[1];
+			cell(&at[1], "%s, %s", others, who);
+			free(others);
+		}
+		before = who;
+	}
+	lines_print(&l, "names", indent);
+	lines_free(&l);
 }
 
 /* The names that the address stands for, to a program or a LAN host: those with
  * must, and the last one if it is not one of them.
  */
-static void show_names(__u32 kind, const struct ip *dst)
+static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 {
 	int domains = pin_open("config/domains");
 	int names = pin_open("domain_names");
@@ -260,11 +387,11 @@ static void show_names(__u32 kind, const struct ip *dst)
 		shown = false;
 		for (at = known.must;
 		     at && record_name(names, &key, at - 1, &a); at = a.next) {
-			show_name(&a, true);
+			add_name(l, &a, true);
 			shown |= at - 1 == known.last;
 		}
 		if (!shown && record_name(names, &key, known.last, &a))
-			show_name(&a, false);
+			add_name(l, &a, false);
 	}
 	close(domains);
 	close(names);
@@ -273,12 +400,13 @@ static void show_names(__u32 kind, const struct ip *dst)
 /* The outbound of a connection to the address from this process, as if no
  * condition named it, and what is known of the address now.
  */
-static void route_address(const struct ip *dst)
+static void route_address(const struct ip *dst, int indent)
 {
 	static int prog = -1, names;
 	struct endpoint to = { .ip = *dst };
 	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &to,
 		    .data_size_in = sizeof(to));
+	struct lines asked = {}, connections = {};
 
 	if (prog < 0) {
 		prog = pin_open("config/route");
@@ -286,15 +414,18 @@ static void route_address(const struct ip *dst)
 	}
 	if (bpf_prog_test_run_opts(prog, &run))
 		die("route: %s", strerror(errno));
-	printf("  %-39s  %s%s\n", ip_str(dst), out_name(names, run.retval),
-	       (__u8)run.retval == OUT_LOCAL ? "" :
-	       run.retval & ROUTE_RECORDED   ? "  (recorded for a domain)" :
-					       "");
-	show_names(ASKED_BY_PROGRAM, dst);
-	show_names(ASKED_BY_LAN, dst);
-	show_clients(names, dst);
-	show_flows("host_flows", names, dst);
-	show_flows("lan_flows", names, dst);
+	printf("%*s%s -> %s\n", indent, "", ip_str(dst),
+	       out_name(names, run.retval));
+	find_names(&asked, ASKED_BY_PROGRAM, dst);
+	find_names(&asked, ASKED_BY_LAN, dst);
+	show_names(&asked, indent + 2);
+	lines_free(&asked);
+	find_clients(&connections, names, dst);
+	find_flows(&connections, "host_flows", names, dst);
+	find_flows(&connections, "lan_flows", names, dst);
+	lines_sort(&connections);
+	lines_print(&connections, "connections", indent + 2);
+	lines_free(&connections);
 }
 
 /* Who answers a query for the name from a process that no condition names,
@@ -305,7 +436,8 @@ static void route_name(const char *name)
 	struct addrinfo hints = { .ai_socktype = SOCK_STREAM }, *found, *ai;
 	const struct conf_out *o;
 	struct ip ip, seen[16];
-	int i, nseen = 0;
+	const char *why;
+	int i, error, nseen = 0;
 	__u64 bits;
 
 	if (!conf.nouts)
@@ -313,17 +445,23 @@ static void route_name(const char *name)
 	bits = conf_domain_bits(&conf, name);
 	for (i = 0; (bits & conf.routes[i].match) != conf.routes[i].match; i++)
 		;
-	printf("  dns  ");
-	if (conf.routes[i].out >= conf.nouts) {
-		printf("refused  [reject]\n");
+	o = conf.routes[i].out < conf.nouts ? &conf.outs[conf.routes[i].out] :
+					      NULL;
+	printf("%s -> %s\n  dns  ", name, o ? o->name : "reject");
+	if (!o || !o->ndns) {
+		printf("refused\n");
 		return;
 	}
-	o = &conf.outs[conf.routes[i].out];
 	for (i = 0; i < o->ndns; i++)
-		printf("%s ", ip_str(&o->dns[i].ip));
-	printf("%s [%s]\n", o->ndns ? "" : "refused ", o->name);
-	if (!o->ndns || getaddrinfo(name, NULL, &hints, &found))
+		printf("%s%s", i ? ", " : "", ip_str(&o->dns[i].ip));
+	putchar('\n');
+	error = getaddrinfo(name, NULL, &hints, &found);
+	if (error) {
+		why = error == EAI_SYSTEM ? strerror(errno) :
+					    gai_strerror(error);
+		printf("  no address: %s\n", why);
 		return;
+	}
 	for (ai = found; ai; ai = ai->ai_next) {
 		if (ai->ai_family == AF_INET) {
 			ip = (struct ip){ .a[2] = MAPPED };
@@ -341,7 +479,8 @@ static void route_name(const char *name)
 		if (i < nseen || nseen == 16)
 			continue;
 		seen[nseen++] = ip;
-		route_address(&ip);
+		putchar('\n');
+		route_address(&ip, 2);
 	}
 	freeaddrinfo(found);
 }
@@ -363,9 +502,8 @@ void show_route(char *arg)
 	} else if (strchr(host, ':') == strrchr(host, ':')) {
 		host[strcspn(host, ":")] = '\0';
 	}
-	puts(host);
 	if (conf_parse_ip(host, &ip)) {
-		route_address(&ip);
+		route_address(&ip, 0);
 		return;
 	}
 	for (c = host; *c; c++) {

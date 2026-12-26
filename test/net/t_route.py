@@ -363,17 +363,28 @@ def tests_must():
         check(f"another program, never asked, tcp {LEARNED[v]}:80 -> main", via(got, "main", LEARNED[v], 80), got)
     first.close(); second.close()
     case("SHOW-04")
-    listed = lambda: sorted(re.sub(r"^t\d+-\d+\.", "", l.strip()) for l in sh(f"bpfroute route {LEARNED[4]}").splitlines() if " asked by " in l)
-    py = os.path.basename(os.path.realpath("/proc/self/exe"))
+    names, unit = (unique(strong), unique(plain)), in_cgroup("listed")
+    sh(rig.flush)
+    for src in (HOST_DEFAULT, unit, C1):
+        for qname in names:
+            for qtype in (1, 28):
+                at(src, dns, rig.gateway["c1"][4] if src == C1 else "127.0.0.1", qname, qtype)
     mac = sh("ip -n c1 -br link show host0 | awk '{print $3}'")
-    sh(rig.flush); ask(HOST_DEFAULT, strong, plain); ask(C1, strong, plain)
-    want = lambda *names: sorted(f"{n}  asked by {who}{m}" for n, m in names for who in (py, mac))
-    got = listed()
-    check("one with must: it, and the last one", got == want((strong, "  (must)"), (plain, "")), got)
-    rules(); got = listed()
-    check("no must: the last one alone", got == want((plain, "")), got)
-    rules(hk, main); got = listed()
-    check("both with must", got == want((strong, "  (must)"), (plain, "  (must)")), got)
+    who = ", ".join(sorted((os.path.basename(os.path.realpath("/proc/self/exe")), mac)))
+
+    def lists(what, *want):
+        """the names under the address, each once with all who asked, a program in two units once"""
+        width = max(map(len, want))
+        for v in (4, 6):
+            got = sh(f"bpfroute route {LEARNED[v]}").splitlines()
+            check(what, got[1:2 + len(want)] == ["  names"] + [f"    {n:<{width}}  asked by {who}" for n in want], got)
+
+    lists("one with must: it, and the last one", f"{names[0]} (must)", names[1])
+    rules()
+    lists("no must: the last one alone", names[1])
+    rules(hk, main)
+    lists("both with must", f"{names[0]} (must)", f"{names[1]} (must)")
+    os.rmdir(unit[1])
 
     case("DOM-17")
     a, b = (in_cgroup(name) for name in "ab")

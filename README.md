@@ -323,6 +323,22 @@ sudo bpfroute flush
 sudo bpfroute route www.reddit.com
 ```
 
+```
+www.reddit.com -> proton
+  dns  10.2.0.1, 2a07:b944::2:1
+
+  151.101.1.140 -> proton
+    names
+      www.cnn.com            asked by 52:54:00:12:34:56, firefox
+      www.reddit.com (must)  asked by curl, firefox
+    connections
+      tcp  host       192.168.1.5:44312 -> 443  proton
+      tcp  vz-nspawn  10.0.5.2:38114 -> 443     main    idle 0 s
+      udp  host       192.168.1.5:51820 -> 443  proton  idle 3 s
+```
+
+箭头后面是一个没有被任何来源条件点名的程序会走的出站。`names` 是这个地址现在代表哪些域名，对谁：程序的名字，或者 LAN 主机的 MAC。`connections` 每行是协议、本机（`host`）或者 LAN 主机所在的接口、来源、目的端口、实际走的出站。
+
 列出来的只有还在的连接：本机的 TCP 是套接字还在的，LAN 主机的 TCP 是还没有两端都发过 FIN、也没有被 RST 的，UDP 是最近 120 秒内有过包的；后面带着空闲了多少秒。
 
 出了问题，先看哪里在丢：

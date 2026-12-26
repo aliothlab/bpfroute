@@ -163,8 +163,11 @@ int main(int argc, char **argv)
 	log_init(!strcmp(command, "run") || !strcmp(command, "unload"));
 	libbpf_set_print(libbpf_print);
 	if (!strcmp(command, "route") && argc > 2) {
-		for (i = 2; i < argc; i++)
+		for (i = 2; i < argc; i++) {
+			if (i > 2)
+				putchar('\n');
 			show_route(argv[i]);
+		}
 	} else if (!strcmp(command, "run") && argc <= 3) {
 		run(config);
 	} else if (!strcmp(command, "check") && argc <= 3) {
