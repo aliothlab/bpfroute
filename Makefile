@@ -59,9 +59,17 @@ test/unit/dns-check: src/cache.c src/log.c src/entry.c src/publish.c \
 		      src/records.c src/stats.c
 test/unit/dns-check: LDLIBS = -lbpf
 
+# these include what they check
+test/unit/records-check: INCLUDED = src/records.c
+test/unit/dns-check: INCLUDED = src/dns.c
+test/unit/log-check: INCLUDED = src/log.c
+test/unit/records-check: src/records.c
+test/unit/dns-check: src/dns.c
+test/unit/log-check: src/log.c
+
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
-		$(filter %.c,$^) -o $@ $(LDLIBS)
+		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
 
 # make check-plan KERNEL_SOURCE=...
 check-plan:
