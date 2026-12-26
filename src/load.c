@@ -749,7 +749,7 @@ void prog_unload(void)
 			 before = load_info_read(LOAD_INFO_BEFORE);
 	struct dirent *e;
 	char path[300];
-	unsigned int i;
+	unsigned int i, n = 0;
 	DIR *dir;
 
 	if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB))
@@ -757,11 +757,15 @@ void prog_unload(void)
 	dir = opendir(LINK_DIR);
 	while (dir && (e = readdir(dir))) {
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
-		if (e->d_type == DT_REG)
-			unpin_link(path);
+		if (e->d_type != DT_REG)
+			continue;
+		unpin_link(path);
+		n++;
 	}
 	if (dir)
 		closedir(dir);
+	if (n)
+		pr_info("detached %u links", n);
 	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
 		unpin_all(dirs[i]);
 		rmdir(dirs[i]);

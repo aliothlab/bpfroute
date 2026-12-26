@@ -280,7 +280,12 @@
 | EXCH-04 | 放它走完；再换回来 | 学到的地址不用重新问，仍走它的域名规则给的出站；路由规则和路由也跟着换回来 | R3 |
 | EXCH-05 | 新配置里没有了 `main`，停在同一时刻；在那里被 SIGKILL | 旧程序照旧把新的、开着的连接交给 `main` 的代理 | R2 R7 |
 | EXCH-06 | 新配置换了路由规则的优先级和表，停在同一时刻，被 SIGKILL，再来一次，最后走完 | 停住和被杀之后 UDP 照旧到得了代理；走完之后只剩新的规则和路由 | R7 W3 |
-| UNLOAD-01 | `bpfroute unload` | 路由规则、路由、`accept_local`、钉住的一切都没了 | W3 |
+| STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站 | R7 R8；`systemd.unit(5)` 的 `StopWhenUnneeded=`，systemd `unit_is_unneeded()`：依赖它的单元有任务在排队就不停 |
+| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；之后恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always`；`unit_will_restart()` |
+| STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
+| STOP-04 | `stop` 之后马上 `start` | 等还原做完再装入，之后照常分流 | R8 |
+| STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop` | 前者原来的照常，后者本机不能发起连接；`stop` 之后什么都不剩，本机直连 | R7 R8 |
+| STOP-06 | 关机；单独停 `bpfroute-attached.service` | 两个单元都不随 `shutdown.target` 停；单独停被拒绝，什么都没变 | R7 R8；`systemd.special(7)`：随关机停的单元才写 `Conflicts=shutdown.target` |
 | FAIL-01 | 换上有错误的配置 | 不接受；原来的照常工作 | R7 W9 |
 | FAIL-02 | 守护进程被 SIGKILL | 流量不受影响；systemd 重新启动它 | R7 |
 | FAIL-03 | 在启动过程的十二个时刻杀掉它，同时有流量 | 没有一个包直接出去；之后能完整启动 | R7 |
@@ -381,7 +386,7 @@
 
 | 编号 | 情形 | 每一步的预期 | 依据 |
 | --- | --- | --- | --- |
-| LOG-02 | 卸载之后第一次启动 | 从版本到 `ready` 逐行相符：关住本机、每个集合和出站、程序、转发器、sysctl、四条规则和路由、每个接口、重新放开 | R7 W10 |
+| LOG-02 | 停掉之后第一次启动 | 从版本到 `ready` 逐行相符：关住本机、每个集合和出站、程序、转发器、sysctl、四条规则和路由、每个接口、重新放开 | R7 W10 |
 | LOG-03 | 不改配置重启 | 停止一行；没有任何“改了系统”的行，因为没有改；除了 LSM 的那一个，挂载点都是接过来的 | W10；`kernel/bpf/syscall.c:link_update`：tracing 一类的 link 不能换程序 |
 | LOG-04 | 换配置：出站的端口、路由表的编号、多一个还没有的接口、`unit()`、读不到的归属库；再去掉 `unit()` 和监测；没有 `not-ready` 时第一次启动 | 各有一行，说的是变了的那一样；撤掉的规则和挂载点写出来 | R7 W2 W10 |
 | LOG-05 | 接口出现、改名、起停、消失；`lan` 里能管的和不能管的；不认识的类型 | 各一行，级别如表；起停不说；不能管的只说一次 | W10；`include/uapi/linux/if_arp.h` |
@@ -391,7 +396,8 @@
 | LOG-09 | 监测被杀；很快又被杀 | 第一次 `warning`，5 秒后有新的页面；第二次 `err`，不再启动 | W5 W10 |
 | LOG-10 | `LogLevelMax=debug` | 多出每个挂载点一行，原来就有的规则和路由各一行；没有这个设置时 LOG-02 里一行 `debug` 都没有 | `systemd.exec(5)` |
 | LOG-11 | `debug` 打开，本机、容器、热点向直连、代理、拒绝的目的地发 TCP、UDP、DNS 查询 | 一行都没有 | W10 |
-| LOG-12 | `check`、`stat`、`flush`、`route`、`unload` 成功；在终端里直接运行 | 前五个不往标准错误写东西；终端里的内容和日志一样，不带级别 | W10 |
+| LOG-12 | `check`、`stat`、`flush`、`route` 成功，`unload` 而没有东西可还原；在终端里直接运行 | 前五个不往标准错误写东西；终端里的内容和日志一样，不带级别 | W10 |
+| LOG-13 | `systemctl stop` | 收到信号；撤下多少个链接；删掉的每条规则和路由；`accept_local` 改回 0 | R8 W10 |
 
 ### 内核自己
 

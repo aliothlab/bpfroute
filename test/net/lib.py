@@ -730,6 +730,22 @@ def sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
 
 
+def leave():
+    """The daemon goes, as in a restart, and what it attached stays: something else needs that unit as well."""
+    sh(f"systemctl is-active -q bpfroute-kept || systemd-run -q --unit=bpfroute-kept -p Wants={rig.daemon}-attached.service sleep infinity;"
+       f"systemctl stop {rig.daemon}")
+
+
+def stop():
+    """systemctl stop, and the unit that is stopped after it."""
+    sh(f"systemctl stop bpfroute-kept 2>/dev/null; systemctl stop {rig.daemon}")
+    return wait_for(lambda: (lambda s: s if s in ("inactive", "failed") else "ERR " + s)(attached_unit()))
+
+
+def attached_unit():
+    return sh(f"systemctl show -P ActiveState {rig.daemon}-attached")
+
+
 def find_relay():
     return int(sh("ss -Hlun -p | sed -n '/bpfroute/s/.*:\\([0-9]*\\) .*:\\*.*/\\1/p' | head -1") or 0)
 

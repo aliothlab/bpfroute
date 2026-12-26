@@ -16,7 +16,7 @@ ss_json() { # port
 }
 
 down() {
-	systemctl stop $UNITS bpfroute 2>/dev/null; bpfroute unload 2>/dev/null
+	systemctl stop $UNITS bpfroute-kept bpfroute 2>/dev/null
 	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$T/phone.py" || true; pkill -f "$RUN/" || true
 	nft destroy table inet KILLSWITCH
 	for n in $NS; do ip netns del $n 2>/dev/null; done

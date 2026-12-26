@@ -263,7 +263,7 @@ def tests_ports():
     for proto in ("udp", "tcp", "mptcp"):
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
         check(f"somebody who is not root binds the relay's port over {proto}: refused", got.startswith("ERR"), got)
-    sh("systemctl stop bpfroute")
+    leave()
     for proto in ("udp", "tcp", "mptcp"):
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
         check(f"nor while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)

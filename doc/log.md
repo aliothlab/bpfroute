@@ -16,7 +16,7 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 - 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
 - 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行。
 - 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`、`messages suppressed`。
-- 命令（`check`、`stat`、`route`、`flush`、`unload`）成功时不出声，出错时写到标准错误，措辞和日志一样。
+- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`unload` 和守护进程一样，说自己做了什么。
 
 | 级别 | 意思 |
 | --- | --- |
@@ -108,7 +108,8 @@ LogLevelMax=debug
 | 级别 | 日志 | 什么时候 |
 | --- | --- | --- |
 | `info` | `received SIGTERM, shutting down, programs still attached` | `systemctl stop`、`restart` |
-| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: Permission denied` | `bpfroute unload` 改不回去 |
+| `info` | `load: detached 28 links` | `systemctl stop` 之后，由 `bpfroute-attached.service` 写。后面是删掉的每条规则和路由，和改回去的 `accept_local` |
+| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: Permission denied` | 改不回去 |
 
 ## 为什么这样写
 
