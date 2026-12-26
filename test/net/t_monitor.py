@@ -47,7 +47,11 @@ def server_on(address, port, binary="/usr/bin/python3"):
     """A server like serve() of lib.py on one address, as a program of its own."""
     code = f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r}); import lib; lib.serve({port}, {address!r})"
     p = subprocess.Popen([binary, "-c", code])
-    time.sleep(1.5)
+    for _ in range(100):
+        if f"pid={p.pid}," in sh(f"ss -Hltnp 'sport = :{port}'"):
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
     try:
         yield
     finally:
