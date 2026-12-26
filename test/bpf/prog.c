@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
@@ -30,8 +31,10 @@
 #include <linux/udp.h>
 #include "../../src/daemon.h"
 #include "../../src/bpfroute.skel.h"
+#include "../../src/lru.h"
 #include "../../src/shut.skel.h"
 #include "../../src/table.h"
+#include "race.skel.h"
 
 #define TH_FIN 0x01
 #define TH_SYN 0x02
@@ -117,6 +120,13 @@ static __attribute__((format(printf, 2, 3))) bool check(bool ok,
 	putchar('\n');
 	return false;
 }
+
+#define put_lru(map, key, value)                                       \
+	do {                                                           \
+		if (lru_update(bpf_map__fd(map), key, value, BPF_ANY)) \
+			die("map %s: %s", bpf_map__name(map),          \
+			    strerror(errno));                          \
+	} while (0)
 
 static void sh(const char *cmd)
 {
@@ -416,10 +426,8 @@ static struct flow *guest_flow(const struct pkt *p)
 			      .ifindex = guest };
 	static struct flow f;
 
-	return bpf_map_lookup_elem(bpf_map__fd(skel->maps.guest_flows), &k,
-				   &f) ?
-		       NULL :
-		       &f;
+	return lru_lookup(bpf_map__fd(skel->maps.guest_flows), &k, &f) ? &f :
+									 NULL;
 }
 
 static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
@@ -432,7 +440,7 @@ static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
 			      .proto = p->proto,
 			      .ifindex = ifindex };
 
-	put(map, &k, &f);
+	put_lru(map, &k, &f);
 }
 
 static __u32 seconds(void)
@@ -509,6 +517,9 @@ static void write_policy(void)
 	bpf_map__set_max_entries(skel->maps.seen, SEEN_RING);
 	if (bpfroute_bpf__load(skel))
 		die("load: %s", strerror(errno));
+	if (getrandom(&lru_key, sizeof(lru_key), 0) != sizeof(lru_key))
+		die("getrandom: %s", strerror(errno));
+	skel->bss->lru_key = lru_key;
 	memcpy(skel->bss->tops, t->tops, sizeof(t->tops));
 	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
 	for (i = 0; i < t->npages; i++)
@@ -565,8 +576,8 @@ static void write_policy(void)
 	    &(__u8){ 1 });
 	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
 	    &(__u8){ 1 });
-	put(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
-	    &(__u64){ B_DOMAIN });
+	put_lru(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
+		&(struct record){ .bits = B_DOMAIN });
 	free(t);
 }
 
@@ -582,6 +593,19 @@ static const struct side {
 };
 
 #define SIDES(s) for (const struct side *s = sides; s < sides + 2; s++)
+
+static int route_to(const char *dst, __u16 port)
+{
+	struct ip d = ip(dst);
+	__u64 args[3] = { d.a[0] | (__u64)d.a[1] << 32,
+			  d.a[2] | (__u64)d.a[3] << 32, htons(port) };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .ctx_in = args,
+		    .ctx_size_in = sizeof(args));
+
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.route), &opts))
+		die("route: %s", strerror(errno));
+	return opts.retval;
+}
 
 static void route_program(void)
 {
@@ -620,22 +644,13 @@ static void route_program(void)
 		{ "ff02::1", 80, OUT_LOCAL },
 		{ "fd99::2", 80, OUT_LOCAL },
 	};
-	int i;
+	int i, got;
 
 	begin("[POL-01] the outbound of an address and a port");
 	for (i = 0; i < NETS(t); i++) {
-		struct ip d = ip(t[i].dst);
-		__u64 args[3] = { d.a[0] | (__u64)d.a[1] << 32,
-				  d.a[2] | (__u64)d.a[3] << 32,
-				  htons(t[i].port) };
-		LIBBPF_OPTS(bpf_test_run_opts, o, .ctx_in = args,
-			    .ctx_size_in = sizeof(args));
-
-		check(!bpf_prog_test_run_opts(
-			      bpf_program__fd(skel->progs.route), &o) &&
-			      (int)o.retval == t[i].want,
-		      "%s:%u: %#x, not %#x", t[i].dst, t[i].port, o.retval,
-		      t[i].want);
+		got = route_to(t[i].dst, t[i].port);
+		check(got == t[i].want, "%s %u: %d, not %d", t[i].dst,
+		      t[i].port, got, t[i].want);
 	}
 }
 
@@ -1728,7 +1743,7 @@ static void delivered(void)
 
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
 			check(r == SK_DROP, "proto %d, not sent: %d", i, r);
-			put(skel->maps.asks, &who, &ask);
+			put_lru(skel->maps.asks, &who, &ask);
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
 			check(r == SK_PASS && !got, "proto %d, sent: %d", i, r);
 		}
@@ -1839,8 +1854,8 @@ static void *change(void *arg)
 		gen++;
 		set_gen(MAIN, 3000, gen);
 		set_gen(HK, gen & 1 ? 3001 : 0, gen);
-		put(skel->maps.records, &(struct ip[]){ ip("8.8.8.8") },
-		    &(__u64){ gen & 2 ? B_DOMAIN : 0 });
+		put_lru(skel->maps.records, &(struct ip[]){ ip("8.8.8.8") },
+			&(struct record){ .bits = gen & 2 ? B_DOMAIN : 0 });
 	}
 	return NULL;
 }
@@ -1885,6 +1900,137 @@ static void races(void)
 	}
 	stop = true;
 	pthread_join(changer, NULL);
+	set_gen(MAIN, 3000, 1);
+	set_gen(HK, 3001, 1);
+	empty(skel->maps.records);
+	put_lru(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
+		&(struct record){ .bits = B_DOMAIN });
+}
+
+/* As if the entry had gone to somebody else while it was read. */
+static void spoil(struct bpf_map *map, const void *key, void *value,
+		  size_t size)
+{
+	int fd = bpf_map__fd(map);
+
+	if (bpf_map_lookup_elem(fd, key, value))
+		die("map %s: %s", bpf_map__name(map), strerror(errno));
+	((__u8 *)value)[size - 1] ^= 1;
+	put(map, key, value);
+}
+
+#define SPOIL(map, key, type)                                      \
+	do {                                                       \
+		type value;                                        \
+		spoil(map, key, &value, offsetof(type, csum) + 8); \
+	} while (0)
+
+static void spoil_all(struct bpf_map *map, size_t key_size, size_t size)
+{
+	__u8 key[128], value[128];
+
+	if (key_size > sizeof(key) || size > sizeof(value) ||
+	    bpf_map_get_next_key(bpf_map__fd(map), NULL, key))
+		die("map %s is empty", bpf_map__name(map));
+	do
+		spoil(map, key, value, size);
+	while (!bpf_map_get_next_key(bpf_map__fd(map), key, key));
+}
+
+static void half_read(void)
+{
+	struct pkt ack = { "192.168.50.10", "8.8.8.8", 6, 8000, 80, TH_ACK };
+	struct pkt udp = { "192.168.50.10", "8.8.8.8", 17, 8000, 80, .size = 1 };
+	struct pkt dns = { "192.168.50.10", "8.8.8.8", 17, 8001, 53, .size = 1 };
+	struct pkt back = { "192.168.50.1", "192.168.50.10", 17, RELAY,
+			    8001,	    .size = 1 };
+	struct pkt frag = { "192.168.50.10", "8.8.8.8",	   17,	      8002, 443,
+			    .size = 16,	     .more = true, .id = 8000 };
+	struct flow held = { .source = mac_id(mac1),
+			     .seen = seconds(),
+			     .gen = 1,
+			     .out = DIRECT };
+	struct ip learnt = ip("151.101.65.140"), a, b;
+	struct result r;
+	size_t size = offsetof(struct flow, csum) + 8;
+
+	begin("[LRU-01] an entry that is not whole is as good as none");
+	forget_flows();
+	put_flow(skel->maps.guest_flows, &ack, guest, held);
+	put_flow(skel->maps.guest_flows, &udp, guest, held);
+	r = from_guest(&ack);
+	check(r.verdict == -1 && r.mark == MARK_DIRECT, "whole, tcp: %d %u",
+	      r.verdict, r.mark);
+	spoil_all(skel->maps.guest_flows, sizeof(struct flow_key), size);
+	r = from_guest(&ack);
+	check(r.verdict == REDIRECT, "tcp: %d", r.verdict);
+	r = from_guest(&udp);
+	check(r.verdict == -1 && r.mark == MARK_TPROXY, "udp: %d %u", r.verdict,
+	      r.mark);
+
+	r = from_guest(&frag);
+	spoil_all(skel->maps.frags, sizeof(struct frag_key), 16);
+	frag.frag = 3;
+	r = from_guest(&frag);
+	check(r.verdict == TCX_DROP, "a later fragment: %d", r.verdict);
+
+	r = from_guest(&dns);
+	r = run(skel->progs.guest_egress, &back, guest);
+	check(sums_hold(&r, &a, &b) && same(&a, "8.8.8.8"),
+	      "whole, an answer comes from who was asked");
+	spoil_all(skel->maps.dns_back, sizeof(struct flow_key), size);
+	r = run(skel->progs.guest_egress, &back, guest);
+	check(sums_hold(&r, &a, &b) && same(&a, "192.168.50.1"),
+	      "an answer is left as it is");
+
+	check(route_to("151.101.65.140", 443) == (HK | ROUTE_RECORDED),
+	      "whole, an address");
+	SPOIL(skel->maps.records, &learnt, struct record);
+	check(route_to("151.101.65.140", 443) == MAIN, "an address");
+	put_lru(skel->maps.records, &learnt,
+		&(struct record){ .bits = B_DOMAIN });
+}
+
+static struct race_bpf *race;
+
+static void *run_race(void *prog)
+{
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
+
+	while (!stop)
+		if (bpf_prog_test_run_opts(bpf_program__fd(prog), &opts))
+			return (void *)1;
+	return NULL;
+}
+
+static void reused(void)
+{
+	pthread_t threads[4];
+	void *failed;
+	int i;
+
+	begin("[LRU-02] an entry that goes to another flow while it is read is noticed every time");
+	race = race_bpf__open_and_load();
+	if (!race)
+		die("race: %s", strerror(errno));
+	race->bss->lru_key = lru_key;
+	stop = false;
+	for (i = 0; i < 4; i++)
+		pthread_create(&threads[i], NULL, run_race,
+			       i & 1 ? race->progs.reader : race->progs.writer);
+	sleep(10);
+	stop = true;
+	for (i = 0; i < 4; i++) {
+		pthread_join(threads[i], &failed);
+		check(!failed, "thread %d: %s", i, strerror(errno));
+	}
+	printf("# read %llu times: whoever trusts what stands there was wrong %llu times; %llu found nothing whole\n",
+	       race->bss->nread, race->bss->ntrusted, race->bss->nmissed);
+	check(race->bss->nread, "nothing was read");
+	check(!race->bss->nmixed,
+	      "%llu mixed entries were taken for whole ones",
+	      race->bss->nmixed);
+	race_bpf__destroy(race);
 }
 
 static void place(void)
@@ -1946,6 +2092,8 @@ int main(void)
 	delivered();
 	random_frames();
 	races();
+	half_read();
+	reused();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
 	       failures);

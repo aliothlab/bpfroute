@@ -26,6 +26,15 @@ struct {
 	__type(value, struct sock_info);
 } socks __weak SEC(".maps");
 
+/* made once, for all configurations: what one notes another reads */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, struct nh_key);
+} nh_key __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
@@ -42,12 +51,11 @@ struct {
 	__type(value, struct flow);
 } guest_flows __weak SEC(".maps");
 
-/* the conditions of route that name a domain an address was answered for */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, struct ip);
-	__type(value, __u64);
+	__type(value, struct record);
 } records __weak SEC(".maps");
 
 struct {
@@ -216,7 +224,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct asked_at);
-	__type(value, struct ip);
+	__type(value, struct own_addr);
 } asked_at __weak SEC(".maps");
 
 struct {

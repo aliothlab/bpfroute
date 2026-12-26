@@ -6,3 +6,5 @@
 /test/bpf/prog
 /test/unit/conf-fuzz
 __pycache__/
+/test/bpf/*.o
+/test/bpf/*.skel.h
