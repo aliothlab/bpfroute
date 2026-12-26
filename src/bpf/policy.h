@@ -93,9 +93,9 @@ domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 	return known_bits(&key, &bits) ? bits : 0;
 }
 
-static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
-				      __u8 proto, __u64 who,
-				      const struct program *program)
+/* the conditions on where something goes that hold, but for those on its domains */
+static __always_inline __u64 to_bits(const struct ip *ip, __be16 dport,
+				     __u8 proto)
 {
 	__u64 bits = addr_bits(ip) & cfg.daddr_mask, *more;
 	__u16 port = bpf_ntohs(dport);
@@ -103,8 +103,14 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 	more = bpf_map_lookup_elem(&by_port, &port);
 	if (more)
 		bits |= *more;
-	bits |= domain_bits(ip, who, program);
 	return bits | (proto == IPPROTO_TCP ? cfg.tcp_bits : cfg.udp_bits);
+}
+
+static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
+				      __u8 proto, __u64 who,
+				      const struct program *program)
+{
+	return to_bits(ip, dport, proto) | domain_bits(ip, who, program);
 }
 
 /* The first rule of route whose conditions all hold. */

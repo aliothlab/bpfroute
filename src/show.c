@@ -3,7 +3,6 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
-#include <limits.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <stdarg.h>
@@ -364,20 +363,8 @@ static void show_names(struct lines *found, int indent)
 	lines_free(&l);
 }
 
-/* the file that this process runs, as the programs in the kernel name it */
-static const char *own_proc(void)
-{
-	static char path[PATH_MAX];
-	ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
-
-	if (n < 0)
-		die("/proc/self/exe: %s", strerror(errno));
-	return basename(path);
-}
-
 /* The names that the address stands for, to a program or a LAN host: those with
- * must, and the last one if it is not one of them. What this command has asked
- * for itself is left out.
+ * must, and the last one if it is not one of them.
  */
 static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 {
@@ -388,7 +375,6 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	struct known_domain known;
 	__u32 zero = 0, flushed, at;
 	struct asked_name a;
-	const char *own = own_proc();
 	bool more, shown;
 
 	if (bpf_map_lookup_elem(count, &zero, &flushed))
@@ -398,7 +384,6 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	for (; more; key = next) {
 		more = !bpf_map_get_next_key(domains, &key, &next);
 		if (key.kind != kind || memcmp(&key.ip, dst, sizeof(*dst)) ||
-		    (kind == ASKED_BY_PROGRAM && !strcmp(key.who.proc, own)) ||
 		    !published(domains, &key, &known) ||
 		    known.flushed != flushed)
 			continue;
@@ -415,14 +400,14 @@ static void find_names(struct lines *l, __u32 kind, const struct ip *dst)
 	close(names);
 }
 
-/* The outbound of a connection to the address from a process that no condition
- * names, and what is known of the address now. The process is this one, which
- * has asked for the name if there is one, but no other run of this command is.
+/* The outbound of a connection to the address from somebody that no condition
+ * names and to whom it stands for a domain with these conditions, and what is
+ * known of the address now.
  */
-static void route_address(const struct ip *dst, int indent)
+static void route_address(const struct ip *dst, __u64 bits, int indent)
 {
 	static int prog = -1, names;
-	struct route_query query = { .to.ip = *dst };
+	struct route_query query = { .bits = bits, .to.ip = *dst };
 	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &query,
 		    .data_size_in = sizeof(query));
 	struct lines asked = {}, connections = {};
@@ -516,7 +501,7 @@ static void route_name(const char *name)
 			continue;
 		seen[nseen++] = ip;
 		putchar('\n');
-		route_address(&ip, 2);
+		route_address(&ip, bits, 2);
 	}
 	freeaddrinfo(found);
 }
@@ -539,7 +524,7 @@ void show_route(char *arg)
 		host[strcspn(host, ":")] = '\0';
 	}
 	if (conf_parse_ip(host, &ip)) {
-		route_address(&ip, 0);
+		route_address(&ip, 0, 0);
 		return;
 	}
 	for (c = host; *c; c++) {

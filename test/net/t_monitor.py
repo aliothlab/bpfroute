@@ -131,6 +131,11 @@ def tests_listing():
     check("an address after its name, from the same shell: as before, the name was not asked for by a program",
           first(after) == first(before) == [f"{ip} -> main" for ip in (FOREIGN[4], LEARNED[4], LEARNED[6])], (before, after))
     check("nor is this command among those that asked", "names" not in after, after)
+    noted = lambda: (sh("bpftool -j map dump pinned /run/bpfroute/bpf/domain_names"), re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
+    was = noted()
+    for host in ("twitter.com", "reddit.com", "twitter.com"):
+        sh(f"{rig.daemon} route {host}")
+    check("nothing is noted of what it asks for, and no address is taken from one name to another", (now := noted()) == was, (was[1], now[1]))
     case("SHOW-06")
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"; kept = open(path).read()
     try:

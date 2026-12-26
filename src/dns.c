@@ -309,6 +309,15 @@ static void tell_monitor(const struct ip *client,
 	}
 }
 
+/* `bpfroute route` asks for a name to say what would become of it for others. It
+ * goes nowhere with the answer, so to it the addresses stand for nothing.
+ */
+static bool asked_by_us(const struct dns_query_src *query)
+{
+	return !query->ifindex &&
+	       !strncmp(query->program.proc, own_proc(), PROC_NAME - 1);
+}
+
 /* Before who asked has the answer, its addresses stand for the name asked. The
  * monitor hears of every answer, the refusals too.
  */
@@ -318,7 +327,7 @@ static void record(const struct ip *client, const struct dns_query_src *query,
 	bool conflict = false;
 	int i;
 
-	for (i = 0; i < a->n; i++)
+	for (i = 0; i < a->n && !asked_by_us(query); i++)
 		if (global_unicast(&a->ips[i]))
 			conflict |= records_put(query, &a->ips[i], a->name);
 	if (conflict)
@@ -912,6 +921,7 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 	socklen_t len = sizeof(a);
 	int tries, off = 0, on = 1, i;
 
+	own_proc();
 	sock_info_fd = sock_info;
 	dns_query_src_fd = dns_query_src;
 	flushes_fd = flushes;
