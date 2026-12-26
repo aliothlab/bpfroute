@@ -385,12 +385,8 @@ static bool caches_itself(const struct endpoint *e)
 	return !a[0] && !a[1] && !a[2] && a[3] == htonl(1);
 }
 
-/* A socket to the resolver of an outbound that leaves through that outbound,
- * whatever the rules say about this program.
- */
-static int upstream(__u8 out, int type)
+static int connect_to(const struct endpoint *e, __u8 out, int type)
 {
-	const struct endpoint *e = resolver(out);
 	struct sock_info info = { .kind = SOCK_NETNS_SELF, .forced = out + 1 };
 	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
 				   .sin6_port = e->port };
@@ -401,13 +397,28 @@ static int upstream(__u8 out, int type)
 	int fd = socket(v4 ? AF_INET : AF_INET6, type | SOCK_CLOEXEC, 0);
 
 	if (fd < 0)
-		return not_connected(fd);
+		return -1;
 	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
 	if (bpf_map_update_elem(sock_info_fd, &fd, &info, BPF_ANY) ||
 	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
-		    v4 ? sizeof(a4) : sizeof(a6)))
-		return not_connected(fd);
+		    v4 ? sizeof(a4) : sizeof(a6))) {
+		close(fd);
+		return -1;
+	}
 	return fd;
+}
+
+/* A socket to a resolver of an outbound that leaves through that outbound,
+ * whatever the rules say about this program: to the first there is a way to.
+ */
+static int upstream(__u8 out, int type)
+{
+	unsigned int left = conf.outs[out].ndns;
+	int fd = -1;
+
+	while (left-- && (fd = connect_to(resolver(out), out, type)) < 0)
+		resolver_at[out]++;
+	return fd < 0 ? not_connected(fd) : fd;
 }
 
 static void answer(const struct sockaddr_in6 *client,
