@@ -1,12 +1,20 @@
 #!/bin/bash
 # mkimage.sh DIR: DIR/guest.img, an Arch Linux as its mirrors have it today,
-# that runs /mnt/host/job at boot, and DIR/vmlinuz. As root, on Arch Linux.
+# that runs /mnt/host/job at boot, and DIR/vmlinuz. As root, on Arch Linux whose
+# pacman trusts the key of the repository that shadowsocks-rust-git comes from.
 set -e
 dir=$(mkdir -p "$1" && realpath "$1")
 root=$dir/root
 mkdir -p "$root"
-pacstrap -c "$root" base linux nftables iproute2 python strace bpf ethtool iw iwd hostapd make \
-	libbpf shadowsocks-rust wireguard-tools
+cp /etc/pacman.conf "$dir/pacman.conf"
+grep -q '^\[aliothlab\]' "$dir/pacman.conf" || cat >> "$dir/pacman.conf" <<-'F'
+
+	[aliothlab]
+	SigLevel = Required
+	Server = https://github.com/aliothlab/archrepo/releases/download/$arch
+F
+pacstrap -c -C "$dir/pacman.conf" "$root" base linux nftables iproute2 python strace bpf ethtool iw iwd hostapd make \
+	libbpf shadowsocks-rust-git wireguard-tools
 echo bpfroute-test > "$root/etc/hostname"
 echo '/dev/vda / ext4 rw,noatime 0 1' > "$root/etc/fstab"
 mkdir -p "$root/mnt/host"

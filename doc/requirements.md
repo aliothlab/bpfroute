@@ -38,6 +38,6 @@
 | --- | --- |
 | E1 | 先列全所有情况和每一步的预期（[test-plan.md](test-plan.md)），依据是当前版本的源码和官方文档，不靠猜 |
 | E2 | 以 eBPF 为主体，模块化、可抢占，在性能、灵活性和安全性之间做工程折中（[design.md](design.md)） |
-| E3 | 建立在当前的 Arch Linux 上（写下本文时 linux 7.3.10、systemd 263、libbpf 1.8.0），不为旧版本留代码 |
+| E3 | 建立在当前的 Arch Linux 上（写下本文时 linux 7.3.11、systemd 263、libbpf 1.8.0），不为旧版本留代码 |
 | E4 | 只用其中已经稳定的部分 |
 | E5 | 测试照内核的做法：单元测试、校验器、`BPF_PROG_TEST_RUN`、真实网络上的行为，输出 KTAP |

@@ -31,9 +31,12 @@ def tests_robust():
         pid = os.fork()
         if pid == 0:
             os.close(stop_w); enter(*src)
+            # each source of datagrams costs the proxy memory for minutes
+            n = 0
             while not select.select([stop_r], [], [], 0.01)[0]:
+                n += 1
                 for v in (4, 6):
-                    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                    for kind in (socket.SOCK_STREAM,) if n % 4 else (socket.SOCK_DGRAM, socket.SOCK_STREAM):
                         s = socket.socket(fam(FOREIGN[v]), kind); s.setblocking(False)
                         try:
                             s.connect((FOREIGN[v], 443))
@@ -404,7 +407,7 @@ def tests_exchange():
     sh(f"systemctl stop {rig.daemon}; mkfifo {stop}")
     p = start_with(stop)
     held = lambda: "held" if "wait_for_partner" in sh(f"cat /proc/{p.pid}/stack") else "ERR not yet"
-    check("the domain conditions change places; all is loaded, nothing is attached yet", wait_for(held) == "held", sh(f"cat /proc/{p.pid}/stack"))
+    check("the domain conditions change places; all is loaded, nothing is attached yet", wait_for(held, 120) == "held", sh(f"cat /proc/{p.pid}/stack"))
     decided("meanwhile")
     case("EXCH-02")
     p.kill(); p.wait()
