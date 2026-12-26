@@ -15,6 +15,12 @@
 #define NEXTHDR_DEST 60
 #define EXTHDRS_MAX 8
 
+#define ICMP_HLEN 8
+#define ICMP_DEST_UNREACH 3
+#define ICMP_TIME_EXCEEDED 11
+#define ICMP_PARAMETERPROB 12
+#define ICMPV6_INFOMSG_MASK 0x80
+
 #define TCP_SEQ 4
 #define TCP_FLAGS 13
 #define TCP_FIN 0x01
@@ -127,6 +133,25 @@ __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 	p->key.sport = ports[0];
 	p->key.dport = ports[1];
 	return kind;
+}
+
+/* Whether this is an ICMP error; quoted: the packet it is about, as far as that
+ * can be told.
+ */
+static __always_inline bool icmp_error(struct __sk_buff *skb,
+				       const struct pkt *p, struct pkt *quoted)
+{
+	__u8 type;
+
+	if (p->key.proto != (p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP) ||
+	    bpf_skb_load_bytes(skb, p->l4, &type, 1))
+		return false;
+	if (p->v6 ? type & ICMPV6_INFOMSG_MASK :
+		    type != ICMP_DEST_UNREACH && type != ICMP_TIME_EXCEEDED &&
+			    type != ICMP_PARAMETERPROB)
+		return false;
+	parse(skb, p->l4 + ICMP_HLEN, quoted);
+	return true;
 }
 
 static __always_inline __u8 tcp_flags(struct __sk_buff *skb,

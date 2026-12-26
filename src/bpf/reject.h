@@ -10,7 +10,6 @@
 
 #define IP_DF 0x4000
 #define TTL 64
-#define ICMP_DEST_UNREACH 3
 #define ICMP_PORT_UNREACH 3
 #define ICMPV6_DEST_UNREACH 1
 #define ICMPV6_PORT_UNREACH 4

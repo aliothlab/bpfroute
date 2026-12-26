@@ -100,6 +100,7 @@ struct program {
  * it was sent elsewhere. asked: where the last query that was taken over was
  * going, by connect() or by sendmsg(). relay: where the queries went instead.
  * isn: with what sequence number the client of a connection to the relay began.
+ * remote: it speaks from an address that is not this host's, as a proxy does.
  */
 struct sock_info {
 	__u64 bits;
@@ -118,7 +119,8 @@ struct sock_info {
 	__u8 out;
 	__u8 watched;
 	__u8 subflow;
-	__u8 pad[3];
+	__u8 remote;
+	__u8 pad[2];
 	__u32 isn;
 	struct endpoint peer;
 	struct endpoint asked;

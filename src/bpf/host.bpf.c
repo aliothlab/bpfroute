@@ -60,6 +60,94 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	return nf.out;
 }
 
+/* What a proxy answers in the name of a remote address is for this host and for
+ * LAN hosts. When the one who asked has gone, the route may lead outside.
+ */
+static __always_inline bool astray(struct __sk_buff *skb)
+{
+	__u32 ifindex = skb->ifindex;
+
+	return is_proxy(bpf_get_socket_uid(skb)) &&
+	       !bpf_map_lookup_elem(&by_iif, &ifindex);
+}
+
+/* a packet's addresses and ports as the lookup of sockets takes them */
+static __always_inline __u32 tuple_of(struct bpf_sock_tuple *t,
+				      const struct flow_key *key, bool v6)
+{
+	if (v6) {
+		__builtin_memcpy(t->ipv6.saddr, &key->saddr, 16);
+		__builtin_memcpy(t->ipv6.daddr, &key->daddr, 16);
+		t->ipv6.sport = key->sport;
+		t->ipv6.dport = key->dport;
+		return sizeof(t->ipv6);
+	}
+	t->ipv4.saddr = key->saddr.a[3];
+	t->ipv4.daddr = key->daddr.a[3];
+	t->ipv4.sport = key->sport;
+	t->ipv4.dport = key->dport;
+	return sizeof(t->ipv4);
+}
+
+/* Whether what a proxy answers finds somebody here: else the kernel would say so
+ * to the remote address, from this host's own.
+ */
+static __noinline bool awaited(struct __sk_buff *skb, const struct pkt *p,
+			       __u32 now)
+{
+	struct bpf_sock_tuple t = {};
+	struct flow *entry;
+	struct flow_key key;
+	struct bpf_sock *sk;
+	__u32 len;
+
+	flow_reverse(&key, &p->key);
+	entry = flow_find(&host_flows, &key);
+	if (entry) {
+		noted_change(&entry->noted, now, 0);
+		return true;
+	}
+	len = tuple_of(&t, &p->key, p->v6);
+	sk = bpf_sk_lookup_udp(skb, &t, len, BPF_F_CURRENT_NETNS, 0);
+	if (sk)
+		bpf_sk_release(sk);
+	return sk;
+}
+
+/* An error of this host's about a packet from a proxy goes to the address that
+ * the proxy spoke for, not by way of the proxy, and quotes what it said.
+ */
+static __noinline bool tells_of_proxy(struct __sk_buff *skb)
+{
+	struct bpf_sock_tuple t = {};
+	struct pkt p = {}, about = {};
+	struct flow *entry;
+	struct flow_key key;
+	struct bpf_sock *sk;
+	bool ours;
+	__u32 len;
+
+	if (bpf_get_netns_cookie(skb) != cfg.netns ||
+	    parse(skb, 0, &p) != PKT_OTHER || !icmp_error(skb, &p, &about))
+		return false;
+	flow_reverse(&key, &about.key);
+	if (key.proto == IPPROTO_UDP) {
+		if (flow_find(&host_flows, &about.key))
+			return true;
+		entry = flow_find(&host_flows, &key);
+		return entry && proxy(entry->out);
+	}
+	if (key.proto != IPPROTO_TCP)
+		return false;
+	len = tuple_of(&t, &key, p.v6);
+	sk = bpf_skc_lookup_tcp(skb, &t, len, BPF_F_CURRENT_NETNS, 0);
+	if (!sk)
+		return false;
+	ours = sk->state != TCP_LISTEN;
+	bpf_sk_release(sk);
+	return ours;
+}
+
 SEC("cgroup_skb/egress")
 int host_egress(struct __sk_buff *skb)
 {
@@ -78,10 +166,20 @@ int host_egress(struct __sk_buff *skb)
 	sk = bpf_sk_fullsock(sk);
 	if (!sk)
 		return SENT;
+	if (sk->protocol == IPPROTO_ICMP || sk->protocol == IPPROTO_ICMPV6)
+		return !inside && tells_of_proxy(skb) ? REFUSED : SENT;
 	tcp = sk->protocol == IPPROTO_TCP;
-	if (tcp ? sk->state != BPF_TCP_SYN_SENT : sk->protocol != IPPROTO_UDP)
+	if (!tcp && sk->protocol != IPPROTO_UDP)
+		return SENT;
+	if (tcp && inside && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	if (!inside && info && info->remote && astray(skb)) {
+		count(STAT_RP_FILTER);
+		return REFUSED;
+	}
+	if (tcp && sk->state != BPF_TCP_SYN_SENT)
+		return SENT;
 	/* a connection begun while nothing decided connections stays in */
 	if (tcp && (!info || !info->connecting))
 		return REFUSED;
@@ -116,6 +214,8 @@ int host_egress(struct __sk_buff *skb)
 		return SENT;
 
 	now = seconds();
+	if (inside && info->remote)
+		return awaited(skb, &p, now) ? SENT : REFUSED;
 	entry = flow_find(&host_flows, &p.key);
 	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
 		noted_change(&entry->noted, now, 0);

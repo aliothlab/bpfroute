@@ -528,14 +528,14 @@ int getsockname6(struct bpf_sock_addr *ctx)
 
 static __always_inline void local_of(struct ip *ip, struct bpf_sock_ops *ops)
 {
-	if (ops->family == AF_INET) {
-		map4(ip, ops->local_ip4);
-		return;
-	}
+	__be32 v4 = ops->local_ip4;
+
 	ip->a[0] = ops->local_ip6[0];
 	ip->a[1] = ops->local_ip6[1];
 	ip->a[2] = ops->local_ip6[2];
 	ip->a[3] = ops->local_ip6[3];
+	if (ops->family == AF_INET)
+		map4(ip, v4);
 }
 
 /* no process closes a subflow of MPTCP */
@@ -644,6 +644,18 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 				count(STAT_NO_STORAGE);
 			break;
 		}
+		local_of(&peer.daddr, ops);
+		if (bpf_get_netns_cookie(ops) == cfg.netns &&
+		    (!bound_here(&peer.daddr) ||
+		     bpf_map_lookup_elem(&proxy_ports, &port))) {
+			info = bpf_sk_storage_get(&sock_info, sk, NULL,
+						  BPF_SK_STORAGE_GET_F_CREATE);
+			if (info)
+				info->remote = 1;
+			else
+				count(STAT_NO_STORAGE);
+			break;
+		}
 		if (!cfg.monitor)
 			break;
 		peer.saddr.a[0] = ops->remote_ip6[0];
@@ -652,7 +664,6 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		peer.saddr.a[3] = ops->remote_ip6[3];
 		if (ops->family == AF_INET)
 			map4(&peer.saddr, ops->remote_ip4);
-		local_of(&peer.daddr, ops);
 		if (!bpf_map_lookup_elem(&local_addrs, &peer.daddr) ||
 		    addr_is_local(&peer.saddr))
 			break;
@@ -734,7 +745,8 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 		return 0;
 	if (!info || info->kind != SOCK_NETNS_SELF || sk->type != SOCK_DGRAM)
 		return 1;
-	if (!bound_here(&ip))
+	info->remote = !bound_here(&ip);
+	if (info->remote)
 		return !info->connecting || is_proxy(info->uid);
 	if (!proxy_on(port, info->uid, &out))
 		return 1;

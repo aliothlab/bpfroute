@@ -289,6 +289,25 @@ __noinline bool take_over(struct __sk_buff *skb,
 	return true;
 }
 
+/* An error goes the way of what it is about. A proxy is not told: it went
+ * nowhere, and what it quotes would go direct.
+ */
+static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
+{
+	struct pkt about = {};
+	struct flow_key key;
+	struct flow *f;
+
+	if (addr_is_local(&p->key.daddr) || !icmp_error(skb, p, &about))
+		return TCX_NEXT;
+	flow_reverse(&key, &about.key);
+	key.ifindex = skb->ifindex;
+	f = flow_find(&lan_flows, &key);
+	if (!f)
+		return drop(STAT_NO_FLOW);
+	return f->out < OUT_MAX && !proxy(f->out) ? TCX_NEXT : TCX_DROP;
+}
+
 SEC("tcx/ingress")
 int lan_ingress(struct __sk_buff *skb)
 {
@@ -314,7 +333,7 @@ int lan_ingress(struct __sk_buff *skb)
 		return drop(STAT_MALFORMED);
 	kind = parse(skb, ETH_HLEN, &p);
 	if (kind == PKT_OTHER)
-		return TCX_NEXT;
+		return about_flow(skb, &p);
 	if (kind == PKT_BAD ||
 	    bpf_skb_load_bytes(skb, ETH_ALEN, mac.a, ETH_ALEN))
 		return drop(STAT_MALFORMED);
