@@ -36,6 +36,7 @@
 #include "daemon.h"
 #include "entry.h"
 #include "publish.h"
+#include "records.h"
 #include "stats.h"
 
 #define VERSION_OF_EVENTS 1
@@ -890,45 +891,43 @@ extern const char monitor_page_end[] __attribute__((visibility("hidden")));
 
 static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, lan_flows = -1;
-static int process_domains = -1, program_domains = -1, lan_domains = -1;
+static int domains = -1, domain_names = -1;
 static int flushes = -1;
 static int stats = -1, relay_stats = -1;
 static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
 static uint32_t next_id = 1;
 
-static bool known(int fd, const void *key, char *name)
+static bool find_name(const struct domain_key *key, struct asked_name *a)
 {
-	struct addr_domain d;
-	uint32_t n, zero = 0;
+	struct known_domain known;
+	uint32_t flushed, zero = 0;
 
-	if (!published(fd, key, &d) ||
-	    bpf_map_lookup_elem(flushes, &zero, &n) || n != d.known.flushed)
-		return false;
-	memcpy(name, d.name, DNS_NAME);
-	name[DNS_NAME - 1] = '\0';
-	return true;
+	return !bpf_map_lookup_elem(flushes, &zero, &flushed) &&
+	       published(domains, key, &known) && known.flushed == flushed &&
+	       record_name(domain_names, key, known.last, a);
 }
 
-/* What the address was last answered for to who connects: the programs in the
- * kernel look in the same places in the same order.
+/* What the address stands for to who connects: the programs in the kernel look
+ * in the same places in the same order.
  */
 static const char *name_of(const struct flow_event *s)
 {
-	struct program_key program = { .ip = s->key.daddr,
-				       .program = s->program };
-	struct domain_key key = { .ip = s->key.daddr, .who = s->process };
-	static char name[DNS_NAME];
+	struct domain_key key = { .ip = s->key.daddr,
+				  .kind = s->key.ifindex ? ASKED_BY_LAN :
+							   ASKED_BY_PROCESS,
+				  .who.cgroup = s->process };
+	static struct asked_name a;
 
-	if (s->key.ifindex) {
-		memcpy(&key.who, s->mac.a, sizeof(s->mac.a));
-		return known(lan_domains, &key, name) ? name : NULL;
-	}
-	if (s->process && known(process_domains, &key, name))
-		return name;
-	return s->program.proc[0] && known(program_domains, &program, name) ?
-		       name :
-		       NULL;
+	if (s->key.ifindex)
+		memcpy(&key.who.cgroup, s->mac.a, sizeof(s->mac.a));
+	if ((s->process || s->key.ifindex) && find_name(&key, &a))
+		return a.name;
+	if (s->key.ifindex || !s->program.proc[0])
+		return NULL;
+	key.kind = ASKED_BY_PROGRAM;
+	key.who = s->program;
+	return find_name(&key, &a) ? a.name : NULL;
 }
 
 static struct addr addr_of(const struct ip *ip)
@@ -1633,9 +1632,8 @@ static void serve(const char *config, int seen, int parent,
 	notes = 4;
 	host_flows = read_only("host_flows");
 	lan_flows = read_only("lan_flows");
-	process_domains = read_only("config/process_domains");
-	program_domains = read_only("config/program_domains");
-	lan_domains = read_only("config/lan_domains");
+	domains = read_only("config/domains");
+	domain_names = read_only("domain_names");
 	flushes = read_only("flushes");
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");

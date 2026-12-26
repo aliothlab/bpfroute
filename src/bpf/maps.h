@@ -52,28 +52,24 @@ struct {
 } lan_flows __weak SEC(".maps");
 
 /* What was answered to whom. The daemon alone writes these, and it decides what
- * makes room when one is full, so that nobody pushes out what others rely on.
+ * makes room when they are full, so that nobody pushes out what others rely on.
+ * The names are what it works the domains out from: they stay when the
+ * configuration changes, and the programs do not read them.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 16384);
+	__uint(max_entries, DOMAINS_MAX);
 	__type(key, struct domain_key);
-	__type(value, PUBLISHED(struct addr_domain));
-} process_domains __weak SEC(".maps");
+	__type(value, PUBLISHED(struct known_domain));
+} domains __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct program_key);
-	__type(value, PUBLISHED(struct addr_domain));
-} program_domains __weak SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct domain_key);
-	__type(value, PUBLISHED(struct addr_domain));
-} lan_domains __weak SEC(".maps");
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, DOMAINS_MAX);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, PUBLISHED(struct asked_name));
+} domain_names __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);

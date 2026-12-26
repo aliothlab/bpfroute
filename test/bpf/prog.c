@@ -526,27 +526,31 @@ static __u64 own_cgroup(void)
 	return id;
 }
 
-static struct addr_domain stands_for(__u64 bits)
+static void answered(const struct domain_key *key, __u64 bits)
 {
-	return (struct addr_domain){ .known.bits = bits };
+	struct known_domain known = { .bits = bits };
+
+	put_data(skel->maps.domains, key, &known);
 }
 
 static void lan_answered(const __u8 *mac, const char *dst, __u64 bits)
 {
-	struct domain_key key = { .ip = ip(dst), .who = mac_id(mac) };
-	struct addr_domain d = stands_for(bits);
+	struct domain_key key = { .ip = ip(dst),
+				  .kind = ASKED_BY_LAN,
+				  .who.cgroup = mac_id(mac) };
 
-	put_data(skel->maps.lan_domains, &key, &d);
+	answered(&key, bits);
 }
 
 static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 			     __u64 bits)
 {
-	struct program_key key = { .ip = ip(dst), .program.cgroup = cgroup };
-	struct addr_domain d = stands_for(bits);
+	struct domain_key key = { .ip = ip(dst),
+				  .kind = ASKED_BY_PROGRAM,
+				  .who.cgroup = cgroup };
 
-	strcpy(key.program.proc, proc);
-	put_data(skel->maps.program_domains, &key, &d);
+	strcpy(key.who.proc, proc);
+	answered(&key, bits);
 }
 
 /* What /proc has is in hundredths of a second, so that several ids are possible
@@ -554,8 +558,7 @@ static void program_answered(__u64 cgroup, const char *proc, const char *dst,
  */
 static void process_answered(const char *dst, __u64 bits)
 {
-	struct domain_key key = { .ip = ip(dst) };
-	struct addr_domain d = stands_for(bits);
+	struct domain_key key = { .ip = ip(dst), .kind = ASKED_BY_PROCESS };
 	FILE *f = fopen("/proc/self/stat", "r");
 	unsigned long long ticks, at;
 
@@ -567,16 +570,14 @@ static void process_answered(const char *dst, __u64 bits)
 	fclose(f);
 	for (at = ticks * 10000000; at < (ticks + 1) * 10000000 + (1 << 20);
 	     at += 1 << 20) {
-		key.who = PROCESS_ID(getpid(), at);
-		put_data(skel->maps.process_domains, &key, &d);
+		key.who.cgroup = PROCESS_ID(getpid(), at);
+		answered(&key, bits);
 	}
 }
 
 static void forget_domains(void)
 {
-	empty(skel->maps.process_domains);
-	empty(skel->maps.program_domains);
-	empty(skel->maps.lan_domains);
+	empty(skel->maps.domains);
 }
 
 static void write_policy(void)
@@ -865,8 +866,8 @@ static void judged(void)
 		}
 	}
 	begin("[LI-02] the address a LAN host speaks from is a condition");
-	r = from_lan(&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1,
-				      80, TH_SYN });
+	r = from_lan(&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1, 80,
+				    TH_SYN });
 	check(r.verdict == -1 && r.mark == MARK_TPROXY, "%d %u", r.verdict,
 	      r.mark);
 	f = lan_flow(
@@ -1197,14 +1198,14 @@ static void refused(void)
 		static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
 
 		r = from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 7,
-					      3478, TH_SYN, .options = 1 });
+					    3478, TH_SYN, .options = 1 });
 		check(r.verdict == REDIRECT &&
 			      r.f[ETH_HLEN + 9] == IPPROTO_ICMP &&
 			      sums_hold(&r, &a, &b),
 		      "v4: %d", r.verdict);
-		r = from_lan(&(struct pkt){ "fd50::10",
-					      "2001:4860:4860::8888", 6, 7,
-					      3478, TH_SYN, .before = dest });
+		r = from_lan(&(struct pkt){ "fd50::10", "2001:4860:4860::8888",
+					    6, 7, 3478, TH_SYN,
+					    .before = dest });
 		check(r.verdict == REDIRECT &&
 			      r.f[ETH_HLEN + 6] == IPPROTO_ICMPV6 &&
 			      sums_hold(&r, &a, &b),
@@ -1297,7 +1298,7 @@ static void hijacked(void)
 			      r.verdict);
 			put_data(skel->maps.dev_addrs, &lan, &none);
 			r = from_lan(&(struct pkt){ s->src, s->foreign, 17,
-						      4601, 53, .size = 16 });
+						    4601, 53, .size = 16 });
 			check(r.verdict != TCX_NEXT && !r.mark,
 			      "no address: %d", r.verdict);
 			put_data(skel->maps.dev_addrs, &lan, &had);
@@ -1475,16 +1476,16 @@ static void fragments(void)
 	}
 	begin("[FRAG-04] a first fragment too short for the ports goes nowhere");
 	r = from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
-				      .size = 16, .more = true, .id = 1100,
-				      .cut = 22 });
+				    .size = 16, .more = true, .id = 1100,
+				    .cut = 22 });
 	check(r.verdict == TCX_DROP, "v4: %d", r.verdict);
-	r = from_lan(&(struct pkt){
-		"fd50::10", "2001:4860:4860::8888", 17, 1, 443, .size = 16,
-		.more = true, .fragment = true, .id = 1100, .cut = 50 });
+	r = from_lan(&(struct pkt){ "fd50::10", "2001:4860:4860::8888", 17, 1,
+				    443, .size = 16, .more = true,
+				    .fragment = true, .id = 1100, .cut = 50 });
 	check(r.verdict == TCX_DROP, "v6: %d", r.verdict);
 	begin("[FRAG-05] v6: a fragment header on a whole packet changes nothing");
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 6, 5200, 443,
-				      TH_SYN, .fragment = true, .id = 1200 });
+				    TH_SYN, .fragment = true, .id = 1200 });
 	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
 	      r.verdict, r.mark);
 }
@@ -1530,17 +1531,17 @@ static void headers(void)
 	}
 	begin("[HDR-02] v6: more than eight extension headers, or one that is cut, go nowhere");
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
-				      .size = 9, .before = over });
+				    .size = 9, .before = over });
 	check(r.verdict == TCX_DROP, "nine: %d", r.verdict);
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
-				      .size = 9, .before = dest, .cut = 44 });
+				    .size = 9, .before = dest, .cut = 44 });
 	check(r.verdict == TCX_DROP, "cut: %d", r.verdict);
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
-				      .size = 9, .cut = 42 });
+				    .size = 9, .cut = 42 });
 	check(r.verdict == TCX_DROP, "no ports: %d", r.verdict);
 	begin("[HDR-03] v4: options are stepped over; a header length below five words goes nowhere");
-	r = from_lan(&(struct pkt){ "192.168.50.10", "220.181.38.148", 17,
-				      5400, 443, .size = 9, .options = 10 });
+	r = from_lan(&(struct pkt){ "192.168.50.10", "220.181.38.148", 17, 5400,
+				    443, .size = 9, .options = 10 });
 	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
 	      r.verdict, r.mark);
 	{
@@ -1557,10 +1558,10 @@ static void headers(void)
 	}
 	begin("[HDR-04] a tag left in the frame goes nowhere");
 	r = from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
-				      .size = 30, .tag = 0x8100 });
+				    .size = 30, .tag = 0x8100 });
 	check(r.verdict == TCX_DROP, "802.1Q: %d", r.verdict);
 	r = from_lan(&(struct pkt){ "fd50::10", "2001:4860:4860::8888", 17, 1,
-				      443, .size = 30, .tag = 0x88a8 });
+				    443, .size = 30, .tag = 0x88a8 });
 	check(r.verdict == TCX_DROP, "802.1ad: %d", r.verdict);
 }
 
@@ -2177,20 +2178,20 @@ static void counted(void)
 	udp.dport = 3478;
 	from_lan(&udp);
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 8100, 443,
-				  TH_SYN });
+				TH_SYN });
 	from_lan(
 		&(struct pkt){ "fd50::10", "240e::148", 6, 8100, 443, TH_SYN });
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 8100, 53,
-				  .size = 20 });
+				.size = 20 });
 	raised("nothing is wrong", STAT_MAX, 0);
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 8102, 443,
-				  TH_ACK });
+				TH_ACK });
 	raised("a segment of no connection", STAT_NO_FLOW, 1);
 	from_lan(&(struct pkt){ "10.99.0.9", "8.8.8.8", 17, 8100, 443,
-				  .size = 1 });
+				.size = 1 });
 	raised("a sender on another interface", STAT_RP_FILTER, 1);
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
-				  .size = 16, .cut = 22 });
+				.size = 16, .cut = 22 });
 	raised("a packet cut short", STAT_MALFORMED, 1);
 	from_lan(&frag);
 	raised("a fragment on its own", STAT_FRAG_NO_FIRST, 1);

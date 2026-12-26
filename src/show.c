@@ -16,6 +16,7 @@
 #include "daemon.h"
 #include "entry.h"
 #include "publish.h"
+#include "records.h"
 #include "stats.h"
 
 int pin_open(const char *name)
@@ -219,35 +220,46 @@ static void show_clients(int names, const struct ip *dst)
 	close(fd);
 }
 
-/* the names that the address was last answered for, and to whom */
-static void show_names(const char *map, bool lan, const struct ip *dst)
+static void show_name(const struct asked_name *a)
 {
-	int fd = pin_open(map), count = pin_open("flushes");
-	struct program_key key, next;
-	struct addr_domain d;
-	const __u8 *a = (const __u8 *)&d.who.cgroup;
+	const __u8 *mac = (const __u8 *)&a->who;
+
+	printf("      %s  asked by ", a->name);
+	if (a->kind == ASKED_BY_LAN)
+		printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2],
+		       mac[3], mac[4], mac[5]);
+	else
+		printf("%s", a->program.proc);
+	printf("\n");
+}
+
+/* The name that the address stands for, to a program or a LAN host. */
+static void show_names(__u32 kind, const struct ip *dst)
+{
+	int domains = pin_open("config/domains");
+	int names = pin_open("domain_names");
+	int count = pin_open("flushes");
+	struct domain_key key, next;
+	struct known_domain known;
 	__u32 zero = 0, flushed;
+	struct asked_name a;
 	bool more;
 
 	if (bpf_map_lookup_elem(count, &zero, &flushed))
 		die("map flushes: %s", strerror(errno));
 	close(count);
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (!memcmp(&key.ip, dst, sizeof(*dst)) &&
-		    published(fd, &key, &d) && d.known.flushed == flushed) {
-			if (lan)
-				printf("      %s  asked by %02x:%02x:%02x:%02x:%02x:%02x\n",
-				       d.name, a[0], a[1], a[2], a[3], a[4],
-				       a[5]);
-			else
-				printf("      %s  asked by %s\n", d.name,
-				       d.who.proc);
-		}
-		key = next;
+	more = !bpf_map_get_next_key(domains, NULL, &key);
+	for (; more; key = next) {
+		more = !bpf_map_get_next_key(domains, &key, &next);
+		if (key.kind != kind || memcmp(&key.ip, dst, sizeof(*dst)) ||
+		    !published(domains, &key, &known) ||
+		    known.flushed != flushed)
+			continue;
+		if (record_name(names, &key, known.last, &a))
+			show_name(&a);
 	}
-	close(fd);
+	close(domains);
+	close(names);
 }
 
 /* The outbound of a connection to the address from this process, as if no
@@ -270,8 +282,8 @@ static void route_address(const struct ip *dst)
 	       (__u8)run.retval == OUT_LOCAL ? "" :
 	       run.retval & ROUTE_RECORDED   ? "  (recorded for a domain)" :
 					       "");
-	show_names("config/program_domains", false, dst);
-	show_names("config/lan_domains", true, dst);
+	show_names(ASKED_BY_PROGRAM, dst);
+	show_names(ASKED_BY_LAN, dst);
 	show_clients(names, dst);
 	show_flows("host_flows", names, dst);
 	show_flows("lan_flows", names, dst);
