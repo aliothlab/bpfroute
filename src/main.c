@@ -140,6 +140,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	prog_watch_wakeups();
 	prog_attach_all();
 	dns_share_port();
+	malloc_trim(0);
 	starting = false;
 	watch_again = conf.monitor.port ? now() : 0;
 	pr_info("ready");

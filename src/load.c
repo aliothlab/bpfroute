@@ -445,6 +445,9 @@ static void fill(void)
 	if (!t || !ports)
 		die("out of memory");
 	table_build(conf.nets, conf.nnets, t);
+	free(conf.nets);
+	conf.nets = NULL;
+	conf.nnets = 0;
 	for (i = 0; i < conf.nports; i++)
 		for (p = conf.ports[i].lo; p <= conf.ports[i].hi; p++)
 			ports[p] |= conf.ports[i].bits;
