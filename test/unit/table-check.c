@@ -88,6 +88,7 @@ int main(int argc, char **argv)
 				want |= nets[i].bits;
 		wrong += want != table_lookup(&t, &ip);
 	}
+	free(nets);
 	printf("%s [TABLE-01] pages %zu classes %d longer %zu v6 %zu wrong %zu\n",
 	       wrong ? "not ok" : "ok", t.nlpm4_pages, t.nclasses, t.nlpm4,
 	       t.nlpm6, wrong);

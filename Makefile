@@ -41,7 +41,6 @@ UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check d
 
 # make clean check SANITIZE=address,undefined
 SANITIZE ?=
-check: export ASAN_OPTIONS = detect_leaks=0
 check: export UBSAN_OPTIONS = halt_on_error=1
 
 check: $(UNIT:%=test/unit/%)
