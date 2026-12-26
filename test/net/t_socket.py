@@ -210,6 +210,14 @@ def held_mptcp(dst, r, w):
     os.write(w, b"-"); os.read(r, 1); s.close(); time.sleep(0.5)
 
 
+def serve_mptcp(port, w):
+    """A service that listens by MPTCP and closes a connection when its client has."""
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM, MPTCP)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("::", port)); s.listen(16); os.write(w, b"-")
+    while True:
+        c, _ = s.accept(); c.sendall(b"pong"); c.recv(1); c.close()
+
+
 def tests_mptcp():
     section("mptcp: a socket whose subflows are the kernel's")
     for v in (4, 6):
@@ -235,6 +243,17 @@ def tests_mptcp():
         os.write(w, b"-"); rows = st.read(1.5)
         check(f"v{v} and that it is over once closed", bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
         os.close(w); os.close(r); os.close(child[1]); os.waitpid(child[0], 0); st.s.close()
+    case("MPTCP-03")
+    st = Stream(); st.read(1)
+    pid, r = forked(HOST_DEFAULT, serve_mptcp, 5201)
+    for v in (4, 6):
+        for how, protocol in (("tcp", 0), ("mptcp", MPTCP)):
+            got = at(PHONE, tcp_other, HOST[v], 5201, fam(HOST[v]), protocol); rows = st.read(2)
+            row = next((e for e in rows if e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5201), None)
+            check(f"v{v} a client by {how} of a service that listens by MPTCP: the service is known",
+                  got == "pong" and bool(row) and bool(row["proc"]) and row["pid"] == pid, (got, pid, rows[:3]))
+            check(f"v{v} and it is over once closed", bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
+    os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r); st.s.close()
 
 
 def world_at(port):

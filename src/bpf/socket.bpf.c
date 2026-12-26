@@ -518,6 +518,32 @@ static __always_inline void local_of(struct ip *ip, struct bpf_sock_ops *ops)
 	ip->a[3] = ops->local_ip6[3];
 }
 
+/* no process closes a subflow of MPTCP */
+static __always_inline void end_with_state(struct bpf_sock_ops *ops,
+					   const struct sock_info *info)
+{
+	if (info->subflow && info->watched)
+		bpf_sock_ops_cb_flags_set(ops, BPF_SOCK_OPS_STATE_CB_FLAG);
+}
+
+/* What listens for an MPTCP socket is one that the kernel made: of who calls
+ * listen().
+ */
+static __always_inline struct sock_info *
+subflow_listens(struct bpf_sock_ops *ops, struct bpf_sock *sk)
+{
+	struct sock_info *info = bpf_sk_storage_get(
+		&sock_info, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
+
+	if (!info) {
+		count(STAT_NO_STORAGE);
+		return NULL;
+	}
+	set_identity(info, bpf_get_netns_cookie(ops));
+	info->subflow = 1;
+	return info;
+}
+
 SEC("sockops")
 int tcp_sockops(struct bpf_sock_ops *ops)
 {
@@ -537,6 +563,8 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 	switch (ops->op) {
 	case BPF_SOCK_OPS_TCP_LISTEN_CB:
 		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+		if (!info && bpf_skc_to_mptcp_sock(sk))
+			info = subflow_listens(ops, sk);
 		if (!info || info->kind != SOCK_NETNS_SELF)
 			break;
 		event = event_reserve(EVENT_LISTEN);
@@ -546,8 +574,10 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 			local_of(&event->key.daddr, ops);
 			event->key.dport = bpf_htons(port);
 			event_submit(event);
+			end_with_state(ops, info);
 		}
-		if (!sock_bound_here(sk) || !proxy_on(port, info->uid, &out))
+		if (info->subflow || !sock_bound_here(sk) ||
+		    !proxy_on(port, info->uid, &out))
 			break;
 		idx = out * 2;
 		if (bpf_sock_map_update(ops, &proxy_socks, &idx, BPF_ANY))
@@ -583,6 +613,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		if (!event)
 			break;
 		info->watched = 1;
+		end_with_state(ops, info);
 		peer.sport = bpf_htons(bpf_ntohl(ops->remote_port));
 		peer.dport = bpf_htons(port);
 		peer.proto = IPPROTO_TCP;
@@ -594,10 +625,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 		if (!info)
 			break;
-		/* no process closes a subflow of MPTCP */
-		if (info->subflow && info->watched)
-			bpf_sock_ops_cb_flags_set(ops,
-						  BPF_SOCK_OPS_STATE_CB_FLAG);
+		end_with_state(ops, info);
 		if (!info->redirected && !info->relayed)
 			break;
 		key.ip.a[0] = ops->local_ip6[0];
