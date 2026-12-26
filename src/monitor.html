@@ -70,8 +70,8 @@ h1{font-size:28px;line-height:36px;font-weight:400;padding:60px 4px}
 /* a block is a machine; .s is a source and opens, .c is what it has open. The last column is for the arrow. */
 table,thead,tbody{display:block}
 tr{display:grid;grid-template-columns:var(--cols);gap:0 16px;align-items:center;padding:0 16px}
-table{--cols:minmax(0,22fr) minmax(0,38fr) minmax(0,14fr) minmax(0,17fr) 84px 84px 20px}
-table.dns{--cols:minmax(0,22fr) minmax(0,28fr) minmax(0,24fr) minmax(0,17fr) 84px 84px 20px}
+table{--cols:minmax(0,38fr) minmax(0,19fr) 124px minmax(0,17fr) minmax(0,17fr) 84px 84px 20px}
+table.dns{--cols:minmax(0,32fr) minmax(0,25fr) 124px minmax(0,17fr) minmax(0,17fr) 84px 84px 20px}
 thead{padding:0 6px 8px}
 th{padding:0;text-align:left}
 th button{font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
@@ -88,18 +88,19 @@ td small{margin-left:10px;font-size:14px;color:var(--var)}
 .m{min-height:54px}
 .m .p,.m .num{font-size:19px;font-weight:500}
 .c{min-height:44px;background:var(--card)}
-.c .p{font-weight:500}
+.s .p{font-weight:500}
 tr:not(.c)+.c{margin-top:2px;border-radius:14px 14px 0 0}
 .c:not(:has(+.c)){margin-bottom:6px;border-radius:0 0 14px 14px}
 tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
+.gap{grid-column:span 4}
 .new{animation:in 1.2s ease-out}
 @keyframes in{from{background:var(--sel)}}
-.wide2{grid-column:span 2}.wide3{grid-column:span 3}
 .r{text-align:right}
 .q,.time{font-size:14px;color:var(--var)}
 .outs{display:flex;flex-wrap:wrap;gap:4px 6px;padding:4px 0}
 .arrow svg{display:block;width:20px;height:20px;fill:none;stroke:var(--var);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .open .arrow svg{transform:rotate(180deg)}
+.rule{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .rule:hover{text-decoration:underline}
 .tag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:9px;background:var(--plain-c);color:var(--plain-o);font:500 12px/18px var(--sans);vertical-align:1px}
 .no{color:var(--dim)}
@@ -116,9 +117,14 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 @media (max-width:1200px){
   .bar{padding:14px 20px;gap:4px}.bar input{width:140px}.tabs button{padding:0 12px}.text{padding:0 10px}
   .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}tr{gap:0 12px}
-  table{--cols:minmax(0,25fr) minmax(0,29fr) minmax(0,12fr) minmax(0,21fr) 84px 76px 20px}
-  table.dns{--cols:minmax(0,25fr) minmax(0,22fr) minmax(0,19fr) minmax(0,21fr) 84px 76px 20px}
+  table{--cols:minmax(0,36fr) minmax(0,17fr) 72px minmax(0,14fr) minmax(0,20fr) 84px 76px 20px}
+  table.dns{--cols:minmax(0,30fr) minmax(0,23fr) 72px minmax(0,14fr) minmax(0,20fr) 84px 76px 20px}
   .m .p,.m .num{font-size:17px}
+}
+@media (max-width:1000px){
+  table{--cols:minmax(0,42fr) 72px minmax(0,20fr) minmax(0,22fr) 84px 60px 20px}
+  table.dns{--cols:minmax(0,34fr) minmax(0,28fr) 72px minmax(0,22fr) 84px 60px 20px}
+  .owner{display:none}.gap{grid-column:span 3}
 }
 @media (max-width:760px){
   main{height:100%;margin:0;border-radius:0}
@@ -126,11 +132,11 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
   .picked{padding:0 12px 8px}.page{padding:4px 12px 40px}
   /* what it is, the outbound, the number; under the name what else there is room for */
   table,table.dns{--cols:minmax(0,1fr) auto 56px 20px}
-  thead,.wide,.s .wide2,.m .wide3{display:none}
+  thead,.wide{display:none}
   tr{gap:0 10px;padding:0 12px}
-  .c{padding:8px 12px}.c .what{order:-3}.c .outs{order:-2}.c .num{order:-1}.c .under{grid-column:1/-1}
+  .c{padding:8px 12px}.c .name{order:-3}.c .outs{order:-2}.c .num{order:-1}.c .under{grid-column:1/-1}
   .m .num{grid-column:3}.c small{display:none}.c .under small{display:inline}
-  .s small{display:block;margin:0;overflow:hidden;text-overflow:ellipsis}.s:has(small){padding:8px 12px}
+  .s .p{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}.s small{margin:0 8px 0 0}.s:has(small){padding:8px 12px}
   .s .route{width:10px;height:10px;padding:0;font-size:0}.s .outs{flex-wrap:nowrap}
 }
 @media (prefers-reduced-motion:reduce){.new{animation:none}}
@@ -152,7 +158,7 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 <script>
 const T = {
   zh: {old: '程序已经更新，请刷新页面', other: 'EN', active: '活动', closed: '已关闭', dns: 'DNS 查询',
-    source: '来源', target: '目标', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', name: '名称', type: '类型', answer: '应答', times: '次数', time: '时间',
+    name: '名称', owner: '归属', service: '协议', rule: '规则', out: '出站', conns: '连接', age: '时长', ended: '关闭', type: '类型', answer: '应答', times: '次数', time: '时间',
     filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存',
     noActive: '无活动连接', noClosed: '暂无记录', noDns: '暂无查询', noMatch: '没有符合的',
     lost: n => `有 ${n} 条没有显示`, whyLost: '监测来不及取，内核里的事件环满了。原因见 bpfroute stat 的 event_lost 和 answer_lost',
@@ -160,7 +166,7 @@ const T = {
     span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
     ago: s => s < 5 ? '刚刚' : T.zh.span(s) + '前'},
   en: {old: 'The program was updated, please reload this page', other: '中文', active: 'Active', closed: 'Closed', dns: 'DNS queries',
-    source: 'Source', target: 'Destination', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', name: 'Name', type: 'Type', answer: 'Answer', times: 'Count', time: 'Time',
+    name: 'Name', owner: 'Network', service: 'Protocol', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Closed', type: 'Type', answer: 'Answer', times: 'Count', time: 'Time',
     filter: 'Filter', internal: 'Internal', pause: 'Pause', resume: 'Resume', more: 'Show more', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cached',
     noActive: 'No active connections', noClosed: 'Nothing yet', noDns: 'No queries yet', noMatch: 'Nothing matches',
     lost: n => `${n} not shown`, whyLost: 'The monitor was too slow and the ring of events in the kernel was full: see event_lost and answer_lost of bpfroute stat',
@@ -255,14 +261,16 @@ function scope(ip) {
 function hostOf(x) {
   const f = x.from, d = f.addr ? byAddr.get(f.addr) : devices.get(f.device);
   if (d) return {id: d.id, kind: d.machine ? 'box' : 'lan', name: d.machine || [...d.addrs].find(a => !a.includes(':')) || [...d.addrs][0] || d.id, sub: d.if, addrs: [...d.addrs]};
-  if (f.addr) return {id: f.addr, kind: 'net', name: f.addr, sub: geoText(x.geo) || t[scope(f.addr)] || '', addrs: []};
+  if (f.addr) return {id: f.addr, kind: 'net', name: f.addr, sub: x.geo ? '' : t[scope(f.addr)] || '', addrs: []};
   return {id: '', kind: 'here', name: hostname, sub: '', addrs: []};
 }
 const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
 const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
-const target = r => r.toHere ? r.dst || t.unknownProc : r.dst || '?';
+/* what a row is called: whom it goes to, or what was asked for */
+const nameOf = r => !r.live ? r.name : r.toHere ? r.dst || t.unknownProc : r.dst || '?';
 /* the service that it is in, unless that says no more than its own name */
 const unitOf = r => { const u = (r.unit || '').replace(/\.service$/, ''); return u === r.dst ? '' : u; };
+const ruleOf = r => (r.rule || '').replace(/ ?-> ?\S+$/, '');
 const typeOf = q => QTYPE[q.qtype] || 'TYPE' + q.qtype;
 const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join(', ') || (q.qtype === 1 || q.qtype === 28 ? 'NODATA' : '');
 
@@ -270,7 +278,7 @@ const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join
 
 function textOf(x, h) {
   const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(x.geo)];
-  return (x.live ? [...who, target(x), x.unit, ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
+  return (x.live ? [...who, nameOf(x), x.unit, ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
 function candidates(which) {
   const all = which === 'dns' ? [...queries.values()] : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
@@ -280,8 +288,8 @@ function candidates(which) {
 const sum = list => list.reduce((a, i) => a + i.n, 0);
 const timeOf = x => tab === 'active' ? x.live.values().next().value : tab === 'closed' ? x.ended : x.last;
 const VALUE = {
-  source: () => 0, target: i => target(i.x), rule: i => i.x.rule || '', out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
-  name: i => i.x.name, answer: i => answerOf(i.x),
+  name: i => nameOf(i.x), owner: i => geoText(i.x.geo), service: i => service(i.x), rule: i => ruleOf(i.x), type: i => typeOf(i.x), answer: i => answerOf(i.x),
+  out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
 };
 const compare = (a, b) => typeof a === 'number' ? a - b : order(a, b);
 /* until a column is pressed the newest is first */
@@ -293,7 +301,7 @@ const spanOf = list => (tab === 'active' ? Math.min : Math.max)(...list.map(i =>
 /* and of the sources the one with the most, so that they keep their places while things come and go */
 function ranked(groups) {
   const [by, dir] = views[tab].sort || ['conns', -1];
-  const key = g => by === 'source' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : VALUE[by](sorted(g.list)[0]);
+  const key = g => by === 'name' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : VALUE[by](sorted(g.list)[0]);
   return groups.map(g => ({g, k: key(g)})).sort((a, b) => dir * compare(a.k, b.k) || order(a.g.name, b.g.name)).map(e => e.g);
 }
 
@@ -305,17 +313,40 @@ const few = (list, n) => list.slice(0, n).join(', ') + (list.length > n ? ` +${l
 const by = (list, key) => { const m = new Map(); for (const i of list) { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return m; };
 const cell = (cls, html, title) => `<td class="${cls}"${title ? ` title="${esc(title)}"` : ''}>${html}</td>`;
 const when = ts => `<span title="${esc(new Date(ts * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(ts)) : t.ago(since(ts))}</span>`;
-function whatHtml({x}) {
-  if (!x.live) return cell('what', `<span class="p">${esc(x.name)}</span>`, x.name);
-  const ips = [...x.ips], where = !x.toHere && !x.name && scope(ips[0] || '');
-  const more = (x.toHere ? [unitOf(x), hostname] : [x.name && few(ips, 1), geoText(x.geo)]).filter(Boolean).join(' · ');
-  return cell('what', `<span class="p">${esc(target(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small>${esc(more)}</small>` : ''}`, [target(x), ...x.toHere ? [x.unit, hostname] : [ips.join(', ')], geoText(x.geo)].filter(Boolean).join('\n'));
-}
-const ruleHtml = ({x}) => cell('q wide', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(x.rule.replace(/ ?-> ?\S+$/, ''))}</button>` : NONE, x.rule);
-const answerHtml = ({x}) => cell('q under', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x));
-/* the columns by what they are sorted by; the third is all that differs */
-const FLOWS = ['source', 'target', 'rule', 'out', 'conns', 'time'], COLS = {active: FLOWS, closed: FLOWS, dns: ['source', 'name', 'answer', 'out', 'times', 'time']};
+const text = (cls, words, title = words) => cell('q ' + cls, esc(words) || NONE, title);
+/* the columns by what they are sorted by, and what stands in each for a row */
+const FLOWS = ['name', 'owner', 'service', 'rule', 'out', 'conns', 'time'], COLS = {active: FLOWS, closed: FLOWS, dns: ['name', 'answer', 'type', 'owner', 'out', 'times', 'time']};
 const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
+const CELL = {
+  name({x}) {
+    const ips = [...x.ips], where = x.live && !x.toHere && !x.name && scope(ips[0] || '');
+    const more = !x.live ? '' : x.toHere ? [unitOf(x), hostname].filter(Boolean).join(' · ') : x.name ? few(ips, 1) : '';
+    return cell('name', `<span class="p">${esc(nameOf(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small>${esc(more)}</small>` : ''}`,
+      [nameOf(x), ...x.toHere ? [x.unit, hostname] : x.live ? [ips.join(', ')] : []].filter(Boolean).join('\n'));
+  },
+  owner: ({x}) => text('owner wide', geoText(x.geo), x.geo ? [x.geo.asn, geoText(x.geo)].filter(Boolean).join(' · ') : ''),
+  service: ({x}) => text('under', service(x)),
+  rule: ({x}) => cell('q wide', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(ruleOf(x))}</button>` : NONE, x.rule),
+  type: ({x}) => text('wide', typeOf(x)),
+  answer: ({x}) => cell('q under', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x)),
+  out: ({x}) => cell('outs', chip(x.out, `data-out="${x.out}"`)),
+  conns: ({n}) => cell('r num', n), times: ({n}) => cell('r num', n),
+  time: ({x}) => cell('r time wide', when(timeOf(x))),
+};
+/* and for a source: what its rows say there, the most first */
+const most = (list, says) => [...by(list, says)].filter(([k]) => k).sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
+const alike = (list, says, cls = 'wide') => { const all = most(list, says); return text(cls, few(all, 2), all.join('\n')); };
+const WHOLE = {
+  owner: list => alike(list, ({x}) => x.geo && (x.geo.org || geoText(x.geo)), 'owner wide'),
+  service: list => alike(list, VALUE.service), rule: list => alike(list, VALUE.rule), type: list => alike(list, VALUE.type),
+  answer(list) {
+    const bad = most(list.filter(i => i.x.rcode), VALUE.answer);
+    return bad.length ? cell('q wide', `<span class="bad">${esc(few(bad, 2))}</span>`, bad.join('\n')) : alike(list, VALUE.answer);
+  },
+  out: list => cell('outs', [...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b).map(o => chip(o, `data-out="${o}" title="${esc(rlabel(o))}"`)).join('') || NONE),
+  conns: list => cell('r num', sum(list)), times: list => cell('r num', sum(list)),
+  time: list => cell('r time wide', when(spanOf(list))),
+};
 
 /* STEP of them, then four times as many each time more is asked for */
 function some(what, list, html, wrap = x => x) {
@@ -323,29 +354,27 @@ function some(what, list, html, wrap = x => x) {
   return list.slice(0, n).map(html).join('') + (list.length > n ? wrap(`<tr class="rest"><td><button class="text" data-more="${esc(what)}">${t.more} (${list.length - n})</button></td></tr>`) : '');
 }
 const fresh = list => list.some(i => i.x.last > painted) ? ' new' : '';
-const rowHtml = i => `<tr class="c${fresh([i])}">${i.x.live ? cell('q under', esc(service(i.x))) : cell('q wide', typeOf(i.x))}${whatHtml(i)}${i.x.live ? ruleHtml(i) : answerHtml(i)}`
-  + `${cell('outs', chip(i.x.out, `data-out="${i.x.out}"`))}${cell('r num', i.n)}${cell('r time wide', when(timeOf(i.x)))}<td class="wide"></td></tr>`;
+const rowHtml = i => `<tr class="c${fresh([i])}">${COLS[tab].map(k => CELL[k](i)).join('')}<td class="wide"></td></tr>`;
 const filtered = () => +(words.length > 0 || fOut != null || fRule != null);
 /* a source is closed, and says where it goes; with a filter it is open, since what was looked for is in it */
 function sourceHtml({key, name, sub, addrs, list}, cls) {
   const open = views[tab].turned[filtered()].has(key) !== !!filtered();
-  const to = [...by(list, ({x}) => x.live ? target(x) : x.name)].sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
-  const via = [...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b);
+  const to = open ? '' : few(most(list, VALUE.name), 3);
   return `<tr class="${cls}${open ? ' open' : fresh(list)}" data-open="${esc(key)}">`
-    + cell('who', `<button class="p" data-open="${esc(key)}" aria-expanded="${open}">${esc(name)}</button>${sub ? `<small>${esc(sub)}</small>` : ''}`, [name, sub, ...addrs || []].filter(Boolean).join('\n'))
-    + `<td class="q wide2" colspan="2">${open ? '' : esc(few(to, 3))}</td>${cell('outs', via.map(o => chip(o, `data-out="${o}" title="${esc(rlabel(o))}"`)).join(''))}`
-    + `${cell('r num', sum(list))}${cell('r time wide', when(spanOf(list)))}${cell('arrow', ARROW)}</tr>` + (open ? some(key, sorted(list), rowHtml) : '');
+    + cell('who', `<button class="p" data-open="${esc(key)}" aria-expanded="${open}">${esc(name)}</button>${sub ? `<small>${esc(sub)}</small>` : ''}${to ? `<small class="to">${esc(to)}</small>` : ''}`,
+      [name, sub, ...addrs || []].filter(Boolean).join('\n'))
+    + COLS[tab].slice(1).map(k => WHOLE[k](list)).join('') + cell('arrow', ARROW) + '</tr>' + (open ? some(key, sorted(list), rowHtml) : '');
 }
 /* this host has its processes below its name, another machine is itself the source */
 function hostHtml({h, key, name, list}) {
   if (h.kind !== 'here') return `<tbody>${sourceHtml({key, name, sub: h.sub, addrs: h.addrs, list}, 'm s')}</tbody>`;
   const procs = [...by(list, i => procOf(i.x, h))].map(([name, list]) => ({key: JSON.stringify([h.id, name]), name, list}));
-  return `<tbody><tr class="m">${cell('who', `<span class="p">${esc(name)}</span>`)}<td class="wide3" colspan="3"></td>${cell('r num', sum(list))}<td class="wide" colspan="2"></td></tr>${some('procs', ranked(procs), p => sourceHtml(p, 's'))}</tbody>`;
+  return `<tbody><tr class="m">${cell('who', `<span class="p">${esc(name)}</span>`)}<td class="wide gap" colspan="4"></td>${cell('r num', sum(list))}<td class="wide" colspan="2"></td></tr>${some('procs', ranked(procs), p => sourceHtml(p, 's'))}</tbody>`;
 }
 function tableHtml(list) {
   if (!list.length) return `<div class="none">${filtered() ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
   const [key, dir] = views[tab].sort || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, list}));
-  return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'conns' || k === 'times' || k === 'time' ? 'r' : ''}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}</tr></thead>`
+  return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'conns' || k === 'times' || k === 'time' ? 'r' : k}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}</tr></thead>`
     + KINDS.map(k => some(k, ranked(hosts.filter(g => g.h.kind === k)), hostHtml, x => `<tbody class="more">${x}</tbody>`)).join('') + '</table>';
 }
 
