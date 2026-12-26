@@ -56,7 +56,7 @@ struct {
 
 /* What was answered to whom. The daemon alone writes these, and it decides what
  * makes room when they are full, so that nobody pushes out what others rely on.
- * The names are what it works the domains out from: they stay when the
+ * The records are what it works the domains out from: they stay when the
  * configuration changes, and the programs do not read them.
  */
 struct {
@@ -68,12 +68,42 @@ struct {
 } domains __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, DOMAINS_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
-	__type(value, PUBLISHED(struct asked_name));
-} domain_names __weak SEC(".maps");
+	__type(value, PUBLISHED(struct record));
+} records __weak SEC(".maps");
+
+/* the names and the programs in the records, by STRING_KEY() */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, STRINGS_MAX);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u64);
+	__type(value, struct string_part);
+} strings __weak SEC(".maps");
+
+/* the numbers of the programs in the records */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, DOMAINS_MAX);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, struct program);
+	__type(value, __u64);
+} programs __weak SEC(".maps");
+
+/* where the next daemon goes on numbering */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, __u64);
+} numbered __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);

@@ -77,9 +77,9 @@ domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 {
 	struct domain_key key = {
 		.kind = program ? ASKED_BY_PROCESS : ASKED_BY_LAN,
-		.who.cgroup = who,
+		.who = who,
 	};
-	__u64 bits = 0;
+	__u64 bits = 0, *number;
 
 	if (!ip)
 		return 0;
@@ -88,8 +88,11 @@ domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 		return bits;
 	if (!program || !program->proc[0])
 		return 0;
+	number = bpf_map_lookup_elem(&programs, program);
+	if (!number)
+		return 0;
 	key.kind = ASKED_BY_PROGRAM;
-	key.who = *program;
+	key.who = *number;
 	return known_bits(&key, &bits) ? bits : 0;
 }
 

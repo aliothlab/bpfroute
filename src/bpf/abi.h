@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 19
+#define ABI 20
 
 #define LOOPBACK_IFINDEX 1
 
@@ -184,22 +184,21 @@ struct udp_local_addr {
 };
 
 /* An address and who was answered with it: a process, a program whichever of its
- * processes it was, or a LAN host. The number of the process and the MAC stand
- * in place of the cgroup.
+ * processes it was, by its number in programs, or a LAN host by its MAC.
  */
 enum { ASKED_BY_PROCESS, ASKED_BY_PROGRAM, ASKED_BY_LAN };
 
 struct domain_key {
 	struct ip ip;
+	__u64 who;
 	__u32 kind;
 	__u32 pad;
-	struct program who;
 };
 
 /* The conditions of route on the domains that count for an address: the one it
  * was last answered for, and those of a rule with must. It counts while flushed
- * is what the table flushes says. last and must are where the names stand in
- * domain_names: must one more than the place of the first, 0 if there is none.
+ * is what the table flushes says. last and must are the places of their records:
+ * must one more than that of the first, 0 if there is none.
  */
 struct known_domain {
 	__u64 bits;
@@ -210,21 +209,37 @@ struct known_domain {
 };
 
 /* A name that an address was answered for, whether it counts now or not: under
- * another configuration it may. order: 0 if nothing stands here, otherwise the
- * greater the later. next: the next with must, as in known_domain. who: the
- * process or the MAC.
+ * another configuration it may. order: the greater the later. next: the next
+ * with must, as in known_domain. name and program are numbers of what stands in
+ * strings; program is 0 for a LAN host.
  */
-struct asked_name {
+struct record {
 	__u64 order;
+	struct ip ip;
+	__u64 who;
+	__u64 program;
+	__u64 name;
+	__u32 kind;
 	__u32 flushed;
 	__u32 next;
-	struct ip ip;
-	__u32 kind;
 	__u32 pad;
-	__u64 who;
-	struct program program;
-	char name[DNS_NAME];
 };
+
+/* A string, a name or a struct program, stands in as many parts as it needs.
+ * No number is given twice.
+ */
+#define STRING_PART 40
+#define STRING_KEY(number, part) ((__u64)(number) << 8 | (part))
+
+struct string_part {
+	char s[STRING_PART];
+};
+
+#define STRING_PARTS(size) (((size) + STRING_PART - 1) / STRING_PART)
+/* as if no two records had a name or a program in common */
+#define STRINGS_MAX    \
+	(DOMAINS_MAX * \
+	 (STRING_PARTS(DNS_NAME) + STRING_PARTS(sizeof(struct program))))
 
 /* ifindex: the interface a LAN host's packets come in on, 0 for this host */
 struct flow_key {

@@ -2,24 +2,38 @@
 /* records-check: who asked for what, against tables of this program's own in
  * place of the kernel's. It runs without privileges.
  */
+#define _GNU_SOURCE
+#include <errno.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <bpf/bpf.h>
+#include "../../src/entry.h"
 #include "../../src/publish.h"
 
 #define PLACES 512
+/* what a table of the kernel's has at most here */
+#define ENTRIES (PLACES * 9)
+#define KEY 72
+#define VALUE 64
 
-enum { DOMAINS, NAMES, FLUSHES };
+enum { DOMAINS, RECORDS, STRINGS, PROGRAMS, NUMBERED, FLUSHES, TABLES };
 
 static struct {
-	struct domain_key key;
-	struct known_domain known;
-} table[PLACES];
-static int nentries;
-static struct asked_name places[PLACES];
-static __u32 size, flushes;
+	size_t key, value;
+	int n;
+	_Alignas(8) char keys[ENTRIES][KEY];
+	_Alignas(8) char values[ENTRIES][VALUE];
+} tables[TABLES] = {
+	[DOMAINS] = { sizeof(struct domain_key), sizeof(struct known_domain) },
+	[RECORDS] = { sizeof(__u32), sizeof(struct record) },
+	[STRINGS] = { sizeof(__u64), sizeof(struct string_part) },
+	[PROGRAMS] = { sizeof(struct program), sizeof(__u64) },
+	[NUMBERED] = { sizeof(__u32), sizeof(__u64) },
+	[FLUSHES] = { sizeof(__u32), sizeof(__u32) },
+};
+static __u32 places, flushes;
 static bool refuse;
 
 /* how many writes are left until the daemon is killed, if at all */
@@ -32,113 +46,155 @@ static void one_write(void)
 		longjmp(killed, 1);
 }
 
-static int find_key(const void *key)
+static void *find(int fd, const void *key)
 {
 	int i;
 
-	for (i = 0; i < nentries &&
-		    memcmp(&table[i].key, key, sizeof(struct domain_key));
-	     i++)
-		;
-	return i;
+	for (i = 0; i < tables[fd].n; i++)
+		if (!memcmp(tables[fd].keys[i], key, tables[fd].key))
+			return tables[fd].values[i];
+	return NULL;
+}
+
+static void set(int fd, const void *key, const void *value)
+{
+	void *to = find(fd, key);
+
+	if (!to) {
+		if (tables[fd].n == ENTRIES ||
+		    ((fd == DOMAINS || fd == RECORDS || fd == PROGRAMS) &&
+		     tables[fd].n == (int)places))
+			abort();
+		to = tables[fd].values[tables[fd].n];
+		memcpy(tables[fd].keys[tables[fd].n++], key, tables[fd].key);
+	}
+	memcpy(to, value, tables[fd].value);
 }
 
 bool publish_data(int fd, const void *key, const void *value, size_t len)
 {
-	int i;
+	one_write();
+	if (len != tables[fd].value)
+		abort();
+	if (refuse)
+		return false;
+	set(fd, key, value);
+	return true;
+}
 
+bool publish_once(int fd, const void *key, const void *value)
+{
 	one_write();
 	if (refuse)
 		return false;
-	if (fd == NAMES) {
-		if (len != sizeof(*places) || *(const __u32 *)key >= size)
-			abort();
-		memcpy(&places[*(const __u32 *)key], value, len);
-		return true;
-	}
-	i = find_key(key);
-	if (len != sizeof(table->known))
+	if (find(fd, key))
 		abort();
-	if (i == (int)size)
-		return false;
-	if (i == nentries)
-		memcpy(&table[nentries++].key, key, sizeof(table->key));
-	memcpy(&table[i].known, value, len);
+	set(fd, key, value);
 	return true;
 }
 
 bool published_data(int fd, const void *key, void *value, size_t len)
 {
-	int i;
+	const void *from = find(fd, key);
 
-	if (fd == NAMES) {
-		if (*(const __u32 *)key >= size)
-			return false;
-		memcpy(value, &places[*(const __u32 *)key], len);
-		return true;
-	}
-	i = find_key(key);
-	if (i == nentries)
-		return false;
-	memcpy(value, &table[i].known, len);
-	return true;
+	if (len != tables[fd].value)
+		abort();
+	if (from)
+		memcpy(value, from, len);
+	errno = ENOENT;
+	return from;
 }
 
 void unpublish(int fd, const void *key)
 {
-	int i = find_key(key);
+	char *value = find(fd, key);
+	int i, last_one;
 
-	(void)fd;
 	one_write();
-	if (i < nentries)
-		table[i] = table[--nentries];
+	if (!value)
+		return;
+	i = (value - tables[fd].values[0]) / VALUE;
+	last_one = --tables[fd].n;
+	memcpy(tables[fd].keys[i], tables[fd].keys[last_one], KEY);
+	memcpy(tables[fd].values[i], tables[fd].values[last_one], VALUE);
+}
+
+bool entries_each(int fd, size_t key_size, size_t value_size,
+		  void (*each)(void *ctx, const void *key, const void *value),
+		  void *ctx)
+{
+	int i;
+
+	if (key_size != tables[fd].key || value_size != tables[fd].value)
+		abort();
+	for (i = 0; i < tables[fd].n; i++)
+		each(ctx, tables[fd].keys[i], tables[fd].values[i]);
+	return true;
 }
 
 static int fake_lookup(int fd, const void *key, void *value)
 {
-	(void)fd;
-	(void)key;
-	*(__u32 *)value = flushes;
-	return 0;
+	const void *from = find(fd, key);
+
+	if (fd == FLUSHES)
+		from = &flushes;
+	if (from)
+		memcpy(value, from, tables[fd].value);
+	else if (fd == NUMBERED)
+		memset(value, 0, tables[fd].value);
+	return from || fd == NUMBERED ? 0 : -1;
 }
 
-static int fake_info(int fd, struct bpf_map_info *info, __u32 *len)
+static int fake_update(int fd, const void *key, const void *value, __u64 flags)
 {
-	(void)fd;
-	(void)len;
-	info->max_entries = size;
+	(void)flags;
+	one_write();
+	set(fd, key, value);
 	return 0;
 }
 
 /* What a process has goes with it. */
-static void *memory[32];
+static void *memory[4096];
 
-static void *fake_calloc(size_t n, size_t len)
-{
-	int i;
-
-	for (i = 0; memory[i]; i++)
-		;
-	memory[i] = calloc(n, len);
-	return memory[i];
-}
-
-static void fake_free(void *p)
+static void **place_in_memory(const void *p)
 {
 	int i;
 
 	for (i = 0; memory[i] != p; i++)
 		;
-	free(p);
-	memory[i] = NULL;
+	return &memory[i];
 }
 
+static void *fake_calloc(size_t n, size_t len)
+{
+	return *place_in_memory(NULL) = calloc(n, len);
+}
+
+static void *fake_reallocarray(void *p, size_t n, size_t len)
+{
+	void **at = place_in_memory(p);
+
+	return *at = realloc(p, n * len);
+}
+
+static void fake_free(void *p)
+{
+	if (!p)
+		return;
+	*place_in_memory(p) = NULL;
+	free(p);
+}
+
+#undef DOMAINS_MAX
+#define DOMAINS_MAX places
 #define bpf_map_lookup_elem fake_lookup
-#define bpf_map_get_info_by_fd fake_info
+#define bpf_map_update_elem fake_update
 #define calloc fake_calloc
+#define reallocarray fake_reallocarray
 #define free fake_free
 #include "../../src/records.c"
 #undef calloc
+#undef reallocarray
 #undef free
 
 struct conf conf;
@@ -188,6 +244,9 @@ static void configure(__u64 factor, __u64 must)
 	conf.must = must;
 }
 
+static const struct record_maps fds = { DOMAINS,  RECORDS,  STRINGS,
+					PROGRAMS, NUMBERED, FLUSHES };
+
 /* The daemon starts, with a configuration of its own. */
 static void start(void)
 {
@@ -197,15 +256,18 @@ static void start(void)
 		free(memory[i]);
 		memory[i] = NULL;
 	}
-	nentries = 0;
+	tables[DOMAINS].n = 0;
 	last = 0;
-	records_init(DOMAINS, NAMES, FLUSHES);
+	records_init(&fds);
 }
 
 static void reset(__u32 n)
 {
-	size = n;
-	memset(places, 0, sizeof(places));
+	int fd;
+
+	places = n;
+	for (fd = 0; fd < TABLES; fd++)
+		tables[fd].n = 0;
 	configure(1, 0);
 	start();
 }
@@ -239,12 +301,15 @@ static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 static struct domain_key key_by(int kind, const struct dns_query_src *q,
 				__u32 addr)
 {
-	struct domain_key key = { .ip = address(addr), .kind = kind };
+	struct domain_key key = { .ip = address(addr),
+				  .kind = kind,
+				  .who = q->noted.source };
+	const __u64 *n;
 
-	if (kind == ASKED_BY_PROGRAM)
-		key.who = q->program;
-	else
-		key.who.cgroup = q->noted.source;
+	if (kind == ASKED_BY_PROGRAM) {
+		n = find(PROGRAMS, &q->program);
+		key.who = n ? *n : 0;
+	}
 	return key;
 }
 
@@ -252,22 +317,16 @@ static struct domain_key key_by(int kind, const struct dns_query_src *q,
 static long long bits_of(int kind, const struct dns_query_src *q, __u32 addr)
 {
 	struct domain_key key = key_by(kind, q, addr);
-	int i = find_key(&key);
+	const struct known_domain *known = find(DOMAINS, &key);
 
-	if (i == nentries || table[i].known.flushed != flushes)
-		return -1;
-	return table[i].known.bits;
+	return known && known->flushed == flushes ? (long long)known->bits : -1;
 }
 
 #define BY(kind, q, addr) bits_of(ASKED_BY_##kind, q, addr)
 
 static __u32 names_kept(void)
 {
-	__u32 i, n = 0;
-
-	for (i = 0; i < size; i++)
-		n += places[i].order != 0;
-	return n;
+	return tables[RECORDS].n;
 }
 
 static void who_asked(void)
@@ -333,7 +392,7 @@ static void fair(void)
 		oldest &= gone == (BY(PROGRAM, &many, i) == -1);
 	}
 	check("the one with the most loses its oldest", gone && oldest);
-	check("no more than has to", names_kept() > size - ROOM);
+	check("no more than has to", names_kept() == places);
 }
 
 /* Somebody with any number of names against everybody else. */
@@ -400,39 +459,37 @@ static void flushed_all(void)
 		right &= BY(PROCESS, &a, 1) == -1;
 		answer(&b, 2, "xy");
 		right &= BY(LAN, &b, 1) == -1 && BY(LAN, &b, 2) == 2 &&
-			 names_kept() == 1 && nentries == 1;
+			 names_kept() == 1 && tables[DOMAINS].n == 1;
 	}
 	check("nothing is left of what was flushed", right);
 	answer(&a, 1, "x");
 	flushes++;
 	start();
 	check("nor does the next daemon take it up",
-	      !names_kept() && !nentries);
+	      !names_kept() && !tables[DOMAINS].n && !tables[STRINGS].n &&
+		      !tables[PROGRAMS].n);
+}
+
+/* a bit for every length that a name has here */
+static __u32 bit_of(size_t length)
+{
+	return 1u << (length < 10 ? length : 9 + length / 10);
 }
 
 /* The names with must that a program would find from this entry on, by length. */
-static __u32 must_names(const struct domain_key *key,
-			const struct known_domain *known)
+static __u32 must_names(const struct domain_key *key)
 {
-	struct asked_name a;
+	const struct known_domain *known = find(DOMAINS, key);
 	__u32 at, seen = 0;
+	struct asked a;
 
 	for (at = known->must; at; at = a.next) {
-		if (!record_name(NAMES, key, at - 1, &a) ||
-		    seen & 1u << strlen(a.name))
+		if (!record_read(&fds, key, at - 1, &a) ||
+		    seen & bit_of(strlen(a.name)))
 			return -1;
-		seen |= 1u << strlen(a.name);
+		seen |= bit_of(strlen(a.name));
 	}
 	return seen;
-}
-
-/* so many that what comes before and what comes after are not pushed out at once */
-static void apart(const struct dns_query_src *q, __u32 from)
-{
-	__u32 i;
-
-	for (i = 0; i < ROOM; i++)
-		answer(q, from + i, "xyzw");
 }
 
 /* Who is pushed out counts no longer, whoever stays does. */
@@ -446,7 +503,6 @@ static void pushed_out(void)
 	reset(256);
 	conf.must = 3;
 	answer(&a, 1, must1);
-	apart(&a, 2000);
 	answer(&a, 1, plain);
 	check("must stays under a later name", BY(PROCESS, &a, 1) == 5);
 	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
@@ -459,17 +515,13 @@ static void pushed_out(void)
 	reset(256);
 	conf.must = 3;
 	answer(&a, 1, must1);
-	apart(&a, 2000);
 	answer(&a, 1, must2);
 	answer(&a, 1, plain);
-	check("both stay",
-	      BY(PROCESS, &a, 1) == 7 &&
-		      must_names(&key, &table[find_key(&key)].known) == 6);
+	check("both stay", BY(PROCESS, &a, 1) == 7 && must_names(&key) == 6);
 	for (i = 2; BY(PROCESS, &a, 1) == 7 && i < 1000; i++)
 		answer(&a, i, plain);
 	check("one of the two stays",
-	      BY(PROCESS, &a, 1) == 6 &&
-		      must_names(&key, &table[find_key(&key)].known) == 4);
+	      BY(PROCESS, &a, 1) == 6 && must_names(&key) == 4);
 
 	reset(256);
 	conf.must = 3;
@@ -481,52 +533,106 @@ static void pushed_out(void)
 	      BY(PROCESS, &a, 1) == 1);
 }
 
-/* The plain way to say it: what was asked, one after the other. */
+/* The plain way to say it: what was asked, one after the other. The names are of
+ * one to three parts.
+ */
 #define ASKS_MAX 4096
 #define ADDRESSES 2
 #define LENGTHS 9
+#define LETTERS 10
+
+struct ask {
+	int kind;
+	__u32 addr;
+	struct dns_query_src who;
+	int length;
+};
 
 struct model {
 	int n;
-	struct {
-		struct domain_key key;
-		int length;
-	} asks[ASKS_MAX];
+	struct ask asks[ASKS_MAX];
 };
 
-static const char letters[] = "xxxxxxxxxxxx";
-
-static void model_ask(struct model *m, const struct domain_key *key, int length)
+/* whether to the programs these two are of the same */
+static bool same_who(const struct ask *a, const struct ask *b)
 {
+	return a->kind == b->kind && a->addr == b->addr &&
+	       (a->kind == ASKED_BY_PROGRAM ?
+			!memcmp(&a->who.program, &b->who.program,
+				sizeof(a->who.program)) :
+			a->who.noted.source == b->who.noted.source);
+}
+
+static void model_ask(struct model *m, int kind, const struct dns_query_src *q,
+		      __u32 addr, int length)
+{
+	struct ask ask = { kind, addr, *q, length };
 	int i;
 
 	for (i = 0; i < m->n; i++) {
 		if (m->asks[i].length == length &&
-		    !memcmp(&m->asks[i].key, key, sizeof(*key))) {
+		    same_who(&m->asks[i], &ask)) {
 			memmove(&m->asks[i], &m->asks[i + 1],
 				(m->n - i - 1) * sizeof(m->asks[0]));
 			m->n--;
 			break;
 		}
 	}
-	m->asks[m->n].key = *key;
-	m->asks[m->n++].length = length;
+	m->asks[m->n++] = ask;
+}
+
+/* Every record has its strings, and no other string is there. */
+static bool strings_agree(void)
+{
+	static __u64 seen[2 * PLACES];
+	int i, j, k, n = 0, parts = 0, programs = 0;
+	const struct record *r;
+	const struct string_part *part;
+	__u64 numbers[2], key;
+
+	for (i = 0; i < tables[RECORDS].n; i++) {
+		r = (const void *)tables[RECORDS].values[i];
+		numbers[0] = r->name;
+		numbers[1] = r->program;
+		for (k = 0; k < 2; k++) {
+			if (!numbers[k] && r->kind == ASKED_BY_LAN)
+				continue;
+			for (j = 0; j < n && seen[j] != numbers[k]; j++)
+				;
+			if (j < n)
+				continue;
+			seen[n++] = numbers[k];
+			programs += k;
+			for (j = 0; j < (k ? 2 : 7); j++, parts++) {
+				key = STRING_KEY(numbers[k], j);
+				part = find(STRINGS, &key);
+				if (!part)
+					return false;
+				if (!k && !part->s[STRING_PART - 1])
+					break;
+			}
+			parts += !k;
+		}
+	}
+	return parts == tables[STRINGS].n && programs == tables[PROGRAMS].n;
 }
 
 /* Whether the tables are what follows from the asks, and nothing besides. */
 static bool agrees(const struct model *m)
 {
+	const struct known_domain *known;
+	int i, j, keys = 0, latest;
+	const struct ask *ask;
+	struct domain_key key;
 	__u32 all, stay;
-	int i, j, k, keys = 0, latest;
-	struct asked_name a;
+	struct asked a;
 	__u64 bits;
 
-	if ((int)names_kept() != m->n)
+	if ((int)names_kept() != m->n || !strings_agree())
 		return false;
 	for (i = 0; i < m->n; i++) {
-		for (j = 0; j < i && memcmp(&m->asks[j].key, &m->asks[i].key,
-					    sizeof(m->asks[0].key));
-		     j++)
+		ask = &m->asks[i];
+		for (j = 0; j < i && !same_who(&m->asks[j], ask); j++)
 			;
 		if (j < i)
 			continue;
@@ -536,31 +642,29 @@ static bool agrees(const struct model *m)
 		stay = 0;
 		latest = 0;
 		for (j = i; j < m->n; j++) {
-			if (memcmp(&m->asks[j].key, &m->asks[i].key,
-				   sizeof(m->asks[0].key)))
+			if (!same_who(&m->asks[j], ask))
 				continue;
 			latest = m->asks[j].length;
-			all |= 1u << latest;
+			all |= bit_of(latest);
 			if (meets[latest] & conf.must)
-				stay |= 1u << latest;
+				stay |= bit_of(latest);
 			bits |= meets[latest] & conf.must;
 		}
 		bits |= meets[latest];
-		k = find_key(&m->asks[i].key);
-		if (k == nentries || table[k].known.bits != bits ||
-		    table[k].known.flushed != flushes ||
-		    !record_name(NAMES, &m->asks[i].key, table[k].known.last,
-				 &a) ||
-		    (int)strlen(a.name) != latest ||
-		    must_names(&m->asks[i].key, &table[k].known) != stay)
+		key = key_by(ask->kind, &ask->who, ask->addr);
+		known = find(DOMAINS, &key);
+		if (!known || known->bits != bits ||
+		    known->flushed != flushes ||
+		    !record_read(&fds, &key, known->last, &a) ||
+		    (int)strlen(a.name) != latest || must_names(&key) != stay)
 			return false;
-		for (j = 0; j < (int)size; j++)
-			if (record_name(NAMES, &m->asks[i].key, j, &a))
-				all &= ~(1u << strlen(a.name));
+		for (j = 0; j < (int)places; j++)
+			if (record_read(&fds, &key, j, &a))
+				all &= ~bit_of(strlen(a.name));
 		if (all)
 			return false;
 	}
-	return keys == nentries;
+	return keys == tables[DOMAINS].n;
 }
 
 /* Another configuration: which names meet what, and which of it stays. */
@@ -569,7 +673,7 @@ static void reconfigure(void)
 	int i;
 
 	for (i = 1; i <= LENGTHS; i++)
-		meets[i] = random() & random() & 0xff;
+		meets[i * LETTERS] = random() & random() & 0xff;
 	conf.must = random() & random() & 0xff;
 }
 
@@ -592,8 +696,8 @@ static void at_random(int steps)
 		lan_host(2),
 	};
 	const struct dns_query_src *q;
+	static char name[LENGTHS * LETTERS + 1];
 	static int step, length, killings, k;
-	struct domain_key key;
 	__u32 addr;
 
 	reset(512);
@@ -613,23 +717,23 @@ static void at_random(int steps)
 		}
 		q = &who[random() % (sizeof(who) / sizeof(*who))];
 		addr = random() % ADDRESSES;
-		length = 1 + random() % LENGTHS;
+		length = (1 + random() % LENGTHS) * LETTERS;
+		memset(name, 'x', length);
+		name[length] = '\0';
 		half = now;
 		if (q->ifindex) {
-			key = key_by(ASKED_BY_LAN, q, addr);
-			model_ask(&half, &key, length);
+			model_ask(&half, ASKED_BY_LAN, q, addr, length);
 			both = half;
 		} else {
-			key = key_by(ASKED_BY_PROCESS, q, addr);
-			model_ask(&half, &key, length);
+			model_ask(&half, ASKED_BY_PROCESS, q, addr, length);
 			both = half;
-			key = key_by(ASKED_BY_PROGRAM, q, addr);
 			if (q->program.proc[0])
-				model_ask(&both, &key, length);
+				model_ask(&both, ASKED_BY_PROGRAM, q, addr,
+					  length);
 		}
-		left = random() % 16 ? -1 : random() % 8;
+		left = random() % 16 ? -1 : random() % 16;
 		if (!setjmp(killed)) {
-			answer(q, addr, letters + sizeof(letters) - 1 - length);
+			answer(q, addr, name);
 			left = -1;
 			now = both;
 			if (agrees(&now))

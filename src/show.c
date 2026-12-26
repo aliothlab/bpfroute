@@ -349,13 +349,14 @@ static void find_connections(struct lines *l, int names, const struct ip *dst)
 	close(s.diag);
 }
 
-static void add_name(struct lines *l, const struct asked_name *a, bool must)
+static void add_name(struct lines *l, const struct domain_key *key,
+		     const struct asked *a, bool must)
 {
-	const __u8 *mac = (const __u8 *)&a->who;
+	const __u8 *mac = (const __u8 *)&key->who;
 	char **at = lines_add(l);
 
 	cell(&at[0], "%s%s", a->name, must ? " (must)" : "");
-	if (a->kind == ASKED_BY_LAN)
+	if (key->kind == ASKED_BY_LAN)
 		cell(&at[1], "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
 		     mac[2], mac[3], mac[4], mac[5]);
 	else
@@ -392,8 +393,7 @@ static void show_names(struct lines *found, int indent)
 struct names {
 	struct lines *lines;
 	const struct ip *dst;
-	int domains;
-	int names;
+	struct record_maps maps;
 	__u32 flushed;
 };
 
@@ -406,30 +406,32 @@ static void each_domain(void *ctx, const void *k, const void *value)
 	const struct domain_key *key = k;
 	struct known_domain known;
 	struct names *n = ctx;
-	struct asked_name a;
 	bool shown = false;
+	struct asked a;
 	__u32 at;
 
 	(void)value;
 	if (key->kind == ASKED_BY_PROCESS ||
 	    memcmp(&key->ip, n->dst, sizeof(*n->dst)) ||
-	    !published(n->domains, key, &known) || known.flushed != n->flushed)
+	    !published(n->maps.domains, key, &known) ||
+	    known.flushed != n->flushed)
 		return;
-	for (at = known.must; at && record_name(n->names, key, at - 1, &a);
+	for (at = known.must; at && record_read(&n->maps, key, at - 1, &a);
 	     at = a.next) {
-		add_name(n->lines, &a, true);
+		add_name(n->lines, key, &a, true);
 		shown |= at - 1 == known.last;
 	}
-	if (!shown && record_name(n->names, key, known.last, &a))
-		add_name(n->lines, &a, false);
+	if (!shown && record_read(&n->maps, key, known.last, &a))
+		add_name(n->lines, key, &a, false);
 }
 
 static void find_names(struct lines *l, const struct ip *dst)
 {
 	struct names n = { .lines = l,
 			   .dst = dst,
-			   .domains = pin_open("config/domains"),
-			   .names = pin_open("domain_names") };
+			   .maps = { .domains = pin_open("config/domains"),
+				     .records = pin_open("records"),
+				     .strings = pin_open("strings") } };
 	int flushes = pin_open("flushes");
 	__u32 zero = 0;
 
@@ -438,8 +440,9 @@ static void find_names(struct lines *l, const struct ip *dst)
 	read_all("config/domains", sizeof(struct domain_key),
 		 sizeof(PUBLISHED(struct known_domain)), each_domain, &n);
 	close(flushes);
-	close(n.domains);
-	close(n.names);
+	close(n.maps.domains);
+	close(n.maps.records);
+	close(n.maps.strings);
 }
 
 /* The outbound of a connection to the address from somebody that no condition

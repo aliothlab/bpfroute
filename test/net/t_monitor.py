@@ -131,7 +131,7 @@ def tests_listing():
     check("an address after its name, from the same shell: as before, the name was not asked for by a program",
           first(after) == first(before) == [f"{ip} -> main" for ip in (FOREIGN[4], LEARNED[4], LEARNED[6])], (before, after))
     check("nor is this command among those that asked", "names" not in after, after)
-    noted = lambda: (sh("bpftool -j map dump pinned /run/bpfroute/bpf/domain_names"), re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
+    noted = lambda: (sh("bpftool -j map dump pinned /run/bpfroute/bpf/records"), re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
     was = noted()
     for host in ("twitter.com", "reddit.com", "twitter.com"):
         sh(f"{rig.daemon} route {host}")
@@ -411,8 +411,8 @@ def tests_monitor():
         check("the child can gain none", field("NoNewPrivs") == "1", field("NoNewPrivs"))
         fds = [os.readlink(f"/proc/{kids[0]}/fd/{f}") for f in os.listdir(f"/proc/{kids[0]}/fd")]
         bpf = sorted(f for f in fds if "bpf" in f)
-        check("of the kernel programs the child holds the event stream and seven tables to read",
-              bpf == ["anon_inode:bpf-map"] * 8, bpf)
+        check("of the kernel programs the child holds the event stream and nine tables to read",
+              bpf == ["anon_inode:bpf-map"] * 10, bpf)
         check("the child holds no file", not [f for f in fds if f.startswith("/") and not f.startswith("/dev/null")], fds)
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",
