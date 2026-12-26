@@ -1,0 +1,32 @@
+#compdef bpfroute
+# SPDX-License-Identifier: GPL-2.0-only
+
+local -a commands=(
+	'run:route by the configuration'
+	'check:check the configuration'
+	'stat:show how often something went wrong'
+	'forget:forget the recorded addresses and answers'
+	'unload:undo everything and stop routing'
+	'route:show which way an address, name or URL goes'
+)
+
+if (( CURRENT == 2 )); then
+	_describe -t commands 'bpfroute command' commands
+	return
+fi
+
+case $words[2] in
+run|check)
+	if (( CURRENT == 3 )); then
+		_files
+	else
+		_message 'no more arguments'
+	fi
+	;;
+route)
+	_hosts
+	;;
+*)
+	_message 'no more arguments'
+	;;
+esac

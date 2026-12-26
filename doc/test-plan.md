@@ -351,6 +351,20 @@ shadowsocks-rust 1.25.0 的 sslocal 对不先说话的 TCP 客户端每 901 条�
 | PAGE-13 | 三条一样的连接关了一条；被拒绝的；换语言 | “活动”两条，“已关闭”一条；在“已关闭”；全部换成英文 | [监测](monitor.md) |
 | PAGE-14 | `lost` 来了两次；监测重新启动 | 写着最后一次的数；从没有开始 | [监测](monitor.md) |
 
+### 命令行补全
+
+三个 shell 各跑一遍（`make check-completion`）：在伪终端里打字、按 Tab、回车，看的是 `bpfroute` 最后收到的参数。
+
+| 编号 | 情形 | 每一步的预期 | 依据 |
+| --- | --- | --- | --- |
+| COMP-01 | `make install`、`make uninstall` 到一个空目录 | 三个文件在各 shell 规定的目录里；之后只剩配置 | `pkg-config --variable=completionsdir bash-completion`、`fish`；systemd 263 `shell-completion/zsh/meson.build`；fish 文档“Where to put completions” |
+| COMP-02 | 每个子命令打到不会和别的混的那几个字母 | 补成那个子命令；子命令从 `src/main.c` 的用法里读，多一个少一个都会失败 | W11 |
+| COMP-03 | 什么都没打，按两次 | 列出全部子命令，没有文件 | W11 |
+| COMP-04 | `run`、`check` 后面，文件名里有空格；第三个参数 | 补成那个文件，是一个参数；第三个不补 | W11 |
+| COMP-05 | `route` 后面，第一个和第二个；IPv6 地址打到一半；目录里的文件名开头 | 都补成主机名；不动它；不补文件 | W11 |
+| COMP-06 | 不带参数的子命令后面 | 什么都不补 | W11 |
+| COMP-07 | 前面有 `sudo` | 一样 | W11 |
+
 ### 日志
 
 每一行应当是什么在 [log.md](log.md)，`make check-plan` 拿它和源码逐条比对。这里是各种过程里应当依次出现哪些行。读的是 `journalctl -u bpfroute`，所以也证明每一行都归在这个服务名下。

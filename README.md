@@ -26,6 +26,8 @@ sudo make install
 
 装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出口；已有配置时不覆盖）。只有这一个程序。
 
+还有 bash、zsh、fish 的补全，在各自规定的目录里：Tab 补全子命令，`run` 和 `check` 后面补全文件，`route` 后面补全这台机器知道的主机名。bash 要装 `bash-completion` 才会去读它（zsh 要在 `.zshrc` 里启用过 `compinit`），开着的终端要重新打开。
+
 ## 配置
 
 `/etc/bpfroute/bpfroute.conf`。五段，各写一次，顺序固定：
@@ -404,6 +406,7 @@ sudo bpfroute unload
 | --- | --- | --- |
 | `make check` | 配置语言、地址表、缓存、DNS 报文的解析、日志的格式，包括随机改坏的输入 | 任何机器，不需要 root |
 | `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
+| `make check-completion` | 装到一个空目录，在终端里对着每个 shell 按 Tab，看最后运行的是什么 | 装了 bash 和 bash-completion、zsh、fish 的机器，缺哪个跳过哪个；不需要 root |
 | `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |
 | `test/net/run.py` | 外面的世界实际收到了什么 | 用完就扔的虚拟机 |
 

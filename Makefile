@@ -69,6 +69,10 @@ check-plan:
 check-page:
 	test/page/check.py $(CHROMIUM)
 
+# needs python3, and bash with bash-completion, zsh or fish
+check-completion: bpfroute
+	test/completion/check.py
+
 # needs root
 check-bpf: test/bpf/prog
 	test/bpf/prog
@@ -91,6 +95,12 @@ install: bpfroute
 		$(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service
 	install -Dm644 systemd/bpfroute.tmpfiles \
 		$(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
+	install -Dm644 shell-completion/bash/bpfroute \
+		$(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute
+	install -Dm644 shell-completion/zsh/_bpfroute \
+		$(DESTDIR)$(PREFIX)/share/zsh/site-functions/_bpfroute
+	install -Dm644 shell-completion/fish/bpfroute.fish \
+		$(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/bpfroute.fish
 	test -e $(DESTDIR)/etc/bpfroute/bpfroute.conf || \
 		install -Dm644 etc/bpfroute.conf \
 			$(DESTDIR)/etc/bpfroute/bpfroute.conf
@@ -99,11 +109,14 @@ install: bpfroute
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
 	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
-	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
+	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf \
+	      $(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute \
+	      $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_bpfroute \
+	      $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/bpfroute.fish
 
 clean:
 	rm -f bpfroute src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
 	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)
 
-.PHONY: check check-plan check-page check-bpf install uninstall clean
+.PHONY: check check-plan check-page check-completion check-bpf install uninstall clean
