@@ -565,6 +565,7 @@ static void mm_open(struct mmdb *m, const char *path)
 	close(fd);
 	if (p == MAP_FAILED)
 		return;
+	madvise(p, (size_t)st.st_size, MADV_RANDOM);
 	m->p = p;
 	m->n = (size_t)st.st_size;
 	m->mt = st.st_mtime;
@@ -640,8 +641,9 @@ struct past {
 	uint32_t id;
 };
 
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PAST_MAX 8000
-#define PAST_BYTES (3u << 20)
+#define PAST_BYTES (1u << 20)
 #define OUT_BYTES (12u << 20)
 static struct past past[PAST_MAX];
 static int oldest, npast;
@@ -756,25 +758,111 @@ static void forget_oldest(void)
 	npast--;
 }
 
+/* What the lines have in common. In a line that is kept, the byte n stands for
+ * the nth of these, as kernel/kallsyms.c does it with the names of the kernel:
+ * JSON has no byte below a space. A longer one stands before one that it begins
+ * with.
+ */
+static const char *const words[] = {
+	"data: {\"t\":\"begin\",\"id\":",
+	"data: {\"t\":\"end\",\"id\":",
+	"data: {\"t\":\"dns\",\"ts\":",
+	",\"ts\":",
+	",\"dir\":\"out\",\"proto\":\"tcp\",\"src\":null,\"sport\":null,\"dst\":\"",
+	",\"dir\":\"out\",\"proto\":\"udp\",\"src\":\"",
+	",\"dir\":\"lan\",\"proto\":\"tcp\",\"src\":\"",
+	",\"dir\":\"lan\",\"proto\":\"udp\",\"src\":\"",
+	"\",\"sport\":",
+	",\"dst\":\"",
+	"\",\"dport\":",
+	",\"proc\":",
+	",\"pid\":",
+	",\"unit\":",
+	".service\"",
+	",\"if\":null,\"mac\":null,\"machine\":null",
+	",\"if\":\"",
+	"\",\"mac\":\"",
+	"\",\"machine\":",
+	",\"out\":",
+	",\"rule\":\"",
+	",\"name\":",
+	",\"proxy\":false,\"relay\":false,\"resolver\":false,\"src_geo\":null,\"dst_geo\":",
+	",\"proxy\":true,\"relay\":false,\"resolver\":false,\"src_geo\":null,\"dst_geo\":",
+	"{\"org\":\"",
+	"\",\"asn\":\"AS",
+	"\",\"cc\":\"",
+	",\"rcode\":0,\"ips\":[\"",
+	"null",
+	"\"}}\n\n",
+	"}\n\n",
+};
+_Static_assert(ARRAY_SIZE(words) < ' ', "JSON may have the byte itself");
+
+static size_t word_at(const char *s)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(words); i++)
+		if (*s == *words[i] && !strncmp(s, words[i], strlen(words[i])))
+			return i + 1;
+	return 0;
+}
+
+static void pack(char *line)
+{
+	const char *from = line;
+	size_t word;
+
+	while (*from) {
+		word = word_at(from);
+		if (word) {
+			*line++ = (char)word;
+			from += strlen(words[word - 1]);
+		} else {
+			*line++ = *from++;
+		}
+	}
+	*line = '\0';
+}
+
+static void client_send_packed(struct client *c, const char *line)
+{
+	const char *word;
+	size_t n;
+
+	while (*line) {
+		for (n = 0; (unsigned char)line[n] >= ' '; n++)
+			;
+		client_send(c, line, n);
+		line += n;
+		if (!*line)
+			break;
+		word = words[*line++ - 1];
+		client_send(c, word, strlen(word));
+	}
+}
+
 static void emit(struct js *j, struct row *row)
 {
+	char text[sizeof(j->b) + 16], *line;
 	struct past *p;
-	char *line;
 	int n;
 
 	if (j->cut)
 		return;
-	n = asprintf(&line, "data: %s}\n\n", j->b);
-	if (n < 0)
+	n = snprintf(text, sizeof(text), "data: %s}\n\n", j->b);
+	broadcast(text, (size_t)n);
+	pack(text);
+	line = strdup(text);
+	if (!line)
 		exit(1);
-	past_bytes += (size_t)n;
+	past_bytes += strlen(line);
 	while (npast == PAST_MAX || (npast && past_bytes > PAST_BYTES))
 		forget_oldest();
 	p = &past[(oldest + npast++) % PAST_MAX];
 	p->line = line;
 	p->row = row;
 	p->id = row ? row->id : 0;
-	broadcast(line, (size_t)n);
 }
 
 /* ---- the fields ---- */
@@ -1291,7 +1379,7 @@ static void on_note(struct dns_note *n)
 	jtext(&j, "dir", dir_name[lan ? DIR_LAN : DIR_OUT]);
 	jaddr(&j, "src", &client);
 	jwho(&j, lan ? DIR_LAN : DIR_OUT, &who, &client);
-	jtext(&j, "name", n->name);
+	jtext(&j, "name", n->name[0] ? n->name : ".");
 	jnum(&j, "qtype", true, n->qtype);
 	jnum(&j, "rcode", true, n->rcode);
 	jraw(&j, ",\"ips\":[");
@@ -1427,7 +1515,7 @@ static void send_open(struct client *c, const struct tab *t)
 	for (unsigned int i = 0; i < t->cap; i++) {
 		r = tab_val(t, i);
 		if (t->used[i] && r->line)
-			client_send(c, r->line, strlen(r->line));
+			client_send_packed(c, r->line);
 	}
 }
 
@@ -1462,17 +1550,14 @@ static void sse_start(struct client *c)
 				   "Content-Type: text/event-stream\r\n"
 				   "Cache-Control: no-store\r\n"
 				   "Connection: close\r\n\r\n";
-	const char *line;
 	char now[96];
 
 	client_send(c, head, sizeof(head) - 1);
 	hello(c);
 	send_open(c, &by_cookie);
 	send_open(c, &by_flow);
-	for (int i = 0; i < npast; i++) {
-		line = past[(oldest + i) % PAST_MAX].line;
-		client_send(c, line, strlen(line));
-	}
+	for (int i = 0; i < npast; i++)
+		client_send_packed(c, past[(oldest + i) % PAST_MAX].line);
 	if (lost)
 		client_send(c, now, lost_line(now, sizeof(now)));
 	c->sse = 1;
@@ -1550,6 +1635,11 @@ static bool client_write(struct client *c)
 		return errno == EAGAIN;
 	memmove(c->out, c->out + n, c->outlen - (size_t)n);
 	c->outlen -= (size_t)n;
+	if (!c->outlen) {
+		free(c->out);
+		c->out = NULL;
+		c->outcap = 0;
+	}
 	return true;
 }
 

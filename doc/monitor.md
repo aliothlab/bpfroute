@@ -72,7 +72,7 @@
 | `ts` | 答的时刻 |
 | `dir` | 谁问的：`out` 本机的进程，`lan` LAN 主机 |
 | `src` `proc` `pid` `unit` `if` `mac` `machine` | 同 `begin` |
-| `name` `qtype` | 问的名字；类型的编号（1 是 A，28 是 AAAA） |
+| `name` `qtype` | 问的名字，根是 `.`；类型的编号（1 是 A，28 是 AAAA） |
 | `rcode` | 0 是成功，其余见 IANA 的 DNS RCODE |
 | `ips` | 答案里的地址，从小到大，至多前 6 个。服务器每次给的次序不同，同一组地址在这里总是一样 |
 | `geo` | 第一个地址的，同 `src_geo` |
