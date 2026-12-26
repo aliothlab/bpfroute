@@ -179,8 +179,8 @@ let outs = {}, hostname = '', lost = 0, old = false;
 /* rows, queries: what is alike in every column is one; devices: by interface and card; byAddr: whose address it is */
 let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), queries = new Map();
 let tab = 'active', fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, dirty = true, lastHtml = '';
-/* turned: the sources that are not as they are by default, without and with a filter; asked: how often for more of what */
-const sorts = {active: null, closed: null, dns: null}, turned = [new Set(), new Set()], asked = new Map();
+/* Each tab has its own. turned: the sources that are not as they are by default, without and with a filter; asked: how often for more of what */
+const view = () => ({sort: null, turned: [new Set(), new Set()], asked: new Map()}), views = {active: view(), closed: view(), dns: view()};
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -286,13 +286,13 @@ const VALUE = {
 const compare = (a, b) => typeof a === 'number' ? a - b : order(a, b);
 /* until a column is pressed the newest is first */
 function sorted(list) {
-  const [by, dir] = sorts[tab] || ['time', -1], keyed = list.map(i => ({i, k: VALUE[by](i), ts: timeOf(i.x)}));
+  const [by, dir] = views[tab].sort || ['time', -1], keyed = list.map(i => ({i, k: VALUE[by](i), ts: timeOf(i.x)}));
   return keyed.sort((a, b) => dir * compare(a.k, b.k) || b.ts - a.ts).map(e => e.i);
 }
 const spanOf = list => (tab === 'active' ? Math.min : Math.max)(...list.map(i => timeOf(i.x)));
 /* and of the sources the one with the most, so that they keep their places while things come and go */
 function ranked(groups) {
-  const [by, dir] = sorts[tab] || ['conns', -1];
+  const [by, dir] = views[tab].sort || ['conns', -1];
   const key = g => by === 'source' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : VALUE[by](sorted(g.list)[0]);
   return groups.map(g => ({g, k: key(g)})).sort((a, b) => dir * compare(a.k, b.k) || order(a.g.name, b.g.name)).map(e => e.g);
 }
@@ -319,7 +319,7 @@ const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
 
 /* STEP of them, then four times as many each time more is asked for */
 function some(what, list, html, wrap = x => x) {
-  const n = STEP * 4 ** (asked.get(what) || 0);
+  const n = STEP * 4 ** (views[tab].asked.get(what) || 0);
   return list.slice(0, n).map(html).join('') + (list.length > n ? wrap(`<tr class="rest"><td><button class="text" data-more="${esc(what)}">${t.more} (${list.length - n})</button></td></tr>`) : '');
 }
 const fresh = list => list.some(i => i.x.last > painted) ? ' new' : '';
@@ -328,7 +328,7 @@ const rowHtml = i => `<tr class="c${fresh([i])}">${i.x.live ? cell('q under', es
 const filtered = () => +(words.length > 0 || fOut != null || fRule != null);
 /* a source is closed, and says where it goes; with a filter it is open, since what was looked for is in it */
 function sourceHtml({key, name, sub, addrs, list}, cls) {
-  const open = turned[filtered()].has(key) !== !!filtered();
+  const open = views[tab].turned[filtered()].has(key) !== !!filtered();
   const to = [...by(list, ({x}) => x.live ? target(x) : x.name)].sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
   const via = [...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b);
   return `<tr class="${cls}${open ? ' open' : fresh(list)}" data-open="${esc(key)}">`
@@ -344,7 +344,7 @@ function hostHtml({h, key, name, list}) {
 }
 function tableHtml(list) {
   if (!list.length) return `<div class="none">${filtered() ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
-  const [key, dir] = sorts[tab] || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, list}));
+  const [key, dir] = views[tab].sort || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, list}));
   return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'conns' || k === 'times' || k === 'time' ? 'r' : ''}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}</tr></thead>`
     + KINDS.map(k => some(k, ranked(hosts.filter(g => g.h.kind === k)), hostHtml, x => `<tbody class="more">${x}</tbody>`)).join('') + '</table>';
 }
@@ -358,7 +358,7 @@ function paint() {
   dirty = false;
   if (old) { $('page').innerHTML = `<h1>${t.old}</h1>`; return; }
   const here = candidates(tab), count = k => sum(k === tab ? here : candidates(k));
-  put('tabs', ['active', 'closed', 'dns'].map(k => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${t[k]}<b>${count(k)}</b></button>`).join(''));
+  put('tabs', Object.keys(views).map(k => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${t[k]}<b>${count(k)}</b></button>`).join(''));
   put('picked', (fOut != null ? chip(fOut, 'data-out="off"') : '') + (fRule != null ? `<button class="route code r-plain" data-rule="">${esc(fRule)}</button>` : '')
     + (lost ? `<span class="lost" title="${esc(t.whyLost)}">${t.lost(lost)}</span>` : ''));
   const html = tableHtml(here), held = document.activeElement.dataset.open;
@@ -372,23 +372,23 @@ function paint() {
 /* ---- what is pressed */
 
 function act(el) {
-  const d = el.dataset, first = ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1, s = sorts[tab];
+  const d = el.dataset, first = ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1, v = views[tab], s = v.sort;
   if (el.id === 'internal') { showInternal = !showInternal; el.classList.toggle('on', showInternal); }
   else if (el.id === 'pause') { paused = !paused; chrome(); }
   else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); chrome(); }
-  else if (d.more) asked.set(d.more, (asked.get(d.more) || 0) + 1);
-  else if (d.open) { const set = turned[filtered()]; if (!set.delete(d.open)) set.add(d.open); }
-  else if (d.sort) sorts[tab] = !s || s[0] !== d.sort ? [d.sort, first] : s[1] === first ? [d.sort, -first] : null;
+  else if (d.more) v.asked.set(d.more, (v.asked.get(d.more) || 0) + 1);
+  else if (d.open) { const set = v.turned[filtered()]; if (!set.delete(d.open)) set.add(d.open); }
+  else if (d.sort) v.sort = !s || s[0] !== d.sort ? [d.sort, first] : s[1] === first ? [d.sort, -first] : null;
+  else if (d.tab) { tab = d.tab; $('scroll').scrollTop = 0; }
   else {
-    if (d.tab) tab = d.tab;
-    else if (d.out) fOut = d.out === 'off' || fOut === +d.out ? null : +d.out;
+    if (d.out) fOut = d.out === 'off' || fOut === +d.out ? null : +d.out;
     else if (d.rule != null) fRule = d.rule && fRule !== d.rule ? d.rule : null;
     anew();
   }
   painted = Infinity; paint();
 }
-/* something else is shown: from the top, and all that a filter finds */
-function anew() { turned[1].clear(); asked.clear(); $('scroll').scrollTop = 0; }
+/* another filter: from the top, and all that it finds */
+function anew() { for (const v of Object.values(views)) { v.turned[1].clear(); v.asked.clear(); } $('scroll').scrollTop = 0; }
 const pressed = e => e.target.closest('[data-open],[data-out],[data-rule],[data-tab],[data-sort],[data-more],#internal,#pause,#lang');
 /* On the press, since the page may be drawn anew before the release. A finger may be about to scroll: when it is lifted, by where it is. */
 document.addEventListener('pointerdown', e => { const el = e.pointerType !== 'touch' && pressed(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });

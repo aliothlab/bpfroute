@@ -49,6 +49,7 @@
     more: async () => { await press(document.querySelector('[data-more]')); return sources(); },
     open: async name => { await press(source(name)); return table(); },
     rows: table,
+    heads: () => all('th[aria-sort] button').map(b => b.dataset.sort),
     /* a finger on a source: put down and lifted, or put down and moved to scroll */
     touch: async (name, lifted) => {
       const el = source(name).querySelector('.wide2, .p'), r = el.getBoundingClientRect(), at = {bubbles: true, button: 0, pointerType: 'touch', clientX: r.left + 2, clientY: r.top + 2};
