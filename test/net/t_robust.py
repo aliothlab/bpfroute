@@ -102,7 +102,7 @@ def tests_robust():
         if not via(got, "main", FOREIGN[v], 80):
             print(sh(f"bpfroute route {FOREIGN[v]}; ss -uanp | grep -c ss-local; ss -uanp | grep sslocal | head -8; "
                      "journalctl -u shadowsocks-rust-local@main -u bpfroute -n 12 --no-pager | cut -c1-200; "
-                     "bpftool map dump pinned /sys/fs/bpf/bpfroute/outbounds 2>&1 | head -20"))
+                     "bpftool map dump pinned /sys/fs/bpf/bpfroute/config/outbounds 2>&1 | head -20"))
 
 
 def tests_hard():
@@ -372,6 +372,90 @@ def tests_reload():
         got = os.read(r, 400).decode() if select.select([r], [], [], 90)[0] else "ERR no answer"
         os.close(r); os.waitpid(pid, 0)
         check(f"{who} 24 MiB to {dst} while the configuration is loaded four times: whole", "sha=MATCH" in got, got[:120])
+
+
+def tests_exchange():
+    section("exchange: what the old programs decide while another configuration is on its way")
+    proton_dns = tuple(PROTON_DNS.values())
+    path, stop = f"/etc/{rig.daemon}/{rig.daemon}.conf", f"{RUN}/accept_local"
+    kept = open(path).read()
+    reddit, refused_ = [re.search(rf"^\tdomain\({re.escape(n)}.*\n", kept, re.M).group(0) for n in ("hltv.org", "refused.example")]
+    open(f"{RUN}/swapped.conf", "w").write(kept.replace(reddit, "").replace(refused_, reddit + refused_))
+    sources = (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4]))
+
+    def learnt():
+        for who, src, server in sources[:1]:
+            for v, qtype in ((4, 1), (6, 28)):
+                resolved_by(who, src, server, "reddit.com", proton_dns, "proton", "udp", LEARNED[v], qtype=qtype)
+
+    def decided(when):
+        for who, src, _ in sources:
+            for v in (4, 6):
+                reach(f"{when}: {who}", src, LEARNED[v], 80, "proton")
+
+    def start_with(instead, conf="swapped"):
+        """Another configuration, begun in a mount namespace where the last step before the programs are attached is `instead`."""
+        return subprocess.Popen(["unshare", "-m", "sh", "-c",
+                                 f"mount --bind {instead} /proc/sys/net/ipv4/conf/lo/accept_local && exec {rig.daemon} run {RUN}/{conf}.conf"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    case("EXCH-01")
+    sh(rig.forget); learnt(); decided("before")
+    sh(f"systemctl stop {rig.daemon}; mkfifo {stop}")
+    p = start_with(stop)
+    held = lambda: "held" if "wait_for_partner" in sh(f"cat /proc/{p.pid}/stack") else "ERR not yet"
+    check("the domain conditions change places; all is loaded, nothing is attached yet", wait_for(held) == "held", sh(f"cat /proc/{p.pid}/stack"))
+    decided("meanwhile")
+    case("EXCH-02")
+    p.kill(); p.wait()
+    decided("killed there")
+    case("EXCH-03")
+    p = start_with("/dev/null"); said = p.communicate()[0]
+    check("it fails there and says so", p.returncode == 1 and "accept_local" in said.splitlines()[-1], said[-200:])
+    decided("failed there")
+    case("EXCH-04")
+    p = start_with(stop); wait_for(held); open(stop, "w").write("1\n")
+    for line in p.stdout:
+        if "ready" in line:
+            break
+    decided("exchanged")
+    p.kill(); p.wait()
+    case("EXCH-05")
+    sh(f"systemctl start {rig.daemon}; systemctl stop {rig.daemon}")
+    open(f"{RUN}/renamed.conf", "w").write(re.sub(r"^\tmain \{", "\tother {", kept, count=1, flags=re.M).replace("-> main", "-> other"))
+    flow = Flow(HOST_DEFAULT, "udp", FOREIGN[4]); flow.read()
+    p = start_with(stop, "renamed"); wait_for(held)
+    for when in ("an outbound is on its way out", "killed there"):
+        for who, src, _ in sources:
+            reach(f"{when}: {who}", src, FOREIGN[4], 80, "main")
+        got = flow.again()
+        check(f"{when}: an open flow stays on it", f"src={EXIT['main'][4]}" in got, got)
+        p.kill(); p.wait()
+    flow.close()
+    case("EXCH-06")
+    open(f"{RUN}/rerouted.conf", "w").write(re.sub(r"(priority = )900(\n\t+table +=) 100", r"\g<1>901\2 101", kept, count=1))
+    numbers = lambda: (sh("ip rule show prio 900; ip -6 rule show prio 900").count("lookup 100"),
+                       sh("ip rule show prio 901; ip -6 rule show prio 901").count("lookup 101"),
+                       sh("ip route show table 100; ip -6 route show table 100").count("local default"),
+                       sh("ip route show table 101; ip -6 route show table 101").count("local default"))
+    for _ in range(2):
+        p = start_with(stop, "rerouted"); wait_for(held)
+        for who, src, _ in sources:
+            reach(f"the routing rule is on its way out: {who}", src, FOREIGN[4], 80, "main", ("udp",))
+        p.kill(); p.wait()
+    p = start_with(stop, "rerouted"); wait_for(held); open(stop, "w").write("1\n")
+    for line in p.stdout:
+        if "ready" in line:
+            break
+    check("exchanged: the new rule and routes are there, the old ones are not", numbers() == (0, 2, 0, 2), numbers())
+    for who, src, _ in sources:
+        reach(f"exchanged: {who}", src, FOREIGN[4], 80, "main", ("udp",))
+    p.kill(); p.wait(); os.unlink(stop)
+    for name in ("swapped", "renamed", "rerouted"):
+        os.unlink(f"{RUN}/{name}.conf")
+    sh(f"systemctl start {rig.daemon}"); rig.relay = find_relay()
+    decided("and back again")
+    check("and the rule and routes with them", numbers() == (2, 0, 2, 0), numbers())
 
 
 def conf_error(text):

@@ -15,6 +15,7 @@
 #include <sys/file.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "load.h"
@@ -23,6 +24,7 @@
 #include "shut.skel.h"
 
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
+#define NEXT_DIR PIN_DIR "/next"
 #define MAX_PINS 1024
 
 enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
@@ -49,7 +51,7 @@ bool set(struct bpf_map *map, const void *key, const void *value)
 }
 
 /* What a run of this program, of any version, left in the system. */
-struct about about(void)
+struct about about(__u32 which)
 {
 	int fd = bpf_obj_get(PIN_DIR "/about");
 	struct bpf_map_info info = {};
@@ -60,28 +62,41 @@ struct about about(void)
 		return a;
 	if (!bpf_obj_get_info_by_fd(fd, &info, &len) &&
 	    info.value_size == sizeof(a))
-		bpf_map_lookup_elem(fd, &(__u32){ 0 }, &a);
+		bpf_map_lookup_elem(fd, &which, &a);
 	close(fd);
 	return a;
+}
+
+/* Unpins what stands in the directory itself; how many there were. */
+static int unpin_all(const char *path)
+{
+	DIR *dir = opendir(path);
+	struct dirent *e;
+	int n = 0;
+
+	if (!dir)
+		return 0;
+	while ((e = readdir(dir)))
+		if (e->d_type == DT_REG)
+			n += !unlinkat(dirfd(dir), e->d_name, 0);
+	closedir(dir);
+	return n;
+}
+
+static void drop_config(const char *path)
+{
+	unpin_all(path);
+	if (rmdir(path) && errno != ENOENT)
+		die("%s: %s", path, strerror(errno));
 }
 
 /* Pinned maps of another version of this program start empty. */
 static void drop_stale_pins(const struct about *was)
 {
-	DIR *dir = opendir(PIN_DIR);
-	struct dirent *e;
-	int n = 0;
-
-	if (!dir || was->abi == ABI) {
-		if (dir)
-			closedir(dir);
+	if (was->abi == ABI)
 		return;
-	}
-	while ((e = readdir(dir)))
-		if (e->d_type == DT_REG)
-			n += !unlinkat(dirfd(dir), e->d_name, 0);
-	closedir(dir);
-	if (n)
+	drop_config(CONFIG_DIR);
+	if (unpin_all(PIN_DIR))
 		pr_notice(
 			"what another version of this program kept in the kernel is dropped: flows and addresses are learnt anew");
 }
@@ -209,8 +224,8 @@ static void drop_unwanted_links(void)
  */
 static void place_outbounds(void)
 {
-	int names = bpf_obj_get(PIN_DIR "/names");
-	int outbounds = bpf_obj_get(PIN_DIR "/outbounds");
+	int names = bpf_obj_get(CONFIG_DIR "/names");
+	int outbounds = bpf_obj_get(CONFIG_DIR "/outbounds");
 	struct conf_out placed[OUT_MAX] = {};
 	struct outbound was[OUT_MAX] = {};
 	char was_names[OUT_MAX][OUT_NAME] = {};
@@ -267,44 +282,33 @@ static void place_outbounds(void)
 	conf.nouts = OUT_MAX;
 }
 
-/* A socket that was registered for the outbound that had the place before. */
-static void forget_proxies(void)
-{
-	__u32 i;
-
-	for (i = 0; i < 2 * OUT_MAX; i++)
-		if (new_place[i / 2])
-			bpf_map_delete_elem(bpf_map__fd(skel->maps.proxies),
-					    &i);
-}
-
 /* An address recorded for a name keeps the conditions that still name the
- * same domains, wherever they now stand.
+ * same domains, wherever they now stand. The records of the configuration
+ * before stay as they are, for its programs.
  */
 static void carry_records(void)
 {
-	int fd = bpf_map__fd(skel->maps.records);
+	int fd = bpf_obj_get(CONFIG_DIR "/records");
+	int was_marks = bpf_obj_get(CONFIG_DIR "/domain_marks");
 	__u64 was[ATOM_MAX] = {}, marks[ATOM_MAX], bits, kept;
 	__u8 to[ATOM_MAX];
 	struct ip key, next;
-	bool same = true, more;
 	__u32 i, j;
+	bool more;
 
 	conf_domain_marks(&conf, marks);
 	for (i = 0; i < ATOM_MAX; i++) {
-		bpf_map_lookup_elem(bpf_map__fd(skel->maps.domain_marks), &i,
-				    &was[i]);
-		same = same && was[i] == marks[i];
+		set(skel->maps.domain_marks, &i, &marks[i]);
+		if (was_marks >= 0)
+			bpf_map_lookup_elem(was_marks, &i, &was[i]);
 	}
-	if (same)
-		return;
 	for (i = 0; i < ATOM_MAX; i++) {
 		for (j = 0; j < ATOM_MAX && (!was[i] || was[i] != marks[j]);
 		     j++)
 			;
 		to[i] = j;
 	}
-	more = !bpf_map_get_next_key(fd, NULL, &key);
+	more = fd >= 0 && !bpf_map_get_next_key(fd, NULL, &key);
 	while (more) {
 		more = !bpf_map_get_next_key(fd, &key, &next);
 		kept = 0;
@@ -313,13 +317,83 @@ static void carry_records(void)
 				if (bits & 1ull << i && to[i] < ATOM_MAX)
 					kept |= 1ull << to[i];
 		if (kept)
-			bpf_map_update_elem(fd, &key, &kept, BPF_EXIST);
-		else
-			bpf_map_delete_elem(fd, &key);
+			set(skel->maps.records, &key, &kept);
 		key = next;
 	}
-	for (i = 0; i < ATOM_MAX; i++)
-		set(skel->maps.domain_marks, &i, &marks[i]);
+	if (fd >= 0)
+		close(fd);
+	if (was_marks >= 0)
+		close(was_marks);
+}
+
+static __u32 times_forgotten(void)
+{
+	__u32 n = 0;
+
+	bpf_map_lookup_elem(bpf_map__fd(skel->maps.forgets), &(__u32){ 0 }, &n);
+	return n;
+}
+
+/* What belongs to this configuration alone takes the place of what belonged
+ * to the one before in one step: whoever opens it finds all of the one or all
+ * of the other. The programs that are still attached keep theirs.
+ */
+static void publish(void)
+{
+	struct bpf_map *const maps[] = { skel->maps.names, skel->maps.outbounds,
+					 skel->maps.records,
+					 skel->maps.domain_marks };
+	char path[64];
+	unsigned int i;
+
+	drop_config(NEXT_DIR);
+	if (mkdir(NEXT_DIR, 0700))
+		die(NEXT_DIR ": %s", strerror(errno));
+	for (i = 0; i < sizeof(maps) / sizeof(maps[0]); i++) {
+		snprintf(path, sizeof(path), NEXT_DIR "/%s",
+			 bpf_map__name(maps[i]));
+		if (bpf_map__pin(maps[i], path))
+			die("%s: %s", path, strerror(errno));
+	}
+	if (bpf_program__pin(skel->progs.route, NEXT_DIR "/route"))
+		die(NEXT_DIR "/route: %s", strerror(errno));
+	if (renameat2(AT_FDCWD, NEXT_DIR, AT_FDCWD, CONFIG_DIR,
+		      RENAME_EXCHANGE) &&
+	    (errno != ENOENT || rename(NEXT_DIR, CONFIG_DIR)))
+		die(CONFIG_DIR ": %s", strerror(errno));
+	drop_config(NEXT_DIR);
+}
+
+static bool same_routing(const struct about *a, const struct about *b)
+{
+	return a->mark_tproxy == b->mark_tproxy &&
+	       a->rule_priority == b->rule_priority &&
+	       a->rule_table == b->rule_table;
+}
+
+/* The rule that the attached programs need goes when they are gone. If the
+ * run before got no further than this, they are of the run before that.
+ */
+static void note_routing(const struct about *was)
+{
+	struct about before = about(ABOUT_BEFORE);
+
+	if (!before.rule_table)
+		before = *was;
+	else if (!same_routing(was, &before) && !same_routing(was, &routing))
+		remove_routing(was);
+	if (same_routing(&before, &routing))
+		before.rule_table = 0;
+	set(skel->maps.about, &(__u32){ ABOUT_BEFORE }, &before);
+	set(skel->maps.about, &(__u32){ ABOUT_NOW }, &routing);
+}
+
+static void drop_routing_before(void)
+{
+	struct about before = about(ABOUT_BEFORE);
+
+	remove_routing(&before);
+	set(skel->maps.about, &(__u32){ ABOUT_BEFORE }, &(struct about){});
 }
 
 static void write_accept_local(char value)
@@ -376,7 +450,7 @@ void keep_host(const char *config)
 	if (!access(LINK_DIR "/shut", F_OK)) {
 		pr_info("this host cannot start connections yet, as before");
 	} else if (!access(LINK_DIR "/host_egress", F_OK) &&
-		   about().abi == ABI) {
+		   about(ABOUT_NOW).abi == ABI) {
 		pr_info("the programs of the run before go on routing until they are exchanged");
 	} else if (conf_not_ready_reject(config)) {
 		shut_host();
@@ -499,11 +573,12 @@ void load(void)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	struct about was = about();
+	struct about was = about(ABOUT_NOW);
 	char name[OUT_NAME + 1] = {};
 	__u64 netns;
 	socklen_t len = sizeof(netns);
 	struct config *cfg;
+	__u32 forgotten;
 	__u16 port;
 	__u8 out;
 	__u32 i;
@@ -519,6 +594,7 @@ void load(void)
 	drop_stale_pins(&was);
 	place_outbounds();
 	fill();
+	forgotten = times_forgotten();
 	carry_records();
 
 	cfg = &skel->bss->cfg;
@@ -536,7 +612,6 @@ void load(void)
 	while (!cfg->id)
 		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
 			die("getrandom: %s", strerror(errno));
-	forget_proxies();
 	for (i = 0; i < OUT_MAX; i++) {
 		memset(name, 0, sizeof(name));
 		memcpy(name, conf.outs[i].name, OUT_NAME);
@@ -563,19 +638,10 @@ void load(void)
 	routing.rule_table = conf.rule_table;
 	routing.accept_local = conf.mark_tproxy ? accept_local(&was) :
 						  was.accept_local;
-	if (was.rule_table && (was.mark_tproxy != routing.mark_tproxy ||
-			       was.rule_priority != routing.rule_priority ||
-			       was.rule_table != routing.rule_table))
-		remove_routing(&was);
-	set(skel->maps.about, &(__u32){ 0 }, &routing);
-
-	unlink(PIN_DIR "/outbounds");
-	unlink(PIN_DIR "/by_iif");
-	unlink(PIN_DIR "/route");
-	if (bpf_map__pin(skel->maps.outbounds, PIN_DIR "/outbounds") ||
-	    bpf_map__pin(skel->maps.by_iif, PIN_DIR "/by_iif") ||
-	    bpf_program__pin(skel->progs.route, PIN_DIR "/route"))
-		die(PIN_DIR ": %s", strerror(errno));
+	note_routing(&was);
+	publish();
+	if (times_forgotten() != forgotten)
+		forget_records(bpf_map__fd(skel->maps.records));
 }
 
 static void run(struct bpf_link *iter)
@@ -626,7 +692,9 @@ bool find_listeners(void)
  */
 static void find_sockets(void)
 {
-	udp_iter = bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
+	if (!udp_iter)
+		udp_iter =
+			bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
 	if (!udp_iter || !find_listeners())
 		die("socket iterator: %s", strerror(errno));
 	run(udp_iter);
@@ -641,6 +709,10 @@ void attach_all(void)
 	if (cgroup < 0 || ns < 0)
 		die(CGROUP ": %s", strerror(errno));
 	net_addrs();
+	/* before the first program needs a proxy's socket, and again for what
+	 * was bound while they were being attached
+	 */
+	find_sockets();
 	if (conf.nunits)
 		find_units(cgroup);
 	attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
@@ -666,18 +738,19 @@ void attach_all(void)
 			       bpf_program__name(prog));
 		}
 	}
-	forget_proxies();
 	find_sockets();
 	drop_unwanted_links();
+	drop_routing_before();
 	close(cgroup);
 	close(ns);
 }
 
 void unload(void)
 {
-	static const char *const dirs[] = { LINK_DIR, PIN_DIR };
+	static const char *const dirs[] = { LINK_DIR, CONFIG_DIR, NEXT_DIR,
+					    PIN_DIR };
 	int lock = open(PIN_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	struct about was = about();
+	struct about was = about(ABOUT_NOW), before = about(ABOUT_BEFORE);
 	struct dirent *e;
 	char path[300];
 	unsigned int i;
@@ -685,24 +758,20 @@ void unload(void)
 
 	if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB))
 		die(PIN_DIR ": in use: stop bpfroute.service first");
-	for (i = 0; i < 2; i++) {
-		dir = opendir(dirs[i]);
-		if (!dir)
-			continue;
-		while ((e = readdir(dir))) {
-			snprintf(path, sizeof(path), "%s/%s", dirs[i],
-				 e->d_name);
-			if (e->d_type != DT_REG)
-				continue;
-			if (i)
-				unlink(path);
-			else
-				unpin_link(path);
-		}
+	dir = opendir(LINK_DIR);
+	while (dir && (e = readdir(dir))) {
+		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
+		if (e->d_type == DT_REG)
+			unpin_link(path);
+	}
+	if (dir)
 		closedir(dir);
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		unpin_all(dirs[i]);
 		rmdir(dirs[i]);
 	}
 	remove_routing(&was);
+	remove_routing(&before);
 	if (was.accept_local == LOCAL_WAS_OFF)
 		write_accept_local('0');
 }

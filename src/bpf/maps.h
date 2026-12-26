@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* What the programs share. Every file that is linked into the object defines
  * the maps; the linker keeps one of each and refuses two that differ.
+ *
+ * What is pinned by name is shared with the programs of the configuration
+ * before, which go on running until each is exchanged: what stands in it means
+ * the same to both. Everything else belongs to one configuration.
  */
 #ifndef BPF_MAPS_H
 #define BPF_MAPS_H
@@ -42,7 +46,6 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct ip);
 	__type(value, __u64);
 } records __weak SEC(".maps");
@@ -54,11 +57,10 @@ struct {
 	__type(value, struct ask);
 } asks __weak SEC(".maps");
 
-/* what conf_domain_marks said of the configuration records was written under */
+/* what conf_domain_marks says of the configuration of these records */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, ATOM_MAX);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, __u64);
 } domain_marks __weak SEC(".maps");
@@ -75,14 +77,13 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_SOCKMAP);
 	__uint(max_entries, OUT_MAX * 2);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, __u64);
 } proxies __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, ABOUT_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, struct about);
@@ -91,7 +92,6 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, OUT_MAX);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, char[OUT_NAME]);
 } names __weak SEC(".maps");
