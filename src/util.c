@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <arpa/inet.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include "daemon.h"
+
+static int epfd = -1;
+
+time_t now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec;
+}
+
+void watch_init(void)
+{
+	epfd = epoll_create1(EPOLL_CLOEXEC);
+	if (epfd < 0)
+		die("epoll: %s", strerror(errno));
+}
+
+void wait_for_events(int timeout)
+{
+	struct epoll_event events[16];
+	int i, n = epoll_wait(epfd, events, 16, timeout);
+
+	if (n < 0 && errno != EINTR)
+		die("epoll: %s", strerror(errno));
+	for (i = 0; i < n; i++) {
+		struct source *src = events[i].data.ptr;
+
+		src->ready(src);
+	}
+}
+
+void watch(struct source *src)
+{
+	struct epoll_event ev = { .events = EPOLLIN, .data.ptr = src };
+
+	if (epoll_ctl(epfd, EPOLL_CTL_ADD, src->fd, &ev))
+		die("epoll: %s", strerror(errno));
+}
+
+void unwatch(struct source *src)
+{
+	epoll_ctl(epfd, EPOLL_CTL_DEL, src->fd, NULL);
+}
+
+bool is_v4(const struct ip *ip)
+{
+	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
+}
+
+bool is_zero(const struct ip *ip)
+{
+	return !ip->a[0] && !ip->a[1] && !ip->a[2] && !ip->a[3];
+}
+
+const char *ip_str(const struct ip *ip)
+{
+	static char buf[INET6_ADDRSTRLEN];
+
+	if (is_v4(ip))
+		inet_ntop(AF_INET, &ip->a[3], buf, sizeof(buf));
+	else
+		inet_ntop(AF_INET6, ip, buf, sizeof(buf));
+	return buf;
+}

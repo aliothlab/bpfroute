@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#define pr_fmt(fmt) "config: " fmt
+#include <arpa/inet.h>
+#include <stdlib.h>
+#include <string.h>
+#include "daemon.h"
+#include "table.h"
+
+#define MAPPED htonl(0xffff)
+
+static void *alloc(size_t n, size_t size)
+{
+	void *p = calloc(n ? n : 1, size);
+
+	if (!p)
+		die("out of memory");
+	return p;
+}
+
+static int by_length(const void *a, const void *b)
+{
+	const struct net_bits *x = a, *y = b;
+
+	if (x->net.len != y->net.len)
+		return x->net.len < y->net.len ? -1 : 1;
+	return memcmp(&x->net.ip, &y->net.ip, sizeof(x->net.ip));
+}
+
+/* the address with only its first len bits, counted over all 128 */
+static struct ip masked(const struct ip *ip, unsigned int len)
+{
+	struct ip m = *ip;
+	unsigned int i;
+
+	for (i = 0; i < 4; i++) {
+		if (len >= (i + 1) * 32)
+			continue;
+		m.a[i] = len <= i * 32 ?
+				 0 :
+				 m.a[i] & htonl(~0u << ((i + 1) * 32 - len));
+	}
+	return m;
+}
+
+/* Sorts the prefixes, joins the equal ones, and gives each the conditions of
+ * the prefixes around it.
+ */
+static size_t enclose(struct net_bits *e, size_t n)
+{
+	unsigned int shift = n && e[0].net.v4 ? 96 : 0;
+	bool present[129] = {};
+	struct net_bits key, *outer;
+	size_t i, m = 0;
+	int len;
+
+	qsort(e, n, sizeof(*e), by_length);
+	for (i = 0; i < n; i++) {
+		if (m && !by_length(&e[m - 1], &e[i]))
+			e[m - 1].bits |= e[i].bits;
+		else
+			e[m++] = e[i];
+	}
+	for (i = 0; i < m; i++) {
+		for (len = e[i].net.len - 1; len >= 0; len--) {
+			if (!present[len])
+				continue;
+			key.net.len = len;
+			key.net.ip = masked(&e[i].net.ip, shift + len);
+			outer = bsearch(&key, e, i, sizeof(*e), by_length);
+			if (outer) {
+				e[i].bits |= outer->bits;
+				break;
+			}
+		}
+		present[e[i].net.len] = true;
+	}
+	return m;
+}
+
+static __u8 class_of(struct table *t, __u64 bits)
+{
+	int i;
+
+	for (i = 0; i < t->nclasses; i++)
+		if (t->class_bits[i] == bits)
+			return i;
+	if (i == CLASS_SPLIT)
+		die("too many combinations of address sets");
+	t->class_bits[t->nclasses++] = bits;
+	return i;
+}
+
+static size_t new_page(struct table *t)
+{
+	if (t->npages == 1 << 16)
+		die("too many pages of addresses");
+	if (!(t->npages & (t->npages - 1))) {
+		t->pages = realloc(t->pages, (t->npages ? t->npages * 2 : 1) *
+						     sizeof(*t->pages));
+		if (!t->pages)
+			die("out of memory");
+	}
+	return t->npages++;
+}
+
+static void build4(const struct net_bits *nets, size_t n, struct table *t)
+{
+	__u64 *top = alloc(1 << 16, sizeof(*top)), **detail, *slots;
+	int uniform[256];
+	struct net_bits *e;
+	__u32 host, i, j, count;
+	size_t k, page;
+
+	detail = alloc(1 << 16, sizeof(*detail));
+	t->nets4 = alloc(2 * n, sizeof(*t->nets4));
+	for (k = 0; k < n; k++) {
+		if (!nets[k].net.v4 || nets[k].net.len > 16)
+			continue;
+		host = ntohl(nets[k].net.ip.a[3]) >> 16;
+		count = 1u << (16 - nets[k].net.len);
+		for (i = 0; i < count; i++)
+			top[host + i] |= nets[k].bits;
+	}
+	for (k = 0; k < n; k++) {
+		if (!nets[k].net.v4 || nets[k].net.len <= 16)
+			continue;
+		host = ntohl(nets[k].net.ip.a[3]);
+		i = host >> 16;
+		if (!detail[i]) {
+			detail[i] = alloc(256, sizeof(**detail));
+			for (j = 0; j < 256; j++)
+				detail[i][j] = top[i];
+		}
+	}
+	for (k = 0; k < n; k++) {
+		if (!nets[k].net.v4 || nets[k].net.len <= 16)
+			continue;
+		host = ntohl(nets[k].net.ip.a[3]);
+		slots = detail[host >> 16];
+		if (nets[k].net.len > 24) {
+			t->nets4[t->nnets4++] = nets[k];
+			continue;
+		}
+		count = 1u << (24 - nets[k].net.len);
+		for (j = 0; j < count; j++)
+			slots[((host >> 8) & 0xff) + j] |= nets[k].bits;
+	}
+	count = t->nnets4;
+	for (k = 0; k < count; k++) {
+		host = ntohl(t->nets4[k].net.ip.a[3]);
+		e = &t->nets4[t->nnets4++];
+		*e = t->nets4[k];
+		e->net.len = 24;
+		e->net.ip.a[3] = htonl(host & ~0xffu);
+		e->bits = detail[host >> 16][(host >> 8) & 0xff];
+	}
+	t->nnets4 = enclose(t->nets4, t->nnets4);
+
+	class_of(t, 0);
+	memset(uniform, -1, sizeof(uniform));
+	for (i = 0; i < 1 << 16; i++) {
+		if (!detail[i]) {
+			j = class_of(t, top[i]);
+			if (uniform[j] < 0) {
+				uniform[j] = new_page(t);
+				memset(&t->pages[uniform[j]], j,
+				       sizeof(*t->pages));
+			}
+			t->tops[i] = uniform[j];
+			continue;
+		}
+		page = new_page(t);
+		for (j = 0; j < 256; j++)
+			t->pages[page].class[j] = class_of(t, detail[i][j]);
+		t->tops[i] = page;
+		free(detail[i]);
+	}
+	for (k = 0; k < t->nnets4; k++) {
+		if (t->nets4[k].net.len != 24)
+			continue;
+		host = ntohl(t->nets4[k].net.ip.a[3]);
+		t->pages[t->tops[host >> 16]].class[(host >> 8) & 0xff] =
+			CLASS_SPLIT;
+	}
+	free(detail);
+	free(top);
+}
+
+void table_build(const struct net_bits *nets, size_t n, struct table *t)
+{
+	size_t k;
+
+	memset(t, 0, sizeof(*t));
+	build4(nets, n, t);
+	t->nets6 = alloc(n, sizeof(*t->nets6));
+	for (k = 0; k < n; k++)
+		if (!nets[k].net.v4)
+			t->nets6[t->nnets6++] = nets[k];
+	t->nnets6 = enclose(t->nets6, t->nnets6);
+}
+
+static __u64 longest(const struct net_bits *e, size_t n, const struct ip *ip,
+		     unsigned int shift)
+{
+	struct net_bits key;
+	const struct net_bits *hit;
+	int len;
+
+	for (len = 128 - shift; len >= 0; len--) {
+		key.net.len = len;
+		key.net.ip = masked(ip, shift + len);
+		hit = bsearch(&key, e, n, sizeof(*e), by_length);
+		if (hit)
+			return hit->bits;
+	}
+	return 0;
+}
+
+/* as the kernel does it */
+__u64 table_lookup(const struct table *t, const struct ip *ip)
+{
+	__u32 host = ntohl(ip->a[3]);
+	__u8 class;
+
+	if (ip->a[0] || ip->a[1] || ip->a[2] != MAPPED)
+		return longest(t->nets6, t->nnets6, ip, 0);
+	class = t->pages[t->tops[host >> 16]].class[(host >> 8) & 0xff];
+	if (class != CLASS_SPLIT)
+		return t->class_bits[class];
+	return longest(t->nets4, t->nnets4, ip, 96);
+}

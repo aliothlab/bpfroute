@@ -1,0 +1,435 @@
+# bpfroute
+
+分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出口，决定在内核（BPF）里做。它不解析域名，不实现代理协议，不改流量的内容。
+
+## 安装
+
+Arch Linux：包 `bpfroute-git`，PKGBUILD 在 [aliothlab/archrepo](https://github.com/aliothlab/archrepo) 的 `packages/bpfroute-git/`。
+
+从源码：
+
+```bash
+sudo pacman -S --needed base-devel clang bpf libbpf systemd-libs
+```
+
+```bash
+make
+```
+
+```bash
+make check
+```
+
+```bash
+sudo make install
+```
+
+装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出口；已有配置时不覆盖）。只有这一个程序。
+
+## 配置
+
+`/etc/bpfroute/bpfroute.conf`。五段，各写一次，顺序固定：
+
+```
+global   { 程序自己的设置和它留给系统的接口 }
+outbound { 出口 }
+set      { 事先知道的地址集合和域名集合 }
+dns      { 哪些 DNS 查询由它接管 }
+route    { 哪条流走哪个出口 }
+```
+
+三种写法，一行一条，`#` 之后是注释：
+
+| 写法 | 用在 |
+| --- | --- |
+| `名字 { … }` | 段、出口、集合、`route` 里的一层嵌套 |
+| `属性 = 值[, 值]` | `global`、`outbound` |
+| `条件(值[, 值]) [&& 条件(…)] -> 去向` | `dns`、`route` |
+
+没有写的就没有：没有内置的出口、集合、端口、默认去向。
+
+### global
+
+```
+global {
+	not-ready = reject
+	lan       = wlan0, vz-nspawn
+	dns-cache = 4096
+	mark {
+		tproxy = 1
+		direct = 2
+		hijack = 4
+	}
+	rule {
+		priority = 900
+		table    = 100
+	}
+	monitor {
+		listen = 127.0.0.1:7799
+		geoip  = /var/lib/ipinfo/ipinfo_lite.mmdb
+	}
+}
+```
+
+| | 含义 | 不写 |
+| --- | --- | --- |
+| `not-ready = reject` | 开机后第一次加载完成之前，以及加载失败期间，本机不能发起连接 | 这段时间本机直连 |
+| `lan = 接口, …` | 把本机当路由器的设备所在的接口（容器网桥、热点）。从这些接口进来、要转发出去的流量按 `route` 走，没有哪条规则匹配就落到 `final`；它们发到 53 端口的查询按 `dns` 走 | 没有来宾：别的机器经本机转发的流量它一概不碰，照内核和防火墙的规则走 |
+| `dns-cache = 条数` | 被接管的查询的答案留多少条（1 到 65536），见“dns” | 不留，每次查询都问上游 |
+| `mark.tproxy` | 交给代理的包带的标记 | 有 `tproxy` 出口时必须写 |
+| `mark.direct` | 来宾的直连包带的标记 | 不打标记 |
+| `mark.hijack` | 来宾被接管的 DNS 查询带的标记 | 不打标记 |
+| `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 有 `tproxy` 出口时必须写 |
+| `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出口、是哪条规则定的。`listen` 是它的地址和端口，只能是回环地址；`geoip` 是归属库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
+
+标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack`，否则来宾的 DNS 查询到不了本程序。例子，来宾只有程序判为直连的才转发，没经程序判过的一律出不去：
+
+```
+table inet filter {
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        iifname { "wlan0", "vz-nspawn" } meta mark 2 accept
+    }
+}
+```
+
+### outbound
+
+```
+outbound {
+	direct {
+		type = direct
+		dns  = 127.0.0.53
+	}
+	main {
+		type  = tproxy
+		port  = 34684
+		dns   = 1.1.1.1, 2606:4700:4700::1111
+		owner = ss-local
+	}
+}
+```
+
+| | 含义 |
+| --- | --- |
+| `type = direct` | 不经代理 |
+| `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
+| `dns` | 走这个出口的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答换下一个）；`none` 表示这个出口的查询一律被拒绝 |
+| `owner` | 只有这个用户的套接字能成为这个出口 |
+
+不写 `owner` 时，谁在这个端口上监听谁就是代理：代理没在运行的时候，本机任何用户都可以占住端口冒充它。
+
+### set
+
+```
+set {
+	ipset private {
+		10.0.0.0/8 192.168.0.0/16
+		fc00::/7
+	}
+	ipset cn {
+		file(cn.ip)
+	}
+	domain cn {
+		file(cn.domain)
+	}
+	domain reddit {
+		reddit.com redd.it
+	}
+}
+```
+
+`ipset` 的元素是地址或前缀，`domain` 的元素是域名（连同它的所有子域名）；元素用空白分隔。`file(路径)` 读一个文件，一行一个元素；相对路径在 `/var/lib/bpfroute/` 下找。两种集合各有各的名字空间，用 `@名字` 引用。
+
+### dns
+
+```
+dns {
+	proc(resolvectl)                              -> pass
+	unix(/run/systemd/resolve/io.systemd.Resolve) -> reject
+	skuid(systemd-resolve)                        -> pass
+	dport(53)                                     -> hijack
+}
+```
+
+从上到下第一条匹配的生效，都不匹配就是 `pass`。
+
+| 去向 | |
+| --- | --- |
+| `hijack` | 这个查询由本程序接管：先按 `route` 给它定出口（来源条件照常，`domain()` 看被查的名字），再转给那个出口的 `dns`；出口是 `reject` 或者 `dns = none` 时回答 REFUSED。答案里的地址会被记下来，之后连这些地址的连接能被 `domain()` 匹配 |
+| `pass` | 不接管：这个包按 `route` 当作普通流量走 |
+| `reject` | 只和 `unix()` 一起用：本机进程对这个 Unix 套接字的 `connect()` 得到 `ECONNREFUSED` |
+
+不写 `dns` 段：DNS 不被接管，`domain()` 不能用。
+
+上面四行各管一件事：
+
+| 行 | 作用 |
+| --- | --- |
+| `unix(…) -> reject` | 发行版自带的 `nsswitch.conf`（`hosts:` 里有 `resolve [!UNAVAIL=return]`）下，glibc 不发 53 端口的包，而是经这个套接字把名字交给 systemd-resolved，离开本机的查询全是 systemd-resolved 的，分不出是谁问的。连不上这个套接字时 glibc 按 `nsswitch.conf` 往下走到 `dns`，自己向 `/etc/resolv.conf` 里的地址发 53 端口的查询，这个查询带着发起进程的身份，被下面的 `hijack` 接管 |
+| `proc(resolvectl) -> pass` | `resolvectl` 也用这个套接字，写在前面让它照常 |
+| `skuid(systemd-resolve) -> pass` | systemd-resolved 自己向上游发的查询不接管（`direct` 的 `dns = 127.0.0.53` 靠它回答） |
+| `dport(53) -> hijack` | 其余发到 53 端口的查询，本机的和 `lan` 里的 |
+
+`unix()` 由内核安全模块的钩子 `socket_connect` 执行，只判断本机网络命名空间里的进程；容器里的 systemd-resolved 不受影响。它要求内核启用了 BPF LSM（Arch 的内核是启用的），不满足时程序报错退出，不会悄悄不生效：
+
+```bash
+cat /sys/kernel/security/lsm
+```
+
+输出里要有 `bpf`。不写 `unix()` 这一行时这个钩子不加载。
+
+`dns-cache`：每个出口各有一份。只留经 UDP 来的、只问一个问题、不带 EDNS 选项的普通查询的答案；键是出口、问题（名字不分大小写）和查询里影响答案的标志位。留多久由答案里最小的 TTL 定；“不存在”的答案要带着区的 SOA 才留，时间再受 SOA 的 minimum 限制；被截断的、出错的、TTL 为 0 的不留。从缓存回答时 TTL 按已经过去的时间减掉，答案里的地址照样记给 `domain()`。条数满了丢掉最久没用的。`bpfroute forget` 连它一起清空，重启服务也清空。
+
+### route
+
+```
+route {
+	skuid(systemd-resolve) -> direct
+	iifname(vz-nspawn) {
+		smac(02:00:00:00:00:01) -> proton
+		dport(853)              -> reject
+	}
+	skgid(tproxy-direct)       -> direct
+	unit(steam.slice)          -> proton
+	proc(steam) && proto(udp)  -> direct
+	dport(3478, 5349, 19302)   -> reject
+	domain(hltv.org, @reddit)  -> proton
+	domain(@cn)                -> direct
+	daddr(@private, @cn)       -> direct
+	final                      -> main
+}
+```
+
+从上到下第一条匹配的生效。括号里的值是“任一”，`&&` 连起来的条件是“全部”。`名字 { … }` 只嵌一层：外面的条件成立才看里面的，里面都不匹配就接着往下。`final` 必须有，写在最后。去向是出口名或 `reject`。
+
+`reject` 由程序自己执行，不经过防火墙：
+
+| 谁 | 得到什么 |
+| --- | --- |
+| 本机进程 | TCP 的 `connect` 得到 `ECONNREFUSED`，UDP 的发送得到 `EPERM` |
+| 来宾，TCP | RST |
+| 来宾，其余（UDP、分片、带 IP 选项的 TCP） | ICMP 端口不可达，来源是本机在该接口上的地址 |
+
+| 条件 | 匹配 | 对谁成立 |
+| --- | --- | --- |
+| `skuid(用户)` `skgid(组)` | 创建套接字的用户、组 | 本机进程 |
+| `proc(名字)` | 进程的可执行文件名（不含目录，最长 63 字节），创建套接字时取 | 本机进程 |
+| `unit(单元)` | 进程在这个 systemd 单元里，或在它下面任意一层；写单元的全名（`.service` `.scope` `.slice`），创建套接字时取 | 本机进程 |
+| `iifname(接口)` | 流量进来的接口，必须是 `lan` 里的 | 来宾 |
+| `smac(MAC)` `saddr(地址, @集合)` | 来源的 MAC、地址 | 来宾 |
+| `daddr(地址, @集合)` | 目的地址 | 都 |
+| `dport(端口, 起-止)` `proto(tcp, udp)` | 目的端口、协议 | 都 |
+| `domain(域名, @集合)` | 被查的名字；连接的目的地址是不是这些名字解析出来的 | 都 |
+| `unix(路径)` | `connect()` 的目标是这个 Unix 套接字；只在 `dns` 里，去向只能是 `reject` 或 `pass` | 本机进程 |
+
+来宾是从 `lan` 里的接口进来、要转发出去的流量；别的接口上经本机转发的流量不归它管。发给本机自己的流量不归它管。一条规则里同时写本机进程的条件和来宾的条件是错误。
+
+每条流的出口在它开始时定下，之后不变。
+
+改完先检查，不碰内核：
+
+```bash
+bpfroute check
+```
+
+## 它在系统里动的东西
+
+| | 启动时 | `bpfroute unload` 时 |
+| --- | --- | --- |
+| `/sys/fs/bpf/bpfroute/` | 内核里的程序和表 | 删掉 |
+| 路由规则 `fwmark mark.tproxy lookup rule.table`，IPv4 和 IPv6 | 装上，被别的程序删掉就补回 | 删掉 |
+| 路由 `local default dev lo table rule.table`，IPv4 和 IPv6 | 同上 | 删掉 |
+| `net.ipv4.conf.lo.accept_local` | 设为 1 | 改回原值 |
+
+规则和路由的 protocol 是 `kernel`，systemd-networkd 不会清掉这一类。规则万一不在，带标记的包被丢弃，不会直接出去。
+
+别的它都不碰：不改 systemd-resolved、systemd-networkd、nftables、`nsswitch.conf` 的配置，也不需要它们为它做特别的配置。不需要 dnsmasq。
+
+## 地址表和域名表
+
+`/var/lib/bpfroute/cn.ip`：一行一个前缀，IPv4 和 IPv6 都在里面。`/var/lib/bpfroute/cn.domain`：一行一个域名。文件名是 `set` 里 `file()` 写的那个；文件由你自己准备和更新。
+
+表更新后让它生效：
+
+```bash
+bpfroute check && systemctl restart bpfroute
+```
+
+## 日常
+
+改了配置：
+
+```bash
+sudo systemctl restart bpfroute
+```
+
+重启期间内核里的程序和状态不动，已有的连接不断，没有流量绕过。守护进程停着时分流照常，有四件事等它回来：被接管的 DNS 查询没人回答；sslocal 重启后 UDP 出口的登记；新出现的网卡和本机新拿到的地址；被删掉的路由规则。
+
+出口那几段（名字、端口、`owner`、顺序）变了的话，内核里记着的流全部作废：来宾的 TCP 连接断开重连，本机的不受影响。域名集合没变的 `domain()` 条件，记下的地址继续有效。
+
+忘掉记下的地址，清空 `dns-cache`：
+
+```bash
+sudo bpfroute forget
+```
+
+一个地址、域名或 URL 走哪个出口，现在有哪些连接连着它：
+
+```bash
+sudo bpfroute route www.reddit.com
+```
+
+列出来的只有还在的连接：本机的 TCP 是套接字还在的，来宾的 TCP 是还没有两端都发过 FIN、也没有被 RST 的，UDP 是最近 120 秒内有过包的；后面带着空闲了多少秒。
+
+## 日志
+
+```bash
+journalctl -t bpfroute
+```
+
+里面是程序本身做的事：启动的每一步、读了什么配置、装入了多少程序、改了系统的哪些地方、挂上和放开了哪些接口、监测和转发器出了什么事。一条连接走了哪个出口不写日志，看监测或者 `bpfroute route`。
+
+```
+version v0.1.0 starts on Linux 7.3.11-arch1-1 with /etc/bpfroute/bpfroute.conf
+load: the programs of the run before go on routing until they are exchanged
+config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53
+load: 25 programs are in the kernel
+net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added
+net: wlan0 (6): attached, its guests are routed
+ready
+```
+
+行首是模块，可以只看一个：`journalctl -t bpfroute -g '^net:'`；加 `-p warning` 只看出了问题的。每一种日志、它的级别、怎样打开更细的一级，都在 [doc/log.md](doc/log.md)。
+
+## 监测
+
+配置里写了 `monitor` 才有。打开 `listen` 的地址，例如 http://127.0.0.1:7799 。
+
+页面按谁发起的分三组：
+
+- **本机发起**：每个进程去了哪里、走哪个出口。
+- **连进本机**：每个在听的服务；点开是各个客户端的地址和连接数。
+- **来宾**：每个容器（登记的名字）或设备（地址）去了哪里、走哪个出口。
+
+被接管的 DNS 查询列在问的那个进程或设备下面：问了什么、哪个出口答的。鼠标停在出口标签上是定下这条连接的那条规则。只留在本机之内的流量不显示。
+
+进程名是可执行文件的名字，从内核来；程序里没有写死任何一个，换代理、换服务都不用改。后端只报事实，`/events` 的格式是固定的，写在 [doc/monitor.md](doc/monitor.md)，可以拿它自己做别的页面。
+
+出口和规则是分流当时的判定，不是事后从 conntrack 标记反推的；不抓包、不扫 `/proc`、不读 nftables。因此不显示没有进程在听的入站包（ICMP、扫描）和监测启动之前就已经建立的连接；没被接管的 DNS 查询（`dns` 里判为 `pass` 的）显示为普通连接。
+
+代理服务替哪个客户端发起了哪条出站连接，只有它自己知道，内核里没有这层关系，页面不猜：客户端在“连进本机”，它替客户端发起的在“本机发起”，分开列。
+
+它是守护进程的一个子进程：启动后放弃全部权限，用 Landlock 把文件系统收到只剩系统消息总线（容器名从那里来）和归属库所在的目录，手里只有事件流和两张只读的表。它退出不影响分流，守护进程会把它重新起起来。页面没有登录，所以只允许回环地址，并且拒绝 Host 不是这个地址的请求。只在内存里保留最近的记录，还开着的连接不管多早开始都留着。内核不为每条连接唤醒它：页面开着时它每 100 毫秒取一次事件，没有页面开着时每秒一次，积压到环的四分之一才提前叫它。
+
+归属（国家、AS）来自 IPinfo Lite（CC BY-SA 4.0）的 `ipinfo_lite.mmdb`，下载它需要一个免费令牌。文件放在 `geoip` 写的路径上，由你自己下载和定期更新。不配这一步也能用，只是不显示归属。
+
+页面内嵌了 Google Sans Flex 字体（OFL 1.1，见 `FONT-LICENSES.txt`），不从网络加载任何东西。
+
+## 开机时起不来
+
+写了 `not-ready = reject` 时：第一次加载期间以及加载失败的整段时间里，本机只能应答别人发起的 TCP 连接（ssh）、拿地址，不能发起连接；来宾不通。服务每 5 秒重试一次。要先恢复直连：
+
+```bash
+sudo systemctl stop bpfroute
+```
+
+```bash
+sudo bpfroute unload
+```
+
+配置写错时程序在碰内核之前就退出，正在运行的那一份不受影响。
+
+## 行为上要知道的
+
+- 转发的流量只管 `lan` 里的接口。别的接口上经本机转发的流量照内核和防火墙原来的规则走。
+- `unix() -> reject` 拦的是 `connect()`。经 D-Bus 找 systemd-resolved 的程序（`org.freedesktop.resolve1`）不经过这个套接字，它们的名字照旧由 systemd-resolved 问它的上游，不按 `route` 分。
+- `dns-cache` 只管经 UDP 来的查询；经 TCP 来的每次都问上游。
+- `domain()` 认的是本程序回答过的地址。浏览器自己的 DoH、`/etc/hosts`、程序启动前别处缓存的地址不在其中，这些连接按 `daddr()` 和后面的规则走。
+- `br_netfilter` 加载时，同一网桥上容器之间的包会经过防火墙的 forward 链；本程序和容器出网不受影响。
+- 绑定到网卡的套接字（`SO_BINDTODEVICE`）也分流。
+- 套接字绑在不属于本机的地址上时不能 `connect`（代理除外）。
+- 来宾的包按来源地址做严格的反向路径检查，来宾接口要开着转发；内核里没有记录的 TCP 中途包被拒绝。
+- 来宾被拒绝的包就地改写成回包，从进来的接口发回去。RST 按 RFC 9293 3.10.7.1；ICMP 引用原包至多 548（IPv4）、1232（IPv6）字节。同一条流每秒至多回应一次。只丢弃、不回应的：发给广播或多播的、来源不是单个主机的、本身是 RST 的、本机在该接口上没有同一协议的地址时的 ICMP。
+- 来宾用本机的哪个地址找本机的 UDP 服务，应答就从哪个地址发出（服务自己指定了来源地址的除外）。内核对 TCP 本来如此；对 UDP 它取出接口的地址，来宾找的若是本机另一个接口上的地址，应答就对不上。
+- 上联可以是没有二层头的接口（WireGuard、ipip、sit、ip6tnl）。
+- IPv6 扩展头越过去看端口，最多八层；更多的、被截断的，丢弃。叠了两层以上 VLAN 标签的来宾的帧，丢弃。
+- 转发器的端口在本机地址上只有 root 能绑定，守护进程停着时也一样。它在两次启动之间不变；第一次由内核挑一个没人用的。
+- 代理答复 UDP 时要绑定对面的地址和端口。本机若有别的程序在同一个端口号上监听所有地址又没有设 `SO_REUSEADDR`，和对面这个端口的 UDP 就收不到答复，这是 TPROXY 本身的限制。
+- 同时记得住的来宾的流至多 32768 条，再多时最久没动的让位；让位的若是还开着的 TCP 连接，它会收到 RST。
+- shadowsocks-rust 1.25.0 的 sslocal 自己有一个毛病：客户端 500 毫秒内不先说话的 TCP 连接，大约每 901 条断一条（上游 issue 2184，之后的提交 `a981de7b` 修复）。和本程序无关，但会在经代理的连接上看到。
+- 代理不能是 MPTCP 监听；本机程序用 MPTCP 往外连没有限制。
+- TCP、UDP 之外的协议（ICMP、SCTP）和原始套接字：本机的直连，来宾的不打标记。
+- 内核自己建的套接字（比如 WireGuard）不分流。
+- 程序加载之前就开着的套接字，只知道它的用户和组：`proc()`、`unit()` 对它不成立，监测页面把连到它的客户端列在“未知进程”加端口下。服务排在网络之前启动，正常开机没有这样的套接字；`bpfroute unload` 之后再启动、或者升级后旧版本留下的表被清空时会有，重启那个服务或者机器就没有了。
+- `proc()` 看的是可执行文件的名字：改 `argv[0]`、线程名不影响；脚本看到的是解释器（`python3.14`）；同名的另一个文件也匹配。它是方便，不是隔离。
+- `unit()` 看的是进程所在 cgroup 的路径里有没有一层叫这个名字，系统的单元、用户会话里同名的单元、手工建的同名 cgroup 都算。系统单元的 cgroup 只有 root 能动；用户会话里的由用户自己决定，和组一样。单元没在运行就什么都不匹配。
+- `unit()` 在 cgroup 建立时认它，在它对外可见之前，所以单元里第一个进程的第一个套接字就已经按规则走；程序启动时已经存在的，启动时找一遍。路径超过 1022 字节的 cgroup 不认；同时记得住的至多 65536 个。
+- 按 MAC 匹配的来宾，同一网段里的设备可以伪造它的 MAC。
+- 每个 `tproxy` 出口要是一个双栈监听（`[::]`）：每个出口每种协议只登记一个套接字。
+
+## 对内核的依赖
+
+| | 用到的 | 内核升级时 |
+| --- | --- | --- |
+| 给用户态的稳定接口 | 挂载点（cgroup 的套接字钩子、tcx、sk_lookup、sockops、套接字迭代器、LSM、tracepoint）、helper、表的类型、`struct sockaddr_un` | 不变 |
+| 按名字找的内核字段 | `task_struct` 的 `tgid` `cred` `mm` `nsproxy`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket.file`；`sock.sk_socket`；`sock_common` 的地址、端口、族、状态；套接字迭代器上下文的 `udp_sk` `sk_common` `uid` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
+| tracepoint `cgroup_mkdir` `cgroup_rmdir` 的参数；`cgroup` 的 `kn` `root`，`kernfs_node.id`，`cgroup_root.hierarchy_id` | `(struct cgroup *, const char *)`。只在写了 `unit()` 时用 | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
+| LSM 钩子 `socket_connect` 的参数 | `(struct socket *, struct sockaddr *, int)` | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
+
+不用 kfunc。需要 7.3 或更新的内核。
+
+## 服务的权限
+
+`bpfroute.service` 只留 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，系统调用限制在 `@system-service` 和 `bpf`，文件系统只读。转发 TCP 查询的子进程先放掉从父进程带来的映射和描述符，丢掉全部权限，连上上游之后用 seccomp 把自己限制到读、写和记一条地址。
+
+监测是另一个子进程：只带着事件流和记答案的那条管道，另外以只读方式打开两张流表；绑好监听端口后设 `no_new_privs`，用 Landlock 把文件系统收到只读的 `/run/dbus` 和归属库所在目录，禁止再绑定或连接任何 TCP、UDP 端口，然后丢掉全部权限。其中任何一步失败它就退出，不会不受限地跑。
+
+不要给它加 `MemoryMax=`：每个套接字的那一小块状态记在这个服务的内存账上。
+
+## 设计
+
+[doc/requirements.md](doc/requirements.md) 是需求，[doc/design.md](doc/design.md) 是设计和取舍，[doc/log.md](doc/log.md) 是全部日志，[doc/test-plan.md](doc/test-plan.md) 是全部情况和每一步的预期。
+
+## 测试
+
+先有 `doc/test-plan.md` 里的表，测试按表里的编号报告，格式是 KTAP。`make check-plan KERNEL_SOURCE=内核源码目录` 检查表和测试一一对应，表里引用的每个内核函数都在源码里，`doc/log.md` 和源码里的日志也一一对应。
+
+| | 测什么 | 在哪里跑 |
+| --- | --- | --- |
+| `make check` | 配置语言、地址表、缓存、DNS 报文的解析、日志的格式，包括随机改坏的输入 | 任何机器，不需要 root |
+| `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
+| `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |
+| `test/net/run.py` | 外面的世界实际收到了什么 | 用完就扔的虚拟机 |
+
+内存和未定义行为的检查：
+
+```bash
+make clean check SANITIZE=address,undefined
+```
+
+`test/net/` 以 root 改写所在机器的网络配置、防火墙和 `/etc/bpfroute/`，所以只在虚拟机里跑。`test/vm/mkimage.sh` 用 pacstrap 做一个镜像，`test/vm/run.sh` 启动它、搭好环境、跑一条命令、把输出留在给它的目录里；内核日志里有任何抱怨都算失败：
+
+```bash
+sudo test/vm/mkimage.sh vm
+```
+
+```bash
+make bpfroute && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
+```
+
+`run.py` 后面可以跟段名只跑几段，`-v` 打印每一次检查。`test/net/laptop.py test/net/laptop.conf` 在同一个环境上跑一份只有两个出口、没有热点的配置。`test/net/wifi.sh up` 把上联和热点换成模拟无线网卡（WPA2），之后照常跑 `run.py`。`test/net/bench.py` 量内核程序的耗时。
+
+### 本程序在内核里花的时间
+
+`test/net/bench.py` 在一台按指令数计时的虚拟机里量（QEMU `-icount shift=0`，一条指令记 1 纳秒），这样结果不随机器的忙闲变化。数字是指令条数，不是真实时间；真实时间取决于机器。包括代理自己收发的包。
+
+| | 每个包或每条连接的指令数 |
+| --- | --- |
+| 本机 UDP，直连 / 代理，每个包 | 1.6 千 / 7.2 千 |
+| 来宾 UDP，直连 / 代理，每个包 | 1.9 千 / 7.2 千 |
+| 本机 TCP，直连 / 代理，从建立到关闭 | 13 千 / 31 千 |
+| 来宾 TCP，直连 / 代理，从建立到关闭 | 19 千 / 36 千 |
+
+已建立的本机 TCP 连接，发出一个包约 100 条，收到一个包约 140 条。守护进程常驻约 7 MB，监测子进程约 7 MB（大半是和别的进程共用的库），内核里的表 13 MB。除了被接管的 DNS 查询，包和连接都不经过用户态。

@@ -1,0 +1,752 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#define _GNU_SOURCE
+#define pr_fmt(fmt) "dns: " fmt
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <netinet/in.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <linux/audit.h>
+#include <linux/bpf.h>
+#include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <bpf/bpf.h>
+#include "cache.h"
+#include "daemon.h"
+
+/* Half of what the relay can have open at once is this host's alone, however
+ * many queries its guests send.
+ */
+#define MAX_PENDING 256
+#define GUESTS_PENDING (MAX_PENDING / 2)
+#define MAX_CHILDREN 32
+#define GUESTS_CHILDREN (MAX_CHILDREN / 2)
+#define MAX_ANSWERS 64
+#define DNS_TIMEOUT 5
+#define TCP_DEADLINE 15
+#define REFUSED 5
+
+struct pending {
+	struct source src;
+	struct sockaddr_in6 client;
+	struct in6_addr local;
+	time_t deadline;
+	__u64 bits;
+	size_t key_len;
+	__u8 key[CACHE_KEY];
+	char name[DNS_NAME];
+	__u8 type[4];
+	__u8 flags;
+	__u8 id[2];
+	__u8 out;
+	bool guest;
+};
+
+struct child {
+	pid_t pid;
+	bool guest;
+};
+
+static void on_query(struct source *src);
+static void on_connection(struct source *src);
+
+static int socks_fd;
+static int asks_fd;
+static int records_fd;
+static int forgets_fd;
+static __u32 forgets;
+static struct source udp = { on_query, -1 };
+static struct source tcp = { on_connection, -1 };
+static struct pending pendings[MAX_PENDING];
+static int npending;
+static int nguests_pending;
+static struct child children[MAX_CHILDREN];
+static unsigned int resolver_at[OUT_MAX];
+static void (*release)(void);
+static int notes_fd = -1;
+static __u8 msg[2 + 65535];
+
+/* The name of the one question, in lower case and without the final dot,
+ * and where the question ends; 0 when the message does not ask one question.
+ */
+static size_t question(const __u8 *m, size_t n, char *name)
+{
+	size_t at = 12, len = 0, i;
+	bool plain = true;
+	__u8 c;
+
+	if (n < 12 || m[4] || m[5] != 1)
+		return 0;
+	while (at < n && m[at]) {
+		if (m[at] > 63 || at + 1 + m[at] >= n ||
+		    len + m[at] + 1 >= DNS_NAME)
+			return 0;
+		for (i = 1; i <= m[at]; i++) {
+			c = m[at + i];
+			if (c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
+			plain &= c && c != '.';
+			name[len++] = c;
+		}
+		name[len++] = '.';
+		at += 1 + m[at];
+	}
+	name[plain && len ? len - 1 : 0] = '\0';
+	at += 5;
+	return at <= n ? at : 0;
+}
+
+static __u8 decide(__u64 truth)
+{
+	int i;
+
+	for (i = 0; i < conf.nroutes; i++)
+		if ((truth & conf.routes[i].need) == conf.routes[i].need)
+			return conf.routes[i].out;
+	return OUT_REJECT;
+}
+
+static bool answered_here(__u8 out)
+{
+	return out < conf.nouts && conf.outs[out].ndns;
+}
+
+/* turns the query into the answer that it is refused */
+static size_t refuse(__u8 *m, size_t end)
+{
+	m[2] = (m[2] & 0x79) | 0x80;
+	m[3] = 0x80 | REFUSED;
+	memset(m + 6, 0, 6);
+	return end;
+}
+
+/* Only addresses of the public internet are worth an outbound of their own. */
+static bool global_unicast(const struct ip *ip)
+{
+	__u32 a = ntohl(ip->a[3]);
+
+	if (!is_v4(ip))
+		return (ntohl(ip->a[0]) >> 29) == 1;
+	return a >> 24 && a >> 24 != 10 && a >> 24 != 127 && a >> 28 < 14 &&
+	       a >> 22 != (100 << 2 | 1) && a >> 16 != 0xa9fe &&
+	       a >> 20 != 0xac1 && a >> 16 != 0xc0a8;
+}
+
+static size_t skip_name(const __u8 *m, size_t n, size_t at)
+{
+	while (at < n) {
+		if (!m[at])
+			return at + 1;
+		if ((m[at] & 0xc0) == 0xc0)
+			return at + 2;
+		at += 1 + m[at];
+	}
+	return n + 1;
+}
+
+/* the addresses that a good answer holds */
+static int addresses(const __u8 *m, size_t n, struct ip *ips)
+{
+	unsigned int questions, answers, type, class, len;
+	size_t at = 12;
+	int found = 0;
+
+	if (n < 12 || !(m[2] & 0x80) || m[3] & 0x0f)
+		return 0;
+	questions = m[4] << 8 | m[5];
+	answers = m[6] << 8 | m[7];
+	if (answers > MAX_ANSWERS)
+		answers = MAX_ANSWERS;
+	while (questions--) {
+		at = skip_name(m, n, at) + 4;
+		if (at > n)
+			return 0;
+	}
+	while (answers--) {
+		at = skip_name(m, n, at);
+		if (at + 10 > n)
+			break;
+		type = m[at] << 8 | m[at + 1];
+		class = m[at + 2] << 8 | m[at + 3];
+		len = m[at + 8] << 8 | m[at + 9];
+		at += 10;
+		if (at + len > n)
+			break;
+		if (class == 1 && type == 1 && len == 4) {
+			ips[found] = (struct ip){ .a[2] = MAPPED };
+			memcpy(&ips[found++].a[3], m + at, 4);
+		} else if (class == 1 && type == 28 && len == 16) {
+			memcpy(&ips[found++], m + at, 16);
+		}
+		at += len;
+	}
+	return found;
+}
+
+/* The addresses of an answer get the domain conditions of the name asked. The
+ * monitor hears of every answer, the refusals too.
+ */
+static void record(const struct sockaddr_in6 *client, __u8 proto, __u8 out,
+		   const __u8 *m, size_t n, __u64 bits, bool cached)
+{
+	struct ip ips[MAX_ANSWERS];
+	int i, found = addresses(m, n, ips);
+	struct dns_note note;
+	size_t end;
+
+	for (i = 0; bits && i < found; i++)
+		if (global_unicast(&ips[i]) &&
+		    bpf_map_update_elem(records_fd, &ips[i], &bits, BPF_ANY))
+			pr_warn_ratelimited(
+				"an answer's address is not recorded: %s",
+				strerror(errno));
+	if (notes_fd < 0)
+		return;
+	memset(&note, 0, sizeof(note));
+	end = question(m, n, note.name);
+	if (!end)
+		return;
+	note.who.port = client->sin6_port;
+	note.who.proto = proto;
+	note.out = out;
+	memcpy(&note.who.ip, &client->sin6_addr, sizeof(note.who.ip));
+	note.qtype = m[end - 4] << 8 | m[end - 3];
+	note.rcode = m[3] & 0x0f;
+	note.cached = cached;
+	note.nips = found < DNS_NOTE_IPS ? found : DNS_NOTE_IPS;
+	memcpy(note.ips, ips, note.nips * sizeof(ips[0]));
+	if (write(notes_fd, &note, sizeof(note)) < 0 && errno != EAGAIN) {
+		close(notes_fd);
+		notes_fd = -1;
+	}
+}
+
+static bool asked_by(const struct sockaddr_in6 *client, __u8 proto,
+		     struct ask *ask)
+{
+	struct asker who = { .port = client->sin6_port, .proto = proto };
+
+	memcpy(&who.ip, &client->sin6_addr, sizeof(who.ip));
+	return !bpf_map_lookup_elem(asks_fd, &who, ask);
+}
+
+/* A socket to the resolver of an outbound that leaves through that outbound,
+ * whatever the rules say about this program.
+ */
+static int upstream(__u8 out, int type)
+{
+	const struct conf_out *o = &conf.outs[out];
+	const struct endpoint *e = &o->dns[resolver_at[out] % o->ndns];
+	struct sock_info info = { .kind = SOCK_HERE, .forced = out + 1 };
+	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
+				   .sin6_port = e->port };
+	struct sockaddr_in a4 = { .sin_family = AF_INET,
+				  .sin_port = e->port,
+				  .sin_addr.s_addr = e->ip.a[3] };
+	bool v4 = is_v4(&e->ip);
+	int fd = socket(v4 ? AF_INET : AF_INET6, type | SOCK_CLOEXEC, 0);
+
+	if (fd < 0)
+		return -1;
+	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
+	if (bpf_map_update_elem(socks_fd, &fd, &info, BPF_ANY) ||
+	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
+		    v4 ? sizeof(a4) : sizeof(a6))) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static void answer(const struct sockaddr_in6 *client,
+		   const struct in6_addr *local, size_t n)
+{
+	char control[CMSG_SPACE(sizeof(struct in6_pktinfo))] = {};
+	struct iovec iov = { msg, n };
+	struct msghdr mh = { .msg_name = (void *)client,
+			     .msg_namelen = sizeof(*client),
+			     .msg_iov = &iov,
+			     .msg_iovlen = 1,
+			     .msg_control = control,
+			     .msg_controllen = sizeof(control) };
+	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+	struct in6_pktinfo info = { .ipi6_addr = *local };
+
+	cm->cmsg_level = IPPROTO_IPV6;
+	cm->cmsg_type = IPV6_PKTINFO;
+	cm->cmsg_len = CMSG_LEN(sizeof(info));
+	memcpy(CMSG_DATA(cm), &info, sizeof(info));
+	sendmsg(udp.fd, &mh, MSG_DONTWAIT);
+}
+
+static void drop_pending(struct pending *p)
+{
+	unwatch(&p->src);
+	close(p->src.fd);
+	p->src.fd = -1;
+	npending--;
+	nguests_pending -= p->guest;
+}
+
+/* The cache's clock: the time asleep counts. */
+static time_t since_boot(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+	return ts.tv_sec;
+}
+
+/* `bpfroute forget` empties the cache as well. */
+static void forget_if_told(void)
+{
+	__u32 zero = 0, n = forgets;
+
+	bpf_map_lookup_elem(forgets_fd, &zero, &n);
+	if (n != forgets)
+		cache_clear();
+	forgets = n;
+}
+
+/* RFC 5452 9.1: an answer has the ID and the question of the query. One that a
+ * server cannot read may come back without its question.
+ */
+static bool answers_to(const struct pending *p, size_t n)
+{
+	char name[DNS_NAME];
+	size_t end;
+
+	if (n < 12 || memcmp(msg, p->id, sizeof(p->id)) || !(msg[2] & 0x80))
+		return false;
+	if (!msg[4] && !msg[5])
+		return msg[3] & 0x0f;
+	end = question(msg, n, name);
+	return end && !strcmp(name, p->name) &&
+	       !memcmp(msg + end - sizeof(p->type), p->type, sizeof(p->type));
+}
+
+static void on_reply(struct source *src)
+{
+	struct pending *p = container_of(src, struct pending, src);
+	ssize_t n = recv(src->fd, msg, sizeof(msg), MSG_DONTWAIT);
+
+	if (n < 0 && errno != EAGAIN)
+		drop_pending(p);
+	if (n < 0 || !answers_to(p, n))
+		return;
+	record(&p->client, IPPROTO_UDP, p->out, msg, n, p->bits, false);
+	if (p->key_len)
+		cache_put(p->out, p->key, p->key_len, p->flags, msg, n,
+			  since_boot());
+	answer(&p->client, &p->local, n);
+	drop_pending(p);
+}
+
+static void on_query(struct source *src)
+{
+	char control[CMSG_SPACE(sizeof(struct in6_pktinfo))];
+	struct iovec iov = { msg, sizeof(msg) };
+	struct sockaddr_in6 client;
+	struct msghdr mh = { .msg_name = &client,
+			     .msg_namelen = sizeof(client),
+			     .msg_iov = &iov,
+			     .msg_iovlen = 1,
+			     .msg_control = control,
+			     .msg_controllen = sizeof(control) };
+	size_t end, key_len = 0, room = 0, kept;
+	struct in6_pktinfo info = {};
+	struct pending *p = NULL;
+	__u8 key[CACHE_KEY], flags = 0;
+	char name[DNS_NAME];
+	struct cmsghdr *cm;
+	struct ask ask;
+	ssize_t n;
+	__u64 bits;
+	bool guest;
+	int i, fd;
+	__u8 out;
+
+	n = recvmsg(src->fd, &mh, MSG_DONTWAIT);
+	if (n < 12 || mh.msg_namelen != sizeof(client) || msg[2] & 0x80)
+		return;
+	for (cm = CMSG_FIRSTHDR(&mh); cm; cm = CMSG_NXTHDR(&mh, cm))
+		if (cm->cmsg_level == IPPROTO_IPV6 &&
+		    cm->cmsg_type == IPV6_PKTINFO)
+			memcpy(&info, CMSG_DATA(cm), sizeof(info));
+	if (!asked_by(&client, IPPROTO_UDP, &ask))
+		return;
+	end = question(msg, n, name);
+	if (!end)
+		return;
+	bits = conf_domain_bits(&conf, name);
+	out = decide(ask.bits | bits);
+	if (!answered_here(out)) {
+		end = refuse(msg, end);
+		record(&client, IPPROTO_UDP, out, msg, end, 0, false);
+		answer(&client, &info.ipi6_addr, end);
+		return;
+	}
+	if (conf.dns_cache) {
+		forget_if_told();
+		key_len = cache_key(msg, n, end, key, &flags, &room);
+	}
+	kept = key_len ? cache_get(out, key, key_len, flags, room, msg,
+				   since_boot(), msg) :
+			 0;
+	if (kept) {
+		record(&client, IPPROTO_UDP, out, msg, kept, bits, true);
+		answer(&client, &info.ipi6_addr, kept);
+		return;
+	}
+	guest = ask.ifindex;
+	if (guest && nguests_pending == GUESTS_PENDING)
+		return;
+	for (i = 0; i < MAX_PENDING && !p; i++)
+		if (pendings[i].src.fd < 0)
+			p = &pendings[i];
+	if (!p)
+		return;
+	fd = upstream(out, SOCK_DGRAM | SOCK_NONBLOCK);
+	if (fd < 0)
+		return;
+	if (send(fd, msg, n, 0) != n) {
+		close(fd);
+		return;
+	}
+	p->src = (struct source){ on_reply, fd };
+	p->client = client;
+	p->local = info.ipi6_addr;
+	p->deadline = now() + DNS_TIMEOUT;
+	p->bits = bits;
+	p->out = out;
+	p->key_len = key_len;
+	p->flags = flags;
+	memcpy(p->key, key, key_len);
+	memcpy(p->id, msg, sizeof(p->id));
+	memcpy(p->name, name, sizeof(name));
+	memcpy(p->type, msg + end - sizeof(p->type), sizeof(p->type));
+	p->guest = guest;
+	npending++;
+	nguests_pending += guest;
+	watch(&p->src);
+}
+
+bool dns_waiting(void)
+{
+	return npending;
+}
+
+/* A resolver that did not answer in time: the next query goes to the next. */
+void dns_expire(void)
+{
+	time_t t = now();
+	int i;
+
+	for (i = 0; i < MAX_PENDING; i++) {
+		if (pendings[i].src.fd < 0 || pendings[i].deadline >= t)
+			continue;
+		resolver_at[pendings[i].out]++;
+		drop_pending(&pendings[i]);
+	}
+}
+
+static bool read_all(int fd, __u8 *buf, size_t n)
+{
+	ssize_t got;
+
+	for (; n; n -= got, buf += got) {
+		got = read(fd, buf, n);
+		if (got <= 0)
+			return false;
+	}
+	return true;
+}
+
+static bool write_all(int fd, const __u8 *buf, size_t n)
+{
+	ssize_t put;
+
+	for (; n; n -= put, buf += put) {
+		put = write(fd, buf, n);
+		if (put <= 0)
+			return false;
+	}
+	return true;
+}
+
+/* one message with its length before it; 0 at the end of the stream */
+static size_t read_message(int fd)
+{
+	size_t n;
+
+	if (!read_all(fd, msg, 2))
+		return 0;
+	n = msg[0] << 8 | msg[1];
+	return read_all(fd, msg + 2, n) ? n : 0;
+}
+
+static bool write_message(int fd, size_t n)
+{
+	msg[0] = n >> 8;
+	msg[1] = n;
+	return write_all(fd, msg, n + 2);
+}
+
+#if defined(__x86_64__)
+#define NATIVE AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define NATIVE AUDIT_ARCH_AARCH64
+#else
+#error "no system call filter for this architecture"
+#endif
+#define ALLOW(nr)                                      \
+	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1), \
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+
+/* read, write, noting an address, and leaving */
+static bool confine(void)
+{
+	static struct sock_filter filter[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, arch)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NATIVE, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, nr)),
+		ALLOW(__NR_read),
+		ALLOW(__NR_write),
+		ALLOW(__NR_exit_group),
+		ALLOW(__NR_clock_gettime),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_bpf, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, BPF_MAP_UPDATE_ELEM, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+	};
+	static struct sock_fprog prog = { sizeof(filter) / sizeof(filter[0]),
+					  filter };
+
+	return !prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
+}
+
+/* The child that serves one TCP connection keeps the client's socket and the
+ * tables it needs; what its parent had mapped and open is gone before it
+ * reads anything. The first query decides the outbound; once the resolver is
+ * connected the child can only read, write and record addresses.
+ */
+static void serve(int client, const struct sockaddr_in6 *peer,
+		  const struct ask *ask)
+{
+	struct __user_cap_header_struct hdr = { _LINUX_CAPABILITY_VERSION_3,
+						0 };
+	struct timeval tv = { .tv_sec = DNS_TIMEOUT };
+	struct __user_cap_data_struct none[2] = {};
+	char name[DNS_NAME];
+	sigset_t unblocked;
+	__u8 out, first;
+	size_t n, end;
+	int up = -1;
+	__u64 bits;
+
+	sigemptyset(&unblocked);
+	sigprocmask(SIG_SETMASK, &unblocked, NULL);
+	alarm(TCP_DEADLINE);
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	client = fcntl(client, F_DUPFD, 8);
+	records_fd = fcntl(records_fd, F_DUPFD, 8);
+	socks_fd = fcntl(socks_fd, F_DUPFD, 8);
+	if (notes_fd >= 0)
+		notes_fd = fcntl(notes_fd, F_DUPFD, 8);
+	release();
+	if (dup2(client, 3) < 0 || dup2(records_fd, 4) < 0 ||
+	    dup2(socks_fd, 5) < 0 || (notes_fd >= 0 && dup2(notes_fd, 6) < 0) ||
+	    syscall(SYS_close_range, notes_fd < 0 ? 6 : 7, ~0U, 0) ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+	    syscall(SYS_capset, &hdr, none))
+		_exit(1);
+	client = 3;
+	records_fd = 4;
+	socks_fd = 5;
+	notes_fd = notes_fd < 0 ? -1 : 6;
+	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+	for (first = OUT_LOCAL;; first = out) {
+		n = read_message(client);
+		end = question(msg + 2, n, name);
+		if (!end)
+			break;
+		bits = conf_domain_bits(&conf, name);
+		out = decide(ask->bits | bits);
+		if (!answered_here(out))
+			out = OUT_REJECT;
+		if (first == OUT_LOCAL) {
+			if (out != OUT_REJECT) {
+				up = upstream(out, SOCK_STREAM);
+				if (up < 0)
+					break;
+				setsockopt(up, SOL_SOCKET, SO_RCVTIMEO, &tv,
+					   sizeof(tv));
+				setsockopt(up, SOL_SOCKET, SO_SNDTIMEO, &tv,
+					   sizeof(tv));
+			}
+			if (!confine())
+				break;
+		} else if (out != first) {
+			break;
+		}
+		if (out == OUT_REJECT) {
+			n = refuse(msg + 2, end);
+			record(peer, IPPROTO_TCP, out, msg + 2, n, 0, false);
+		} else {
+			if (!write_message(up, n))
+				break;
+			n = read_message(up);
+			if (!n)
+				break;
+			record(peer, IPPROTO_TCP, out, msg + 2, n, bits, false);
+		}
+		if (!write_message(client, n))
+			break;
+	}
+	_exit(0);
+}
+
+static void on_connection(struct source *src)
+{
+	struct child *free = NULL;
+	struct sockaddr_in6 peer;
+	socklen_t len = sizeof(peer);
+	int client =
+		accept4(src->fd, (struct sockaddr *)&peer, &len, SOCK_CLOEXEC);
+	int i, guests = 0;
+	struct ask ask;
+
+	if (client < 0)
+		return;
+	for (i = 0; i < MAX_CHILDREN; i++) {
+		if (!children[i].pid)
+			free = &children[i];
+		else
+			guests += children[i].guest;
+	}
+	if (free && len == sizeof(peer) && asked_by(&peer, IPPROTO_TCP, &ask) &&
+	    !(ask.ifindex && guests >= GUESTS_CHILDREN)) {
+		free->pid = fork();
+		free->guest = ask.ifindex;
+		if (!free->pid)
+			serve(client, &peer, &ask);
+		if (free->pid < 0) {
+			pr_warn_ratelimited(
+				"a query over TCP is not answered: fork: %s",
+				strerror(errno));
+			free->pid = 0;
+		}
+	}
+	close(client);
+}
+
+void dns_child_exited(pid_t pid, int status)
+{
+	int i;
+
+	if (WIFSIGNALED(status))
+		pr_warn_ratelimited(
+			"a query over TCP is not answered: its process was killed by SIG%s",
+			sigabbrev_np(WTERMSIG(status)));
+	for (i = 0; i < MAX_CHILDREN; i++)
+		if (children[i].pid == pid)
+			children[i].pid = 0;
+}
+
+void dns_in_child(void (*fn)(void))
+{
+	release = fn;
+}
+
+/* where the monitor hears of each answer; a negative number is nowhere */
+void dns_notes(int fd)
+{
+	if (notes_fd >= 0)
+		close(notes_fd);
+	notes_fd = fd;
+}
+
+/* A proxy answers from the address and port the client spoke to: it can bind
+ * them only if whoever has a port of that number on every address allows it.
+ * The programs in the kernel see to it that nobody else profits from this, so
+ * they have to be attached.
+ */
+void dns_share_port(void)
+{
+	int on = 1;
+
+	if (udp.fd >= 0 &&
+	    setsockopt(udp.fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)))
+		die("relay: %s", strerror(errno));
+}
+
+/* The relay listens for both protocols on the port it had before, so that the
+ * sockets connected to it go on, or on one the kernel picks, that nobody else
+ * has; only what the programs sent there reaches it. Queries over UDP are answered from the
+ * cache when the configuration asks for one.
+ */
+__u16 dns_start(__u16 before, int socks, int asks, int records, int forgets_map)
+{
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6 };
+	socklen_t len = sizeof(a);
+	int tries, off = 0, on = 1, i;
+
+	socks_fd = socks;
+	asks_fd = asks;
+	records_fd = records;
+	forgets_fd = forgets_map;
+	if (conf.dns_cache) {
+		cache_init(conf.dns_cache);
+		bpf_map_lookup_elem(forgets_fd, &(__u32){ 0 }, &forgets);
+	}
+	for (i = 0; i < MAX_PENDING; i++)
+		pendings[i].src.fd = -1;
+	for (tries = 0; tries < 16; tries++) {
+		a.sin6_port = tries ? 0 : htons(before);
+		udp.fd = socket(AF_INET6,
+				SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		tcp.fd = socket(AF_INET6,
+				SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		if (udp.fd < 0 || tcp.fd < 0 ||
+		    setsockopt(udp.fd, IPPROTO_IPV6, IPV6_V6ONLY, &off,
+			       sizeof(off)) ||
+		    setsockopt(tcp.fd, IPPROTO_IPV6, IPV6_V6ONLY, &off,
+			       sizeof(off)) ||
+		    setsockopt(udp.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &on,
+			       sizeof(on)) ||
+		    setsockopt(tcp.fd, SOL_SOCKET, SO_REUSEADDR, &on,
+			       sizeof(on)))
+			die("relay: %s", strerror(errno));
+		if (before && !tries)
+			dns_share_port();
+		if (!bind(udp.fd, (struct sockaddr *)&a, sizeof(a)) &&
+		    !getsockname(udp.fd, (struct sockaddr *)&a, &len) &&
+		    !bind(tcp.fd, (struct sockaddr *)&a, sizeof(a)) &&
+		    !listen(tcp.fd, 64)) {
+			watch(&udp);
+			watch(&tcp);
+			pr_info("relay on port %u, UDP and TCP, a cache of %u answers",
+				ntohs(a.sin6_port), conf.dns_cache);
+			return ntohs(a.sin6_port);
+		}
+		close(udp.fd);
+		close(tcp.fd);
+	}
+	die("relay: no port is free for both protocols");
+}

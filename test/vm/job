@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs at boot in the machine of run.sh. The kernel's own complaints count as a
+# failure, as in tools/testing/selftests/kselftest/runner.sh.
+exec > /mnt/host/log 2>&1
+cp -a /mnt/host/repo /root/repo
+cd /root/repo || exit 1
+command=$(cat /mnt/host/command)
+case $command in
+bare\ *)
+	command=${command#bare } ;;
+*)
+	bash test/net/env.sh up || echo "Bail out! env.sh up"
+	bash test/net/env.sh bpfroute || {
+		echo "Bail out! env.sh bpfroute"
+		journalctl -u bpfroute -n 20 --no-pager
+	} ;;
+esac
+eval "$command"
+if dmesg | grep -E 'BUG:|WARNING:|Oops|RCU stall|refcount_t|KASAN|general protection|INFO: task .* blocked|scheduling while atomic'; then
+	echo "not ok [KERNEL-01] the kernel complained"
+else
+	echo "ok [KERNEL-01] the kernel had nothing to complain about"
+fi

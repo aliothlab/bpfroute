@@ -1,0 +1,51 @@
+"""The outside world: answers on every address given, says what it saw.
+TCP 80/443/853/3478: one line, then close.  TCP 7: one line per line received.
+TCP 9: reads to EOF, answers with the byte count and SHA-256.  UDP 80/443/3478/7: one datagram each."""
+import hashlib, selectors, socket, sys, threading
+
+log = open(sys.argv[1], "a", buffering=1)
+sel = selectors.DefaultSelector()
+
+def fam(a): return socket.AF_INET6 if ":" in a else socket.AF_INET
+def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
+
+def serve(c, peer, here, port):
+    try:
+        c.settimeout(300)
+        if port == 7:
+            f = c.makefile("rwb", buffering=0)
+            f.write(f"src={peer} dst={here}:{port}\n".encode())
+            for n, _ in enumerate(f, 1):
+                f.write(f"src={peer} n={n}\n".encode())
+        else:
+            h, total = hashlib.sha256(), 0
+            while data := c.recv(65536):
+                h.update(data); total += len(data)
+            c.sendall(f"src={peer} dst={here}:{port} len={total} sha={h.hexdigest()}".encode())
+    except OSError:
+        pass
+    finally:
+        c.close()
+
+for a in sys.argv[2:]:
+    for p in (80, 443, 853, 3478, 7, 9):
+        t = socket.socket(fam(a)); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        t.bind((a, p)); t.listen(1024); sel.register(t, selectors.EVENT_READ, ("tcp", a, p))
+    for p in (80, 443, 3478, 7, 34684):
+        u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind((a, p)); sel.register(u, selectors.EVENT_READ, ("udp", a, p))
+
+while True:
+    for key, _ in sel.select():
+        kind, here, port = key.data
+        s = key.fileobj
+        if kind == "tcp":
+            c, peer = s.accept()
+            log.write(f"tcp src={addr(peer)} dst={here}:{port}\n")
+            if port in (7, 9):
+                threading.Thread(target=serve, args=(c, addr(peer), here, port), daemon=True).start()
+            else:
+                c.sendall(f"src={addr(peer)} dst={here}:{port}".encode()); c.close()
+        else:
+            data, peer = s.recvfrom(65536)
+            log.write(f"udp src={addr(peer)} dst={here}:{port} len={len(data)}\n")
+            s.sendto(f"src={addr(peer)} dst={here}:{port} len={len(data)}".encode(), peer)

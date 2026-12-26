@@ -1,0 +1,127 @@
+# 日志
+
+守护进程说自己做了什么：读了什么配置、装入了什么、改了系统的哪些地方、挂上了哪些接口、什么时候停。一条连接、一个查询走了哪个出口不写在这里，那是[监测](../README.md#监测)和 `bpfroute route` 的事。
+
+```bash
+journalctl -t bpfroute            # 全部
+journalctl -t bpfroute -p warning # 只看出了问题的
+journalctl -t bpfroute -g '^net:' # 只看接口和路由
+```
+
+`-u bpfroute` 还带上 systemd 自己关于这个服务的话。
+
+## 规则
+
+- 一件事一行。行首是模块：`config` 配置，`load` 内核里的程序和表，`net` 接口、路由规则和路由，`units` 单元的 cgroup，`dns` 转发器，`monitor` 监测。没有模块的是守护进程本身。
+- 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会说“加上了”。
+- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行。
+- 命令（`check`、`route`、`forget`、`unload`）成功时不出声，出错时写到标准错误，措辞和日志一样。
+
+| 级别 | 意思 |
+| --- | --- |
+| `err` | 有东西停了，不会自己好。守护进程的最后一行如果是它，就是退出的原因 |
+| `warning` | 有东西现在不工作，要么在重试，要么要改配置 |
+| `notice` | 不该常有，但已经处理好了 |
+| `info` | 正常的启动、停止和改动 |
+| `debug` | 每一步的细节。平时不留 |
+
+要看 `debug`，用 `systemctl edit bpfroute` 写上下面两行，再重启服务。这是 systemd 的开关（`systemd.exec(5)`），systemd 关于这个服务的细节也会一起出来，用 `-t bpfroute` 把它们分开。
+
+```ini
+[Service]
+LogLevelMax=debug
+```
+
+## 每一种情况
+
+`make check-plan` 拿这几张表和源码比对：源码里每一处日志在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
+
+### 启动
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `info` | `version v0.1.0 starts on Linux 7.3.11-arch1-1 with /etc/bpfroute/bpfroute.conf` | 每次启动的第一行 |
+| `info` | `load: the programs of the run before go on routing until they are exchanged` | 内核里有上一次留下的程序 |
+| `info` | `load: this host cannot start connections until everything is attached` | 内核里什么都没有，配置写了 `not-ready = reject` |
+| `info` | `load: this host cannot start connections yet, as before` | 上一次没能启动完，本机还关着 |
+| `info` | `load: nothing is routed until everything is attached: not-ready is not set` | 内核里什么都没有，配置没写 `not-ready` |
+| `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
+| `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出口 |
+| `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出口 |
+| `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |
+| `notice` | `load: what another version of this program kept in the kernel is dropped: flows and addresses are learnt anew` | 升级后表的结构变了 |
+| `info` | `load: outbound hk is no longer what it was: guests' connections through it are reset` | 新配置里没有它，或者它的端口、所有者变了 |
+| `info` | `load: 25 programs are in the kernel` | 全部通过校验器 |
+| `info` | `dns: relay on port 42306, UDP and TCP, a cache of 4096 answers` | 配置接管 DNS 查询 |
+| `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 原来不是 1 |
+| `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 原来没有这条规则。路由同样；换了编号时旧的写 `removed` |
+| `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 原来就有，没有动它 |
+| `info` | `units: 2 cgroups of the 3 units in the configuration are there already` | 配置用了 `unit()` |
+| `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 其中的每一个 |
+| `debug` | `load: /sys/fs/bpf/bpfroute/links/connect4: attached` | 每个挂载点，第一次挂上 |
+| `debug` | `load: /sys/fs/bpf/bpfroute/links/connect4: program exchanged` | 每个挂载点，换掉上一次的程序 |
+| `info` | `load: this host may start connections again` | 撤掉 `not-ready` 的那一个程序 |
+| `info` | `load: /sys/fs/bpf/bpfroute/links/unix_connect: detached, no longer needed` | 新配置用不到的挂载点 |
+| `info` | `load: attached in 28 places, 27 of them taken over from the run before` | 全部挂好 |
+| `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
+| `info` | `monitor: the page is at http://127.0.0.1:7799` | 监测开始监听 |
+| `warning` | `monitor: /var/lib/bpfroute/ipinfo_lite.mmdb cannot be read: no countries until it can` | `geoip` 写了，文件没有或者不对 |
+
+启动中任何一步失败，最后一行是 `err`，写着是哪一步、内核怎么说，然后退出。配置的错误带着文件和行号：`config: /etc/bpfroute/bpfroute.conf:25: x: not a type: direct, tproxy`。
+
+### 接口
+
+括号里是接口的编号。
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `info` | `net: eth0 (2): attached` | 启动时已经有的，或者新出现的 |
+| `info` | `net: wlan0 (6): attached, its guests are routed` | 它在 `lan` 里 |
+| `info` | `net: wg0 (10): attached, without Ethernet header` | WireGuard、ipip 这一类 |
+| `info` | `net: wlan0: in lan, not there yet: attached to when it appears` | 启动时 `lan` 里的接口还没有 |
+| `info` | `net: eth7 (8): is called eth77 now` | 改名。之后按新名字重新挂 |
+| `info` | `net: eth7 (8): gone` | 接口没了 |
+| `info` | `net: vcan0 (9): left alone, an interface of type 280` | 不认识的链路类型，每个接口一次 |
+| `warning` | `net: wg0 (10): in lan, but not an Ethernet interface: its guests are not routed` | 每个接口一次 |
+| `warning` | `net: eth9 (300): not attached to: there are more than 256 interfaces` | 每个接口一次 |
+| `warning` | `net: eth9 (12): not attached to: Numerical result out of range; tried again every 5 s` | 内核不让挂。第一次是 `warning`，之后的重试是 `debug` |
+
+### 运行中
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was gone, added again` | 规则或路由被别的程序删掉，已经补回 |
+| `warning` | `net: IPv6 route local default dev lo table 100: not added: Network is down` | 补不回去，5 秒后再试；重试时是 `debug` |
+| `notice` | `net: the kernel had more to tell than there was room for: everything is read again` | 短时间里接口和地址变化太多 |
+| `warning` | `load: map local_addrs: Argument list too long` | 表满了或者内核没有内存 |
+| `warning` | `load: socket iterator: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
+| `warning` | `dns: an answer's address is not recorded: Cannot allocate memory` | `domain()` 对这个地址不成立 |
+| `warning` | `dns: a query over TCP is not answered: fork: Resource temporarily unavailable` | |
+| `warning` | `dns: a query over TCP is not answered: its process was killed by SIGSYS` | |
+| `warning` | `monitor: killed by SIGKILL, started again in 5 s` | 分流不受影响 |
+| `err` | `monitor: ended with status 1, not started again` | 启动不到 10 秒就停了 |
+| `notice` | `8 lines like the next left out` | 上一次写同一句之后略去的行数 |
+
+### 停止
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `info` | `SIGTERM: stopping; what is attached stays and goes on routing` | `systemctl stop`、`restart` |
+| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: Permission denied` | `bpfroute unload` 改不回去 |
+
+## 为什么这样写
+
+写到标准错误，行首带 `<级别>`（`sd-daemon(3)`），不用 journald 的原生协议。原生协议能带结构化字段，但 journald 是按发送者的进程号去 `/proc` 查它属于哪个服务的（`src/journal/journald-context.c`）；一个进程写完退出的原因就结束，查的时候它可能已经不在了，最要紧的那一行就不在 `journalctl -u bpfroute` 里。标准错误是 systemd 替这个服务打开的，journald 事先知道它是谁的。
+
+[honk](https://github.com/daeuniverse/honk)（读的是 `c0c9de7`）的日志也看过：
+
+| honk 的做法 | 这里 |
+| --- | --- |
+| 第一行写版本和配置路径，就绪时写一行 | 一样 |
+| 逐项写装入、挂接、改的 sysctl | 一样，但只在真的改了时写 |
+| 接口的每种状态有固定的一句话和级别；挂不上的第一次 `warn`，之后 `debug` | 一样 |
+| 接连发生的告警限速 | 一样，再加上略去了多少行 |
+| 按源码模块分层 | 一样，分成六个模块 |
+| `lan` 里的接口还没出现时 `warn` | 用 `info`：本程序排在网络之前启动，开机时接口还没有是正常的 |
+| `debug` 里记逐条连接 | 不记 |
+| 自己的日志文件、轮转、时间戳、`log_level` 配置项 | 不做：journald 和 `LogLevelMax=` 已经有了 |

@@ -1,0 +1,101 @@
+PREFIX ?= /usr
+CC ?= cc
+CLANG ?= clang
+BPFTOOL ?= bpftool
+CFLAGS ?= -O2 -g -Wp,-D_FORTIFY_SOURCE=3 -fstack-protector-strong \
+	  -fstack-clash-protection
+LDFLAGS ?= -Wl,-z,relro,-z,now
+
+WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
+       -Wold-style-definition -Wundef -Wvla
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
+		   echo unknown)
+
+SOURCES = $(wildcard src/*.c)
+HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
+BPF = data socket host guest proxy unix unit query
+
+bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/shut.skel.h \
+	  src/monitor.html
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
+		-fPIE $(SOURCES) -o $@ \
+		$(LDFLAGS) -pie -lbpf -lsystemd
+
+src/bpfroute.skel.h: $(BPF:%=src/bpf/%.o)
+	$(BPFTOOL) gen object src/bpfroute.o $^
+	$(BPFTOOL) gen skeleton src/bpfroute.o name bpfroute_bpf > $@
+
+src/shut.skel.h: src/bpf/shut.o
+	$(BPFTOOL) gen object src/shut.o $^
+	$(BPFTOOL) gen skeleton src/shut.o name shut_bpf > $@
+
+# BTF needs -g. The file names it records are made relative, and the DWARF
+# sections, which gen object leaves out, never reach the installed program.
+src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
+	$(CLANG) -O2 -g -Wall -Wextra -target bpf \
+		-ffile-prefix-map=$(CURDIR)=. -c $< -o $@
+
+UNIT = conf-check conf-fuzz table-check cache-check dns-check log-check
+
+# make clean check SANITIZE=address,undefined
+SANITIZE ?=
+check: export ASAN_OPTIONS = detect_leaks=0
+check: export UBSAN_OPTIONS = halt_on_error=1
+
+check: $(UNIT:%=test/unit/%)
+	test/unit/conf.sh test/unit/conf-check
+	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
+	test/unit/table-check 1
+	test/unit/cache-check
+	test/unit/dns-check
+	test/unit/log-check
+
+test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
+test/unit/table-check: src/table.c src/log.c
+test/unit/cache-check: src/cache.c
+test/unit/dns-check: src/cache.c src/log.c
+test/unit/dns-check: LDLIBS = -lbpf
+
+$(UNIT:%=test/unit/%): %: %.c $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
+		$(filter %.c,$^) -o $@ $(LDLIBS)
+
+# make check-plan KERNEL_SOURCE=...
+check-plan:
+	test/plan.py $(KERNEL_SOURCE)
+
+# needs python3 and chromium
+check-page:
+	test/page/check.py $(CHROMIUM)
+
+# needs root
+check-bpf: test/bpf/prog
+	test/bpf/prog
+
+test/bpf/prog: test/bpf/prog.c src/table.c src/bpfroute.skel.h src/shut.skel.h \
+	       $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
+		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf
+
+install: bpfroute
+	install -Dm755 bpfroute $(DESTDIR)$(PREFIX)/bin/bpfroute
+	install -Dm644 systemd/bpfroute.service \
+		$(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service
+	install -Dm644 systemd/bpfroute.tmpfiles \
+		$(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
+	test -e $(DESTDIR)/etc/bpfroute/bpfroute.conf || \
+		install -Dm644 etc/bpfroute.conf \
+			$(DESTDIR)/etc/bpfroute/bpfroute.conf
+	test -n "$(DESTDIR)" || systemd-tmpfiles --create bpfroute.conf
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
+	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
+	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
+
+clean:
+	rm -f bpfroute src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog \
+	      $(UNIT:%=test/unit/%)
+
+.PHONY: check check-plan check-page check-bpf install uninstall clean

@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""plan.py [KERNEL-SOURCE]: doc/test-plan.md and the tests say the same.
+
+Every case of the plan is in a test and every case of a test is in the plan.
+With the source of the kernel at hand, every function the plan rests on is
+where the plan says.
+
+doc/monitor.md has the fields that the tests hold every event against.
+
+doc/log.md and the source say the same: every line that the program can log
+has an example there, with its level, and every example has a place in the
+source.
+"""
+import pathlib, re, sys
+
+import events
+
+root = pathlib.Path(__file__).resolve().parent.parent
+plan = (root / "doc/test-plan.md").read_text()
+planned = re.findall(r"^\| ([A-Z][A-Z0-9]*-\d+) \|", plan, re.M)
+tested = {}
+for path in sorted((root / "test").rglob("*")):
+    if path.is_file() and (path.suffix in (".py", ".c", ".sh") or path.name == "job") and path != pathlib.Path(__file__).resolve():
+        for a, b in re.findall(r'case\("([A-Z][A-Z0-9]*-\d+)"|\[([A-Z][A-Z0-9]*-\d+)\]', path.read_text()):
+            tested.setdefault(a or b, set()).add(str(path.relative_to(root)))
+        if path.name == "t_socket.py":
+            for name in re.findall(r'^\s+\("(LINK-\d+)",', path.read_text(), re.M):
+                tested.setdefault(name, set()).add(str(path.relative_to(root)))
+
+wrong = [f"{n}: in the plan twice" for n in sorted(set(planned)) if planned.count(n) > 1]
+wrong += [f"{n}: planned, no test" for n in planned if n not in tested]
+wrong += [f"{n}: tested in {', '.join(sorted(tested[n]))}, not planned" for n in sorted(tested) if n not in planned]
+points = set(re.findall(r"`([\w/.-]+\.(?:c|h|sh|rst))(?::(\w+))?`", plan))
+if len(sys.argv) > 1:
+    for name, function in sorted(points):
+        path = pathlib.Path(sys.argv[1]) / name
+        if "/" not in name or (root / name).exists():
+            continue
+        if not path.exists():
+            wrong.append(f"{name}: not in the kernel's source")
+        elif function and not re.search(rf"^[^\s#/*][^;]*\b{function}\(|^BPF_CALL_\d\({function},", path.read_text(), re.M):
+            wrong.append(f"{name}: has no {function}()")
+wrong += [f"doc/monitor.md: {kind}: {sorted(events.documented().get(kind, set()) ^ set(fields))}" for kind, fields in events.FIELDS.items()
+          if events.documented().get(kind) != set(fields)]
+LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
+
+
+def arguments(text):
+    """What stands between the parentheses that text begins with, cut at the commas."""
+    depth, args = 0, [""]
+    for token in re.findall(r'"(?:[^"\\]|\\.)*"|.', text, re.S):
+        depth += (token == "(") - (token == ")")
+        if not depth:
+            return args
+        if token == "," and depth == 1:
+            args.append("")
+        elif args[-1] or token != "(":
+            args[-1] += token
+
+
+def pattern(literal):
+    """What a format, with macros in it, can come to."""
+    out = ""
+    for string, macro in re.findall(r'"([^"]*)"|(\w+)', literal):
+        for part in re.findall(r"%[-.*#0-9]*(?:zu|[a-z])|[^%]+", string) if string else [macro]:
+            out += re.escape(part) if string and part[0] != "%" else r"\d+" if part[-1] in "du" and part != macro else ".*"
+    return out
+
+
+said = []
+for path in sorted((root / "src").glob("*.c")):
+    text = path.read_text()
+    prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
+    for call in re.finditer(r"^\t+(?:pr_(err|warn|notice|info|debug)(?:_ratelimited)?|log_line)(?=\()", text, re.M):
+        literal = next(a for a in arguments(text[call.end():]) if '"' in a).strip()
+        own = call[1] or literal.startswith("pr_fmt(")
+        said.append((LEVELS.get(call[1]), re.compile(re.escape(prefix if own else "") + pattern(literal.removeprefix("pr_fmt("))),
+                     f"{path.name}: {literal}"))
+shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
+found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]
+wrong += [f"doc/log.md: {line}: not in the source at this level" for (_, line), at in zip(shown, found) if not at]
+wrong += [f"{s[2]}: not in doc/log.md" for s in said if not any(s in at for at in found)]
+print("\n".join(wrong) or f"{len(planned)} cases, each with its test; {len(said)} places that log, each with its example"
+      + (f"; {len(points)} places in the kernel's source, all there" if len(sys.argv) > 1 else ""))
+sys.exit(bool(wrong))
