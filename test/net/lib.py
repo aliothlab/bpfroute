@@ -20,7 +20,7 @@ CN_NEXT = {4: "5.154.155.1"}        # same /24, not in the list
 VPS = {4: "45.76.1.2", 6: "2001:19f0:1::2"}
 PRIVATE = {4: "10.99.0.1", 6: "fd99::1"}
 SITE = {4: "151.101.1.140", 6: "2a04:4e42::140"}        # *.example.com
-LEARNED = {4: "151.101.65.140", 6: "2a04:4e42:200::140"}  # *.reddit.com
+LEARNED = {4: "151.101.65.140", 6: "2a04:4e42:200::140"}  # *.reddit.com, *.shared.example.com
 LATER = {4: "151.101.129.140", 6: "2a04:4e42:400::140"}   # x.reddit.com, resolved mid-test
 PUBLIC_DNS = ("1.1.1.1", "1.0.0.1")
 NETWORK_DNS = "114.114.114.114"
@@ -356,6 +356,13 @@ def enter(ns, group):
         open(f"{group}/cgroup.procs", "w").write(str(os.getpid()))
     elif group:
         os.setgroups([]); os.setgid(grp.getgrnam(group).gr_gid)
+
+
+def in_cgroup(name):
+    """a source of this host in a cgroup of its own, as a unit has one"""
+    path = f"/sys/fs/cgroup/asks-{name}"
+    os.makedirs(path, exist_ok=True)
+    return (None, path)
 
 
 def unless_padded(run):

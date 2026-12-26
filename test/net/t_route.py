@@ -122,16 +122,73 @@ def tests_domain():
         resolved_by(who, src, server, "reddit.com", proton_dns, "proton", "udp", LEARNED[6], qtype=28)
         for v in (4, 6):
             reach(who, src, LEARNED[v], 80, "proton")
-    reach("host", HOST_DEFAULT, LEARNED[4], 443, "proton")
     sh(rig.forget)
     resolved_by("host", HOST_DEFAULT, "127.0.0.1", "reddit.com", proton_dns, "proton", "tcp", LEARNED[4])
-    reach("host, asked over tcp:", HOST_DEFAULT, LEARNED[4], 80, "proton")
+    for port in (80, 443):
+        reach("host, asked over tcp:", HOST_DEFAULT, LEARNED[4], port, "proton")
     case("DOM-02")
     reach("direct-group", HOST_DIRECT, LEARNED[4], 80, "direct")
     reach("hk-group", HOST_HK, LEARNED[4], 80, "hk")
     sh(rig.forget)
     resolved_by("hk-group", HOST_HK, "127.0.0.1", "reddit.com", tuple(CF_DNS.values()), "hk", "udp", LEARNED[4])
     reach("host, the name asked only by hk-group:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
+    reach("c1, the name asked only by this host:", C1, LEARNED[4], 80, "main", ("tcp",))
+
+    def ask(src, suffix, v=4, proto="udp", qname=None):
+        server = rig.gateway["c1"][v] if src == C1 else {4: "127.0.0.1", 6: "::1"}[v]
+        for qtype in (1, 28):
+            got = at(src, dns, server, qname or unique(suffix), qtype, proto)
+            check(f"{suffix} asked over {proto}", LEARNED[4 if qtype == 1 else 6] in got, got)
+
+    conflicts = lambda: int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
+    ruled, plain = "reddit.com", "shared.example.com"
+    case("DOM-03")
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        for proto in ("udp", "tcp"):
+            sh(rig.forget); n = [conflicts()]
+            for suffix, out in ((ruled, "proton"), (plain, "main"), (plain, "main"), (ruled, "proton")):
+                ask(src, suffix, proto=proto); n.append(conflicts())
+                for v in (4, 6):
+                    reach(f"{who}, last asked for {suffix}:", src, LEARNED[v], 80, out)
+            check(f"{who} {proto}: each change of what an address stands for is counted", [x - n[0] for x in n] == [0, 0, 2, 2, 4], n)
+    case("DOM-04")
+    for first, then in ((HOST_DEFAULT, C1), (C1, HOST_DEFAULT)):
+        sh(rig.forget); n = conflicts()
+        ask(first, ruled); ask(then, plain)
+        for v in (4, 6):
+            reach(f"{first[0] or 'host'}, another asked for the other name later:", first, LEARNED[v], 80, "proton")
+            reach(f"{then[0] or 'host'}, another asked for the other name before:", then, LEARNED[v], 80, "main")
+        check("that is no conflict", conflicts() == n, conflicts() - n)
+    case("DOM-05")
+    a, b, c = (in_cgroup(name) for name in "abc")
+    sh(rig.forget); n = conflicts()
+    qname = unique(ruled)
+    ask(a, ruled, qname=qname); ask(b, plain)
+    outs = lambda when, want: [reach(f"{when}: cgroup {k}", src, LEARNED[v], 80, out) for v in (4, 6) for k, src, out in zip("abc", (a, b, c), want)]
+    outs("a asked, then b, c never", ("proton", "main", "main"))
+    seen = len(asked(qname)); ask(a, ruled, qname=qname)
+    check("the same question again is answered from the cache", len(asked(qname)) == seen == 2, seen)
+    outs("a asked once more", ("proton", "main", "proton"))
+    check("none of it is a conflict", conflicts() == n, conflicts() - n)
+    ask(b, ruled, qname=qname)
+    outs("b got the answer of a from the cache", ("proton", "proton", "proton"))
+    case("DOM-06")
+    for v in (4, 6):
+        sh(rig.forget); ask(C1, ruled, v)
+        for to in (4, 6):
+            reach(f"c1, asked over IPv{v}:", C1, LEARNED[to], 80, "proton")
+    case("DOM-07")
+    sh(rig.forget); ask(a, ruled); ask(b, plain); ask(C1, ruled); n = conflicts()
+    kept = reconfigured(lambda t: t.replace("\tdomain(hltv.org", f"\tdomain({plain}) -> hk\n\tdomain(hltv.org"))
+    outs("with one domain more, nobody has asked since", ("proton", "main", "main"))
+    for v in (4, 6):
+        reach("c1, nobody has asked since", C1, LEARNED[v], 80, "proton")
+    ask(b, plain)
+    outs("b asked again", ("proton", "hk", "hk"))
+    check("that is no conflict: it is the configuration that changed", conflicts() == n, conflicts() - n)
+    reconfigured(lambda t: kept)
+    for _, path in (a, b, c):
+        os.rmdir(path)
 
 
 def tests_constant():

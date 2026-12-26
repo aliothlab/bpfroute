@@ -51,12 +51,22 @@ struct {
 	__type(value, struct flow);
 } guest_flows __weak SEC(".maps");
 
+/* What was answered to this host and what to the guests: a guest can
+ * neither replace nor push out what this host relies on.
+ */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 16384);
-	__type(key, struct ip);
-	__type(value, struct record);
-} records __weak SEC(".maps");
+	__uint(max_entries, 32768);
+	__type(key, struct domain_key);
+	__type(value, struct addr_domains);
+} host_domains __weak SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 32768);
+	__type(key, struct domain_key);
+	__type(value, struct addr_domains);
+} lan_domains __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -65,7 +75,7 @@ struct {
 	__type(value, struct ask);
 } asks __weak SEC(".maps");
 
-/* what conf_domain_marks says of the configuration of these records */
+/* what conf_domain_marks says of the configuration of the two */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, ATOM_MAX);

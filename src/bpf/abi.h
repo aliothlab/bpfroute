@@ -5,7 +5,7 @@
 #include <linux/types.h>
 #include "nh.h"
 
-#define ABI 9
+#define ABI 10
 
 #define LOOPBACK_IFINDEX 1
 
@@ -124,9 +124,21 @@ struct own_addr {
 	__u64 csum;
 };
 
-/* the conditions of route that name a domain an address was answered for */
-struct record {
+/* An address and who was answered with it: in host_domains a cgroup, or 0 for
+ * whoever of this host was the last; in lan_domains the MAC of a guest.
+ */
+struct domain_key {
+	struct ip ip;
+	__u64 who;
+};
+
+/* The conditions of route that name the domain the address was last answered
+ * for, none if none does. carried: noted under another configuration.
+ */
+struct addr_domains {
 	__u64 bits;
+	__u32 carried;
+	__u32 pad;
 	__u64 csum;
 };
 
@@ -191,11 +203,12 @@ struct asker {
 	__u8 pad;
 };
 
-/* who sent a hijacked query: its conditions, and the interface it came in on,
- * 0 for this host
+/* who sent a hijacked query: its conditions, who it is in a domain_key, and
+ * the interface it came in on, 0 for this host
  */
 struct ask {
 	__u64 bits;
+	__u64 who;
 	__u32 ifindex;
 	__u32 pad;
 	__u64 csum;
@@ -236,6 +249,7 @@ enum {
 	STAT_RELAY_BUSY,
 	STAT_RELAY_FAILED,
 	STAT_RELAY_TIMEOUT,
+	STAT_DOMAIN_CONFLICT,
 	STAT_MAX
 };
 

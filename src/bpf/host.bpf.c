@@ -25,7 +25,8 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 		nf.out = info->forced - 1;
 	} else {
 		rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
-					       IPPROTO_UDP));
+					       IPPROTO_UDP, info->cgroup,
+					       false));
 		nf.out = out_of(rule);
 	}
 	nf.source = cookie;
@@ -51,7 +52,7 @@ static __always_inline void note_query(struct sock_info *info,
 	__u64 bits = identity_bits(info);
 	struct seen *s;
 
-	note_asker(p, bits);
+	note_asker(p, bits, info->cgroup);
 	s = see(SEEN_ASK);
 	if (s) {
 		seen_by(s, info, bits);
