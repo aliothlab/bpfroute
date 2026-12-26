@@ -141,9 +141,16 @@ button.p:hover,button.rule:hover{text-decoration:underline}
   body{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}aside{max-height:34vh}main{border-radius:24px 24px 0 0;margin:0}
   .bar{flex-wrap:wrap}.tabs{flex-basis:100%}.bar input{flex:1}
   .wide{display:none}.route{padding:0 10px 0 8px;gap:6px}
-  tbody tr:first-child td:nth-last-child(2){border-top-right-radius:18px}tbody tr:last-child td:nth-last-child(2){border-bottom-right-radius:18px}
+  /* three columns: what is .mid shares the second, what is .end the third, one above the other; .tall has its column alone */
+  table,thead,tbody{display:block}colgroup{display:none}
+  tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 84px;grid-auto-flow:row dense;align-items:center;gap:0 10px;padding:0 12px}
+  tbody tr{padding:11px 12px;margin-bottom:2px;background:var(--tile)}
+  tbody tr:first-child{border-radius:18px 18px 0 0}tbody tr:last-child{border-radius:0 0 18px 18px}tbody tr:only-child{border-radius:18px}
+  tr.new{animation:in 1.2s ease-out}tr.new td{animation:none}
+  th,td,th:first-child,td:first-child,th:last-child,td:last-child{padding:0;background:none}thead{padding-bottom:8px}
+  .mid{grid-column:2}.end{grid-column:3;text-align:right}.tall{grid-row:1/span 2}
 }
-@media (prefers-reduced-motion:reduce){tr.new td{animation:none}}
+@media (prefers-reduced-motion:reduce){tr.new,tr.new td{animation:none}}
 </style>
 </head>
 <body>
@@ -345,9 +352,9 @@ const outHtml = ({x}) => chip(x.out, `data-out="${x.out}"`) + (x.cached ? line(t
 const timeHtml = ({x}) => `<span class="time" title="${esc(new Date(timeOf(x) * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(timeOf(x))) : t.ago(since(timeOf(x)))}</span>`;
 /* what is sorted by, its share of the width, its class, the cell */
 const COLS = {
-  flows: [['source', 20, '', sourceHtml], ['target', 32, '', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, '', outHtml], ['conns', 10, 'r', i => `<span class="num">${i.n}</span>`], ['time', 10, 'r wide', timeHtml]],
-  dns: [['source', 22, '', sourceHtml], ['name', 27, '', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
-    ['answer', 21, '', answerHtml], ['out', 12, '', outHtml], ['time', 10, 'r wide', timeHtml]],
+  flows: [['source', 20, 'tall', sourceHtml], ['target', 32, 'mid tall', targetHtml], ['rule', 17, 'wide', ruleHtml], ['out', 11, 'end', outHtml], ['conns', 10, 'r end', i => `<span class="num">${i.n}</span>`], ['time', 10, 'r wide', timeHtml]],
+  dns: [['source', 22, 'tall', sourceHtml], ['name', 27, 'mid', ({x}) => `<span class="p" title="${esc(x.name)}">${esc(x.name)}</span>`], ['type', 8, 'wide', ({x}) => `<span class="time">${typeOf(x)}</span>`],
+    ['answer', 21, 'mid', answerHtml], ['out', 12, 'end tall', outHtml], ['time', 10, 'r wide', timeHtml]],
 };
 const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
 function tableHtml(list) {
