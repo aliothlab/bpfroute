@@ -431,9 +431,10 @@ int lan_egress(struct __sk_buff *skb)
 		f = flow_find(&dns_nat, &key);
 		if (f) {
 			to = f->to;
-			return rewrite(skb, &p, true, &to.ip, to.port) ?
-				       TCX_DROP :
-				       TCX_NEXT;
+			if (rewrite(skb, &p, true, &to.ip, to.port))
+				return TCX_DROP;
+			key.daddr = to.ip;
+			key.dport = to.port;
 		}
 	}
 	done = closing(skb, &p, FLOW_FIN_REPLY);
