@@ -3,6 +3,7 @@
 #define LOAD_H
 
 #include "daemon.h"
+#include "publish.h"
 #include "bpfroute.skel.h"
 
 #define LINK_DIR PIN_DIR "/links"
@@ -15,6 +16,10 @@ extern struct bpfroute_bpf *skel;
 extern bool starting;
 
 bool set(struct bpf_map *map, const void *key, const void *value);
+bool map_publish_data(struct bpf_map *map, const void *key, const void *data,
+		      size_t size);
+#define map_publish(map, key, data) \
+	map_publish_data(map, key, data, sizeof(*(data)))
 bool attach(struct bpf_program *prog, int how, int target, const char *fmt, ...)
 	__attribute__((format(printf, 4, 5)));
 void drop_link(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

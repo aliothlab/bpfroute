@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-#include "maps.h"
-#include "stats.h"
+/* unit(): the cgroups made after the programs were loaded. */
+#include "entry.h"
 
 struct cgroup_path {
 	char s[CGROUP_PATH];
@@ -56,6 +56,7 @@ int cgroup_made(__u64 *ctx)
 		bpf_map_lookup_elem(&cgroup_path, &(__u32){ 0 });
 	struct cgroup_root *root = cgrp->root;
 	struct kernfs_node *kn = cgrp->kn;
+	struct held held;
 	__u64 id;
 	long n;
 
@@ -71,8 +72,8 @@ int cgroup_made(__u64 *ctx)
 	if (!p->bits)
 		return 0;
 	id = kn->id;
-	if (bpf_map_update_elem(&by_cgroup, &id, &p->bits, BPF_ANY))
-		count(STAT_INSERT_FAILED);
+	held.bits = p->bits;
+	entry_write(&by_cgroup, &id, &held, BPF_NOEXIST);
 	return 0;
 }
 

@@ -179,7 +179,7 @@ static __always_inline int
 unreachable(struct __sk_buff *skb, const struct pkt *p, const struct mac *mac)
 {
 	__u32 ifindex = skb->ifindex, zero = 0, head, quote, whole;
-	struct dev_addrs *dev = bpf_map_lookup_elem(&dev_addrs, &ifindex);
+	struct dev_addrs dev;
 	struct answer *a = bpf_map_lookup_elem(&answer, &zero);
 	__u8 proto = p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP;
 	const struct ip *own;
@@ -187,9 +187,9 @@ unreachable(struct __sk_buff *skb, const struct pkt *p, const struct mac *mac)
 	__s64 sum = 0;
 	__be16 len;
 
-	if (!dev || !a)
+	if (!published(&dev_addrs, &ifindex, &dev) || !a)
 		return TCX_DROP;
-	own = p->v6 ? &dev->v6 : &dev->v4;
+	own = p->v6 ? &dev.v6 : &dev.v4;
 	if (is_zero(own) ||
 	    bpf_skb_load_bytes(skb, p->l3 + (p->v6 ? 4 : 2), &len, sizeof(len)))
 		return TCX_DROP;
@@ -248,8 +248,8 @@ static __always_inline bool one_host(const struct ip *ip)
  * port unreachable for anything else. RFC 1122 3.2.2 and RFC 4443 2.4: no
  * answer to what was not sent by one host to one host.
  */
-static __always_inline int reject(struct __sk_buff *skb, const struct pkt *p,
-				  int kind, const struct mac *mac)
+static __noinline int reject(struct __sk_buff *skb, const struct pkt *p,
+			     int kind, const struct mac *mac)
 {
 	__u32 plain = p->v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 

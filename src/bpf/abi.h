@@ -3,9 +3,10 @@
 #define ABI_H
 
 #include <linux/types.h>
+#include <linux/bpf.h>
 #include "nh.h"
 
-#define ABI 11
+#define ABI 12
 
 #define LOOPBACK_IFINDEX 1
 
@@ -99,19 +100,42 @@ struct outbound {
 	__u32 gen;
 };
 
+/* A value that the daemon alone writes begins with this: see publish.h. */
+struct published {
+	struct bpf_spin_lock lock;
+	__u32 pad;
+};
+
+#define PUBLISHED(type)                \
+	struct {                       \
+		struct published head; \
+		type data;             \
+	}
+
+/* A value that the programs write. What is noted has an id, that of the write,
+ * and beside it is the key that it is noted for: see entry.h.
+ */
+#define ENTRY(type, key_type) \
+	struct {              \
+		type data;    \
+		key_type key; \
+	}
+
 struct dev_addrs {
 	struct ip v4;
 	struct ip v6;
+};
+
+/* the conditions that hold for a cgroup */
+struct held {
+	__u64 bits;
+	__u64 id;
 };
 
 struct mac {
 	__u8 a[6];
 	__u16 pad;
 };
-
-/* The values of the LRU tables end with csum, the sum of nh.h over what
- * stands before it, and with what is changed in place.
- */
 
 struct asked_at {
 	struct ip peer;
@@ -121,7 +145,7 @@ struct asked_at {
 
 struct own_addr {
 	struct ip ip;
-	__u64 csum;
+	__u64 id;
 };
 
 /* An address and who was answered with it: in host_domains a cgroup, or 0 for
@@ -133,7 +157,8 @@ struct domain_key {
 };
 
 /* The conditions of route that name the domain the address was last answered
- * for, none if none does. carried: noted under another configuration.
+ * for, none if none does. carried: noted under another configuration. csum:
+ * the sum of nh.h over what stands before it.
  */
 struct addr_domains {
 	__u64 bits;
@@ -154,7 +179,9 @@ struct flow_key {
 };
 
 /* source: who sends it, the cookie of a socket of this host or a guest's MAC.
- * seen: when, in seconds since boot.
+ * state: the only word that is changed in place. It says when the flow was last
+ * seen, in seconds since boot, which ends have finished, and with the last bits
+ * of id which write it is of, so that it is never changed in another flow.
  */
 struct flow {
 	__u64 source;
@@ -163,10 +190,16 @@ struct flow {
 	__u8 out;
 	__u8 kind;
 	__u8 pad[6];
-	__u64 csum;
-	__u32 seen;
-	__u32 over;
+	__u64 id;
+	__u64 state;
 };
+
+#define FLOW_STATE(id, over, seen) \
+	((__u64)(id) << 34 | (__u64)(over) << 32 | (__u32)(seen))
+#define FLOW_TAG(state) ((state) >> 34)
+#define FLOW_ID_TAG(id) ((__u64)(id) << 34 >> 34)
+#define FLOW_DONE(state) ((__u32)((state) >> 32) & FLOW_OVER)
+#define FLOW_SEEN(state) ((__u32)(state))
 
 /* proto: as the IP header or the fragment header has it, before any other
  * extension header
@@ -193,7 +226,7 @@ struct redirect {
 	__u32 gen;
 	__u8 out;
 	__u8 pad[7];
-	__u64 csum;
+	__u64 id;
 };
 
 struct asker {
@@ -211,7 +244,7 @@ struct ask {
 	__u64 who;
 	__u32 ifindex;
 	__u32 pad;
-	__u64 csum;
+	__u64 id;
 };
 
 /* the one that runs, and the one whose routing rule is still to be removed */

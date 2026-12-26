@@ -11,6 +11,13 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
 
+#define __maybe_unused __attribute__((unused))
+
+/* without knowing how both are aligned the compiler copies single bytes */
+#define copy_aligned(to, from, size, align)                   \
+	__builtin_memcpy(__builtin_assume_aligned(to, align), \
+			 __builtin_assume_aligned(from, align), size)
+
 #define AF_UNIX 1
 #define AF_INET 2
 #define AF_INET6 10
@@ -79,6 +86,8 @@ struct cgroup {
 
 struct task_struct {
 	int tgid;
+	__u64 start_boottime;
+	struct task_struct *group_leader;
 	const struct cred *cred;
 	struct mm_struct *mm;
 	struct nsproxy *nsproxy;

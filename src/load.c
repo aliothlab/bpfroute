@@ -42,14 +42,27 @@ static struct ring_buffer *binds;
 static struct bpf_link *udp_iter;
 static bool bound;
 
-bool set(struct bpf_map *map, const void *key, const void *value)
+static bool map_written(const struct bpf_map *map, bool ok)
 {
-	if (!bpf_map_update_elem(bpf_map__fd(map), key, value, BPF_ANY))
+	if (ok)
 		return true;
 	if (starting)
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
 	pr_warn_ratelimited("map %s: %s", bpf_map__name(map), strerror(errno));
 	return false;
+}
+
+bool set(struct bpf_map *map, const void *key, const void *value)
+{
+	return map_written(map, !bpf_map_update_elem(bpf_map__fd(map), key,
+						     value, BPF_ANY));
+}
+
+bool map_publish_data(struct bpf_map *map, const void *key, const void *data,
+		      size_t size)
+{
+	return map_written(map,
+			   publish_data(bpf_map__fd(map), key, data, size));
 }
 
 /* What a run of this program, of any version, left in the system. */
@@ -368,7 +381,7 @@ static __u32 times_forgotten(void)
  * to the one before in one step: whoever opens it finds all of the one or all
  * of the other. The programs that are still attached keep theirs.
  */
-static void publish(void)
+static void exchange_maps(void)
 {
 	struct bpf_map *const maps[] = { skel->maps.names, skel->maps.outbounds,
 					 skel->maps.host_domains,
@@ -674,7 +687,7 @@ void load(void)
 	routing.accept_local = conf.mark_tproxy ? accept_local(&was) :
 						  was.accept_local;
 	note_routing(&was);
-	publish();
+	exchange_maps();
 	if (times_forgotten() != forgotten)
 		forget_domains(bpf_map__fd(skel->maps.host_domains),
 			       bpf_map__fd(skel->maps.lan_domains));
