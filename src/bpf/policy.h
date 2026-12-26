@@ -53,18 +53,54 @@ static __always_inline __u64 addr_bits(const struct ip *ip)
 	return bits ? *bits : 0;
 }
 
+/* on its own, because guest_ingress() has no stack left for it */
+static __noinline __u64 domains_sum(const void *key, __u32 nkey,
+				    const void *copy, __u32 nvalue)
+{
+	return nh(&lru_key, key, nkey, copy, nvalue);
+}
+
+static __always_inline bool domains_of(void *map, const struct domain_key *key,
+				       __u64 *bits)
+{
+	struct addr_domains domains;
+
+	if (!lru_read(map, key, sizeof(*key), &domains, sizeof(domains),
+		      offsetof(struct addr_domains, csum), domains_sum))
+		return false;
+	*bits = domains.bits;
+	return true;
+}
+
+/* The conditions on the domain that this address was last answered for to who
+ * connects now. A cgroup that never asked may have had another ask for it, so
+ * the last answer to anybody of this host counts.
+ */
+static __always_inline __u64 domain_bits(const struct ip *ip, __u64 who,
+					 bool lan)
+{
+	struct domain_key key = { .ip = *ip, .who = who };
+	__u64 bits = 0;
+
+	if (lan) {
+		domains_of(&lan_domains, &key, &bits);
+	} else if (!domains_of(&host_domains, &key, &bits)) {
+		key.who = 0;
+		domains_of(&host_domains, &key, &bits);
+	}
+	return bits;
+}
+
 static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
-				      __u8 proto)
+				      __u8 proto, __u64 who, bool lan)
 {
 	__u64 bits = addr_bits(ip) & cfg.daddr_mask, *more;
 	__u16 port = bpf_ntohs(dport);
-	struct record record;
 
 	more = bpf_map_lookup_elem(&by_port, &port);
 	if (more)
 		bits |= *more;
-	if (lru_lookup(&records, ip, &record))
-		bits |= record.bits;
+	bits |= domain_bits(ip, who, lan);
 	return bits | (proto == IPPROTO_TCP ? cfg.tcp_bits : cfg.udp_bits);
 }
 

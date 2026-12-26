@@ -42,7 +42,8 @@ static __always_inline void reverse(struct flow_key *to,
 	to->proto = from->proto;
 }
 
-static __always_inline void note_asker(const struct pkt *p, __u64 bits)
+static __always_inline void note_asker(const struct pkt *p, __u64 bits,
+				       __u64 id)
 {
 	struct asker who = {};
 	struct ask ask = {};
@@ -51,6 +52,7 @@ static __always_inline void note_asker(const struct pkt *p, __u64 bits)
 	who.port = p->key.sport;
 	who.proto = p->key.proto;
 	ask.bits = bits;
+	ask.who = id;
 	ask.ifindex = p->key.ifindex;
 	lru_update(&asks, &who, &ask, BPF_ANY);
 }

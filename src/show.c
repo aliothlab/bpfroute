@@ -29,9 +29,9 @@ int pinned(const char *name)
 	return fd;
 }
 
-void forget_records(int fd)
+static void forget_map(int fd)
 {
-	struct ip key, next;
+	struct domain_key key, next;
 	bool more;
 
 	more = !bpf_map_get_next_key(fd, NULL, &key);
@@ -42,13 +42,19 @@ void forget_records(int fd)
 	}
 }
 
+void forget_domains(int host, int lan)
+{
+	forget_map(host);
+	forget_map(lan);
+}
+
 static __u32 map_id(int fd)
 {
 	struct bpf_map_info info = {};
 	__u32 len = sizeof(info);
 
 	if (bpf_obj_get_info_by_fd(fd, &info, &len))
-		die("map records: %s", strerror(errno));
+		die("map host_domains: %s", strerror(errno));
 	return info.id;
 }
 
@@ -58,18 +64,19 @@ static __u32 map_id(int fd)
  */
 void show_forget(void)
 {
-	int fd = pinned("config/records"), count = pinned("forgets"), after;
+	int fd = pinned("config/host_domains"), count = pinned("forgets"),
+	    after;
 	__u32 zero = 0, n;
 
-	forget_records(fd);
+	forget_domains(fd, pinned("config/lan_domains"));
 	if (bpf_map_lookup_elem(count, &zero, &n))
 		die("map forgets: %s", strerror(errno));
 	n++;
 	if (bpf_map_update_elem(count, &zero, &n, BPF_ANY))
 		die("map forgets: %s", strerror(errno));
-	after = pinned("config/records");
+	after = pinned("config/host_domains");
 	if (map_id(after) != map_id(fd))
-		forget_records(after);
+		forget_domains(after, pinned("config/lan_domains"));
 }
 
 /* what each counts, in full, is in doc/stat.md */
@@ -108,6 +115,8 @@ static const struct {
 				"DNS queries that did not reach a resolver" },
 	[STAT_RELAY_TIMEOUT] = { "relay_timeout",
 				 "DNS queries no resolver answered in time" },
+	[STAT_DOMAIN_CONFLICT] = { "domain_conflict",
+				   "answers with an address of another domain" },
 };
 
 void show_stat(void)
@@ -115,7 +124,7 @@ void show_stat(void)
 	int fd = pinned("stats"), relay_fd = pinned("relay_stats");
 
 	for (__u32 i = 0; i < STAT_MAX; i++)
-		printf("%-14s %10llu  %s\n", stats[i].name,
+		printf("%-15s %10llu  %s\n", stats[i].name,
 		       stats_read(fd, relay_fd, i), stats[i].what);
 }
 
@@ -247,8 +256,8 @@ static void show_clients(int names, const struct ip *dst)
 	close(fd);
 }
 
-/* The outbound of a connection to the address from a process that no
- * condition names, and the flows to it that are known now.
+/* The outbound of a connection to the address from a process here
+ * that no condition names, and the flows to it that are known now.
  */
 static void route_address(const struct ip *dst)
 {

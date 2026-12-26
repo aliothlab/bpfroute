@@ -7,6 +7,7 @@ own first: another ID, then another question."""
 import selectors, socket, struct, sys, threading, time
 
 ZONE = {
+    "shared.example.com": ("151.101.65.140", "2a04:4e42:200::140"),
     "x.reddit.com": ("151.101.129.140", "2a04:4e42:400::140"),
     "reddit.com": ("151.101.65.140", "2a04:4e42:200::140"),
     "baidu.com": ("220.181.38.148", "240e::148"),

@@ -45,7 +45,7 @@ int pinned(const char *name);
 
 void show_stat(void);
 void show_forget(void);
-void forget_records(int fd);
+void forget_domains(int host, int lan);
 void show_route(char *arg);
 
 #define DNS_NAME 256
@@ -64,7 +64,8 @@ struct dns_note {
 	char name[DNS_NAME];
 };
 
-__u16 dns_start(__u16 before, int socks, int asks, int records, int forgets);
+__u16 dns_start(__u16 before, int socks, int asks, int host_domains,
+		int lan_domains, int forgets);
 void dns_share_port(void);
 bool dns_waiting(void);
 void dns_expire(void);

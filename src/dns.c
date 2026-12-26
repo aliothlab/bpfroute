@@ -43,6 +43,7 @@ struct pending {
 	struct in6_addr local;
 	time_t deadline;
 	__u64 bits;
+	struct ask ask;
 	size_t key_len;
 	__u8 key[CACHE_KEY];
 	char name[DNS_NAME];
@@ -50,7 +51,6 @@ struct pending {
 	__u8 flags;
 	__u8 id[2];
 	__u8 out;
-	bool guest;
 };
 
 struct child {
@@ -63,7 +63,8 @@ static void on_connection(struct source *src);
 
 static int socks_fd;
 static int asks_fd;
-static int records_fd;
+static int host_domains_fd;
+static int lan_domains_fd;
 static int forgets_fd;
 static __u32 forgets;
 static struct source udp = { on_query, -1 };
@@ -194,24 +195,52 @@ static int addresses(const __u8 *m, size_t n, struct ip *ips)
 	return found;
 }
 
-/* The addresses of an answer get the domain conditions of the name asked. The
- * monitor hears of every answer, the refusals too.
- */
-static void record(const struct sockaddr_in6 *client, __u8 proto, __u8 out,
-		   const __u8 *m, size_t n, __u64 bits, bool cached)
+static void put_domains(int fd, const struct domain_key *key,
+			struct addr_domains *known)
 {
-	struct record known = { .bits = bits };
+	if (lru_update(fd, key, known, BPF_ANY))
+		pr_warn_ratelimited("an answer's address is not recorded: %s",
+				    strerror(errno));
+}
+
+/* To who asked, the address stands for the name asked last. Whether it stood
+ * for one with other conditions is what is returned.
+ */
+static bool record_address(const struct ask *ask, const struct ip *ip,
+			   __u64 bits)
+{
+	int fd = ask->ifindex ? lan_domains_fd : host_domains_fd;
+	struct domain_key key = { .ip = *ip, .who = ask->who };
+	struct addr_domains known = { .bits = bits }, before;
+	bool other = lru_lookup(fd, &key, &before) && !before.carried &&
+		     before.bits != bits;
+
+	put_domains(fd, &key, &known);
+	if (!ask->ifindex) {
+		key.who = 0;
+		put_domains(fd, &key, &known);
+	}
+	return other;
+}
+
+/* The addresses of an answer get the domain conditions of the name asked, be
+ * it none. The monitor hears of every answer, the refusals too.
+ */
+static void record(const struct sockaddr_in6 *client, __u8 proto,
+		   const struct ask *ask, __u8 out, const __u8 *m, size_t n,
+		   __u64 bits, bool cached)
+{
 	struct ip ips[MAX_ANSWERS];
 	int i, found = addresses(m, n, ips);
+	bool conflict = false;
 	struct dns_note note;
 	size_t end;
 
-	for (i = 0; bits && i < found; i++)
-		if (global_unicast(&ips[i]) &&
-		    lru_update(records_fd, &ips[i], &known, BPF_ANY))
-			pr_warn_ratelimited(
-				"an answer's address is not recorded: %s",
-				strerror(errno));
+	for (i = 0; conf.ndomains && i < found; i++)
+		if (global_unicast(&ips[i]))
+			conflict |= record_address(ask, &ips[i], bits);
+	if (conflict)
+		stats_count(STAT_DOMAIN_CONFLICT);
 	if (notes_fd < 0)
 		return;
 	memset(&note, 0, sizeof(note));
@@ -310,7 +339,7 @@ static void drop_pending(struct pending *p)
 	close(p->src.fd);
 	p->src.fd = -1;
 	npending--;
-	nguests_pending -= p->guest;
+	nguests_pending -= p->ask.ifindex != 0;
 }
 
 /* The cache's clock: the time asleep counts. */
@@ -361,7 +390,8 @@ static void on_reply(struct source *src)
 	}
 	if (n < 0 || !answers_to(p, n))
 		return;
-	record(&p->client, IPPROTO_UDP, p->out, msg, n, p->bits, false);
+	record(&p->client, IPPROTO_UDP, &p->ask, p->out, msg, n, p->bits,
+	       false);
 	if (p->key_len)
 		cache_put(p->out, p->key, p->key_len, p->flags, msg, n,
 			  since_boot());
@@ -409,7 +439,7 @@ static void on_query(struct source *src)
 	out = decide(ask.bits | bits);
 	if (!answered_here(out)) {
 		end = refuse(msg, end);
-		record(&client, IPPROTO_UDP, out, msg, end, 0, false);
+		record(&client, IPPROTO_UDP, &ask, out, msg, end, 0, false);
 		answer(&client, &info.ipi6_addr, end);
 		return;
 	}
@@ -421,7 +451,7 @@ static void on_query(struct source *src)
 				   since_boot(), msg) :
 			 0;
 	if (kept) {
-		record(&client, IPPROTO_UDP, out, msg, kept, bits, true);
+		record(&client, IPPROTO_UDP, &ask, out, msg, kept, bits, true);
 		answer(&client, &info.ipi6_addr, kept);
 		return;
 	}
@@ -445,6 +475,7 @@ static void on_query(struct source *src)
 	p->local = info.ipi6_addr;
 	p->deadline = now() + DNS_TIMEOUT;
 	p->bits = bits;
+	p->ask = ask;
 	p->out = out;
 	p->key_len = key_len;
 	p->flags = flags;
@@ -452,7 +483,6 @@ static void on_query(struct source *src)
 	memcpy(p->id, msg, sizeof(p->id));
 	memcpy(p->name, name, sizeof(name));
 	memcpy(p->type, msg + end - sizeof(p->type), sizeof(p->type));
-	p->guest = guest;
 	npending++;
 	nguests_pending += guest;
 	watch(&p->src);
@@ -531,7 +561,7 @@ static bool write_message(int fd, size_t n)
 	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1), \
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
 
-/* read, write, noting an address, and leaving */
+/* read, write, noting an address and what it stood for, and leaving */
 static bool confine(void)
 {
 	static struct sock_filter filter[] = {
@@ -545,9 +575,10 @@ static bool confine(void)
 		ALLOW(__NR_write),
 		ALLOW(__NR_exit_group),
 		ALLOW(__NR_clock_gettime),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_bpf, 0, 3),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_bpf, 0, 4),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, BPF_MAP_LOOKUP_ELEM, 1, 0),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, BPF_MAP_UPDATE_ELEM, 0, 1),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
@@ -559,9 +590,10 @@ static bool confine(void)
 }
 
 /* The child that serves one TCP connection keeps the client's socket and the
- * tables it needs; what its parent had mapped and open is gone before it
- * reads anything. The first query decides the outbound; once the resolver is
- * connected the child can only read, write and record addresses.
+ * tables it needs, of the domains only those of the client's side; what its
+ * parent had mapped and open is gone before it reads anything. The first query
+ * decides the outbound; once the resolver is connected the child can only
+ * read, write and record addresses.
  */
 static void serve(int client, const struct sockaddr_in6 *peer,
 		  const struct ask *ask)
@@ -570,6 +602,7 @@ static void serve(int client, const struct sockaddr_in6 *peer,
 						0 };
 	struct timeval tv = { .tv_sec = DNS_TIMEOUT };
 	struct __user_cap_data_struct none[2] = {};
+	int domains = ask->ifindex ? lan_domains_fd : host_domains_fd;
 	char name[DNS_NAME];
 	sigset_t unblocked;
 	__u8 out, first;
@@ -582,19 +615,20 @@ static void serve(int client, const struct sockaddr_in6 *peer,
 	alarm(TCP_DEADLINE);
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	client = fcntl(client, F_DUPFD, 8);
-	records_fd = fcntl(records_fd, F_DUPFD, 8);
+	domains = fcntl(domains, F_DUPFD, 8);
 	socks_fd = fcntl(socks_fd, F_DUPFD, 8);
 	if (notes_fd >= 0)
 		notes_fd = fcntl(notes_fd, F_DUPFD, 8);
 	release();
-	if (dup2(client, 3) < 0 || dup2(records_fd, 4) < 0 ||
+	if (dup2(client, 3) < 0 || dup2(domains, 4) < 0 ||
 	    dup2(socks_fd, 5) < 0 || (notes_fd >= 0 && dup2(notes_fd, 6) < 0) ||
 	    syscall(SYS_close_range, notes_fd < 0 ? 6 : 7, ~0U, 0) ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
 	    syscall(SYS_capset, &hdr, none))
 		_exit(1);
 	client = 3;
-	records_fd = 4;
+	host_domains_fd = 4;
+	lan_domains_fd = 4;
 	socks_fd = 5;
 	notes_fd = notes_fd < 0 ? -1 : 6;
 	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -626,7 +660,8 @@ static void serve(int client, const struct sockaddr_in6 *peer,
 		}
 		if (out == OUT_REJECT) {
 			n = refuse(msg + 2, end);
-			record(peer, IPPROTO_TCP, out, msg + 2, n, 0, false);
+			record(peer, IPPROTO_TCP, ask, out, msg + 2, n, 0,
+			       false);
 		} else {
 			errno = 0;
 			n = write_message(up, n) ? read_message(up) : 0;
@@ -636,7 +671,8 @@ static void serve(int client, const struct sockaddr_in6 *peer,
 						    STAT_RELAY_FAILED);
 				break;
 			}
-			record(peer, IPPROTO_TCP, out, msg + 2, n, bits, false);
+			record(peer, IPPROTO_TCP, ask, out, msg + 2, n, bits,
+			       false);
 		}
 		if (!write_message(client, n))
 			break;
@@ -731,7 +767,8 @@ void dns_share_port(void)
  * has; only what the programs sent there reaches it. Queries over UDP are answered from the
  * cache when the configuration asks for one.
  */
-__u16 dns_start(__u16 before, int socks, int asks, int records, int forgets_map)
+__u16 dns_start(__u16 before, int socks, int asks, int host_domains,
+		int lan_domains, int forgets_map)
 {
 	struct sockaddr_in6 a = { .sin6_family = AF_INET6 };
 	socklen_t len = sizeof(a);
@@ -739,7 +776,8 @@ __u16 dns_start(__u16 before, int socks, int asks, int records, int forgets_map)
 
 	socks_fd = socks;
 	asks_fd = asks;
-	records_fd = records;
+	host_domains_fd = host_domains;
+	lan_domains_fd = lan_domains;
 	forgets_fd = forgets_map;
 	if (conf.dns_cache) {
 		cache_init(conf.dns_cache);

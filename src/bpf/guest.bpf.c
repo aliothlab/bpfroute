@@ -201,7 +201,7 @@ static __always_inline void note_query(const struct pkt *p, __u64 bits,
 {
 	struct seen *s;
 
-	note_asker(p, bits);
+	note_asker(p, bits, sender(mac));
 	s = see(SEEN_ASK);
 	if (s) {
 		s->bits = bits;
@@ -295,7 +295,8 @@ int guest_ingress(struct __sk_buff *skb)
 			return reject(skb, &p, kind, &mac);
 		}
 		bits = guest_bits(*iif, &mac, &p);
-		truth = bits | dst_bits(&p.key.daddr, p.key.dport, p.key.proto);
+		truth = bits | dst_bits(&p.key.daddr, p.key.dport, p.key.proto,
+					sender(&mac), true);
 		__builtin_memset(&f, 0, sizeof(f));
 		if (hijacks(truth)) {
 			send_to_relay(&f, &p);

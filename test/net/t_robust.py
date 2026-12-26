@@ -384,7 +384,7 @@ def tests_exchange():
     sources = (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4]))
 
     def learnt():
-        for who, src, server in sources[:1]:
+        for who, src, server in sources:
             for v, qtype in ((4, 1), (6, 28)):
                 resolved_by(who, src, server, "reddit.com", proton_dns, "proton", "udp", LEARNED[v], qtype=qtype)
 

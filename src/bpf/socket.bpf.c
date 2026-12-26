@@ -116,7 +116,8 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 	if (here && to_proxy_port(dst))
 		return refuse();
 	via = *dst;
-	truth = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol);
+	truth = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
+				      info->cgroup, false);
 	if (!info->forced && hijacks(truth)) {
 		if (!to_proxy(sk, &via, cfg.relay_port)) {
 			count(STAT_QUERY_DROPPED);

@@ -9,12 +9,19 @@
 
 extern struct nh_key lru_key;
 
+static __always_inline __u64 lru_sum(const void *key, __u32 nkey,
+				     const void *copy, __u32 nvalue)
+{
+	return nh(&lru_key, key, nkey, copy, nvalue);
+}
+
 /* The new entry of a key is linked before the old one goes, so one that was
  * replaced under the reader is found by looking again. What is returned is
  * the entry itself, for what is changed in place.
  */
-static __always_inline void *lru_read(void *map, const void *key, __u32 nkey,
-				      void *copy, __u32 size, __u32 nvalue)
+static __always_inline void *
+lru_read(void *map, const void *key, __u32 nkey, void *copy, __u32 size,
+	 __u32 nvalue, __u64 (*sum)(const void *, __u32, const void *, __u32))
 {
 	void *entry;
 	int i;
@@ -25,8 +32,7 @@ static __always_inline void *lru_read(void *map, const void *key, __u32 nkey,
 			return NULL;
 		__builtin_memcpy(copy, entry, size);
 		barrier();
-		if (nh(&lru_key, key, nkey, copy, nvalue) ==
-		    *(__u64 *)(copy + nvalue))
+		if (sum(key, nkey, copy, nvalue) == *(__u64 *)(copy + nvalue))
 			return entry;
 		count(STAT_ENTRY_REUSED);
 	}
@@ -46,7 +52,7 @@ static __always_inline void lru_write(void *map, const void *key,
 #define lru_lookup(map, key, copy)                              \
 	((typeof(copy))lru_read(map, key, sizeof(*(key)), copy, \
 				sizeof(*(copy)),                \
-				offsetof(typeof(*(copy)), csum)))
+				offsetof(typeof(*(copy)), csum), lru_sum))
 
 #define lru_update(map, key, value, flags)                         \
 	({                                                         \

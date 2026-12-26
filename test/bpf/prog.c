@@ -454,14 +454,6 @@ static __u32 seconds(void)
 	return ts.tv_sec;
 }
 
-static __u64 mac_id(const __u8 *mac)
-{
-	__u64 id = 0;
-
-	memcpy(&id, mac, 6);
-	return id;
-}
-
 static void forget_flows(void)
 {
 	empty(skel->maps.guest_flows);
@@ -494,6 +486,22 @@ static __u64 netns_cookie(void)
 	getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &cookie, &len);
 	close(fd);
 	return cookie;
+}
+
+static __u64 mac_id(const __u8 *mac)
+{
+	__u64 id = 0;
+
+	memcpy(&id, mac, 6);
+	return id;
+}
+
+static void answered(struct bpf_map *map, __u64 who, const char *dst,
+		     __u64 bits)
+{
+	struct domain_key key = { .ip = ip(dst), .who = who };
+
+	put_lru(map, &key, &(struct addr_domains){ .bits = bits });
 }
 
 static void write_policy(void)
@@ -579,8 +587,7 @@ static void write_policy(void)
 	    &(__u8){ 1 });
 	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
 	    &(__u8){ 1 });
-	put_lru(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
-		&(struct record){ .bits = B_DOMAIN });
+	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
 	free(t);
 }
 
@@ -608,6 +615,85 @@ static int route_to(const char *dst, __u16 port)
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.route), &opts))
 		die("route: %s", strerror(errno));
 	return opts.retval;
+}
+
+static __u64 own_cgroup(void)
+{
+	union {
+		struct file_handle handle;
+		char room[sizeof(struct file_handle) + sizeof(__u64)];
+	} h = { .handle.handle_bytes = sizeof(__u64) };
+	char line[256] = "", path[300];
+	FILE *f = fopen("/proc/self/cgroup", "r");
+	int mount;
+	__u64 id;
+
+	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
+		die("/proc/self/cgroup: %s", line);
+	fclose(f);
+	line[strcspn(line, "\n")] = 0;
+	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
+	if (name_to_handle_at(AT_FDCWD, path, &h.handle, &mount, 0))
+		die("%s: %s", path, strerror(errno));
+	memcpy(&id, h.handle.f_handle, sizeof(id));
+	return id;
+}
+
+/* Two domains with the same address: each source by what it was told last. */
+static void who_asked(void)
+{
+	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
+	struct bpf_map *host = skel->maps.host_domains,
+		       *guests = skel->maps.lan_domains;
+	__u64 own = own_cgroup();
+
+	begin("[DOM-08] an address stands for the domain that was last answered to who connects");
+	SIDES(s) {
+		const struct {
+			const char *what;
+			const __u8 *mac;
+			int want;
+		} t[] = {
+			{ "asked for a domain", mac1, HK },
+			{ "asked for a name without a rule", mac3, MAIN },
+			{ "never asked, no MAC", none, MAIN },
+		};
+
+		forget_flows();
+		empty(host);
+		empty(guests);
+		answered(host, 0, s->foreign, B_DOMAIN);
+		answered(guests, mac_id(mac1), s->foreign, B_DOMAIN);
+		answered(guests, mac_id(mac3), s->foreign, 0);
+		for (int i = 0; i < NETS(t); i++) {
+			struct pkt p = { s->src, s->foreign, 6, 6100 + i, 443,
+					 TH_SYN, .smac = t[i].mac };
+			struct flow *f;
+
+			from_guest(&p);
+			f = guest_flow(&p);
+			check(f && f->out == t[i].want, "%s, %s: %d", s->name,
+			      t[i].what, f ? f->out : -1);
+		}
+		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		      "%s: a cgroup that never asked", s->name);
+		answered(host, own, s->foreign, 0);
+		check(route_to(s->foreign, 443) == MAIN,
+		      "%s: a cgroup that asked for a name without a rule",
+		      s->name);
+		answered(host, own, s->foreign, B_DOMAIN);
+		answered(host, 0, s->foreign, 0);
+		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		      "%s: a cgroup that asked, then another", s->name);
+		empty(host);
+		answered(guests, 0, s->foreign, B_DOMAIN);
+		check(route_to(s->foreign, 443) == MAIN,
+		      "%s: a guest without a MAC is not this host",
+		      s->name);
+	}
+	forget_flows();
+	empty(guests);
+	answered(host, 0, "151.101.65.140", B_DOMAIN);
 }
 
 static void route_program(void)
@@ -1117,7 +1203,8 @@ static void hijacked(void)
 			check(!bpf_map_lookup_elem(bpf_map__fd(skel->maps.asks),
 						   &who, &ask) &&
 				      ask.bits & B_GUEST &&
-				      ask.ifindex == guest,
+				      ask.ifindex == guest &&
+				      ask.who == mac_id(mac1),
 			      "%d: the relay does not know who asks", i);
 			back = run(skel->progs.guest_egress, &ans, guest);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
@@ -1857,8 +1944,8 @@ static void *change(void *arg)
 		gen++;
 		set_gen(MAIN, 3000, gen);
 		set_gen(HK, gen & 1 ? 3001 : 0, gen);
-		put_lru(skel->maps.records, &(struct ip[]){ ip("8.8.8.8") },
-			&(struct record){ .bits = gen & 2 ? B_DOMAIN : 0 });
+		answered(skel->maps.lan_domains, mac_id(mac1), "8.8.8.8",
+			 gen & 2 ? B_DOMAIN : 0);
 	}
 	return NULL;
 }
@@ -1905,9 +1992,9 @@ static void races(void)
 	pthread_join(changer, NULL);
 	set_gen(MAIN, 3000, 1);
 	set_gen(HK, 3001, 1);
-	empty(skel->maps.records);
-	put_lru(skel->maps.records, &(struct ip[]){ ip("151.101.65.140") },
-		&(struct record){ .bits = B_DOMAIN });
+	empty(skel->maps.lan_domains);
+	empty(skel->maps.host_domains);
+	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
 }
 
 /* As if the entry had gone to somebody else while it was read. */
@@ -1953,7 +2040,8 @@ static void half_read(void)
 			     .seen = seconds(),
 			     .gen = 1,
 			     .out = DIRECT };
-	struct ip learnt = ip("151.101.65.140"), a, b;
+	struct domain_key learnt = { .ip = ip("151.101.65.140") };
+	struct ip a, b;
 	struct result r;
 	size_t size = offsetof(struct flow, csum) + 8;
 
@@ -1988,10 +2076,9 @@ static void half_read(void)
 
 	check(route_to("151.101.65.140", 443) == (HK | ROUTE_RECORDED),
 	      "whole, an address");
-	SPOIL(skel->maps.records, &learnt, struct record);
+	SPOIL(skel->maps.host_domains, &learnt, struct addr_domains);
 	check(route_to("151.101.65.140", 443) == MAIN, "an address");
-	put_lru(skel->maps.records, &learnt,
-		&(struct record){ .bits = B_DOMAIN });
+	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
 }
 
 /* ---- what is counted */
@@ -2218,6 +2305,7 @@ int main(void)
 	check(true, "loaded");
 
 	route_program();
+	who_asked();
 	judged();
 	constant();
 	whose();
