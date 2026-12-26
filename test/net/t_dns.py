@@ -6,7 +6,7 @@ def tests_dns():
     section("5  DNS follows the outbound")
     case("DNS-01")
     proton_dns, cf_dns = tuple(PROTON_DNS.values()), tuple(CF_DNS.values())
-    for server in ("127.0.0.53", "127.0.0.1", "::1", FOREIGN[4], FOREIGN[6]):
+    for server in ("127.0.0.53", "127.0.0.1", "::1", FOREIGN[4], FOREIGN[6], "::ffff:127.0.0.53", "::ffff:" + FOREIGN[4]):
         for proto in ("udp", "tcp"):
             resolved_by("host", HOST_DEFAULT, server, "example.com", PUBLIC_DNS, "main", proto, SITE[4])
         resolved_by("host", HOST_DEFAULT, server, "example.com", PUBLIC_DNS, "main", "udp", SITE[6], qtype=28)

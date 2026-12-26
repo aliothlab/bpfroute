@@ -137,6 +137,13 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		info->out = OUT_LOCAL;
 	}
 
+	/* an IPv6 socket that is connected to an IPv4 address is asked for with
+	 * every datagram again: net/ipv6/udp.c, udpv6_sendmsg()
+	 */
+	if (!connecting && info->relayed && same_addr(dst, &info->relay)) {
+		info->asked = info->peer;
+		return 1;
+	}
 	here = addr_is_local(&dst->ip);
 	if (here && to_proxy_port(dst))
 		return refuse();
