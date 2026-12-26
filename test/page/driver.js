@@ -64,6 +64,7 @@
     press: async (column, words) => { await press(all('.c button').find(b => text(b) === words && b.matches({out: '.route', rule: '.rule'}[column]))); return everything(); },
     picked: () => all('#picked button').map(text),
     drop: async words => { await press(button('#picked button', words)); return everything(); },
+    version: () => text(document.getElementById('version')),
     lost: () => text(document.querySelector('.lost')),
     internal: async () => { await press(document.getElementById('internal')); return everything(); },
     pause: () => press(document.getElementById('pause')),
@@ -74,8 +75,8 @@
     /* the terms of each language, and of what kind each is */
     terms: () => Object.fromEntries(Object.entries(T).map(([l, terms]) => [l, Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.trim() && 'text' : typeof v]))])),
     /* what of the head, sorted by any of it, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; and the bar */
-    cut: () => all('th').map(th => th.setAttribute('aria-sort', 'descending')) && all('.bar, th button, td .route, td.num, td.time').filter(el => {
-      if (el.matches('.bar')) return el.scrollWidth > el.clientWidth;
+    cut: () => all('th').map(th => th.setAttribute('aria-sort', 'descending')) && all('.bar, #version, th button, td .route, td.num, td.time').filter(el => {
+      if (el.matches('.bar, #version')) return el.scrollWidth > el.clientWidth;
       const a = el.getBoundingClientRect(), b = (el.matches('td') ? el.parentNode : el).closest('th, td, tr').getBoundingClientRect();
       return a.width && (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || a.left < b.left - 1 || a.right > b.right + 1 || a.top < b.top - 1 || a.bottom > b.bottom + 1);
     }).map(text),

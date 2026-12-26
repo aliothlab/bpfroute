@@ -176,6 +176,8 @@ def tests_monitor():
           hello.get("t") == "hello" and hello.get("v") == 1 and
           {n: hello["outs"][str(i)]["type"] for n, i in ids.items()} ==
           {"direct": "direct", "main": "proxy", "hk": "proxy", "proton": "proxy", "reject": "reject"}, hello)
+    said = re.findall(r"^bpfroute (\S+) running on Linux", sh("journalctl -u bpfroute -o cat --no-pager"), re.M)
+    check("and with the version of the program that runs, as the log has it", said and hello.get("version") == said[-1], (hello.get("version"), said[-1:]))
 
     def seen(what, act, want, wait=1.0):
         act()

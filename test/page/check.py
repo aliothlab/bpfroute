@@ -18,7 +18,7 @@ browser = args[0] if args else next(filter(None, map(shutil.which, ("chromium", 
 page = (here.parent.parent / "src/monitor.html").read_text().replace("</body>", f"<script>\n{(here / 'driver.js').read_text()}</script></body>")
 OUTS = {"0": {"name": "direct", "type": "direct"}, "1": {"name": "main", "type": "proxy"}, "2": {"name": "hk", "type": "proxy"},
         "254": {"name": "reject", "type": "reject"}}
-HELLO = {"t": "hello", "v": 1, "host": "here", "outs": OUTS}
+HELLO = {"t": "hello", "v": 1, "version": "v0.1.0-136-gd9f11e9", "host": "here", "outs": OUTS}
 NAMES = {"direct": "直连", "reject": "拒绝"}
 UNKNOWN = "未知进程"
 FRAMES = {"/phone": 360, "/half": 900}
@@ -500,6 +500,9 @@ def main():
     case("PAGE-14")
     t = Told(); t.begin("out", proc="x", pid=1)
     quiet = show(t.list, "lost")[0]
+    newer = [{**HELLO, "version": "v0.1.0-37-g0123abc"}, *t.list[1:]]; nameless = [{k: v for k, v in HELLO.items() if k != "version"}, *t.list[1:]]
+    check("the version of the program that runs, also after another was started; none from one that does not tell", [show(s, "version")[0] for s in (t.list, [t.list, newer], nameless)] ==
+          [HELLO["version"], newer[0]["version"], ""], "")
     t.add({"t": "lost", "ts": t.now, "n": 3}); t.add({"t": "lost", "ts": t.now, "n": 12})
     told, again = show(t.list, "lost")[0], show([t.list, t.list[:2]], "lost")[0]
     check("events that were lost: how many, no matter when; a monitor that starts anew starts at none", (quiet, told, again) == ("", "丢失 12 个事件", ""), (quiet, told, again))

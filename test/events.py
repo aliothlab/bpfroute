@@ -5,7 +5,7 @@ NULL = type(None)
 GEO = {"org": (str, NULL), "asn": (str, NULL), "cc": (str, NULL)}
 WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "unit": (str, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
 FIELDS = {
-    "hello": {"v": (int,), "host": (str,), "outs": (dict,)},
+    "hello": {"v": (int,), "version": (str,), "host": (str,), "outs": (dict,)},
     "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "lan"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
               "dport": (int, NULL), **WHO, "out": (int, NULL), "rule": (str, NULL), "name": (str, NULL), "proxy": (bool,), "relay": (bool,),
               "resolver": (bool,), "src_geo": GEO, "dst_geo": GEO},
