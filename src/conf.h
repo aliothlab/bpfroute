@@ -138,7 +138,8 @@ struct conf {
 	__u64 daddr_mask;
 
 	struct rule routes[RULE_MAX];
-	int route_line[RULE_MAX];
+	/* as the file has them, for people */
+	char *route_text[RULE_MAX];
 	int nroutes;
 	struct rule dns[RULE_MAX];
 	int ndns;

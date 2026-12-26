@@ -959,7 +959,6 @@ static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, lan_flows = -1;
 static struct record_maps maps;
 static int stats = -1, relay_stats = -1;
-static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
 static uint32_t next_id = 1;
 
@@ -1157,7 +1156,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jwho(&j, dir, who, &src);
 	jnum(&j, "out", !in, s->out);
 	jtext(&j, "rule",
-	      !in && s->rule < RULE_MAX ? rule_text[s->rule] : NULL);
+	      !in && s->rule < conf.nroutes ? conf.route_text[s->rule] : NULL);
 	jtext(&j, "name", in ? NULL : name_of(s));
 	jbool(&j, "proxy", s->flags & EVENT_PROXY);
 	jbool(&j, "relay", s->flags & EVENT_FORCED);
@@ -1597,37 +1596,6 @@ static int http_listen(void)
 }
 
 /* ---- the child ---- */
-static void read_rules(const char *config)
-{
-	FILE *f = fopen(config, "r");
-	char *text = NULL, *s, *d;
-	size_t size = 0;
-	int line = 0;
-
-	while (f && getline(&text, &size, f) > 0) {
-		line++;
-		text[strcspn(text, "#\n")] = '\0';
-		for (s = d = text; *s; s++) {
-			if (*s != ' ' && *s != '\t')
-				*d++ = *s;
-			else if (d > text && d[-1] != ' ')
-				*d++ = ' ';
-		}
-		while (d > text && d[-1] == ' ')
-			d--;
-		*d = '\0';
-		for (int i = 0; i < conf.nroutes; i++) {
-			if (conf.route_line[i] == line)
-				snprintf(rule_text[i], sizeof(rule_text[i]),
-					 "%.*s", (int)sizeof(rule_text[i]) - 1,
-					 text);
-		}
-	}
-	free(text);
-	if (f)
-		fclose(f);
-}
-
 static int read_only(const char *name)
 {
 	LIBBPF_OPTS(bpf_obj_get_opts, opts, .file_flags = BPF_F_RDONLY);
@@ -1697,8 +1665,7 @@ static void confine(void)
 	close(ruleset);
 }
 
-static void serve(const char *config, int seen, int parent,
-		  void (*release)(void))
+static void serve(int seen, int parent, void (*release)(void))
 {
 	struct pollfd pf[3 + NCLIENTS] = {};
 	struct dns_note note;
@@ -1726,7 +1693,6 @@ static void serve(const char *config, int seen, int parent,
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");
 	lost_before = lost_ever();
-	read_rules(config);
 	tab_init(&by_cookie, 8192, sizeof(uint64_t), sizeof(struct row));
 	tab_init(&by_flow, 8192, sizeof(struct flow_key), sizeof(struct row));
 	tab_init(&udp_socks, 8192, sizeof(uint64_t), sizeof(int));
@@ -1777,7 +1743,7 @@ static void serve(const char *config, int seen, int parent,
 }
 
 /* The parent keeps one end of a socket that the relay writes its answers to. */
-pid_t monitor_start(const char *config, int seen, void (*release)(void))
+pid_t monitor_start(int seen, void (*release)(void))
 {
 	int pair[2];
 	pid_t pid;
@@ -1790,7 +1756,7 @@ pid_t monitor_start(const char *config, int seen, void (*release)(void))
 		die("%s", strerror(errno));
 	if (!pid) {
 		close(pair[0]);
-		serve(config, seen, pair[1], release);
+		serve(seen, pair[1], release);
 	}
 	close(pair[1]);
 	dns_notes(pair[0]);

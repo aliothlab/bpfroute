@@ -418,6 +418,8 @@ def tests_monitor():
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",
                                   "-e", "trace=landlock_create_ruleset,landlock_add_rule,landlock_restrict_self,capset,prctl"])
         time.sleep(1)
+        conf = open("/etc/bpfroute/bpfroute.conf").read()
+        open("/etc/bpfroute/bpfroute.conf", "w").write("# not read before the next start\n" + conf)
         os.kill(int(kids[0]), signal.SIGKILL)
         got = wait_for(lambda: (lambda p: p if p.startswith("HTTP/1.1 200") else "ERR " + p[:30])(page("/")), 15)
         check("a monitor that died is started again", got.startswith("HTTP/1.1 200"), got[:60])
@@ -432,6 +434,9 @@ def tests_monitor():
         st = Stream(); st.read(1.5)
         seen("the new monitor knows the services that were there before it", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
              {"t": "begin", "dir": "in", "proto": "tcp", "proc": "ssserver", "unit": "shadowsocks-rust-server@main.service"}, 1.5)
+        seen("the file was changed since the daemon read it: the rule is still the one that decided", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80),
+             {"t": "begin", "dir": "out", "dst": FOREIGN[4], "out": ids.get("main"), "rule": "final -> main"})
+        open("/etc/bpfroute/bpfroute.conf", "w").write(conf)
         st.s.close()
 
     case("MON-08")
