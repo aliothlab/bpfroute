@@ -131,6 +131,21 @@ def tests_listing():
     check("an address after its name, from the same shell: as before, the name was not asked for by a program",
           first(after) == first(before) == [f"{ip} -> main" for ip in (FOREIGN[4], LEARNED[4], LEARNED[6])], (before, after))
     check("nor is this command among those that asked", "names" not in after, after)
+    case("SHOW-06")
+    path = f"/etc/{rig.daemon}/{rig.daemon}.conf"; kept = open(path).read()
+    try:
+        open(path, "w").write(kept + "\n# another line\n")
+        got = sh(f"{rig.daemon} route {FOREIGN[4]}").splitlines()[:1]
+        check("the configuration is another one than the daemon goes by: what an address gets is asked of the kernel", got == [f"{FOREIGN[4]} -> main"], got)
+        got = sh(f"{rig.daemon} route reddit.com 2>&1; echo $?")
+        check("what a name gets cannot be: route says so instead of guessing",
+              "has changed, restart bpfroute first" in got and got.endswith("\n1"), got)
+        got = sh(f"{rig.daemon} stat >/dev/null 2>&1; echo $?")
+        check("stat does not need it", got == "0", got)
+    finally:
+        open(path, "w").write(kept)
+    got = sh(f"{rig.daemon} route reddit.com").splitlines()[:1]
+    check("as it was: route answers again", got == ["reddit.com -> proton"], got)
 
 UNITS = " ".join(f"shadowsocks-rust-{kind}" for kind in ("local@main", "local@hk", "local@proton", "server@main", "server@proton"))
 
@@ -424,7 +439,7 @@ def tests_monitor():
     check("no monitor in the configuration: nothing listens", got.startswith("ERR"), got[:40])
     check("no monitor in the configuration: no child", not sh(f"pgrep -P {main_pid}"), sh(f"pgrep -P {main_pid}"))
     check("no monitor in the configuration: no program at the closing of sockets",
-          not os.path.exists("/sys/fs/bpf/bpfroute/links/sock_release"), os.listdir("/sys/fs/bpf/bpfroute/links"))
+          not os.path.exists("/run/bpfroute/bpf/links/sock_release"), os.listdir("/run/bpfroute/bpf/links"))
     got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("no monitor in the configuration: host tcp -> main", via(got, "main", FOREIGN[4], 80), got)
     open("/etc/bpfroute/bpfroute.conf", "w").write(conf)

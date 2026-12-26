@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/file.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -21,6 +20,7 @@
 #include "load.h"
 #include "net.h"
 #include "records.h"
+#include "state.h"
 #include "stats.h"
 #include "table.h"
 #include "not_ready.skel.h"
@@ -28,8 +28,6 @@
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
 #define NEXT_DIR PIN_DIR "/next"
 #define MAX_PINS 1024
-
-enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
 
 struct bpfroute_bpf *skel;
 bool starting = true;
@@ -41,6 +39,7 @@ static int nexchanged;
 static struct ring_buffer *binds;
 static struct bpf_link *udp_iter;
 static bool bound;
+static struct state state;
 
 static bool map_written(const struct bpf_map *map, bool ok)
 {
@@ -63,23 +62,6 @@ bool map_publish_data(struct bpf_map *map, const void *key, const void *data,
 {
 	return map_written(map,
 			   publish_data(bpf_map__fd(map), key, data, size));
-}
-
-/* What a run of this program, of any version, left in the system. */
-struct load_info load_info_read(__u32 which)
-{
-	int fd = bpf_obj_get(PIN_DIR "/load_info");
-	struct bpf_map_info info = {};
-	__u32 len = sizeof(info);
-	struct load_info a = {};
-
-	if (fd < 0)
-		return a;
-	if (!bpf_obj_get_info_by_fd(fd, &info, &len) &&
-	    info.value_size == sizeof(a))
-		bpf_map_lookup_elem(fd, &which, &a);
-	close(fd);
-	return a;
 }
 
 /* Unpins what stands in the directory itself; how many there were. */
@@ -106,9 +88,9 @@ static void drop_config(const char *path)
 }
 
 /* Pinned maps of another version of this program start empty. */
-static void drop_stale_pins(const struct load_info *was)
+static void drop_stale_pins(void)
 {
-	if (was->abi == ABI)
+	if (state_holds(&state))
 		return;
 	drop_config(CONFIG_DIR);
 	if (unpin_all(PIN_DIR))
@@ -327,37 +309,34 @@ static void exchange_maps(void)
 	drop_config(NEXT_DIR);
 }
 
-static bool same_routing(const struct load_info *a, const struct load_info *b)
+static bool same_routing(const struct routing *a, const struct routing *b)
 {
-	return a->mark_tproxy == b->mark_tproxy &&
-	       a->rule_priority == b->rule_priority &&
-	       a->rule_table == b->rule_table;
+	return a->mark == b->mark && a->priority == b->priority &&
+	       a->table == b->table;
 }
 
 /* The rule that the attached programs need goes when they are gone. If the
  * run before got no further than this, they are of the run before that.
  */
-static void note_routing(const struct load_info *was)
+static void note_routing(void)
 {
-	struct load_info before = load_info_read(LOAD_INFO_BEFORE);
+	struct routing was = state.now;
 
-	if (!before.rule_table)
-		before = *was;
-	else if (!same_routing(was, &before) && !same_routing(was, &routing))
-		net_remove_routing(was);
-	if (same_routing(&before, &routing))
-		before.rule_table = 0;
-	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_BEFORE }, &before);
-	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_NOW }, &routing);
+	if (!state.before.table)
+		state.before = was;
+	else if (!same_routing(&was, &state.before) &&
+		 !same_routing(&was, &routing))
+		net_remove_routing(&was);
+	if (same_routing(&state.before, &routing))
+		state.before.table = 0;
+	state.now = routing;
 }
 
 static void drop_routing_before(void)
 {
-	struct load_info before = load_info_read(LOAD_INFO_BEFORE);
-
-	net_remove_routing(&before);
-	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_BEFORE },
-		&(struct load_info){});
+	net_remove_routing(&state.before);
+	state.before = (struct routing){};
+	state_write(&state);
 }
 
 static void write_accept_local(char value)
@@ -375,7 +354,7 @@ static void write_accept_local(char value)
 /* 1 on lo lets the proxies' answers in: they come from lo with the addresses
  * of this host's own interfaces as their source.
  */
-static __u8 accept_local(const struct load_info *was)
+static __u8 accept_local(void)
 {
 	int fd = open(ACCEPT_LOCAL, O_RDONLY | O_CLOEXEC);
 	char value = '0';
@@ -385,8 +364,8 @@ static __u8 accept_local(const struct load_info *was)
 	close(fd);
 	if (value != '1')
 		write_accept_local('1');
-	if (was->accept_local != LOCAL_UNTOUCHED)
-		return was->accept_local;
+	if (state.accept_local != LOCAL_UNTOUCHED)
+		return state.accept_local;
 	return value == '1' ? LOCAL_WAS_ON : LOCAL_WAS_OFF;
 }
 
@@ -409,12 +388,20 @@ static void block_host(void)
 	not_ready_bpf__destroy(not_ready);
 }
 
+/* What a run before left goes on from here. */
+void prog_recover(void)
+{
+	if (mkdir(LINK_DIR, 0700) && errno != EEXIST)
+		die(LINK_DIR ": %s", strerror(errno));
+	state = state_read();
+}
+
 void prog_block_until_ready(const char *config)
 {
 	if (!access(LINK_DIR "/not_ready", F_OK)) {
 		pr_info("still rejecting outgoing connections until startup is finished");
 	} else if (!access(LINK_DIR "/host_egress", F_OK) &&
-		   load_info_read(LOAD_INFO_NOW).abi == ABI) {
+		   state_holds(&state)) {
 		pr_info("recovered links from previous run, programs still attached");
 	} else if (conf_not_ready_reject(config)) {
 		block_host();
@@ -537,11 +524,12 @@ void prog_release(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-void prog_load(void)
+void prog_load(const char *config)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	struct load_info was = load_info_read(LOAD_INFO_NOW);
+	bool attached = !access(LINK_DIR "/host_egress", F_OK) &&
+			state_holds(&state);
 	char name[OUT_NAME + 1] = {};
 	__u64 netns;
 	socklen_t len = sizeof(netns);
@@ -557,7 +545,7 @@ void prog_load(void)
 	skel = bpfroute_bpf__open_opts(&opts);
 	if (!skel)
 		die("failed to load object: %s", strerror(errno));
-	drop_stale_pins(&was);
+	drop_stale_pins();
 	place_outbounds();
 	fill();
 	records_init(bpf_map__fd(skel->maps.domains),
@@ -593,20 +581,24 @@ void prog_load(void)
 	if (conf.hijacks) {
 		dns_in_child(prog_release);
 		cfg->relay_port =
-			dns_start(was.abi == ABI ? was.relay_port : 0,
+			dns_start(attached ? state.relay_port : 0,
 				  bpf_map__fd(skel->maps.sock_info),
 				  bpf_map__fd(skel->maps.dns_query_src),
 				  bpf_map__fd(skel->maps.flushes));
 	}
 
-	routing.abi = ABI;
-	routing.relay_port = cfg->relay_port;
-	routing.mark_tproxy = conf.mark_tproxy;
-	routing.rule_priority = conf.rule_priority;
-	routing.rule_table = conf.rule_table;
-	routing.accept_local = conf.mark_tproxy ? accept_local(&was) :
-						  was.accept_local;
-	note_routing(&was);
+	routing.mark = conf.mark_tproxy;
+	routing.priority = conf.rule_priority;
+	routing.table = conf.rule_table;
+	if (conf.mark_tproxy)
+		state.accept_local = accept_local();
+	note_routing();
+	state.abi = ABI;
+	state.relay_port = cfg->relay_port;
+	state.digest = conf.digest;
+	if (!realpath(config, state.config))
+		die("%s: %s", config, strerror(errno));
+	state_write(&state);
 	exchange_maps();
 }
 
@@ -736,17 +728,11 @@ void prog_unload(void)
 {
 	static const char *const dirs[] = { LINK_DIR, CONFIG_DIR, NEXT_DIR,
 					    PIN_DIR };
-	int lock = open(PIN_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	struct load_info was = load_info_read(LOAD_INFO_NOW),
-			 before = load_info_read(LOAD_INFO_BEFORE);
+	DIR *dir = opendir(LINK_DIR);
 	struct dirent *e;
 	char path[300];
 	unsigned int i, n = 0;
-	DIR *dir;
 
-	if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB))
-		die(PIN_DIR ": in use: stop bpfroute.service first");
-	dir = opendir(LINK_DIR);
 	while (dir && (e = readdir(dir))) {
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
 		if (e->d_type != DT_REG)
@@ -756,16 +742,17 @@ void prog_unload(void)
 	}
 	if (dir)
 		closedir(dir);
-	if (n)
-		pr_info("detached %u links", n);
+	pr_info("detached %u links", n);
 	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
 		unpin_all(dirs[i]);
 		rmdir(dirs[i]);
 	}
-	net_remove_routing(&was);
-	net_remove_routing(&before);
-	if (was.accept_local == LOCAL_WAS_OFF)
+	routing.table = 0;
+	net_remove_routing(&state.now);
+	net_remove_routing(&state.before);
+	if (state.accept_local == LOCAL_WAS_OFF)
 		write_accept_local('0');
+	state_remove();
 }
 
 /* The sockets that proxies bind from now on. */

@@ -1,7 +1,7 @@
 """What the tests are written with: clients that run as a source, judges of what
 comes back, and the record of what the outside world saw.
 """
-import argparse, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, time
+import argparse, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, threading, time
 
 RUN = "/run/bpfroute-test"
 T = 6
@@ -223,13 +223,18 @@ def result(pid, r):
     return out.strip()
 
 
+# the programs that this one attaches
+OURS = {"connect4", "connect6", "sendmsg4", "sendmsg6", "recvmsg4", "recvmsg6", "getpeername4", "getpeername6", "getsockname4",
+        "getsockname6", "post_bind4", "post_bind6", "sock_create", "sock_release", "tcp_sockops", "host_egress", "host_ingress",
+        "uplink_egress", "lan_ingress", "lan_egress", "proxy_sk_lookup", "cgroup_mkdir", "cgroup_rmdir", "unix_connect", "not_ready"}
+
+
 def verdict(program, packet):
-    """What the program of a pinned link says to one packet leaving through eth0: 1 lets it pass."""
+    """What a program says to one packet leaving through eth0: 1 lets it pass."""
     frame = bytes(12) + (b"\x08\x00" if packet[0] >> 4 == 4 else b"\x86\xdd") + packet
     ctx = bytearray(192); struct.pack_into("I", ctx, 40, socket.if_nametoindex("eth0"))
     open("/run/verdict.pkt", "wb").write(frame); open("/run/verdict.ctx", "wb").write(ctx)
-    link = json.loads(sh(f"bpftool -j link show pinned {program}") or "{}")
-    out = sh(f"bpftool -j prog run id {link.get('prog_id')} data_in /run/verdict.pkt ctx_in /run/verdict.ctx")
+    out = sh(f"bpftool -j prog run name {program} data_in /run/verdict.pkt ctx_in /run/verdict.ctx")
     return json.loads(out or "{}").get("retval", out)
 
 
@@ -736,20 +741,27 @@ def sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
 
 
-def leave():
-    """The daemon goes, as in a restart, and what it attached stays: something else needs that unit as well."""
-    sh(f"systemctl is-active -q bpfroute-kept || systemd-run -q --unit=bpfroute-kept -p Wants={rig.daemon}-attached.service sleep infinity;"
-       f"systemctl stop {rig.daemon}")
+def leave(sig="TERM"):
+    """The daemon goes, as in a restart, and is not back for an hour: what it attached stays."""
+    drop = f"/run/systemd/system/{rig.daemon}.service.d"
+    sh(f"mkdir -p {drop}; printf '[Service]\\nRestartSec=1h\\n' > {drop}/away.conf; systemctl daemon-reload;"
+       f"systemctl kill --kill-whom=main -s {sig} {rig.daemon}")
+    return wait_for(lambda: (lambda s: s if s == "auto-restart" else "ERR " + s)(sh(f"systemctl show -P SubState {rig.daemon}")))
+
+
+def soon():
+    """After leave(): systemd starts the daemon by itself when it always does."""
+    sh(f"rm -f /run/systemd/system/{rig.daemon}.service.d/away.conf; systemctl daemon-reload")
+
+
+def back():
+    """The daemon again after leave()."""
+    soon(); sh(f"systemctl start {rig.daemon}")
 
 
 def stop():
-    """systemctl stop, and the unit that is stopped after it."""
-    sh(f"systemctl stop bpfroute-kept 2>/dev/null; systemctl stop {rig.daemon}")
-    return wait_for(lambda: (lambda s: s if s in ("inactive", "failed") else "ERR " + s)(attached_unit()))
-
-
-def attached_unit():
-    return sh(f"systemctl show -P ActiveState {rig.daemon}-attached")
+    sh(f"systemctl stop {rig.daemon}")
+    return sh(f"systemctl show -P ActiveState {rig.daemon}")
 
 
 def find_relay():

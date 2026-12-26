@@ -129,6 +129,8 @@ struct conf {
 	int njoined;
 	/* the conditions that stay with an address */
 	__u64 must;
+	/* of every line that was read, here and in the lists */
+	__u64 digest;
 
 	__u64 tcp_bits;
 	__u64 udp_bits;

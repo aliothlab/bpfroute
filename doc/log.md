@@ -16,7 +16,7 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 - 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
 - 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行。
 - 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`、`messages suppressed`。
-- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`unload` 和守护进程一样，说自己做了什么。
+- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。
 
 | 级别 | 意思 |
 | --- | --- |
@@ -59,10 +59,10 @@ LogLevelMax=debug
 | `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 原来就有，没有动它 |
 | `info` | `units: found 2 cgroups of 3 units` | 配置用了 `unit()` |
 | `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 其中的每一个 |
-| `debug` | `load: /sys/fs/bpf/bpfroute/links/connect4: attached` | 每个挂载点，第一次挂上 |
-| `debug` | `load: /sys/fs/bpf/bpfroute/links/connect4: program replaced` | 每个挂载点，换掉上一次的程序 |
+| `debug` | `load: /run/bpfroute/bpf/links/connect4: attached` | 每个挂载点，第一次挂上 |
+| `debug` | `load: /run/bpfroute/bpf/links/connect4: program replaced` | 每个挂载点，换掉上一次的程序 |
 | `info` | `load: startup finished, accepting outgoing connections` | 撤掉 `not-ready` 的那一个程序 |
-| `info` | `load: /sys/fs/bpf/bpfroute/links/unix_connect: detached` | 新配置用不到的挂载点 |
+| `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
@@ -107,8 +107,9 @@ LogLevelMax=debug
 
 | 级别 | 日志 | 什么时候 |
 | --- | --- | --- |
-| `info` | `received SIGTERM, shutting down, programs still attached` | `systemctl stop`、`restart` |
-| `info` | `load: detached 28 links` | `systemctl stop` 之后，由 `bpfroute-attached.service` 写。后面是删掉的每条规则和路由，和改回去的 `accept_local` |
+| `info` | `received SIGTERM, shutting down, programs still attached` | `systemctl restart`、关机 |
+| `info` | `received SIGINT, shutting down` | `systemctl stop` |
+| `info` | `load: detached 28 links` | 紧接着上一行。后面是删掉的每条规则和路由，和改回去的 `accept_local` |
 | `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: Permission denied` | 改不回去 |
 
 ## 为什么这样写

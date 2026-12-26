@@ -287,7 +287,7 @@ def tests_ports():
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
         check(f"nor while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
     was = rig.relay
-    sh("systemctl start bpfroute"); time.sleep(1); rig.relay = find_relay()
+    back(); time.sleep(1); rig.relay = find_relay()
     check("the relay comes back to its port", rig.relay == was, (was, rig.relay))
     case("PORT-02")
     server = world_at(34685)

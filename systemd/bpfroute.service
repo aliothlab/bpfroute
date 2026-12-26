@@ -1,8 +1,8 @@
 [Unit]
 Description=Traffic splitting
 DefaultDependencies=no
-Requires=bpfroute-attached.service
-After=bpfroute-attached.service local-fs.target systemd-sysusers.service
+AssertPathExists=!/sys/fs/bpf/bpfroute
+After=local-fs.target systemd-sysusers.service
 Wants=network-pre.target
 Before=network-pre.target
 StartLimitIntervalSec=0
@@ -12,6 +12,12 @@ Type=notify
 ExecStart=/usr/bin/bpfroute
 Restart=always
 RestartSec=5
+KillSignal=SIGINT
+RestartKillSignal=SIGTERM
+PrivateBPF=yes
+FileDescriptorStoreMax=1
+RuntimeDirectory=bpfroute
+RuntimeDirectoryPreserve=yes
 LogLevelMax=info
 
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN

@@ -104,8 +104,6 @@ install: bpfroute
 	install -Dm755 bpfroute $(DESTDIR)$(PREFIX)/bin/bpfroute
 	install -Dm644 systemd/bpfroute.service \
 		$(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service
-	install -Dm644 systemd/bpfroute-attached.service \
-		$(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute-attached.service
 	install -Dm644 systemd/bpfroute.tmpfiles \
 		$(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
 	install -Dm644 shell-completion/bash/bpfroute \
@@ -122,7 +120,6 @@ install: bpfroute
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
 	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
-	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute-attached.service \
 	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute \
 	      $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_bpfroute \

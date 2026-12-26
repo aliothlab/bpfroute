@@ -295,16 +295,20 @@
 | EXCH-04 | 放它走完；再换回来 | 学到的地址不用重新问，仍走它的域名规则给的出站；路由规则和路由也跟着换回来 | R3 |
 | EXCH-05 | 新配置里没有了 `main`，停在同一时刻；在那里被 SIGKILL | 旧程序照旧把新的、开着的连接交给 `main` 的代理 | R2 R7 |
 | EXCH-06 | 新配置换了路由规则的优先级和表，停在同一时刻，被 SIGKILL，再来一次，最后走完 | 停住和被杀之后 UDP 照旧到得了代理；走完之后只剩新的规则和路由 | R7 W3 |
-| STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站 | R7 R8；`systemd.unit(5)` 的 `StopWhenUnneeded=`，systemd `unit_is_unneeded()`：依赖它的单元有任务在排队就不停 |
-| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；之后恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always`；`unit_will_restart()` |
+| STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站 | R7 R8；`systemd.service(5)` 的 `FileDescriptorStoreMax=`、`RestartKillSignal=`；`kernel/bpf/inode.c:bpf_free_inode` |
+| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；命令说没有在运行；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
 | STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
-| STOP-04 | `stop` 之后马上 `start` | 等还原做完再装入，之后照常分流 | R8 |
-| STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop` | 前者原来的照常，后者本机不能发起连接；`stop` 之后什么都不剩，本机直连 | R7 R8 |
-| STOP-06 | 关机；单独停 `bpfroute-attached.service` | 两个单元都不随 `shutdown.target` 停；单独停被拒绝，什么都没变 | R7 R8；`systemd.special(7)`：随关机停的单元才写 `Conflicts=shutdown.target` |
+| STOP-04 | `stop` 之后马上 `start` | 照常分流 | R8 |
+| STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop`；守护进程被杀、还没有重新启动时 `stop`，隔 0 到 0.3 秒各两次 | 前者原来的照常，后者本机不能发起连接；`stop` 之后没有一个程序还挂着，本机直连；再启动、停止一次之后规则、路由和 `accept_local` 也都还原 | R7 R8；`systemd.service(5)`：服务停了，描述符库就清空 |
+| STOP-06 | 看单元怎么写的 | 不随 `shutdown.target` 停 | R7 R8；`systemd.special(7)`：随关机停的单元才写 `Conflicts=shutdown.target` |
+| STOP-07 | `daemon-reload`、`daemon-reexec`，之后重启服务；守护进程不在、等着重新启动时 `daemon-reexec` | 什么都不变；之后的守护进程照样接得过来 | R7；systemd 263 `service_serialize()` 写下描述符库 |
+| STOP-08 | 公用的 bpffs 上已经有一份（手动运行的，或者两个单元的旧版本） | 不启动，说明是哪一个条件不满足；不留下任何东西 | W9；`systemd.unit(5)` 的 `AssertPathExists=` |
+| STOP-09 | 关机，守护进程在；一个不随关机停、不理信号的程序不停地去连被规则拒绝的端口 | 从头到尾每一次都被拒绝，直到它自己结束 | R7 R8；`systemd-shutdown` 先对所有进程发 SIGTERM，再等它们结束 |
+| STOP-10 | 同上，但是关机时守护进程不在，正等着重新启动 | 所有单元停下之前照常拒绝；systemd 换成 `systemd-shutdown` 的前一刻起不再拒绝，也就是直连。这是预期的：程序不在，内核里的那一份只由 systemd 拿着，systemd 退出时放手 | 见 [design.md](design.md) 的“停和重启” |
 | FAIL-01 | 换上有错误的配置 | 不接受；原来的照常工作 | R7 W9 |
 | FAIL-02 | 守护进程被 SIGKILL | 流量不受影响；systemd 重新启动它 | R7 |
 | FAIL-03 | 在启动过程的十二个时刻杀掉它，同时有流量 | 没有一个包直接出去；之后能完整启动 | R7 |
-| FAIL-04 | 再启动一个；运行时卸载 | 都拒绝，什么都没变 | W9 |
+| FAIL-04 | 正在运行时手动再启动一个 | 拒绝，什么都没变 | W9 |
 | FAIL-05 | 内核拒绝其中一部分（描述符不够） | 说明原因并退出；`not_ready` 仍挂着，本机什么都发不出去；原因消除后自己恢复并撤掉 `not_ready` | R7 W9 |
 | FAIL-06 | 开机后从未成功启动 | 每种来源、每种目的地都失败；回环可用；当时发起的连接在它起来之后也不会漏出去 | R7 |
 
@@ -361,6 +365,7 @@
 | SHOW-03 | 给名字、给 URL：两个地址的、出站是 `reject` 的、不存在的；一次给两个本机自己的地址 | 第一行是名字和它的出站，第二行是谁解析；每个地址一块，块之间空一行，写着它自己的出站。`reject` 的写 `refused`，没有地址；不存在的写明没有地址和原因；本机自己的地址是 `local` | W5 W9 |
 | SHOW-04 | `bpfroute route 地址`，本机两个单元里的同一个程序和容器先后问过甲、乙：都没有 `must`；甲有；都有 | 列出起作用的名字和问的是谁：只有最后问的那个；甲标着 `must`，乙是最后问的也列；两个都标着。一个名字一行，问的人都在这一行，同一个程序只写一次 | R9 W5 |
 | SHOW-05 | 清空后查一个地址；`bpfroute route 名字`，名字解析到它；同一个终端里再查这个地址 | 两次一样：按没有问过名字的程序算，问的人里没有这条命令自己 | W5 |
+| SHOW-06 | 配置文件改了，还没有重启：`bpfroute route 地址`、`bpfroute route 名字`、`bpfroute stat`；改回去 | 地址问的是内核里正在用的那一份，照常；名字要按配置文本里的条件算，两份已经不同，所以说配置变了、要先重启，退出码 1，不去猜；`stat` 照常；改回去之后都照常 | W9 |
 | STAT-03 | `bpfroute stat`；本机、容器、热点的正常连接和查询，被规则拒绝的 | 每个计数一行，名字和顺序同[计数](stat.md)；什么都不涨 | W9 |
 | STAT-04 | 代理停着：本机和容器的 TCP、UDP，经 TCP 的查询；代理回来 | 只有 `no_proxy` 涨，查询另加 `relay_failed`；回来之后不涨 | W9 |
 | STAT-05 | 上游不回答；容器一次问 400 个；重启服务 | 每问一次 `relay_timeout` 加一；128 个等到超时，272 个 `relay_busy`；重启后接着数 | W9 |
@@ -433,7 +438,7 @@
 | LOG-09 | 监测被杀；很快又被杀 | 第一次 `warning`，5 秒后有新的页面；第二次 `err`，不再启动 | W5 W10 |
 | LOG-10 | `LogLevelMax=debug` | 多出每个挂载点一行，原来就有的规则和路由各一行；没有这个设置时 LOG-02 里一行 `debug` 都没有 | `systemd.exec(5)` |
 | LOG-11 | `debug` 打开，本机、容器、热点向直连、代理、拒绝的目的地发 TCP、UDP、DNS 查询 | 一行都没有 | W10 |
-| LOG-12 | `check`、`stat`、`flush`、`route` 成功，`unload` 而没有东西可还原；在终端里直接运行 | 前五个不往标准错误写东西；终端里的内容和日志一样，不带级别 | W10 |
+| LOG-12 | `check`、`stat`、`flush`、`route` 成功；在终端里直接运行 | 前四个不往标准错误写东西；终端里的内容和日志一样，不带级别 | W10 |
 | LOG-13 | `systemctl stop` | 收到信号；撤下多少个链接；删掉的每条规则和路由；`accept_local` 改回 0 | R8 W10 |
 
 ### 内核自己
@@ -453,6 +458,7 @@
 | 代理是 MPTCP 监听 | 不支持，登记不上，连接失败 | sockmap 不收 MPTCP 套接字 |
 | 代理的对端 UDP 端口恰好等于本机另一个没有 `SO_REUSEADDR` 的通配监听 | 收不到答复 | 代理绑定不了那个地址和端口，TPROXY 本身的限制 |
 | 同时超过 32768 条 LAN 主机流 | 最久没动的 TCP 收到 RST | 内存有上限 |
+| 停的时候守护进程恰好不在（刚崩溃，或者配置写错） | 流量立刻直连，但是一条谁也匹配不到的路由规则和 `accept_local` 留到下次启动或关机 | 还原它们要有进程去做；不影响任何流量 |
 | 真实的无线网卡、真实的运营商网络 | 没有测 | 虚拟机里没有；`test/net/wifi.sh` 用模拟网卡跑同一套测试 |
 | io_uring 发起的连接 | 没有单独测 | 和系统调用走同一个函数：`net/socket.c:__sys_connect_file` |
 | `no_storage`、`bind_lost` 两个计数 | 没有单独测 | 要让内核的内存分配失败、让守护进程停着时绑定几千个套接字才会发生 |

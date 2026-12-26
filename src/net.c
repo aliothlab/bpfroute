@@ -45,7 +45,7 @@ struct told {
 	unsigned int what;
 };
 
-struct load_info routing;
+struct routing routing;
 static struct told told[MAX_IFACES];
 static struct iface ifaces[MAX_IFACES];
 static __u32 gen = 1;
@@ -97,7 +97,7 @@ static int nl_request(struct nlmsghdr *h)
  * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
  * removes the rules and routes of others, but not those.
  */
-static int rule(int type, int family, const struct load_info *a)
+static int rule(int type, int family, const struct routing *a)
 {
 	struct {
 		struct nlmsghdr h;
@@ -113,14 +113,14 @@ static int rule(int type, int family, const struct load_info *a)
 	};
 	__u8 protocol = RTPROT_KERNEL;
 
-	put(&req.h, FRA_PRIORITY, &a->rule_priority, sizeof(__u32));
-	put(&req.h, FRA_FWMARK, &a->mark_tproxy, sizeof(__u32));
-	put(&req.h, FRA_TABLE, &a->rule_table, sizeof(__u32));
+	put(&req.h, FRA_PRIORITY, &a->priority, sizeof(__u32));
+	put(&req.h, FRA_FWMARK, &a->mark, sizeof(__u32));
+	put(&req.h, FRA_TABLE, &a->table, sizeof(__u32));
 	put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
 	return nl_request(&req.h);
 }
 
-static int local_route(int type, int family, const struct load_info *a)
+static int local_route(int type, int family, const struct routing *a)
 {
 	struct {
 		struct nlmsghdr h;
@@ -138,7 +138,7 @@ static int local_route(int type, int family, const struct load_info *a)
 		       .rtm_type = RTN_LOCAL },
 	};
 
-	put(&req.h, RTA_TABLE, &a->rule_table, sizeof(__u32));
+	put(&req.h, RTA_TABLE, &a->table, sizeof(__u32));
 	put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
 	return nl_request(&req.h);
 }
@@ -151,7 +151,7 @@ static bool absent(int err, int family)
 }
 
 /* Asks for one thing and says what became of it, in the words of ip(8). */
-static bool request(int type, int family, const struct load_info *a)
+static bool request(int type, int family, const struct routing *a)
 {
 	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
 	bool add = type == RTM_NEWRULE || type == RTM_NEWROUTE;
@@ -162,11 +162,11 @@ static bool request(int type, int family, const struct load_info *a)
 
 	if (is_rule)
 		snprintf(what, sizeof(what),
-			 "rule priority %u fwmark %#x lookup %u",
-			 a->rule_priority, a->mark_tproxy, a->rule_table);
+			 "rule priority %u fwmark %#x lookup %u", a->priority,
+			 a->mark, a->table);
 	else
 		snprintf(what, sizeof(what),
-			 "route local default dev lo table %u", a->rule_table);
+			 "route local default dev lo table %u", a->table);
 	if (absent(err, family)) {
 		pr_debug("%s %s: %s", ip, what, strerror(err));
 		return true;
@@ -190,7 +190,7 @@ static void ensure_routing(void)
 	bool ok = true;
 	unsigned int i;
 
-	if (!routing.rule_table)
+	if (!routing.table)
 		return;
 	for (i = 0; i < 2; i++)
 		ok &= request(RTM_NEWRULE, families[i], &routing) &&
@@ -201,16 +201,16 @@ static void ensure_routing(void)
 }
 
 /* The routes stay if what is to be has them in the same table. */
-void net_remove_routing(const struct load_info *a)
+void net_remove_routing(const struct routing *a)
 {
 	static const int families[] = { AF_INET, AF_INET6 };
 	unsigned int i;
 
-	if (!a->rule_table)
+	if (!a->table)
 		return;
 	for (i = 0; i < 2; i++) {
 		request(RTM_DELRULE, families[i], a);
-		if (a->rule_table != routing.rule_table)
+		if (a->table != routing.table)
 			request(RTM_DELROUTE, families[i], a);
 	}
 }
@@ -228,7 +228,7 @@ static void on_rule(struct nlmsghdr *h)
 		else if (a->rta_type == FRA_FWMARK)
 			memcpy(&mark, RTA_DATA(a), sizeof(mark));
 	}
-	if (priority == routing.rule_priority && mark == routing.mark_tproxy)
+	if (priority == routing.priority && mark == routing.mark)
 		routing_lost = true;
 }
 
@@ -242,7 +242,7 @@ static void on_route(struct nlmsghdr *h)
 	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len))
 		if (a->rta_type == RTA_TABLE)
 			memcpy(&table, RTA_DATA(a), sizeof(table));
-	if (table == routing.rule_table)
+	if (table == routing.table)
 		routing_lost = true;
 }
 
@@ -627,16 +627,15 @@ static void on_netlink_ready(struct source *src)
 
 static int nl_watch(void)
 {
-	int fd = nl_open(RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
-			 (routing.rule_table ?
-				  RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE |
-					  RTMGRP_IPV4_RULE :
-				  0));
+	int fd =
+		nl_open(RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
+			(routing.table ? RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE |
+						 RTMGRP_IPV4_RULE :
+					 0));
 	int group = RTNLGRP_IPV6_RULE;
 
-	if (routing.rule_table &&
-	    setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group,
-		       sizeof(group)))
+	if (routing.table && setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP,
+					&group, sizeof(group)))
 		die("netlink: %s", strerror(errno));
 	return fd;
 }

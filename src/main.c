@@ -4,15 +4,12 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/file.h>
 #include <sys/signalfd.h>
-#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <systemd/sd-daemon.h>
@@ -21,7 +18,7 @@
 
 #define USAGE                                                             \
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
-	" unload | route ADDRESS|NAME|URL...]"
+	" route ADDRESS|NAME|URL...]"
 
 struct conf conf;
 static pid_t watcher;
@@ -64,9 +61,14 @@ static void on_signal(struct source *src)
 
 	if (read(src->fd, &si, sizeof(si)) != sizeof(si))
 		return;
-	if (si.ssi_signo != SIGCHLD) {
-		pr_info("received SIG%s, shutting down, programs still attached",
-			sigabbrev_np(si.ssi_signo));
+	if (si.ssi_signo == SIGINT) {
+		pr_info("received SIGINT, shutting down");
+		prog_unload();
+		exit(0);
+	}
+	if (si.ssi_signo == SIGTERM) {
+		pr_info("received SIGTERM, shutting down, programs still attached");
+		state_outlast();
 		exit(0);
 	}
 	for (;;) {
@@ -79,19 +81,6 @@ static void on_signal(struct source *src)
 		else
 			dns_child_exited(pid, status);
 	}
-}
-
-/* One at a time, for as long as the process lives. */
-static void take_lock(void)
-{
-	int fd;
-
-	if ((mkdir(PIN_DIR, 0700) && errno != EEXIST) ||
-	    (mkdir(LINK_DIR, 0700) && errno != EEXIST))
-		die(PIN_DIR ": %s", strerror(errno));
-	fd = open(PIN_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB))
-		die(PIN_DIR ": %s", fd < 0 ? strerror(errno) : "in use");
 }
 
 static void watch_signals(void)
@@ -130,12 +119,13 @@ static void __attribute__((noreturn)) run(const char *config)
 	uname(&os);
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
-	take_lock();
+	state_open();
 	loop_init();
 	watch_signals();
+	prog_recover();
 	prog_block_until_ready(config);
 	conf_read(config, &conf);
-	prog_load();
+	prog_load(config);
 	net_watch();
 	prog_watch_binds();
 	prog_attach_all();
@@ -160,7 +150,7 @@ int main(int argc, char **argv)
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
 	int i;
 
-	log_init(!strcmp(command, "run") || !strcmp(command, "unload"));
+	log_init(!strcmp(command, "run"));
 	libbpf_set_print(libbpf_print);
 	if (!strcmp(command, "route") && argc > 2) {
 		for (i = 2; i < argc; i++) {
@@ -176,8 +166,6 @@ int main(int argc, char **argv)
 		show_stat();
 	} else if (!strcmp(command, "flush") && argc == 2) {
 		show_flush();
-	} else if (!strcmp(command, "unload") && argc == 2) {
-		prog_unload();
 	} else {
 		die(USAGE);
 	}
