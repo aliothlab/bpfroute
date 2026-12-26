@@ -191,6 +191,7 @@ static void ensure_routing(void)
 	routing_failed = !ok;
 }
 
+/* The routes stay if what is to be has them in the same table. */
 void remove_routing(const struct about *a)
 {
 	static const int families[] = { AF_INET, AF_INET6 };
@@ -200,7 +201,8 @@ void remove_routing(const struct about *a)
 		return;
 	for (i = 0; i < 2; i++) {
 		request(RTM_DELRULE, families[i], a);
-		request(RTM_DELROUTE, families[i], a);
+		if (a->rule_table != routing.rule_table)
+			request(RTM_DELROUTE, families[i], a);
 	}
 }
 

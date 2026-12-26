@@ -27,12 +27,9 @@ static int pinned(const char *name)
 	return fd;
 }
 
-/* The addresses recorded for names, and what the relay keeps of answers. */
-void show_forget(void)
+void forget_records(int fd)
 {
-	int fd = pinned("records"), count = pinned("forgets");
 	struct ip key, next;
-	__u32 zero = 0, n;
 	bool more;
 
 	more = !bpf_map_get_next_key(fd, NULL, &key);
@@ -41,11 +38,36 @@ void show_forget(void)
 		bpf_map_delete_elem(fd, &key);
 		key = next;
 	}
+}
+
+static __u32 map_id(int fd)
+{
+	struct bpf_map_info info = {};
+	__u32 len = sizeof(info);
+
+	if (bpf_obj_get_info_by_fd(fd, &info, &len))
+		die("map records: %s", strerror(errno));
+	return info.id;
+}
+
+/* The addresses recorded for names, and what the relay keeps of answers. A
+ * configuration that is on its way looks at the count once its records can be
+ * found here.
+ */
+void show_forget(void)
+{
+	int fd = pinned("config/records"), count = pinned("forgets"), after;
+	__u32 zero = 0, n;
+
+	forget_records(fd);
 	if (bpf_map_lookup_elem(count, &zero, &n))
 		die("map forgets: %s", strerror(errno));
 	n++;
 	if (bpf_map_update_elem(count, &zero, &n, BPF_ANY))
 		die("map forgets: %s", strerror(errno));
+	after = pinned("config/records");
+	if (map_id(after) != map_id(fd))
+		forget_records(after);
 }
 
 static bool is_current(__u8 out, __u32 gen)
@@ -57,7 +79,7 @@ static bool is_current(__u8 out, __u32 gen)
 	if (out >= OUT_MAX)
 		return true;
 	if (outbounds < 0)
-		outbounds = pinned("outbounds");
+		outbounds = pinned("config/outbounds");
 	return !bpf_map_lookup_elem(outbounds, &i, &o) && o.gen == gen;
 }
 
@@ -189,8 +211,8 @@ static void route_address(const struct ip *dst)
 		    .ctx_size_in = sizeof(args));
 
 	if (prog < 0) {
-		prog = pinned("route");
-		names = pinned("names");
+		prog = pinned("config/route");
+		names = pinned("config/names");
 	}
 	if (bpf_prog_test_run_opts(prog, &run))
 		die("route: %s", strerror(errno));

@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-#define ABI 8
+#define ABI 9
 
 #define LOOPBACK_IFINDEX 1
 
@@ -179,6 +179,9 @@ struct ask {
 	__u32 ifindex;
 	__u32 pad;
 };
+
+/* the one that runs, and the one whose routing rule is still to be removed */
+enum { ABOUT_NOW, ABOUT_BEFORE, ABOUT_MAX };
 
 struct about {
 	__u32 abi;

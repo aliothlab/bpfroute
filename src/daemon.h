@@ -13,6 +13,8 @@
 #define MAPPED htonl(0xffff)
 
 #define PIN_DIR "/sys/fs/bpf/bpfroute"
+/* what belongs to the configuration in use alone */
+#define CONFIG_DIR PIN_DIR "/config"
 
 #define container_of(ptr, type, member) \
 	((type *)((char *)(ptr) - offsetof(type, member)))
@@ -36,9 +38,10 @@ const char *ip_str(const struct ip *ip);
 extern struct conf conf;
 
 /* What a run of this program, of any version, left in the system. */
-struct about about(void);
+struct about about(__u32 which);
 
 void show_forget(void);
+void forget_records(int fd);
 void show_route(char *arg);
 
 #define DNS_NAME 256

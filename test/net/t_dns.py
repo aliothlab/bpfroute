@@ -151,7 +151,7 @@ def tests_cache():
     at(HOST_DEFAULT, dns, "127.0.0.1", qname)
     reach("host, the name just asked:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
     key = " ".join(f"{b:02x}" for b in bytes(10) + b"\xff\xff" + socket.inet_aton(LEARNED[4]))
-    sh(f"bpftool map delete pinned /sys/fs/bpf/bpfroute/records key hex {key}")
+    sh(f"bpftool map delete pinned /sys/fs/bpf/bpfroute/config/records key hex {key}")
     reach("host, the address's record deleted:", HOST_DEFAULT, LEARNED[4], 80, "main", ("tcp",))
     at(HOST_DEFAULT, dns, "127.0.0.1", qname); n = len(asked(qname))
     check("the name asked again: answered from what was kept", n == 1, f"asked {n}")
