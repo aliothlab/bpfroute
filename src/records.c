@@ -793,7 +793,7 @@ static bool in_use(__u64 n)
 static void each_string(void *ctx, const void *key, const void *value)
 {
 	(void)value;
-	if (!in_use(*(const __u64 *)key >> 8))
+	if (!in_use(STRING_NUMBER(*(const __u64 *)key)))
 		left_add(ctx, key);
 }
 

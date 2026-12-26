@@ -15,14 +15,16 @@
 #define TRIES 5
 
 /* A new entry comes from a small reserve of this CPU. The kernel refills it when
- * it runs out, but only after it has turned somebody away.
+ * it runs out, but only after it has turned somebody away. It does so as well
+ * while a table is on its way to another size: rhashtable_insert_rehash() in
+ * lib/rhashtable.c.
  */
-static bool update(int fd, const void *key, const void *value, __u64 flags)
+bool update(int fd, const void *key, const void *value, __u64 flags)
 {
 	int i;
 
 	for (i = 0; bpf_map_update_elem(fd, key, value, flags); i++) {
-		if (errno != ENOMEM || i == TRIES)
+		if ((errno != ENOMEM && errno != EBUSY) || i == TRIES)
 			return false;
 		usleep(1000 << i);
 	}
@@ -63,7 +65,11 @@ bool publish_once(int fd, const void *key, const void *value)
 	return update(fd, key, value, BPF_NOEXIST);
 }
 
+/* Often what follows a failure: errno stays what it was. */
 void unpublish(int fd, const void *key)
 {
+	int err = errno;
+
 	bpf_map_delete_elem(fd, key);
+	errno = err;
 }

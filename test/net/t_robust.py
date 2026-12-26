@@ -348,6 +348,15 @@ def tests_reload():
         reach(f"{who}, a new one:", src, FOREIGN[4], 80, "hk")
     reconfigured(kept)
 
+    case("RELOAD-05")
+    mine = sh("ip -n c1 link show host0 | awk '/ether/ {print $2}'")
+    many = ", ".join(f"02:00:00:01:{n >> 8:02x}:{n & 255:02x}" for n in range(300))
+    reconfigured(lambda t: t.replace("route {\n", f"route {{\n\tsmac({many}) -> proton\n\tsmac({mine}) -> hk\n", 1))
+    got = len(json.loads(sh("bpftool -j map dump name by_mac")))
+    check("three hundred MACs that differ in the last bytes: all are there", got >= 301, got)
+    reach("c1, after them all:", C1, FOREIGN[4], 80, "hk")
+    reconfigured(kept)
+
     case("RELOAD-02")
     rig.world.mark()
     reconfigured(lambda t: re.sub(r"^\tmain \{\n.*?^\t\}\n", lambda m: m.group(0).replace("main {", "other {"), t, count=1, flags=re.M | re.S)

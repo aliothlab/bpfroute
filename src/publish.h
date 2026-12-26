@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include "bpf/abi.h"
 
+/* bpf_map_update_elem(), again when the kernel could not just now */
+bool update(int fd, const void *key, const void *value, __u64 flags);
+
 /* PUBLISHED() values, which may be changed in place */
 bool publish_data(int fd, const void *key, const void *data, size_t size);
 bool published_data(int fd, const void *key, void *data, size_t size);

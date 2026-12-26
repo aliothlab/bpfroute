@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 20
+#define ABI 21
 
 #define LOOPBACK_IFINDEX 1
 
@@ -170,9 +170,12 @@ struct dev_addrs {
 	struct ip link;
 };
 
+/* not of eight bytes, for what is said at STRING_KEY(): those of one maker begin
+ * alike
+ */
 struct mac {
 	__u8 a[6];
-	__u16 pad;
+	__u16 pad[3];
 };
 
 struct udp_local_key {
@@ -229,10 +232,15 @@ struct record {
 };
 
 /* A string, a name or a struct program, stands in as many parts as it needs.
- * No number is given twice.
+ * No number is given twice. The kernel finds the bucket of a key of eight bytes
+ * by nothing but its halves, one over the other: rhtab_hashfn_long() in
+ * kernel/bpf/hashtab.c. So what differs from one key to the next is at the
+ * bottom.
  */
 #define STRING_PART 40
-#define STRING_KEY(number, part) ((__u64)(number) << 8 | (part))
+#define STRING_KEY(number, part) \
+	((__u64)(number) >> 32 << 40 | (__u64)(part) << 32 | (__u32)(number))
+#define STRING_NUMBER(key) ((__u64)(key) >> 40 << 32 | (__u32)(key))
 
 struct string_part {
 	char s[STRING_PART];

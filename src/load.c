@@ -54,8 +54,7 @@ static bool map_written(const struct bpf_map *map, bool ok)
 
 bool map_set(struct bpf_map *map, const void *key, const void *value)
 {
-	return map_written(map, !bpf_map_update_elem(bpf_map__fd(map), key,
-						     value, BPF_ANY));
+	return map_written(map, update(bpf_map__fd(map), key, value, BPF_ANY));
 }
 
 bool map_publish_data(struct bpf_map *map, const void *key, const void *data,
