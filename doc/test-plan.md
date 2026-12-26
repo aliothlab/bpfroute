@@ -319,6 +319,7 @@
 | EXP-05 | 同上，但是配置写错，守护进程起不来，每 5 秒重试一次 | 记录照样在期限之后没有；开着的 TCP 不受影响 | R2 W6 |
 | EXP-06 | 一个容器一口气发出 10 万条不同的流；本机、另一个容器、热点各开着一条 TCP、一条 UDP | 表里至多 65536 条；日志说了一行让出多少；六条流都接着用原来的出站；热点和这个容器自己都还能开新的；全部关掉、三分钟之后，表是空的 | R7 W7；同 EXP-03 |
 | MEM-01 | 内核给所有程序大页（`transparent_hugepage/enabled` 是 `always`，Arch 的默认）；守护进程和监测子进程用过了各自的表 | 两个进程里没有一页是 2 MB 的，用到多少占多少 | W6；systemd.exec(5) `MemoryTHP=`；`Documentation/admin-guide/mm/transhuge.rst` |
+| MEM-02 | 停掉再启动，表是空的，监测开着 | 五秒之后整个服务至多 8 MiB；启动时的峰值至多 12 MiB：峰值是内核校验程序时记状态用的，哪个程序校验得太费，这里就超 | W6；`kernel/bpf/verifier.c`；cgroup-v2.rst `memory.current`、`memory.peak` |
 | FAIL-06 | 开机后从未成功启动 | 每种来源、每种目的地都失败；回环可用；当时发起的连接在它起来之后也不会漏出去 | R7 |
 
 ### 绕过的尝试

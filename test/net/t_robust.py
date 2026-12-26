@@ -709,6 +709,11 @@ def tests_full():
     huge = {pid: int(re.search(r"AnonHugePages: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
             for pid in sh(f"cat /sys/fs/cgroup/system.slice/{rig.daemon}.service/cgroup.procs").split()}
     check("neither the daemon nor the monitor holds a huge page, on a kernel that gives them to all", "[always]" in policy and len(huge) == 2 and not any(huge.values()), (policy, huge))
+    case("MEM-02")
+    sh(f"systemctl stop {rig.daemon}; systemctl start {rig.daemon}"); time.sleep(5)
+    now, most = (int(sh(f"systemctl show -P {what} {rig.daemon}")) / 2**20 for what in ("MemoryCurrent", "MemoryPeak"))
+    check("the service, started with empty tables, holds 8 MiB at the most", now <= 8, f"{now:.1f}")
+    check("and took 12 MiB at the most while the kernel checked its programs", most <= 12, f"{most:.1f}")
 
 
 def tests_failure():
