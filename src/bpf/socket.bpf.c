@@ -41,23 +41,40 @@ static __always_inline bool listening(__u8 out)
 	return true;
 }
 
+/* the link that the address passed to connect() or sendmsg() is on */
+static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
+{
+	struct bpf_sock_addr_kern *kern = bpf_cast_to_kern_ctx(ctx);
+	__u32 id = 0;
+
+	bpf_probe_read_kernel(&id, sizeof(id),
+			      (void *)kern->uaddr +
+				      offsetof(struct sockaddr_in6,
+					       sin6_scope_id));
+	return id;
+}
+
 /* A socket bound to a device cannot reach loopback: it gets the device's own
- * address, where the proxy listens as well.
+ * address, where the proxy listens as well. So does one that speaks to an
+ * address on a link: the kernel holds it to that link.
  */
-static __noinline bool to_proxy(struct bpf_sock *sk, struct endpoint *dst,
+static __noinline bool to_proxy(struct bpf_sock_addr *ctx, struct endpoint *dst,
 				__u16 port)
 {
-	__u32 ifindex = sk->bound_dev_if;
+	__u32 ifindex = ctx->sk ? ctx->sk->bound_dev_if : 0;
+	bool link = !is_v4(&dst->ip) && link_local(&dst->ip);
 	struct dev_addrs dev;
 
 	dst->port = bpf_htons(port);
+	if (link && !ifindex)
+		ifindex = scope_of(ctx);
 	if (!ifindex) {
 		set_loopback(&dst->ip);
 		return true;
 	}
 	if (!published(&dev_addrs, &ifindex, &dev))
 		return false;
-	dst->ip = is_v4(&dst->ip) ? dev.v4 : dev.v6;
+	dst->ip = is_v4(&dst->ip) ? dev.v4 : link ? dev.link : dev.v6;
 	return !is_zero(&dst->ip);
 }
 
@@ -127,7 +144,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	matched = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
 					info->process, &info->program);
 	if (!info->forced && hijacks(matched)) {
-		if (!to_proxy(sk, &via, cfg.relay_port)) {
+		if (!to_proxy(ctx, &via, cfg.relay_port)) {
 			count(STAT_QUERY_DROPPED);
 			return refuse();
 		}
@@ -164,7 +181,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	o = proxy(out);
 	if (!o)
 		return out < OUT_MAX ? 1 : refuse();
-	if (!listening(out) || !to_proxy(sk, &via, o->port)) {
+	if (!listening(out) || !to_proxy(ctx, &via, o->port)) {
 		count(STAT_NO_PROXY);
 		return refuse();
 	}

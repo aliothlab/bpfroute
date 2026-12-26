@@ -48,7 +48,7 @@ enum { SVCB_IPV4HINT = 4, SVCB_IPV6HINT = 6 };
 struct pending {
 	struct source src;
 	struct sockaddr_in6 client;
-	struct in6_addr local;
+	struct in6_pktinfo local;
 	time_t deadline;
 	struct dns_query_src query;
 	size_t key_len;
@@ -411,7 +411,7 @@ static int upstream(__u8 out, int type)
 }
 
 static void answer(const struct sockaddr_in6 *client,
-		   const struct in6_addr *local, size_t n)
+		   const struct in6_pktinfo *local, size_t n)
 {
 	char control[CMSG_SPACE(sizeof(struct in6_pktinfo))] = {};
 	struct iovec iov = { msg, n };
@@ -422,8 +422,11 @@ static void answer(const struct sockaddr_in6 *client,
 			     .msg_control = control,
 			     .msg_controllen = sizeof(control) };
 	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-	struct in6_pktinfo info = { .ipi6_addr = *local };
+	struct in6_pktinfo info = { .ipi6_addr = local->ipi6_addr };
 
+	/* the same address may be on every link */
+	if (IN6_IS_ADDR_LINKLOCAL(&info.ipi6_addr))
+		info.ipi6_ifindex = local->ipi6_ifindex;
 	cm->cmsg_level = IPPROTO_IPV6;
 	cm->cmsg_type = IPV6_PKTINFO;
 	cm->cmsg_len = CMSG_LEN(sizeof(info));
@@ -542,7 +545,7 @@ static void on_query(struct source *src)
 	if (!answered_here(out)) {
 		end = refuse(msg, end);
 		record_message(&client, &query, out, end, false);
-		answer(&client, &info.ipi6_addr, end);
+		answer(&client, &info, end);
 		return;
 	}
 	if (conf.dns_cache && !caches_itself(resolver(out))) {
@@ -554,7 +557,7 @@ static void on_query(struct source *src)
 			 0;
 	if (kept) {
 		record_message(&client, &query, out, kept, true);
-		answer(&client, &info.ipi6_addr, kept);
+		answer(&client, &info, kept);
 		return;
 	}
 	lan = query.ifindex;
@@ -574,7 +577,7 @@ static void on_query(struct source *src)
 	}
 	p->src = (struct source){ on_reply, fd };
 	p->client = client;
-	p->local = info.ipi6_addr;
+	p->local = info;
 	p->deadline = now() + DNS_TIMEOUT;
 	p->query = query;
 	p->out = out;

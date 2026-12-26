@@ -132,6 +132,10 @@ struct udp_sock {
 	struct inet_sock inet;
 };
 
+struct bpf_sock_addr_kern {
+	struct sockaddr *uaddr;
+};
+
 struct bpf_iter__task_file {
 	struct task_struct *task;
 	struct file *file;
@@ -153,5 +157,7 @@ struct bpf_iter__tcp {
 };
 
 #pragma clang attribute pop
+
+extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym;
 
 #endif

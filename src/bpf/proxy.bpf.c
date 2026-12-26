@@ -141,6 +141,11 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	if (cfg.relay_port && port == cfg.relay_port) {
 		if (lan && bpf_map_lookup_elem(&dns_nat, &key))
 			return SK_PASS;
+		/* there the kernel names the link, not lo */
+		if (link_local(&key.daddr))
+			return bpf_map_lookup_elem(&local_addrs, &key.saddr) ?
+				       SK_PASS :
+				       SK_DROP;
 		return !lan && ifindex == LOOPBACK_IFINDEX ? SK_PASS : SK_DROP;
 	}
 

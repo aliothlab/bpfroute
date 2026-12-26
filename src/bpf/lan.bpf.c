@@ -92,7 +92,7 @@ static __noinline void flow_note(struct flow *f, const struct flow_key *key,
 }
 
 /* A LAN host speaks from an address that is routed to its interface. Link-local
- * and unspecified sources never leave the link.
+ * and unspecified sources never leave the link; this host's own do not come in.
  */
 __noinline bool rp_filter(struct __sk_buff *skb,
 			  const struct pkt *p __arg_nonnull, __u32 ifindex)
@@ -103,8 +103,10 @@ __noinline bool rp_filter(struct __sk_buff *skb,
 
 	fib.ifindex = ifindex;
 	if (p->v6) {
-		if (is_zero(src) || (bpf_ntohl(src->a[0]) >> 22) == 0x3fa)
+		if (is_zero(src))
 			return true;
+		if (link_local(src))
+			return !bpf_map_lookup_elem(&local_addrs, src);
 		fib.family = AF_INET6;
 		__builtin_memcpy(fib.ipv6_dst, src, 16);
 	} else {

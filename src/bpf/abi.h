@@ -165,6 +165,7 @@ struct noted {
 struct dev_addrs {
 	struct ip v4;
 	struct ip v6;
+	struct ip link;
 };
 
 struct mac {

@@ -558,9 +558,8 @@ static void on_addr(struct nlmsghdr *h)
 			return;
 		own = &ifc->addrs.v4;
 	} else {
-		if ((ntohl(ip.a[0]) >> 22) == 0x3fa)
-			return;
-		own = &ifc->addrs.v6;
+		own = (ntohl(ip.a[0]) >> 22) == 0x3fa ? &ifc->addrs.link :
+							&ifc->addrs.v6;
 	}
 	if (!is_zero(own))
 		return;

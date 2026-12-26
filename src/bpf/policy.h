@@ -10,6 +10,11 @@
 #include "publish.h"
 #include "maps.h"
 
+static __always_inline bool link_local(const struct ip *ip)
+{
+	return bpf_ntohl(ip->a[0]) >> 22 == 0x3fa;
+}
+
 /* loopback, multicast, broadcast, link-local, unspecified or this host's own */
 static __always_inline bool addr_is_local(const struct ip *ip)
 {
@@ -22,7 +27,7 @@ static __always_inline bool addr_is_local(const struct ip *ip)
 			return true;
 	} else {
 		top = bpf_ntohl(ip->a[0]);
-		if (top >> 24 == 0xff || top >> 22 == 0x3fa || loopback(ip) ||
+		if (top >> 24 == 0xff || link_local(ip) || loopback(ip) ||
 		    is_zero(ip))
 			return true;
 	}
