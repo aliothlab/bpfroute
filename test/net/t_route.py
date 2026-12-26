@@ -1,5 +1,8 @@
 """Which outbound a flow gets, and what must not get out."""
+import threading
+
 from lib import *
+from t_monitor import Stream
 
 
 def tests_destination():
@@ -255,6 +258,170 @@ def tests_domain():
             reach(f"{proto}, who had it next and asked for {now}:", b, LEARNED[4], 80, out_now, ("tcp",))
     for _, path in (a, b, c):
         os.rmdir(path)
+
+
+def at_once(server, first, second, seconds, dst, port):
+    """In one process two threads each ask for a name of the same address, connect as soon as they are answered and go
+    on connecting: for each thread when it was answered, and for each of its connections when it began and what it got."""
+    out = {}
+
+    def ask_and_connect(who, qname):
+        got = dns(server, qname); answered = time.monotonic(); tried = []
+        while time.monotonic() < answered + seconds:
+            tried.append((time.monotonic(), tcp(dst, port)))
+        out[who] = (dst in got, answered, tried)
+
+    threads = [threading.Thread(target=ask_and_connect, args=a) for a in (("must", first), ("plain", second))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    out["later"] = [tcp(dst, port) for _ in range(3)]
+    return json.dumps(out)
+
+
+def tests_must():
+    section("29  must: the outbound of a domain that no other domain of the same address takes away")
+    strong, plain = "reddit.com", "shared.example.com"
+    hk, main = f"domain({strong}) -> hk(must)", f"domain({plain}) -> main(must)"
+    text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
+    conflicts = lambda: int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
+
+    def rules(*must):
+        """These above every other rule with domain(); without must reddit.com goes to proton, the other name directly."""
+        above, below = "\tdomain(refused.example)", "\tdomain(hltv.org, @reddit)"
+        new = text.replace(above, "".join(f"\t{r}\n" for r in must) + above).replace(below, f"\tdomain({plain}) -> direct\n{below}")
+        reconfigured(new); got = sh("bpfroute check 2>&1; systemctl is-active bpfroute")
+        check(f"loaded: {', '.join(must) or 'no must'}", got == "active", got)
+
+    def ask(src, *suffixes):
+        server = rig.gateway["c1"][4] if src == C1 else "127.0.0.1"
+        for suffix in suffixes:
+            for qtype in (1, 28):
+                got = src.run(dns, server, unique(suffix), qtype) if isinstance(src, Process) else at(src, dns, server, unique(suffix), qtype)
+                check(f"asked for {suffix}", LEARNED[4 if qtype == 1 else 6] in got, got)
+
+    def goes(what, src, out, port=80):
+        for v in (4, 6):
+            for proto, fn in (("tcp", tcp), ("udp", udp)):
+                got = src.run(fn, LEARNED[v], port) if isinstance(src, Process) else at(src, fn, LEARNED[v], port)
+                check(f"{what}: {proto} {LEARNED[v]}:{port} -> {out}", via(got, out, LEARNED[v], port), got)
+
+    both = (("host", HOST_DEFAULT), ("c1", C1))
+    case("DOM-13")
+    rules(hk)
+    for who, src in both:
+        sh(rig.flush); n = [conflicts()]
+        for asked, out in ((plain, "direct"), (strong, "hk"), (plain, "hk"), (strong, "hk")):
+            ask(src, asked); n.append(conflicts())
+            goes(f"{who}, last asked for {asked}", src, out)
+        check(f"{who}: each time the two meet is counted", [x - n[0] for x in n] == [0, 0, 2, 4, 6], n)
+        sh(rig.flush); ask(src, strong, plain, plain)
+        goes(f"{who}, asked for the one with must first", src, "hk")
+    case("DOM-22")
+    sh(rig.flush); ask(HOST_DEFAULT, strong, plain); ask(C1, strong, plain)
+    pid = sh(f"systemctl show -P MainPID {rig.daemon}")
+    sh(f"kill -9 {pid}"); time.sleep(0.5)
+    for who, src in both:
+        goes(f"{who}, the daemon killed", src, "hk")
+    got = wait_for(lambda: "ERR" * (sh(f"systemctl is-active {rig.daemon}") != "active") or "active", 60)
+    check("it is started again", got == "active" and sh(f"systemctl show -P MainPID {rig.daemon}") != pid, got)
+    time.sleep(2); rig.relay = find_relay()
+    for who, src in both:
+        goes(f"{who}, the next daemon", src, "hk")
+        ask(src, plain)
+        goes(f"{who}, asked the next daemon for the other name", src, "hk")
+    sh(rig.flush)
+    for who, src in both:
+        goes(f"{who}, after a flush", src, "main")
+        ask(src, plain)
+        goes(f"{who}, after a flush asked for the other name alone", src, "direct")
+    case("DOM-15")
+    for who, src in both:
+        server = rig.gateway["c1"][4] if src == C1 else "127.0.0.1"
+        for turn in range(8):
+            sh(rig.flush)
+            got = json.loads(at(src, at_once, server, unique(strong), unique(plain), 1, LEARNED[4], 80))
+            known, tried = got["must"][1], got["must"][2] + got["plain"][2]
+            goes_by = lambda replies, *outs: all(any(via(r, out, LEARNED[4], 80) for out in outs) for r in replies)
+            after = [r for t, r in tried if t > known] + got["later"]
+            before = [r for t, r in tried if t <= known]
+            check(f"{who}, both asked for at once: whatever begins after the answer for {strong} -> hk",
+                  got["must"][0] and got["plain"][0] and len(after) > 4 and goes_by(after, "hk"), (len(after), after[:3]))
+            check(f"{who}: what begins before -> hk or direct", goes_by(before, "hk", "direct"), before[:3])
+    case("DOM-19")
+    sh(rig.flush)
+    first, second, other = Process(HOST_DEFAULT), Process(HOST_DEFAULT), f"{RUN}/another"
+    sh(f"cp -L /usr/bin/python3 {other}")
+    ask(first, strong, plain); ask(second, plain); ask(C1, plain)
+    goes("the process that asked for both", first, "hk")
+    goes("another of the program that asked for the other name alone", second, "direct")
+    goes("a third that never asked", HOST_DEFAULT, "hk")
+    goes("c1, that asked for the other name alone", C1, "direct")
+    for v in (4, 6):
+        got = at(HOST_DEFAULT, elsewhere, other, LEARNED[v], 80)
+        check(f"another program, never asked, tcp {LEARNED[v]}:80 -> main", via(got, "main", LEARNED[v], 80), got)
+    first.close(); second.close()
+    case("SHOW-04")
+    listed = lambda: sorted(re.sub(r"^t\d+-\d+\.", "", l.strip()) for l in sh(f"bpfroute route {LEARNED[4]}").splitlines() if " asked by " in l)
+    py = os.path.basename(os.path.realpath("/proc/self/exe"))
+    mac = sh("ip -n c1 -br link show host0 | awk '{print $3}'")
+    sh(rig.flush); ask(HOST_DEFAULT, strong, plain); ask(C1, strong, plain)
+    want = lambda *names: sorted(f"{n}  asked by {who}{m}" for n, m in names for who in (py, mac))
+    got = listed()
+    check("one with must: it, and the last one", got == want((strong, "  (must)"), (plain, "")), got)
+    rules(); got = listed()
+    check("no must: the last one alone", got == want((plain, "")), got)
+    rules(hk, main); got = listed()
+    check("both with must", got == want((strong, "  (must)"), (plain, "  (must)")), got)
+
+    case("DOM-17")
+    a, b = (in_cgroup(name) for name in "ab")
+    sh(rig.flush); ask(a, strong, plain); ask(b, plain, strong); ask(C1, strong, plain); n = conflicts()
+    for must, first_out, second_out in (((), "direct", "proton"), ((hk,), "hk", "hk"), ((main,), "main", "main"), ((hk, main), "hk", "hk"),
+                                        ((main, hk), "main", "main"), ((hk,), "hk", "hk"), ((), "direct", "proton")):
+        rules(*must)
+        what = f"nobody asked again, {len(must)} with must"
+        goes(f"{what}: asked for {strong}, then {plain}", a, first_out)
+        goes(f"{what}: the other way round", b, second_out)
+        goes(f"{what}: c1", C1, first_out)
+    check("that is no conflict: it is the configuration that changed", conflicts() == n, conflicts() - n)
+    for _, path in (a, b):
+        os.rmdir(path)
+
+    case("DOM-14")
+    for must, out in (((hk, main), "hk"), ((main, hk), "main")):
+        rules(*must)
+        for who, src in both:
+            for order in ((strong, plain), (plain, strong)):
+                sh(rig.flush); ask(src, *order)
+                goes(f"{who}, {must[0]} stands first, asked for {order[0]} first", src, out)
+    case("DOM-16")
+    rules(f"domain(old.{strong}) -> main(must)", hk)
+    for who, src in both:
+        sh(rig.flush); ask(src, f"www.{strong}")
+        goes(f"{who}, a name that is no exception", src, "hk")
+        sh(rig.flush); ask(src, f"old.{strong}")
+        goes(f"{who}, the exception", src, "main")
+        for order in ((f"old.{strong}", f"www.{strong}"), (f"www.{strong}", f"old.{strong}")):
+            sh(rig.flush); ask(src, *order)
+            goes(f"{who}, both, {order[0]} first", src, "main")
+    case("DOM-18")
+    rules(f"domain({strong}) && dport(443) -> hk(must)")
+    for who, src in both:
+        sh(rig.flush); ask(src, strong, plain)
+        goes(f"{who}, the port of the rule", src, "hk", 443)
+        goes(f"{who}, another port", src, "direct", 80)
+    case("MON-13")
+    sh(rig.flush); ask(HOST_DEFAULT, strong, plain); ask(C1, strong, plain)
+    st = Stream(); st.read(1.5)
+    for port, suffix in ((443, strong), (80, plain)):
+        for who, src in both:
+            at(src, tcp, LEARNED[4], port); rows = st.read(1)
+            got = [e["name"] for e in rows if e["t"] == "begin" and e["dst"] == LEARNED[4] and e["dport"] == port and e["dir"] != "in"]
+            check(f"{who}, port {port}: the name that the rule went by", bool(got) and all(n and n.endswith(suffix) for n in got), rows[:3])
+    st.s.close()
+    reconfigured(text)
 
 
 def tests_constant():

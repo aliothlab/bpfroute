@@ -24,4 +24,13 @@ out=$("$@" "$T/many.conf" 2>&1)
 if [ $? = 1 ] && grep -q "more than 64" <<<"$out"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL 65 conditions: $out"; fi
 [ $fail = 0 ] && ok=ok || ok="not ok"
 echo "$ok [CONF-01] $pass passed, $fail failed"
-[ $fail = 0 ]
+bad=$fail
+pass=0; fail=0
+while read -r _ _ names port want; do
+	n=$("$@" "$D/ok-must.conf" "$names" "${port%:}" | sed -n 's/^line //p')
+	got=$(sed -n "${n:-0}{s/^\t*//;p}" "$D/ok-must.conf")
+	if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL asked $names, port $port $got"; fi
+done < <(grep '^# asked ' "$D/ok-must.conf")
+[ $fail = 0 ] && [ $pass -gt 0 ] && ok=ok || ok="not ok"
+echo "$ok [CONF-04] $pass passed, $fail failed"
+[ $((bad + fail)) = 0 ]

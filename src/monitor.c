@@ -898,14 +898,32 @@ static char rule_text[RULE_MAX][120];
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
 static uint32_t next_id = 1;
 
-static bool find_name(const struct domain_key *key, struct asked_name *a)
+/* The name that the rule went by: one with must if the rule has it, otherwise
+ * the one asked for last.
+ */
+static bool find_name(const struct domain_key *key, uint32_t rule,
+		      struct asked_name *a)
 {
+	__u64 must = rule < RULE_MAX ? conf.routes[rule].match & conf.must : 0;
+	struct asked_name with_must;
 	struct known_domain known;
-	uint32_t flushed, zero = 0;
+	uint32_t flushed, zero = 0, at;
 
-	return !bpf_map_lookup_elem(flushes, &zero, &flushed) &&
-	       published(domains, key, &known) && known.flushed == flushed &&
-	       record_name(domain_names, key, known.last, a);
+	if (bpf_map_lookup_elem(flushes, &zero, &flushed) ||
+	    !published(domains, key, &known) || known.flushed != flushed ||
+	    !record_name(domain_names, key, known.last, a))
+		return false;
+	if (conf_domain_bits(&conf, a->name) & must)
+		return true;
+	for (at = must ? known.must : 0;
+	     at && record_name(domain_names, key, at - 1, &with_must);
+	     at = with_must.next) {
+		if (conf_domain_bits(&conf, with_must.name) & must) {
+			*a = with_must;
+			break;
+		}
+	}
+	return true;
 }
 
 /* What the address stands for to who connects: the programs in the kernel look
@@ -921,13 +939,13 @@ static const char *name_of(const struct flow_event *s)
 
 	if (s->key.ifindex)
 		memcpy(&key.who.cgroup, s->mac.a, sizeof(s->mac.a));
-	if ((s->process || s->key.ifindex) && find_name(&key, &a))
+	if ((s->process || s->key.ifindex) && find_name(&key, s->rule, &a))
 		return a.name;
 	if (s->key.ifindex || !s->program.proc[0])
 		return NULL;
 	key.kind = ASKED_BY_PROGRAM;
 	key.who = s->program;
-	return find_name(&key, &a) ? a.name : NULL;
+	return find_name(&key, s->rule, &a) ? a.name : NULL;
 }
 
 static struct addr addr_of(const struct ip *ip)

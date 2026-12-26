@@ -86,6 +86,7 @@ static struct conf *conf;
 static const char *path;
 static int line;
 static int rule_line;
+static int plain_line;
 static int next_line;
 static char *at;
 static enum token tok;
@@ -95,6 +96,7 @@ static struct set *sets;
 static size_t nsets;
 static char *matches[MATCH_MAX];
 static int nmatches;
+static __u64 domain_matches;
 static struct inline_name *inline_names;
 static size_t ninline_names;
 static bool final_seen;
@@ -1053,12 +1055,57 @@ static void apply(enum kind kind, const char *v, __u64 bit)
 	}
 }
 
+/* The bit of a condition by its text, a new one if it is the first of its kind. */
+static __u64 match_bit(char *text, bool *known)
+{
+	int i;
+
+	for (i = 0; i < nmatches; i++) {
+		if (!strcmp(matches[i], text)) {
+			free(text);
+			*known = true;
+			return 1ull << i;
+		}
+	}
+	if (nmatches == MATCH_MAX)
+		fail("more than %d different conditions", MATCH_MAX);
+	matches[nmatches] = text;
+	*known = false;
+	return 1ull << nmatches++;
+}
+
+/* What is known of an address may come from several names, so that a rule must
+ * not find one of its domain() met by one of them and one by another. Those of
+ * a rule with must have a bit that no other rule looks at: another rule goes by
+ * the last name alone.
+ */
+static __u64 join_domains(__u64 match, bool must)
+{
+	__u64 need = match & domain_matches, bit;
+	bool known;
+	char *text;
+
+	if (!must && !(need & (need - 1)))
+		return match;
+	if (asprintf(&text, "%llx%s", (unsigned long long)need,
+		     must ? " must" : "") < 0)
+		fail("out of memory");
+	bit = match_bit(text, &known);
+	if (!known)
+		conf->joined[conf->njoined++] = (struct joined){ need, bit };
+	if (must)
+		conf->must |= bit;
+	return (match & ~need) | bit;
+}
+
 static __u64 condition(bool dns, unsigned int *kinds)
 {
 	static char values[VALUES_MAX][WORD_MAX];
 	char *text = NULL;
 	size_t size = 0;
 	int kind, n = 0, i;
+	bool known;
+	__u64 bit;
 	FILE *canon;
 
 	for (kind = 0; kind < K_COUNT && !is(kind_names[kind]); kind++)
@@ -1099,18 +1146,14 @@ static __u64 condition(bool dns, unsigned int *kinds)
 		fail("out of memory");
 
 	*kinds |= 1u << kind;
-	for (i = 0; i < nmatches; i++) {
-		if (!strcmp(matches[i], text)) {
-			free(text);
-			return 1ull << i;
-		}
-	}
-	if (nmatches == MATCH_MAX)
-		fail("more than %d different conditions", MATCH_MAX);
-	matches[nmatches] = text;
+	bit = match_bit(text, &known);
+	if (known)
+		return bit;
+	if (kind == K_DOMAIN)
+		domain_matches |= bit;
 	for (i = 0; i < n; i++)
-		apply(kind, values[i], 1ull << nmatches);
-	return 1ull << nmatches++;
+		apply(kind, values[i], bit);
+	return bit;
 }
 
 static void add_rule(bool dns, __u64 match, __u8 out)
@@ -1124,6 +1167,31 @@ static void add_rule(bool dns, __u64 match, __u8 out)
 		conf->route_line[*n] = rule_line;
 	rules[*n].match = match;
 	rules[(*n)++].out = out;
+}
+
+/* The rules of domain() with must stand above those without, or one of them
+ * would lose to a rule that it is meant to win against.
+ */
+static bool must(bool dns, unsigned int kinds)
+{
+	bool domain = kinds & 1u << K_DOMAIN, found = tok == T_LPAREN;
+
+	if (found) {
+		next();
+		if (!is("must"))
+			fail("expected must");
+		if (dns || !domain)
+			fail("must takes a rule of route with domain()");
+		if (plain_line)
+			fail("a domain() rule with must belongs above every one without, there is one in line %d",
+			     plain_line);
+		next();
+		expect(T_RPAREN, ")");
+	} else if (!dns && domain && !plain_line) {
+		plain_line = rule_line;
+	}
+	end_line();
+	return found;
 }
 
 static __u8 target(bool dns)
@@ -1150,7 +1218,6 @@ static __u8 target(bool dns)
 		out = i;
 	}
 	next();
-	end_line();
 	return out;
 }
 
@@ -1159,6 +1226,7 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 {
 	unsigned int kinds;
 	__u64 match;
+	__u8 out;
 	int h, g;
 
 	while (!closed()) {
@@ -1172,7 +1240,9 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 				fail("final stands outside the blocks");
 			next();
 			expect(T_ARROW, "->");
-			add_rule(false, 0, target(false));
+			out = target(false);
+			must(false, 0);
+			add_rule(false, 0, out);
 			final_seen = true;
 			continue;
 		}
@@ -1199,7 +1269,9 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 				fail("a rule with unix() ends in reject or pass");
 			if (dns && !(kinds & 1u << K_UNIX) && is("reject"))
 				fail("reject in dns takes unix(): a query is refused by route");
-			add_rule(dns, match, target(dns));
+			out = target(dns);
+			match = join_domains(match, must(dns, kinds));
+			add_rule(dns, match, out);
 		} else if (tok == T_OPEN) {
 			if (inside)
 				fail("blocks cannot be nested more than one level");
@@ -1302,7 +1374,7 @@ static void build_domains(void)
 __u64 conf_domain_bits(const struct conf *c, const char *name)
 {
 	const char *entry;
-	__u64 bits = 0;
+	__u64 bits = 0, met;
 	size_t i;
 
 	if (!c->ndomains)
@@ -1316,6 +1388,10 @@ __u64 conf_domain_bits(const struct conf *c, const char *name)
 				break;
 			}
 		}
+	}
+	for (i = 0, met = bits; i < (size_t)c->njoined; i++) {
+		if ((met & c->joined[i].need) == c->joined[i].need)
+			bits |= c->joined[i].bit;
 	}
 	return bits;
 }
@@ -1398,6 +1474,8 @@ static void finish(unsigned int seen)
 	}
 	build_domains();
 	free(sets);
+	plain_line = 0;
+	domain_matches = 0;
 	while (nmatches)
 		free(matches[--nmatches]);
 }

@@ -17,6 +17,7 @@ SECTIONS = {
     "udp": t_route.tests_udp_shapes,
     "refused": t_route.tests_refused,
     "domain": t_route.tests_domain,
+    "must": t_route.tests_must,
     "constant": t_route.tests_constant,
     "server": t_route.tests_server,
     "lan": t_route.tests_lan,

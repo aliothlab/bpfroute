@@ -73,6 +73,14 @@ struct unix_bits {
 	__u64 bits;
 };
 
+/* What a rule asks of a name, when that is more than one domain() or when the
+ * rule has must: bit holds for a name that meets all of need.
+ */
+struct joined {
+	__u64 need;
+	__u64 bit;
+};
+
 struct conf {
 	bool not_ready_reject;
 	bool hijacks;
@@ -117,6 +125,10 @@ struct conf {
 	size_t domain_mask;
 	__u64 domain_class[256];
 	int ndomain_classes;
+	struct joined joined[MATCH_MAX];
+	int njoined;
+	/* the conditions that stay with an address */
+	__u64 must;
 
 	__u64 tcp_bits;
 	__u64 udp_bits;

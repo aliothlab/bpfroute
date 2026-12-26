@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 15
+#define ABI 16
 
 #define LOOPBACK_IFINDEX 1
 
@@ -182,24 +182,28 @@ struct domain_key {
 	struct program who;
 };
 
-/* The conditions of route that name the domain that an address was last answered
- * for, if any. It counts while flushed is what the table flushes says. last is
- * where the name stands in domain_names.
+/* The conditions of route on the domains that count for an address: the one it
+ * was last answered for, and those of a rule with must. It counts while flushed
+ * is what the table flushes says. last and must are where the names stand in
+ * domain_names: must one more than the place of the first, 0 if there is none.
  */
 struct known_domain {
 	__u64 bits;
 	__u32 flushed;
 	__u32 last;
+	__u32 must;
+	__u32 pad;
 };
 
-/* A name that an address was answered for, the last one or not. order: 0 if
- * nothing stands here, otherwise the greater the later. who: the process or the
- * MAC.
+/* A name that an address was answered for, whether it counts now or not: under
+ * another configuration it may. order: 0 if nothing stands here, otherwise the
+ * greater the later. next: the next with must, as in known_domain. who: the
+ * process or the MAC.
  */
 struct asked_name {
 	__u64 order;
 	__u32 flushed;
-	__u32 pad0;
+	__u32 next;
 	struct ip ip;
 	__u32 kind;
 	__u32 pad;
