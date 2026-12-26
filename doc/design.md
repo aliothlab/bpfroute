@@ -119,7 +119,8 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 | 记录 | 多久没用就删 | 依据 |
 | --- | --- | --- |
 | UDP 流、只有 SYN 没有回应的 TCP、已经结束的 TCP | 120 秒 | RFC 4787 REQ-5，不得短于 2 分钟；TCP 结束之后留的比 TIME-WAIT 长 |
-| 有过回应、还没有结束的 LAN 主机的 TCP | 5 天 | 和内核的连接跟踪一样：`net/netfilter/nf_conntrack_proto_tcp.c`；RFC 5382 REQ-5 要求不短于 2 小时 4 分 |
+| 只有一端结束了的 LAN 主机的 TCP | 2 小时 4 分 | 另一端还可以接着发：RFC 6146 3.5.2.2 让它和开着的一样，按 RFC 5382 REQ-5 的下限；再长就只剩对方悄悄没了的 |
+| 有过回应、两端都没有结束的 LAN 主机的 TCP | 5 天 | 和内核的连接跟踪一样：`net/netfilter/nf_conntrack_proto_tcp.c`；RFC 5382 REQ-5 要求不短于 2 小时 4 分 |
 | 没人来取的查询、LAN 主机发来的数据报原来的目的地 | 120 秒 | 比转发器等上游的时限长 |
 | 首片的判定 | 60 秒 | `net/ipv4/ip_fragment.c` 等一个包收齐的时限 30 秒的两倍 |
 | 本机改写过的 TCP | 套接字关闭时 | 由 `sockops`、`sock_release` 删 |

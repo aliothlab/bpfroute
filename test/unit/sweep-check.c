@@ -188,7 +188,9 @@ static void lifetimes(void)
 		{ "a connection that both ends have finished", NOTED_LAN_FLOWS,
 		  6, FLOW_ANSWERED | FLOW_OVER, 120 },
 		{ "a connection that one end has finished", NOTED_LAN_FLOWS, 6,
-		  FLOW_ANSWERED | FLOW_FIN_ORIG, 432000 },
+		  FLOW_ANSWERED | FLOW_FIN_ORIG, 7440 },
+		{ "a connection that the other end has finished",
+		  NOTED_LAN_FLOWS, 6, FLOW_ANSWERED | FLOW_FIN_REPLY, 7440 },
 		{ "a connection", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED, 432000 },
 	};
 	int young, old, going, ahead;

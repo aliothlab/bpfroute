@@ -24,6 +24,8 @@
 
 /* as long as net/netfilter/nf_conntrack_proto_tcp.c gives a connection */
 #define TCP_IDLE 432000
+/* one side has ended it, the other may go on: RFC 6146 3.5.2.2, RFC 5382 5 */
+#define TCP_HALF_IDLE 7440
 
 /* fewer than this many entries below NOTED_MAX, a table counts as full */
 #define FULL_WITHIN (NOTED_MAX / 16)
@@ -118,7 +120,7 @@ static __u32 life(const struct pass *p, const void *key, const struct noted *n)
 	    ((const struct flow_key *)key)->proto != IPPROTO_TCP ||
 	    (bits & FLOW_OVER) == FLOW_OVER || !(bits & FLOW_ANSWERED))
 		return UDP_IDLE;
-	return TCP_IDLE;
+	return bits & FLOW_OVER ? TCP_HALF_IDLE : TCP_IDLE;
 }
 
 /* room for one more, which doubles when it is full */
