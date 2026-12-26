@@ -36,7 +36,7 @@ static bool points_to(const struct btf *btf, __u32 id, const char *name)
  * would be attached and never asked; and the hook's arguments as this program
  * reads them: the socket, the address, its length.
  */
-void check_connect_hook(void)
+void hooks_check_connect(void)
 {
 	char lsms[512] = "", *lsm, *save;
 	int fd = open(ACTIVE_LSMS, O_RDONLY | O_CLOEXEC), id;
@@ -77,7 +77,7 @@ void check_connect_hook(void)
  * and its path. The verifier holds the program to the first; the second is
  * checked here.
  */
-void check_cgroup_hook(void)
+void hooks_check_cgroup(void)
 {
 	struct btf *btf = btf__load_vmlinux_btf();
 	const struct btf_type *t, *path = NULL;

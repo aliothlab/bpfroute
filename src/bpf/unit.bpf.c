@@ -49,7 +49,7 @@ static long path_byte(__u64 i, void *unused)
  * the path; one that fills them may be cut short and is not judged.
  */
 SEC("tp_btf/cgroup_mkdir")
-int cgroup_made(__u64 *ctx)
+int cgroup_mkdir(__u64 *ctx)
 {
 	struct cgroup *cgrp = (struct cgroup *)ctx[0];
 	struct cgroup_path *p =
@@ -78,7 +78,7 @@ int cgroup_made(__u64 *ctx)
 }
 
 SEC("tp_btf/cgroup_rmdir")
-int cgroup_gone(__u64 *ctx)
+int cgroup_rmdir(__u64 *ctx)
 {
 	struct cgroup *cgrp = (struct cgroup *)ctx[0];
 	struct cgroup_root *root = cgrp->root;

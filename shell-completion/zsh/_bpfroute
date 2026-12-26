@@ -5,7 +5,7 @@ local -a commands=(
 	'run:route by the configuration'
 	'check:check the configuration'
 	'stat:show how often something went wrong'
-	'forget:forget the recorded addresses and answers'
+	'flush:flush the recorded addresses and answers'
 	'unload:undo everything and stop routing'
 	'route:show which way an address, name or URL goes'
 )

@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The interfaces, the addresses, the routing rule and its routes, as rtnetlink
+ * tells of them: programs are attached to what appears, and what is removed
+ * by others is restored.
+ */
 #define pr_fmt(fmt) "net: " fmt
 #include <errno.h>
 #include <net/if.h>
@@ -19,7 +23,12 @@
 #define MAX_IFACES 256
 #define RETRY 5
 
-enum { TOLD_FAILED = 1, TOLD_UNFIT = 2, TOLD_UNKNOWN = 4, TOLD_FULL = 8 };
+enum {
+	WARNED_FAILED = 1,
+	WARNED_UNFIT = 2,
+	WARNED_UNKNOWN = 4,
+	WARNED_FULL = 8
+};
 
 struct iface {
 	__u32 index;
@@ -36,7 +45,7 @@ struct told {
 	unsigned int what;
 };
 
-struct about routing;
+struct load_info routing;
 static struct told told[MAX_IFACES];
 static struct iface ifaces[MAX_IFACES];
 static __u32 gen = 1;
@@ -88,7 +97,7 @@ static int nl_request(struct nlmsghdr *h)
  * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
  * removes the rules and routes of others, but not those.
  */
-static int rule(int type, int family, const struct about *a)
+static int rule(int type, int family, const struct load_info *a)
 {
 	struct {
 		struct nlmsghdr h;
@@ -111,7 +120,7 @@ static int rule(int type, int family, const struct about *a)
 	return nl_request(&req.h);
 }
 
-static int local_route(int type, int family, const struct about *a)
+static int local_route(int type, int family, const struct load_info *a)
 {
 	struct {
 		struct nlmsghdr h;
@@ -142,7 +151,7 @@ static bool absent(int err, int family)
 }
 
 /* Asks for one thing and says what became of it, in the words of ip(8). */
-static bool request(int type, int family, const struct about *a)
+static bool request(int type, int family, const struct load_info *a)
 {
 	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
 	bool add = type == RTM_NEWRULE || type == RTM_NEWROUTE;
@@ -164,14 +173,14 @@ static bool request(int type, int family, const struct about *a)
 	}
 	if (err) {
 		log_line(add && routing_failed ? LOG_DEBUG : LOG_WARNING,
-			 pr_fmt("%s %s: not %s: %s"), ip, what,
-			 add ? "added" : "removed", strerror(err));
+			 pr_fmt("%s %s: failed to %s: %s"), ip, what,
+			 add ? "add" : "remove", strerror(err));
 		return false;
 	}
 	if (starting || !add)
 		pr_info("%s %s: %s", ip, what, add ? "added" : "removed");
 	else
-		pr_notice_ratelimited("%s %s: was gone, added again", ip, what);
+		pr_notice_ratelimited("%s %s: was removed, restored", ip, what);
 	return true;
 }
 
@@ -192,7 +201,7 @@ static void ensure_routing(void)
 }
 
 /* The routes stay if what is to be has them in the same table. */
-void remove_routing(const struct about *a)
+void net_remove_routing(const struct load_info *a)
 {
 	static const int families[] = { AF_INET, AF_INET6 };
 	unsigned int i;
@@ -252,7 +261,7 @@ static struct iface *find_iface(__u32 index)
 /* Whether this is the first time to say so since the interface appeared, or
  * since it was last in use.
  */
-static bool first_time(__u32 index, unsigned int what)
+static bool warn_once(__u32 index, unsigned int what)
 {
 	struct told *t, *free = NULL;
 
@@ -274,7 +283,7 @@ static bool first_time(__u32 index, unsigned int what)
 	return true;
 }
 
-static void forget_told(__u32 index)
+static void clear_warned(__u32 index)
 {
 	struct told *t;
 
@@ -283,10 +292,10 @@ static void forget_told(__u32 index)
 			memset(t, 0, sizeof(*t));
 }
 
-static void drop_guest_links(__u32 index)
+static void drop_lan_links(__u32 index)
 {
-	drop_link("guest_in_%u", index);
-	drop_link("guest_out_%u", index);
+	prog_detach("lan_ingress_%u", index);
+	prog_detach("lan_egress_%u", index);
 }
 
 /* Without its entries an interface carries nothing that needs the programs on
@@ -294,7 +303,7 @@ static void drop_guest_links(__u32 index)
  */
 static void forget_iface(struct iface *ifc)
 {
-	unpublish(bpf_map__fd(skel->maps.armed), &ifc->index);
+	unpublish(bpf_map__fd(skel->maps.uplinks), &ifc->index);
 	unpublish(bpf_map__fd(skel->maps.by_iif), &ifc->index);
 	unpublish(bpf_map__fd(skel->maps.dev_addrs), &ifc->index);
 	memset(ifc, 0, sizeof(*ifc));
@@ -302,8 +311,8 @@ static void forget_iface(struct iface *ifc)
 
 static void drop_iface(struct iface *ifc)
 {
-	drop_link("uplink_%u", ifc->index);
-	drop_guest_links(ifc->index);
+	prog_detach("uplink_egress_%u", ifc->index);
+	drop_lan_links(ifc->index);
 	forget_iface(ifc);
 }
 
@@ -314,14 +323,14 @@ static __u8 framing(unsigned short type)
 {
 	switch (type) {
 	case ARPHRD_ETHER:
-		return ARMED_ETHER;
+		return UPLINK_ETHER;
 	case ARPHRD_NONE:
 	case ARPHRD_PPP:
 	case ARPHRD_RAWIP:
 	case ARPHRD_TUNNEL:
 	case ARPHRD_TUNNEL6:
 	case ARPHRD_SIT:
-		return ARMED_IP;
+		return UPLINK_IP;
 	}
 	return 0;
 }
@@ -358,37 +367,37 @@ static void on_link(struct nlmsghdr *h)
 	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name ||
 		    strcmp(name, ifc->name))) {
 		if (h->nlmsg_type == RTM_DELLINK || !name)
-			pr_info("%s (%d): gone", ifc->name, m->ifi_index);
+			pr_info("%s (%d): removed", ifc->name, m->ifi_index);
 		else
-			pr_info("%s (%d): is called %s now", ifc->name,
-				m->ifi_index, name);
+			pr_info("%s (%d): renamed from %s", name, m->ifi_index,
+				ifc->name);
 		drop_iface(ifc);
 		ifc = NULL;
 	}
 	if (ifc)
 		ifc->seen = true;
 	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
-		drop_link("uplink_%u", m->ifi_index);
-		drop_guest_links(m->ifi_index);
-		forget_told(m->ifi_index);
+		prog_detach("uplink_egress_%u", m->ifi_index);
+		drop_lan_links(m->ifi_index);
+		clear_warned(m->ifi_index);
 	}
 	if (h->nlmsg_type == RTM_DELLINK || ifc || !name)
 		return;
-	if (how != ARMED_ETHER && in_lan(name) &&
-	    first_time(m->ifi_index, TOLD_UNFIT))
-		pr_warn("%s (%d): in lan, but not an Ethernet interface: its guests are not routed",
+	if (how != UPLINK_ETHER && in_lan(name) &&
+	    warn_once(m->ifi_index, WARNED_UNFIT))
+		pr_warn("%s (%d): non-Ethernet device in lan=, not routing its traffic",
 			name, m->ifi_index);
 	if (!how) {
 		if (m->ifi_type != ARPHRD_LOOPBACK &&
-		    first_time(m->ifi_index, TOLD_UNKNOWN))
-			pr_info("%s (%d): left alone, an interface of type %u",
+		    warn_once(m->ifi_index, WARNED_UNKNOWN))
+			pr_info("%s (%d): unsupported interface type %u, ignoring",
 				name, m->ifi_index, m->ifi_type);
 		return;
 	}
 	ifc = find_iface(0);
 	if (!ifc) {
-		if (first_time(m->ifi_index, TOLD_FULL))
-			pr_warn("%s (%d): not attached to: there are more than %d interfaces",
+		if (warn_once(m->ifi_index, WARNED_FULL))
+			pr_warn("%s (%d): too many interfaces, only first %d are used",
 				name, m->ifi_index, MAX_IFACES);
 		return;
 	}
@@ -398,35 +407,35 @@ static void on_link(struct nlmsghdr *h)
 	for (i = 0; i < conf.nifs; i++)
 		if (!strcmp(conf.ifs[i].name, name))
 			ifc->bits = conf.ifs[i].bits;
-	ifc->lan = how == ARMED_ETHER && in_lan(name);
+	ifc->lan = how == UPLINK_ETHER && in_lan(name);
 	nl_dump(RTM_GETADDR);
 	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)
 		ok = ok &&
 		     map_publish(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
-		     attach(skel->progs.guest_ingress, AT_TCX, ifc->index,
-			    "guest_in_%u", ifc->index) &&
-		     attach(skel->progs.guest_egress, AT_TCX, ifc->index,
-			    "guest_out_%u", ifc->index);
+		     prog_attach(skel->progs.lan_ingress, AT_TCX, ifc->index,
+				 "lan_ingress_%u", ifc->index) &&
+		     prog_attach(skel->progs.lan_egress, AT_TCX, ifc->index,
+				 "lan_egress_%u", ifc->index);
 	else
-		drop_guest_links(ifc->index);
+		drop_lan_links(ifc->index);
 	ok = ok &&
-	     attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
-		    "uplink_egress_%u", ifc->index) &&
-	     map_publish(skel->maps.armed, &ifc->index, &how);
+	     prog_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
+			 "uplink_egress_%u", ifc->index) &&
+	     map_publish(skel->maps.uplinks, &ifc->index, &how);
 	err = errno;
 	if (ok) {
 		pr_info("%s (%d): attached%s%s", name, m->ifi_index,
-			ifc->lan ? ", its guests are routed" : "",
-			how == ARMED_IP ? ", without Ethernet header" : "");
-		forget_told(m->ifi_index);
+			ifc->lan ? " (lan)" : "",
+			how == UPLINK_IP ? " (layer 3)" : "");
+		clear_warned(m->ifi_index);
 		return;
 	}
 	forget_iface(ifc);
 	retry = now() + RETRY;
-	log_line(first_time(m->ifi_index, TOLD_FAILED) ? LOG_WARNING :
-							 LOG_DEBUG,
-		 pr_fmt("%s (%d): not attached to: %s; tried again every %d s"),
+	log_line(warn_once(m->ifi_index, WARNED_FAILED) ? LOG_WARNING :
+							  LOG_DEBUG,
+		 pr_fmt("%s (%d): failed to attach: %s, retrying every %ds"),
 		 name, m->ifi_index, strerror(err), RETRY);
 }
 
@@ -462,7 +471,7 @@ static void resync_links(void)
 	nl_dump(RTM_GETLINK);
 	for (i = 0; i < MAX_IFACES; i++)
 		if (ifaces[i].index && !ifaces[i].seen) {
-			pr_info("%s (%u): gone", ifaces[i].name,
+			pr_info("%s (%u): removed", ifaces[i].name,
 				ifaces[i].index);
 			drop_iface(&ifaces[i]);
 		}
@@ -561,7 +570,7 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 		     &len);
 	if (n < 0 && errno == ENOBUFS) {
 		pr_notice_ratelimited(
-			"the kernel had more to tell than there was room for: everything is read again");
+			"netlink receive buffer overrun, re-reading everything");
 		resync_addrs();
 		resync_links();
 		routing_lost = true;
@@ -637,7 +646,7 @@ static struct source changes = { on_netlink_ready, -1 };
 void net_watch(void)
 {
 	changes.fd = nl_watch();
-	watch(&changes);
+	loop_add(&changes);
 	ensure_routing();
 }
 
@@ -653,12 +662,12 @@ void net_links(void)
 	nl_dump(RTM_GETLINK);
 	for (i = 0; i < conf.nlans; i++)
 		if (!if_nametoindex(conf.lans[i]))
-			pr_info("%s: in lan, not there yet: attached to when it appears",
+			pr_info("%s: no such interface, waiting for it",
 				conf.lans[i]);
 }
 
 /* What was not to be had at once is tried again; true while there is some. */
-bool net_mend(void)
+bool net_repair(void)
 {
 	if (routing_lost) {
 		routing_lost = false;

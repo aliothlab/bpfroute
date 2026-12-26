@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* What a guest is told of a packet that goes nowhere. The packet itself is
+/* What a LAN host is told of a packet that goes nowhere. The packet itself is
  * made into the answer and leaves by the interface it came in on.
  */
 #ifndef BPF_REJECT_H
@@ -244,7 +244,7 @@ static __always_inline bool one_host(const struct ip *ip)
 	return bpf_ntohl(ip->a[0]) >> 24 != 0xff;
 }
 
-/* The guest is told that its packet goes nowhere: a reset for a TCP segment,
+/* The sender is told that its packet goes nowhere: a reset for a TCP segment,
  * port unreachable for anything else. RFC 1122 3.2.2 and RFC 4443 2.4: no
  * answer to what was not sent by one host to one host.
  */

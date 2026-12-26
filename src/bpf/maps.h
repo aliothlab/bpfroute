@@ -16,7 +16,7 @@ extern struct config cfg;
 extern struct rule routes[RULE_MAX];
 extern struct rule dns_rules[RULE_MAX];
 extern __u64 class_bits[256];
-extern __u16 tops[1 << 16];
+extern __u16 lpm4_top[1 << 16];
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -24,7 +24,7 @@ struct {
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, int);
 	__type(value, struct sock_info);
-} socks __weak SEC(".maps");
+} sock_info __weak SEC(".maps");
 
 /* the last id that a program gave to an entry, of any table */
 struct {
@@ -49,7 +49,7 @@ struct {
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
 	__type(value, ENTRY(struct flow, struct flow_key));
-} guest_flows __weak SEC(".maps");
+} lan_flows __weak SEC(".maps");
 
 /* What was answered to whom. The daemon alone writes these, and it decides what
  * makes room when one is full, so that nobody pushes out what others rely on.
@@ -79,8 +79,8 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct dns_query_key);
-	__type(value, ENTRY(struct ask, struct dns_query_key));
-} asks __weak SEC(".maps");
+	__type(value, ENTRY(struct dns_query_src, struct dns_query_key));
+} dns_query_src __weak SEC(".maps");
 
 /* Counted up by `bpfroute flush`. What was recorded or kept at another count is
  * from before.
@@ -91,7 +91,7 @@ struct {
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, __u32);
-} forgets __weak SEC(".maps");
+} flushes __weak SEC(".maps");
 
 /* the daemon's own counters, which it maps into its memory */
 struct {
@@ -108,22 +108,22 @@ struct {
 	__uint(max_entries, OUT_MAX * 2);
 	__type(key, __u32);
 	__type(value, __u64);
-} proxies __weak SEC(".maps");
+} proxy_socks __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, ABOUT_MAX);
+	__uint(max_entries, LOAD_INFO_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
-	__type(value, struct about);
-} about __weak SEC(".maps");
+	__type(value, struct load_info);
+} load_info __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, OUT_MAX);
 	__type(key, __u32);
 	__type(value, char[OUT_NAME]);
-} names __weak SEC(".maps");
+} outbound_names __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -131,9 +131,9 @@ struct {
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct redirect_key);
 	__type(value, ENTRY(struct redirect, struct redirect_key));
-} clients __weak SEC(".maps");
+} tcp_redirects __weak SEC(".maps");
 
-/* a guest's hijacked query as it looks after the redirection: where its
+/* a LAN host's hijacked query as it looks after the redirection: where its
  * answers must seem to come from
  */
 struct {
@@ -142,7 +142,7 @@ struct {
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
 	__type(value, ENTRY(struct flow, struct flow_key));
-} dns_back __weak SEC(".maps");
+} dns_nat __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -237,23 +237,23 @@ struct {
 	__type(value, PUBLISHED(__u32));
 } local_addrs __weak SEC(".maps");
 
-/* The address of this host a guest sent a datagram to. The kernel answers a
+/* The address of this host a LAN host sent a datagram to. The kernel answers a
  * TCP connection from there by itself; for a datagram it takes the address of
  * the interface the answer leaves by, unless the sender names one.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
-	__type(key, struct asked_at);
-	__type(value, ENTRY(struct own_addr, struct asked_at));
-} asked_at __weak SEC(".maps");
+	__type(key, struct udp_local_key);
+	__type(value, ENTRY(struct udp_local_addr, struct udp_local_key));
+} udp_local_addrs __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 256);
 	__type(key, __u32);
 	__type(value, PUBLISHED(__u32));
-} armed __weak SEC(".maps");
+} uplinks __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -262,13 +262,13 @@ struct {
 	__type(value, PUBLISHED(struct dev_addrs));
 } dev_addrs __weak SEC(".maps");
 
-/* the class of every /24 of a /16; tops says which page a /16 has */
+/* the class of every /24 of a /16; lpm4_top says which page a /16 has */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, __u32);
-	__type(value, struct page);
-} pages __weak SEC(".maps");
+	__type(value, struct lpm4_page);
+} lpm4_pages __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
@@ -276,7 +276,7 @@ struct {
 	__uint(max_entries, 1);
 	__type(key, struct lpm4);
 	__type(value, __u64);
-} nets4 __weak SEC(".maps");
+} lpm4 __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LPM_TRIE);
@@ -284,16 +284,16 @@ struct {
 	__uint(max_entries, 1);
 	__type(key, struct lpm6);
 	__type(value, __u64);
-} nets6 __weak SEC(".maps");
+} lpm6 __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 16);
-} events __weak SEC(".maps");
+} bind_events __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 12);
-} seen __weak SEC(".maps");
+} flow_events __weak SEC(".maps");
 
 #endif

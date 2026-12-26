@@ -12,7 +12,7 @@
  * starts nothing.
  */
 SEC("cgroup_skb/egress")
-int shut(struct __sk_buff *skb)
+int not_ready(struct __sk_buff *skb)
 {
 	struct pkt p;
 	int kind;

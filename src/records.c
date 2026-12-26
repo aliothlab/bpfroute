@@ -55,7 +55,7 @@ struct table {
 };
 
 static struct table process_table, program_table, lan_table;
-static int forgets_fd;
+static int flushes_fd;
 static __u64 seed;
 /* counts the records, for their order */
 static __u64 last;
@@ -86,12 +86,12 @@ static void link_move(struct link *l, struct link *head)
 	link_add(l, head);
 }
 
-static __u32 times_forgotten(void)
+static __u32 times_flushed(void)
 {
 	__u32 n = 0;
 
-	if (bpf_map_lookup_elem(forgets_fd, &(__u32){ 0 }, &n))
-		die("map forgets: %s", strerror(errno));
+	if (bpf_map_lookup_elem(flushes_fd, &(__u32){ 0 }, &n))
+		die("map flushes: %s", strerror(errno));
 	return n;
 }
 
@@ -119,7 +119,7 @@ void records_init(const struct record_maps *maps)
 {
 	if (getrandom(&seed, sizeof(seed), 0) != sizeof(seed))
 		die("getrandom: %s", strerror(errno));
-	forgets_fd = maps->forgets;
+	flushes_fd = maps->flushes;
 	table_init(&process_table, maps->process);
 	table_init(&program_table, maps->program);
 	table_init(&lan_table, maps->lan);
@@ -237,13 +237,13 @@ static bool put(struct table *t, const void *key, size_t size,
 	new->known.place = p - t->places;
 	new->known.order = ++last;
 	if (!publish(t->fd, key, new)) {
-		pr_warn_ratelimited("an answer's address is not recorded: %s",
+		pr_warn_ratelimited("failed to record address: %s",
 				    strerror(errno));
 		if (!known)
 			give_back(t, p);
 		return false;
 	}
-	return known && was.known.forgotten == new->known.forgotten &&
+	return known && was.known.flushed == new->known.flushed &&
 	       was.known.bits != new->known.bits;
 }
 
@@ -251,13 +251,13 @@ static bool put(struct table *t, const void *key, size_t size,
  * for one with other conditions, to the process or to the program, is what is
  * returned.
  */
-bool records_put(const struct ask *query, const struct ip *ip, __u64 bits,
-		 const char *name)
+bool records_put(const struct dns_query_src *query, const struct ip *ip,
+		 __u64 bits, const char *name)
 {
 	struct domain_key key = { .ip = *ip, .who = query->who };
 	struct program_key program = { .ip = *ip, .program = query->program };
 	struct addr_domain new = { .known = { .bits = bits,
-					      .forgotten = times_forgotten() },
+					      .flushed = times_flushed() },
 				   .who = query->program };
 	bool other = false;
 
@@ -288,7 +288,7 @@ static int by_age(const void *a, const void *b)
 
 static void carry(struct table *t, int from, size_t size)
 {
-	__u32 forgotten = times_forgotten(), n = 0, i;
+	__u32 flushed = times_flushed(), n = 0, i;
 	struct carried *all = calloc(t->size, sizeof(*all));
 	struct program_key key, next;
 	bool more;
@@ -299,7 +299,7 @@ static void carry(struct table *t, int from, size_t size)
 	while (more && n < t->size) {
 		more = !bpf_map_get_next_key(from, &key, &next);
 		if (published(from, &key, &all[n].value) &&
-		    all[n].value.known.forgotten == forgotten)
+		    all[n].value.known.flushed == flushed)
 			memcpy(all[n++].key, &key, size);
 		key = next;
 	}

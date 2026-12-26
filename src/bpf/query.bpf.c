@@ -18,7 +18,7 @@ int route(struct __sk_buff *skb)
 		return OUT_REJECT;
 	program.cgroup = bpf_get_current_cgroup_id();
 	read_proc(task, program.proc);
-	ret = stays_here(&dst.ip) ?
+	ret = addr_is_local(&dst.ip) ?
 		      OUT_LOCAL :
 		      route_of(dst_bits(&dst.ip, dst.port, IPPROTO_TCP, process,
 					&program));

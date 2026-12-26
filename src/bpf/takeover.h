@@ -5,14 +5,14 @@
 #include "policy.h"
 
 /* What the dns section says of a flow: whether the relay answers it. */
-static __noinline bool hijacks(__u64 truth)
+static __noinline bool hijacks(__u64 matched)
 {
 	__u32 i;
 
 	for (i = 0; i < RULE_MAX; i++) {
 		if (i >= cfg.ndns)
 			break;
-		if ((truth & dns_rules[i].need) == dns_rules[i].need)
+		if ((matched & dns_rules[i].match) == dns_rules[i].match)
 			return dns_rules[i].out == DNS_HIJACK;
 	}
 	return false;

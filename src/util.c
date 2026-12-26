@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The event loop of the daemon, and what is said of addresses in more than one
+ * file.
+ */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <string.h>
@@ -15,14 +18,14 @@ time_t now(void)
 	return ts.tv_sec;
 }
 
-void watch_init(void)
+void loop_init(void)
 {
 	epfd = epoll_create1(EPOLL_CLOEXEC);
 	if (epfd < 0)
 		die("epoll: %s", strerror(errno));
 }
 
-void wait_for_events(int timeout)
+void loop_wait(int timeout)
 {
 	struct epoll_event events[16];
 	int i, n = epoll_wait(epfd, events, 16, timeout);
@@ -36,7 +39,7 @@ void wait_for_events(int timeout)
 	}
 }
 
-void watch(struct source *src)
+void loop_add(struct source *src)
 {
 	struct epoll_event ev = { .events = EPOLLIN, .data.ptr = src };
 
@@ -44,7 +47,7 @@ void watch(struct source *src)
 		die("epoll: %s", strerror(errno));
 }
 
-void unwatch(struct source *src)
+void loop_del(struct source *src)
 {
 	epoll_ctl(epfd, EPOLL_CTL_DEL, src->fd, NULL);
 }

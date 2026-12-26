@@ -101,7 +101,7 @@ int main(void)
 	second = 31;
 	limited();
 	expect("then how many were left out",
-	       "<5>8 lines like the next left out\n<4>part: again 31\n");
+	       "<5>8 messages suppressed\n<4>part: again 31\n");
 	second = 100;
 	limited();
 	expect("nothing was left out", "<4>part: again 100\n");

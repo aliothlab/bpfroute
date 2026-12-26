@@ -141,7 +141,7 @@ def tests_hard():
     check("hotspot forged this host's address first; hk-group udp from that port -> hk", via(got, "hk", FOREIGN[4], 80), got)
 
     case("HARD-04")
-    sh(rig.forget)
+    sh(rig.flush)
     got = at(C1, bound_from, ("", 20200), "tcp", LATER[4], 80)
     check(f"c1 tcp from port 20200 to {LATER[4]} -> main", via(got, "main", LATER[4], 80), got)
     at(C1, dns, rig.gateway["c1"][4], "x.reddit.com")
@@ -261,7 +261,7 @@ def tests_hard():
         leaked = rig.world.new()
         check(f"{rig.daemon} never came up after boot: nothing left this host", not leaked, leaked[:2])
         for what, packet, passes in while_shut():
-            got = verdict(f"/sys/fs/bpf/{rig.daemon}/links/shut", packet)
+            got = verdict(f"/sys/fs/bpf/{rig.daemon}/links/not_ready", packet)
             check(f"{rig.daemon} never came up after boot: {what} {'passes' if passes else 'is dropped'}", got == passes, got)
         got = at(HOST_DEFAULT, tcp, "127.0.0.1", 5201)
         check(f"{rig.daemon} never came up after boot: loopback works", got == "pong", got)
@@ -403,7 +403,7 @@ def tests_exchange():
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     case("EXCH-01")
-    sh(rig.forget); learnt(); decided("before")
+    sh(rig.flush); learnt(); decided("before")
     sh(f"systemctl stop {rig.daemon}; mkfifo {stop}")
     p = start_with(stop)
     held = lambda: "held" if "wait_for_partner" in sh(f"cat /proc/{p.pid}/stack") else "ERR not yet"
@@ -520,7 +520,7 @@ def tests_failure():
        "systemctl daemon-reload")
     sh(f"systemctl start {unit}"); rig.world.mark()
     got = sh(f"systemctl is-active {unit}; ls /sys/fs/bpf/{rig.daemon}/links")
-    check("the kernel refuses part of it: it does not come up, and says so", not got.startswith("active") and "shut" in got, got)
+    check("the kernel refuses part of it: it does not come up, and says so", not got.startswith("active") and "not_ready" in got, got)
     for who, src, v, proto, fn in probes:
         got = at(src, fn, CN[v], 80)
         check(f"meanwhile {who} {proto} {CN[v]} fails", got.startswith("ERR"), got)
@@ -528,6 +528,6 @@ def tests_failure():
     check("and nothing leaves this host", not leaked, leaked[:2])
     sh(f"rm -r {drop}; systemctl daemon-reload; systemctl reset-failed {unit}; systemctl restart {unit}"); time.sleep(1)
     got = wait_for(lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80))
-    check("the cause gone: it comes up, and lets go of what kept the host shut",
-          via(got, "main", FOREIGN[4], 80) and "shut" not in sh(f"ls /sys/fs/bpf/{rig.daemon}/links"), got)
+    check("the cause gone: it comes up, and lets go of what kept the host from connecting",
+          via(got, "main", FOREIGN[4], 80) and "not_ready" not in sh(f"ls /sys/fs/bpf/{rig.daemon}/links"), got)
     rig.relay = find_relay()

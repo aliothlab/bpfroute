@@ -136,21 +136,21 @@ def tests_domain():
     case("DOM-01")
     proton_dns = tuple(PROTON_DNS.values())
     for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4]), ("c1", C1, FOREIGN[4])):
-        sh(rig.forget)
+        sh(rig.flush)
         for v in (4, 6):
             reach(who + ", not asked yet:", src, LEARNED[v], 80, "main", ("tcp",))
         resolved_by(who, src, server, "reddit.com", proton_dns, "proton", "udp", LEARNED[4])
         resolved_by(who, src, server, "reddit.com", proton_dns, "proton", "udp", LEARNED[6], qtype=28)
         for v in (4, 6):
             reach(who, src, LEARNED[v], 80, "proton")
-    sh(rig.forget)
+    sh(rig.flush)
     resolved_by("host", HOST_DEFAULT, "127.0.0.1", "reddit.com", proton_dns, "proton", "tcp", LEARNED[4])
     for port in (80, 443):
         reach("host, asked over tcp:", HOST_DEFAULT, LEARNED[4], port, "proton")
     case("DOM-02")
     reach("direct-group", HOST_DIRECT, LEARNED[4], 80, "direct")
     reach("hk-group", HOST_HK, LEARNED[4], 80, "hk")
-    sh(rig.forget)
+    sh(rig.flush)
     resolved_by("hk-group", HOST_HK, "127.0.0.1", "reddit.com", tuple(CF_DNS.values()), "hk", "udp", LEARNED[4])
     reach("host, the name asked only by hk-group:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
     reach("c1, the name asked only by this host:", C1, LEARNED[4], 80, "main", ("tcp",))
@@ -166,7 +166,7 @@ def tests_domain():
     case("DOM-03")
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         for proto in ("udp", "tcp"):
-            sh(rig.forget); n = [conflicts()]
+            sh(rig.flush); n = [conflicts()]
             for suffix, out in ((ruled, "proton"), (plain, "main"), (plain, "main"), (ruled, "proton")):
                 ask(src, suffix, proto=proto); n.append(conflicts())
                 for v in (4, 6):
@@ -174,7 +174,7 @@ def tests_domain():
             check(f"{who} {proto}: each change of what an address stands for is counted", [x - n[0] for x in n] == [0, 0, 2, 2, 4], n)
     case("DOM-04")
     for first, then in ((HOST_DEFAULT, C1), (C1, HOST_DEFAULT)):
-        sh(rig.forget); n = conflicts()
+        sh(rig.flush); n = conflicts()
         ask(first, ruled); ask(then, plain)
         for v in (4, 6):
             reach(f"{first[0] or 'host'}, another asked for the other name later:", first, LEARNED[v], 80, "proton")
@@ -182,7 +182,7 @@ def tests_domain():
         check("that is no conflict", conflicts() == n, conflicts() - n)
     case("DOM-05")
     a, b, c = (in_cgroup(name) for name in "abc")
-    sh(rig.forget); n = conflicts()
+    sh(rig.flush); n = conflicts()
     qname = unique(ruled)
     ask(a, ruled, qname=qname); ask(b, plain)
     outs = lambda when, want: [reach(f"{when}: cgroup {k}", src, LEARNED[v], 80, out) for v in (4, 6) for k, src, out in zip("abc", (a, b, c), want)]
@@ -195,17 +195,17 @@ def tests_domain():
     outs("b got the answer of a from the cache", ("proton", "proton", "main"))
     case("DOM-06")
     for v in (4, 6):
-        sh(rig.forget); ask(C1, ruled, v)
+        sh(rig.flush); ask(C1, ruled, v)
         for to in (4, 6):
             reach(f"c1, asked over IPv{v}:", C1, LEARNED[to], 80, "proton")
     case("DOM-09")
     for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
         for proto in ("udp", "tcp"):
-            sh(rig.forget); at(src, dns, server, unique(ruled), 65, proto)
+            sh(rig.flush); at(src, dns, server, unique(ruled), 65, proto)
             for v in (4, 6):
                 reach(f"{who}, only an HTTPS record asked for over {proto}:", src, LEARNED[v], 80, "proton", ("tcp",))
     case("DOM-07")
-    sh(rig.forget); ask(a, ruled); ask(b, plain); ask(C1, ruled); n = conflicts()
+    sh(rig.flush); ask(a, ruled); ask(b, plain); ask(C1, ruled); n = conflicts()
     kept = reconfigured(lambda t: t.replace("\tdomain(hltv.org", f"\tdomain({plain}) -> hk\n\tdomain(hltv.org"))
     outs("a condition more that names what b asked for, nobody has asked since", ("proton", "hk", "main"))
     for v in (4, 6):
@@ -216,7 +216,7 @@ def tests_domain():
     reconfigured(lambda t: kept)
     outs("without the condition again, nobody has asked since", ("proton", "main", "main"))
     case("DOM-11")
-    sh(rig.forget)
+    sh(rig.flush)
     first, second = Process(a), Process(a)
     for who, suffix in ((first, ruled), (second, plain)):
         for qtype in (1, 28):
@@ -241,7 +241,7 @@ def tests_domain():
     daemon = int(sh(f"systemctl show -P MainPID {rig.daemon}"))
     for proto in ("udp", "tcp"):
         for then, now, outs_then, out_now in ((ruled, plain, {"udp": "proton", "tcp": "main"}, "main"), (plain, ruled, {"udp": "main", "tcp": "main"}, "proton")):
-            sh(rig.forget); next_ = Process(b)
+            sh(rig.flush); next_ = Process(b)
             os.kill(daemon, signal.SIGSTOP)
             try:
                 got = [at(a, from_port, proto, "127.0.0.1", unique(then), False)]
@@ -261,7 +261,7 @@ def tests_constant():
     section("7  a flow keeps its outbound when the rules change under it")
     case("CONST-01")
     for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
-        sh(rig.forget)
+        sh(rig.flush)
         for v in (4, 6):
             dst = LATER[v]
             flows = {kind: Flow(src, kind, dst) for kind in ("tcp", "udp")}
@@ -329,18 +329,18 @@ def tests_lan():
     case("LAN-02")
     reconfigured(lambda t: re.sub(r"(\n\tlan\s*=) wlan0, vz-nspawn\n", r"\1 vz-nspawn\n", t))
     got = sh("bpftool net show dev wlan0")
-    check("wlan0 outside lan: no program of the guests is on it", "guest_" not in got and "uplink_egress" in got, got)
+    check("wlan0 outside lan: no program for LAN hosts is on it", "lan_" not in got and "uplink_egress" in got, got)
     got = sh("bpftool net show dev vz-nspawn")
-    check("vz-nspawn in lan: the programs of the guests are on it", "guest_ingress" in got and "guest_egress" in got, got)
+    check("vz-nspawn in lan: the programs for LAN hosts are on it", "lan_ingress" in got and "lan_egress" in got, got)
     reach("c1, meanwhile:", C1, FOREIGN[4], 80, "main")
     reconfigured(kept)
     got = sh("bpftool net show dev wlan0")
-    check("wlan0 in lan again: the programs are back", "guest_ingress" in got, got)
+    check("wlan0 in lan again: the programs are back", "lan_ingress" in got, got)
     reach("hotspot", G, FOREIGN[4], 80, rig.hotspot)
 
 
 def tests_answer():
-    section("17  reject: the guest is answered by the program, at once, and nothing gets out")
+    section("17  reject: the LAN host is answered by the program, at once, and nothing gets out")
     case("ANS-01")
     kept = None
     for who, src, dev, port in (("c1", C1, "host0", "vb-c1"), ("hotspot", G, "wlan0", "wlan0")):
@@ -404,7 +404,7 @@ while True:
 
 
 def tests_service():
-    section("18  a service of this host answers a guest from the address the guest asked")
+    section("18  a service of this host answers a LAN host from the address it asked")
     case("SVC-01")
     held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 40123), ("0.0.0.0", 40124))]
     time.sleep(0.5)

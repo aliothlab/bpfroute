@@ -15,7 +15,7 @@ int main(int argc, char **argv)
 	       c.nroutes, c.ndns, c.nnets, c.ndomains);
 	for (i = 0; i < c.nroutes; i++)
 		printf("route %016llx -> %u line %d\n",
-		       (unsigned long long)c.routes[i].need, c.routes[i].out,
+		       (unsigned long long)c.routes[i].match, c.routes[i].out,
 		       c.route_line[i]);
 	for (i = 2; i < argc; i++)
 		printf("%s %016llx\n", argv[i],

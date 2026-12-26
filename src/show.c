@@ -18,7 +18,7 @@
 #include "publish.h"
 #include "stats.h"
 
-int pinned(const char *name)
+int pin_open(const char *name)
 {
 	char path[64];
 	int fd;
@@ -31,14 +31,14 @@ int pinned(const char *name)
 }
 
 /* From here on nothing counts that was recorded or that the relay kept. */
-void show_forget(void)
+void show_flush(void)
 {
-	int fd = pinned("forgets");
+	int fd = pin_open("flushes");
 	__u32 zero = 0, n;
 
 	if (bpf_map_lookup_elem(fd, &zero, &n) ||
 	    bpf_map_update_elem(fd, &zero, &(__u32){ n + 1 }, BPF_ANY))
-		die("map forgets: %s", strerror(errno));
+		die("map flushes: %s", strerror(errno));
 }
 
 /* what each counts, in full, is in doc/stat.md */
@@ -83,7 +83,7 @@ static const struct {
 
 void show_stat(void)
 {
-	int fd = pinned("stats"), relay_fd = pinned("relay_stats");
+	int fd = pin_open("stats"), relay_fd = pin_open("relay_stats");
 
 	for (__u32 i = 0; i < STAT_MAX; i++)
 		printf("%-15s %10llu  %s\n", stats[i].name,
@@ -99,7 +99,7 @@ static bool is_current(__u8 out, __u32 gen)
 	if (out >= OUT_MAX)
 		return true;
 	if (outbounds < 0)
-		outbounds = pinned("config/outbounds");
+		outbounds = pin_open("config/outbounds");
 	return !bpf_map_lookup_elem(outbounds, &i, &o) && o.gen == gen;
 }
 
@@ -121,7 +121,7 @@ static void show_flows(const char *map, int names, const struct ip *dst)
 {
 	struct flow_key key, next;
 	char dev[IF_NAMESIZE];
-	int fd = pinned(map);
+	int fd = pin_open(map);
 	struct timespec ts;
 	struct flow f;
 	bool more;
@@ -197,7 +197,7 @@ static void show_clients(int names, const struct ip *dst)
 	int diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
 			  NETLINK_SOCK_DIAG);
 	struct redirect_key key, next;
-	int fd = pinned("clients");
+	int fd = pin_open("tcp_redirects");
 	struct redirect c;
 	bool more;
 
@@ -222,21 +222,21 @@ static void show_clients(int names, const struct ip *dst)
 /* the names that the address was last answered for, and to whom */
 static void show_names(const char *map, bool lan, const struct ip *dst)
 {
-	int fd = pinned(map), count = pinned("forgets");
+	int fd = pin_open(map), count = pin_open("flushes");
 	struct program_key key, next;
 	struct addr_domain d;
 	const __u8 *a = (const __u8 *)&d.who.cgroup;
-	__u32 zero = 0, forgotten;
+	__u32 zero = 0, flushed;
 	bool more;
 
-	if (bpf_map_lookup_elem(count, &zero, &forgotten))
-		die("map forgets: %s", strerror(errno));
+	if (bpf_map_lookup_elem(count, &zero, &flushed))
+		die("map flushes: %s", strerror(errno));
 	close(count);
 	more = !bpf_map_get_next_key(fd, NULL, &key);
 	while (more) {
 		more = !bpf_map_get_next_key(fd, &key, &next);
 		if (!memcmp(&key.ip, dst, sizeof(*dst)) &&
-		    published(fd, &key, &d) && d.known.forgotten == forgotten) {
+		    published(fd, &key, &d) && d.known.flushed == flushed) {
 			if (lan)
 				printf("      %s  asked by %02x:%02x:%02x:%02x:%02x:%02x\n",
 				       d.name, a[0], a[1], a[2], a[3], a[4],
@@ -261,8 +261,8 @@ static void route_address(const struct ip *dst)
 		    .data_size_in = sizeof(to));
 
 	if (prog < 0) {
-		prog = pinned("config/route");
-		names = pinned("config/names");
+		prog = pin_open("config/route");
+		names = pin_open("config/outbound_names");
 	}
 	if (bpf_prog_test_run_opts(prog, &run))
 		die("route: %s", strerror(errno));
@@ -274,7 +274,7 @@ static void route_address(const struct ip *dst)
 	show_names("config/lan_domains", true, dst);
 	show_clients(names, dst);
 	show_flows("host_flows", names, dst);
-	show_flows("guest_flows", names, dst);
+	show_flows("lan_flows", names, dst);
 }
 
 /* Who answers a query for the name from a process that no condition names,
@@ -291,7 +291,7 @@ static void route_name(const char *name)
 	if (!conf.nouts)
 		conf_read(CONF_PATH, &conf);
 	bits = conf_domain_bits(&conf, name);
-	for (i = 0; (bits & conf.routes[i].need) != conf.routes[i].need; i++)
+	for (i = 0; (bits & conf.routes[i].match) != conf.routes[i].match; i++)
 		;
 	printf("  dns  ");
 	if (conf.routes[i].out >= conf.nouts) {

@@ -228,7 +228,7 @@ def verdict(program, packet):
 
 
 def while_shut():
-    """(what, an IP packet of this host, whether it may leave) while nothing but the shut program is attached."""
+    """(what, an IP packet of this host, whether it may leave) while nothing but not_ready is attached."""
     def v4(proto, payload, frag=0):
         return struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, frag, 64, proto, 0,
                            socket.inet_aton(HOST[4]), socket.inet_aton(FOREIGN[4])) + payload
@@ -456,7 +456,7 @@ class Flow:
             os.close(fd)
 
 
-# ---- what a guest gets back for a packet that is rejected
+# ---- what a LAN host gets back for a packet that is rejected
 
 def tx_checksum(dev, on):
     """Whether the interface leaves the transport checksum for the device to finish (ETHTOOL_STXCSUM)."""
@@ -623,7 +623,7 @@ class rig:
     verbose = False
     hotspot = "direct"
     reload = "systemctl restart bpfroute"
-    forget = "bpfroute forget"
+    flush = "bpfroute flush"
     daemon = "bpfroute"
     world = dnslog = gateway = relay = None
 
@@ -735,7 +735,7 @@ def find_relay():
 
 
 def gateways():
-    """This host's addresses on the interfaces of the guests, as they are now: networkd may give the bridge another."""
+    """This host's addresses on the interfaces in lan, as they are now: networkd may give the bridge another."""
     return {ns: {4: sh(f"ip -4 -o addr show {dev} | awk '$4 ~ /^192/ {{print $4}}' | cut -d/ -f1"),
                  6: sh(f"ip -6 -o addr show {dev} scope global | awk '{{print $4}}' | cut -d/ -f1 | head -1")}
             for ns, dev in (("c1", "vz-nspawn"), ("c2", "vz-nspawn"), ("g", "wlan0"))}

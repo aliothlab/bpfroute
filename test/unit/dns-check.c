@@ -9,12 +9,12 @@ struct conf conf;
 static int failed;
 static __u8 m[65536];
 
-void watch(struct source *src)
+void loop_add(struct source *src)
 {
 	(void)src;
 }
 
-void unwatch(struct source *src)
+void loop_del(struct source *src)
 {
 	(void)src;
 }

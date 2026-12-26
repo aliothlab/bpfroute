@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* IPv4 and IPv6 addresses in one form: IPv4 as IPv4-mapped IPv6. */
 #ifndef BPF_ADDRESS_H
 #define BPF_ADDRESS_H
 

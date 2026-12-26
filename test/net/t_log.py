@@ -5,7 +5,7 @@ DROP = "/run/systemd/system/bpfroute.service.d"
 CONF = "/etc/bpfroute/bpfroute.conf"
 LINKS = "/sys/fs/bpf/bpfroute/links"
 LEVEL = {"3": "err", "4": "warning", "5": "notice", "6": "info", "7": "debug"}
-ENDS = "SIGTERM: stopping; what is attached stays and goes on routing"
+ENDS = "received SIGTERM, shutting down, programs still attached"
 
 
 class Journal:
@@ -32,8 +32,8 @@ def index(name):
 def attached():
     """the lines about the interfaces that the test host has, in the order of their numbers"""
     names = sorted(os.listdir("/sys/class/net"), key=index)
-    return [("info", f"net: {n} ({index(n)}): attached" + (", its guests are routed" if n in ("wlan0", "vz-nspawn") else "")
-             + ("" if open(f"/sys/class/net/{n}/type").read() == "1\n" else ", without Ethernet header"))
+    return [("info", f"net: {n} ({index(n)}): attached" + (" (lan)" if n in ("wlan0", "vz-nspawn") else "")
+             + ("" if open(f"/sys/class/net/{n}/type").read() == "1\n" else " (layer 3)"))
             for n in names if n != "lo"]
 
 
@@ -43,7 +43,7 @@ def routing(what, level="info", families=("IPv4", "IPv6")):
 
 
 def begins():
-    return ("info", rf"version \S+ starts on Linux {re.escape(os.uname().release)} with {CONF}")
+    return ("info", rf"bpfroute \S+ running on Linux {re.escape(os.uname().release)} \({CONF}\)")
 
 
 def config(outs):
@@ -56,11 +56,11 @@ def config(outs):
 OUTS = ["direct: direct, resolvers: 127.0.0.53:53", "main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53",
         "hk: tproxy, port 34685, resolvers: 1.1.1.1:53, [2606:4700:4700::1111]:53",
         "proton: tproxy, port 34686, resolvers: 10.2.0.1:53, [2a07:b944::2:1]:53"]
-PAGE = ("info", "monitor: the page is at http://127.0.0.1:7799")
+PAGE = ("info", "monitor: listening on http://127.0.0.1:7799")
 
 
 def taken():
-    return ("info", "dns: relay on port \\d+, UDP and TCP, a cache of 4096 answers")
+    return ("info", "dns: listening on port \\d+ \\(UDP and TCP\\), cache size 4096")
 
 
 def said(what, got, want, exact=()):
@@ -90,20 +90,20 @@ def tests_log():
     restart(); time.sleep(1)
     links = len(os.listdir(LINKS))
     said("the first start, line for line", log.new(),
-         [begins(), ("info", "load: this host cannot start connections until everything is attached"), *config(OUTS),
-          ("info", "load: \\d+ programs are in the kernel"), taken(),
+         [begins(), ("info", "load: rejecting outgoing connections until startup is finished"), *config(OUTS),
+          ("info", "load: loaded \\d+ programs"), taken(),
           ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None,
-          ("info", "load: this host may start connections again"),
-          ("info", f"load: attached in {links} places, 0 of them taken over from the run before"), ("info", "ready"), PAGE],
+          ("info", "load: startup finished, accepting outgoing connections"),
+          ("info", f"load: attached {links} links, 0 reused"), ("info", "ready"), PAGE],
          [routing("added") + attached()])
 
     case("LOG-03")
     # the link of an LSM program takes no other program: that one is attached anew
     restart(); time.sleep(1)
     said("started again: nothing in the system is changed, nothing says so", log.new(),
-         [("info", ENDS), begins(), ("info", "load: the programs of the run before go on routing until they are exchanged"),
-          *config(OUTS), ("info", "load: \\d+ programs are in the kernel"), taken(), None,
-          ("info", f"load: attached in {links} places, {links - 1} of them taken over from the run before"), ("info", "ready"), PAGE],
+         [("info", ENDS), begins(), ("info", "load: recovered links from previous run, programs still attached"),
+          *config(OUTS), ("info", "load: loaded \\d+ programs"), taken(), None,
+          ("info", f"load: attached {links} links, {links - 1} reused"), ("info", "ready"), PAGE],
          [attached()])
 
     case("LOG-04")
@@ -112,42 +112,42 @@ def tests_log():
             .replace("proc(probe-proc)", "unit(systemd-journald.service) -> direct\n\tproc(probe-proc)")
             .replace("listen = 127.0.0.1:7799", "listen = 127.0.0.1:7799\n\t\tgeoip = none.mmdb")); time.sleep(1)
     got = log.new()
-    for want in (("info", "load: outbound hk is no longer what it was: guests' connections through it are reset"),
-                 ("info", "net: late0: in lan, not there yet: attached to when it appears"),
-                 ("info", "units: 1 cgroups of the 1 units in the configuration are there already"),
-                 ("warning", "monitor: /var/lib/bpfroute/none.mmdb cannot be read: no countries until it can"),
+    for want in (("info", "load: outbound hk changed, resetting forwarded connections"),
+                 ("info", "net: late0: no such interface, waiting for it"),
+                 ("info", "units: found 1 cgroups of 1 units"),
+                 ("warning", "monitor: failed to open /var/lib/bpfroute/none.mmdb: No such file or directory, GeoIP data unavailable"),
                  *routing("removed"), *[(l, m.replace("100: ", "101: ")) for l, m in routing("added")]):
         check(f"another configuration: {want[1]}", got.count(want) == 1, got)
     open(CONF, "w").write(kept)
     restart(lambda t: re.sub(r"\tmonitor \{.*?\n\t\}\n", "", t, flags=re.S)); time.sleep(1)
     got = log.new()
-    want = [("info", f"load: {LINKS}/{n}: detached, no longer needed") for n in ("cgroup_gone", "cgroup_made", "sock_release")]
+    want = [("info", f"load: {LINKS}/{n}: detached") for n in ("cgroup_mkdir", "cgroup_rmdir", "sock_release")]
     check("and without unit() and monitor: what is no longer needed is named", sorted(g for g in got if "detached" in g[1]) == want, got)
     check("and no page", not [g for g in got if g[1].startswith("monitor")], got)
     sh("systemctl stop bpfroute; bpfroute unload"); log.new()
     restart(lambda t: t.replace("not-ready = reject", ""))
     got = log.new()
-    check("nothing keeps the host shut: it says that", got[1] == ("info", "load: nothing is routed until everything is attached: not-ready is not set"), got[:3])
+    check("without not-ready: it says that", got[1] == ("info", "load: not-ready= is not set, connections are not routed until startup is finished"), got[:3])
     open(CONF, "w").write(kept); restart(); time.sleep(1); log.new()
 
     case("LOG-05")
     sh("ip link add wg7 type wireguard; ip link add late7 type dummy"); time.sleep(0.7)
     wg, late = index("wg7"), index("late7")
     said("interfaces that appear", log.new(), [None],
-         [[("info", f"net: wg7 ({wg}): attached, without Ethernet header"), ("info", f"net: late7 ({late}): attached")]])
+         [[("info", f"net: wg7 ({wg}): attached (layer 3)"), ("info", f"net: late7 ({late}): attached")]])
     sh("ip link set late7 name late8; ip link set late8 up; ip link set late8 down"); time.sleep(0.7)
     said("one that is renamed; that it goes up and down is nothing to say", log.new(), [None],
-         [[("info", f"net: late7 ({late}): is called late8 now"), ("info", f"net: late8 ({late}): attached")]])
+         [[("info", f"net: late8 ({late}): renamed from late7"), ("info", f"net: late8 ({late}): attached")]])
     sh("ip link del late8; ip link del wg7"); time.sleep(0.7)
-    said("and go", log.new(), [None], [[("info", f"net: late8 ({late}): gone"), ("info", f"net: wg7 ({wg}): gone")]])
+    said("and go", log.new(), [None], [[("info", f"net: late8 ({late}): removed"), ("info", f"net: wg7 ({wg}): removed")]])
     restart(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late7, wg7")); time.sleep(1); log.new()
     sh("ip link add late7 type dummy; ip link add wg7 type wireguard; ip link add vcan7 type vcan"); time.sleep(0.7)
     wg, late, can = index("wg7"), index("late7"), index("vcan7")
     said("in lan: one it can serve and one it cannot; and one of a type it does not know", log.new(), [None],
-         [[("info", f"net: late7 ({late}): attached, its guests are routed"),
-           ("warning", f"net: wg7 ({wg}): in lan, but not an Ethernet interface: its guests are not routed"),
-           ("info", f"net: wg7 ({wg}): attached, without Ethernet header"),
-           ("info", f"net: vcan7 ({can}): left alone, an interface of type 280")]])
+         [[("info", f"net: late7 ({late}): attached (lan)"),
+           ("warning", f"net: wg7 ({wg}): non-Ethernet device in lan=, not routing its traffic"),
+           ("info", f"net: wg7 ({wg}): attached (layer 3)"),
+           ("info", f"net: vcan7 ({can}): unsupported interface type 280, ignoring")]])
     sh("for i in 1 2 3; do ip link set vcan7 up; ip link set vcan7 down; done"); time.sleep(0.7)
     said("which is said once", log.new(), [])
     sh("ip link del late7; ip link del wg7; ip link del vcan7")
@@ -156,11 +156,11 @@ def tests_log():
     case("LOG-06")
     sh("ip rule del priority 900; ip -6 route flush table 100"); time.sleep(0.7)
     said("a rule and a route that somebody removed", log.new(), [None],
-         [[routing("was gone, added again", "notice")[0], routing("was gone, added again", "notice")[3]]])
+         [[routing("was removed, restored", "notice")[0], routing("was removed, restored", "notice")[3]]])
     sh("ip link set lo down"); time.sleep(0.5); sh("ip link set lo up"); time.sleep(6)
     got = log.new()
     check("lo goes down and comes back: what could not be put back is said once, and that it is there again",
-          got and all(g in routing("was gone, added again", "notice") + routing("not added: Network is down", "warning") for g in got)
+          got and all(g in routing("was removed, restored", "notice") + routing("failed to add: Network is down", "warning") for g in got)
           and len(got) == len(set(got)), got)
     routes = [sh(f"ip {v} route show table 100") for v in ("-4", "-6")]
     check("and the routes are there", all("local default dev lo" in r for r in routes), routes)
@@ -168,11 +168,11 @@ def tests_log():
     for _ in range(12):
         sh("ip rule del priority 900"); time.sleep(0.1)
     time.sleep(0.5)
-    again = routing("was gone, added again", "notice")[0]
+    again = routing("was removed, restored", "notice")[0]
     said("somebody removes the rule all the time: three lines", log.new(), [None], [[again] * 3])
     check("and the rule is there", "lookup 100" in sh("ip rule show priority 900"), "")
     time.sleep(31); sh("ip rule del priority 900"); time.sleep(0.5)
-    said("later: how many were left out", log.new(), [("notice", r"\d lines like the next left out"), None], [[again]])
+    said("later: how many were left out", log.new(), [("notice", r"\d messages suppressed"), None], [[again]])
 
     case("LOG-07")
     sh("ip link add full0 type dummy")
@@ -185,7 +185,7 @@ def tests_log():
     sh("systemctl stop bpfroute; bpfroute unload"); held += fill_egress(full); log.new()
     restart(); time.sleep(12)
     got = [g for g in log.new() if "full0" in g[1]]
-    failing = f"net: full0 ({full}): not attached to: Numerical result out of range; tried again every 5 s"
+    failing = f"net: full0 ({full}): failed to attach: Numerical result out of range, retrying every 5s"
     check("one that is full: a warning, once, through two more tries", got == [("warning", failing)], got)
     for fd in held:
         os.close(fd)
@@ -200,26 +200,26 @@ def tests_log():
     number = open(path).read().splitlines().index("\t\ttype = x") + 1
     got = log.new()
     check("a mistake in the configuration: the last line is an error with its place",
-          not ok and got[-1] == ("err", f"config: {CONF}:{number}: x: not a type: direct, tproxy"), got[-2:])
+          not ok and got[-1] == ("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy"), got[-2:])
     got = sh("bpfroute check 2>&1; echo $?")
-    check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: x: not a type: direct, tproxy\n1", got)
+    check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy\n1", got)
     open(CONF, "w").write(kept)
     sh(f"bpfroute unload; mkdir -p {DROP}; printf '[Service]\\nLimitNOFILE=64\\n' > {DROP}/few.conf; systemctl daemon-reload")
     log.new(); ok = restart(); sh("systemctl stop bpfroute"); got = log.new()
     check("the kernel refuses the programs: the last line is an error",
-          not ok and got[-1][0] == "err" and got[-1][1].startswith("load: the kernel does not take the programs: "), got[-3:])
+          not ok and got[-1][0] == "err" and got[-1][1].startswith("load: BPF program load failed: "), got[-3:])
     sh(f"rm -r {DROP}; systemctl daemon-reload; systemctl reset-failed bpfroute"); restart(); time.sleep(1)
     got = log.new()
-    check("started after that: this host is still shut, until it is ready",
-          got[1] == ("info", "load: this host cannot start connections yet, as before") and
-          ("info", "load: this host may start connections again") in got, got[:3])
+    check("started after that: this host still starts nothing, until it is ready",
+          got[1] == ("info", "load: still rejecting outgoing connections until startup is finished") and
+          ("info", "load: startup finished, accepting outgoing connections") in got, got[:3])
 
     case("LOG-09")
     time.sleep(10); main = sh("systemctl show -P MainPID bpfroute")
     sh(f"pkill -9 -P {main}"); time.sleep(7)
-    said("the monitor is killed", log.new(), [None], [[("warning", "monitor: killed by SIGKILL, started again in 5 s"), PAGE]])
+    said("the monitor is killed", log.new(), [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5s"), PAGE]])
     sh(f"pkill -9 -P {main}"); time.sleep(7)
-    said("and again, soon after", log.new(), [None], [[("err", "monitor: killed by SIGKILL, not started again")]])
+    said("and again, soon after", log.new(), [None], [[("err", "monitor: terminated by signal SIGKILL, not restarting")]])
     restart(); time.sleep(1); log.new()
 
     case("LOG-10")
@@ -243,7 +243,7 @@ def tests_log():
     sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); time.sleep(1)
 
     case("LOG-12")
-    for command in ("check", "stat", "forget", f"route {FOREIGN[4]}"):
+    for command in ("check", "stat", "flush", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
         check(f"bpfroute {command.split()[0]} that succeeds says nothing", got == "0", got)
     sh("systemctl stop bpfroute"); got = sh("bpfroute unload 2>&1; echo $?")
@@ -251,7 +251,7 @@ def tests_log():
     got = sh("timeout -s INT 12 bpfroute run 2>&1 >/dev/null").splitlines()
     check("in a terminal the service says the same, without levels",
           all(l.startswith("bpfroute: ") for l in got) and "bpfroute: ready" in got
-          and got[-1] == "bpfroute: SIGINT: stopping; what is attached stays and goes on routing", got[-3:])
+          and got[-1] == "bpfroute: received SIGINT, shutting down, programs still attached", got[-3:])
     log.new(); restart(); time.sleep(1)
     rig.relay = find_relay()
 

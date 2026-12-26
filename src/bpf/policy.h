@@ -11,7 +11,7 @@
 #include "maps.h"
 
 /* loopback, multicast, broadcast, link-local, unspecified or this host's own */
-static __always_inline bool stays_here(const struct ip *ip)
+static __always_inline bool addr_is_local(const struct ip *ip)
 {
 	__u32 top;
 
@@ -35,32 +35,32 @@ static __noinline __maybe_unused __u64 addr_bits(const struct ip *ip)
 	struct lpm6 k6 = { 128, { ip->a[0], ip->a[1], ip->a[2], ip->a[3] } };
 	struct lpm4 k4 = { 32, ip->a[3] };
 	__u32 host = bpf_ntohl(ip->a[3]), index;
-	struct page *page;
+	struct lpm4_page *page;
 	__u64 *bits;
 	__u8 class;
 
 	if (!is_v4(ip)) {
-		bits = bpf_map_lookup_elem(&nets6, &k6);
+		bits = bpf_map_lookup_elem(&lpm6, &k6);
 		return bits ? *bits : 0;
 	}
-	index = tops[host >> 16];
-	page = bpf_map_lookup_elem(&pages, &index);
+	index = lpm4_top[host >> 16];
+	page = bpf_map_lookup_elem(&lpm4_pages, &index);
 	if (!page)
 		return 0;
 	class = page->class[(host >> 8) & 0xff];
 	if (class != CLASS_SPLIT)
 		return class_bits[class];
-	bits = bpf_map_lookup_elem(&nets4, &k4);
+	bits = bpf_map_lookup_elem(&lpm4, &k4);
 	return bits ? *bits : 0;
 }
 
 static __always_inline bool known_bits(const struct known_domain *known,
 				       __u64 *bits)
 {
-	__u32 zero = 0, *forgotten = bpf_map_lookup_elem(&forgets, &zero);
+	__u32 zero = 0, *flushed = bpf_map_lookup_elem(&flushes, &zero);
 
 	*bits = known->bits;
-	return forgotten && *forgotten == known->forgotten;
+	return flushed && *flushed == known->flushed;
 }
 
 /* The conditions on the domain that this address was last answered for to who
@@ -114,14 +114,14 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 }
 
 /* The first rule of route whose conditions all hold. */
-static __noinline __maybe_unused __u32 rule_of(__u64 truth)
+static __noinline __maybe_unused __u32 rule_of(__u64 matched)
 {
 	__u32 i;
 
 	for (i = 0; i < RULE_MAX; i++) {
 		if (i >= cfg.nroutes)
 			break;
-		if ((truth & routes[i].need) == routes[i].need)
+		if ((matched & routes[i].match) == routes[i].match)
 			return i;
 	}
 	return RULE_MAX;
@@ -132,9 +132,9 @@ static __always_inline __u8 out_of(__u32 rule)
 	return rule < RULE_MAX ? routes[rule].out : OUT_REJECT;
 }
 
-static __always_inline __u8 route_of(__u64 truth)
+static __always_inline __u8 route_of(__u64 matched)
 {
-	return out_of(rule_of(truth));
+	return out_of(rule_of(matched));
 }
 
 /* an outbound of type tproxy */
@@ -150,7 +150,7 @@ static __always_inline struct outbound *proxy(__u8 out)
 }
 
 /* What was noted while its outbound was another one means nothing now. */
-static __always_inline bool current(__u8 out, __u32 gen)
+static __always_inline bool flow_valid(__u8 out, __u32 gen)
 {
 	__u32 i = out;
 	struct outbound *o;

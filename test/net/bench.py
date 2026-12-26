@@ -44,7 +44,7 @@ ROUNDS = 10
 packets = int(sys.argv[1]) if len(sys.argv) > 1 else 50000
 opened = int(sys.argv[2]) if len(sys.argv) > 2 else 500
 sh("sysctl -qw kernel.bpf_stats_enabled=1")
-for who, src in (("host", HOST_DEFAULT), ("guest", C1)):
+for who, src in (("host", HOST_DEFAULT), ("lan", C1)):
     for what, fn, n in (("udp", flood, packets), ("tcp", connections, opened)):
         for way, dst in (("direct", CN[4]), ("proxied", FOREIGN[4])):
             at(src, fn, dst, 20); time.sleep(0.5)
@@ -62,7 +62,7 @@ for who, src in (("host", HOST_DEFAULT), ("guest", C1)):
 pid = sh("systemctl show -p MainPID --value bpfroute")
 for p in [pid, *sh(f"pgrep -P {pid}").split()]:
     print(f"process {p}: " + sh(f"grep -E 'VmRSS|RssAnon' /proc/{p}/status | tr -s '\\t\\n' ' '"))
-ours = {"connect4", "deliver", "guest_ingress", "host_egress", "tcp_events", "sock_create", "unix_connect", "udp_sockets", "outbound_of"}
+ours = {"connect4", "proxy_sk_lookup", "lan_ingress", "host_egress", "tcp_sockops", "sock_create", "unix_connect", "udp_sockets", "outbound_of"}
 held = {i for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in ours for i in p.get("map_ids", [])}
 maps = [m for m in json.loads(sh("bpftool -j map show")) if m["id"] in held]
 print(f"maps: {sum(m['bytes_memlock'] for m in maps) // 1024} kB in {len(maps)}")

@@ -47,9 +47,9 @@ def wrong(e):
     if e["t"] == "begin" and not out:
         d = e["dir"]
         if (d == "guest") != (e["mac"] is not None and e["if"] is not None) or (d != "guest" and (e["mac"] or e["machine"])):
-            out.append("a guest has a mac and an interface, nobody else has")
+            out.append("a LAN host has a mac and an interface, nobody else has")
         if d == "guest" and (e["proc"] or e["pid"]):
-            out.append("a guest has no process here")
+            out.append("a LAN host has no process here")
         if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):
             out.append("what comes in was not routed")
     return out

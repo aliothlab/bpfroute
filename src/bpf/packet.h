@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* Reading the headers of a packet. */
 #ifndef BPF_PACKET_H
 #define BPF_PACKET_H
 

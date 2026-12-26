@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The sockets of this host: who made them, where connect() and sendmsg() go,
+ * and what a process is told of the addresses that were changed.
+ */
 #include "identity.h"
 #include "events.h"
 #include "takeover.h"
@@ -11,7 +14,7 @@ int sock_create(struct bpf_sock *sk)
 	if ((sk->family != AF_INET && sk->family != AF_INET6) ||
 	    (sk->type != SOCK_STREAM && sk->type != SOCK_DGRAM))
 		return 1;
-	info = bpf_sk_storage_get(&socks, sk, NULL,
+	info = bpf_sk_storage_get(&sock_info, sk, NULL,
 				  BPF_SK_STORAGE_GET_F_CREATE);
 	if (!info) {
 		count(STAT_NO_STORAGE);
@@ -30,7 +33,7 @@ static __always_inline int refuse(void)
 static __always_inline bool listening(__u8 out)
 {
 	__u32 idx = out * 2;
-	struct bpf_sock *sk = bpf_map_lookup_elem(&proxies, &idx);
+	struct bpf_sock *sk = bpf_map_lookup_elem(&proxy_socks, &idx);
 
 	if (!sk)
 		return false;
@@ -74,8 +77,8 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	struct sock_info *info;
 	struct endpoint via;
 	struct outbound *o;
-	struct seen *s;
-	__u64 truth;
+	struct flow_event *event;
+	__u64 matched;
 	__u32 rule;
 	bool here;
 	__u8 out;
@@ -85,7 +88,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	/* sendmsg() on a connected socket: connect() has been judged */
 	if (!connecting && !dst->port)
 		return 1;
-	info = bpf_sk_storage_get(&socks, sk, NULL,
+	info = bpf_sk_storage_get(&sock_info, sk, NULL,
 				  BPF_SK_STORAGE_GET_F_CREATE);
 	if (!info) {
 		count(STAT_NO_STORAGE);
@@ -94,14 +97,14 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	if (info->kind == SOCK_UNSET) {
 		set_identity(info, bpf_get_netns_cookie(ctx));
 		info->subflow = tcp;
-	} else if (info->kind == SOCK_HERE && !info->process) {
+	} else if (info->kind == SOCK_NETNS_SELF && !info->process) {
 		/* older than these programs: it is of who uses it first */
 		set_program(info);
 	}
 	refresh(info);
 	if (connecting)
 		info->connecting = 1;
-	if (info->kind == SOCK_ELSEWHERE)
+	if (info->kind == SOCK_NETNS_OTHER)
 		return 1;
 	/* connected from an address that is not this host's, a socket would
 	 * be found before the proxy's for packets on their way to the proxy
@@ -114,13 +117,13 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		info->out = OUT_LOCAL;
 	}
 
-	here = stays_here(&dst->ip);
+	here = addr_is_local(&dst->ip);
 	if (here && to_proxy_port(dst))
 		return refuse();
 	via = *dst;
-	truth = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
-				      info->process, &info->program);
-	if (!info->forced && hijacks(truth)) {
+	matched = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
+					info->process, &info->program);
+	if (!info->forced && hijacks(matched)) {
 		if (!to_proxy(sk, &via, cfg.relay_port)) {
 			count(STAT_QUERY_DROPPED);
 			return refuse();
@@ -140,20 +143,20 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	if (here || !tcp)
 		return 1;
 
-	rule = info->forced ? RULE_MAX : rule_of(truth);
+	rule = info->forced ? RULE_MAX : rule_of(matched);
 	out = info->forced ? info->forced - 1 : out_of(rule);
 	info->out = out;
-	s = see(SEEN_HOST);
-	if (s) {
-		seen_by(s, info, info->bits);
-		s->cookie = bpf_get_socket_cookie(ctx);
-		s->pid = bpf_get_current_pid_tgid() >> 32;
-		s->key.daddr = dst->ip;
-		s->key.dport = dst->port;
-		s->key.proto = IPPROTO_TCP;
-		s->rule = rule;
-		s->out = out;
-		tell(s);
+	event = event_reserve(EVENT_HOST);
+	if (event) {
+		event_set_sock(event, info, info->bits);
+		event->cookie = bpf_get_socket_cookie(ctx);
+		event->pid = bpf_get_current_pid_tgid() >> 32;
+		event->key.daddr = dst->ip;
+		event->key.dport = dst->port;
+		event->key.proto = IPPROTO_TCP;
+		event->rule = rule;
+		event->out = out;
+		event_submit(event);
 	}
 	o = proxy(out);
 	if (!o)
@@ -207,18 +210,18 @@ static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
 					 const struct endpoint *peer,
 					 struct ip *from)
 {
-	struct asked_at key = {
+	struct udp_local_key key = {
 		.peer = peer->ip,
 		.peer_port = peer->port,
 	};
 	struct bpf_sock *sk = ctx->sk;
-	struct own_addr at;
+	struct udp_local_addr at;
 
 	if (!sk || ctx->protocol != IPPROTO_UDP ||
 	    bpf_get_netns_cookie(ctx) != cfg.netns)
 		return false;
 	key.port = bpf_htons(sk->src_port);
-	if (!entry_read(&asked_at, &key, &at))
+	if (!entry_read(&udp_local_addrs, &key, &at))
 		return false;
 	*from = at.ip;
 	return bpf_map_lookup_elem(&local_addrs, from);
@@ -265,7 +268,8 @@ static __always_inline bool stuck_on_loopback(struct bpf_sock_addr *ctx,
 					      const struct ip *from,
 					      const struct endpoint *to)
 {
-	struct sock_info *info = bpf_sk_storage_get(&socks, ctx->sk, NULL, 0);
+	struct sock_info *info =
+		bpf_sk_storage_get(&sock_info, ctx->sk, NULL, 0);
 
 	return info && info->relayed && to->port && loopback(from) &&
 	       !loopback(&to->ip);
@@ -323,7 +327,8 @@ static __always_inline const struct endpoint *
 answered(struct bpf_sock_addr *ctx, const struct endpoint *from)
 {
 	struct sock_info *info =
-		ctx->sk ? bpf_sk_storage_get(&socks, ctx->sk, NULL, 0) : NULL;
+		ctx->sk ? bpf_sk_storage_get(&sock_info, ctx->sk, NULL, 0) :
+			  NULL;
 
 	return info && info->hijacked && same_addr(from, &info->relay) ?
 		       &info->asked :
@@ -371,7 +376,7 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 	if (!sk)
 		return false;
 	if (sk->protocol != IPPROTO_MPTCP) {
-		info = bpf_sk_storage_get(&socks, sk, NULL, 0);
+		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 		if (!info || (!info->redirected && !info->relayed))
 			return false;
 		*to = info->peer;
@@ -387,7 +392,7 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 		map4(&key.ip, sk->src_ip4);
 	key.port = bpf_htons(sk->src_port);
 	key.proxy_port = bpf_ntohs(peer->port);
-	if (!entry_read(&clients, &key, &r) || !stays_here(&peer->ip))
+	if (!entry_read(&tcp_redirects, &key, &r) || !addr_is_local(&peer->ip))
 		return false;
 	*to = r.to;
 	return true;
@@ -462,7 +467,7 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 
 	client = bpf_sk_lookup_tcp(ctx, &t, len, BPF_F_CURRENT_NETNS, 0);
 	if (client) {
-		info = bpf_sk_storage_get(&socks, client, NULL, 0);
+		info = bpf_sk_storage_get(&sock_info, client, NULL, 0);
 		if (info && info->redirected &&
 		    client->dst_port == bpf_htons(port)) {
 			*to = info->peer;
@@ -471,8 +476,8 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 		bpf_sk_release(client);
 		return found;
 	}
-	if (!entry_read(&clients, &key, &known) ||
-	    !current(known.out, known.gen))
+	if (!entry_read(&tcp_redirects, &key, &known) ||
+	    !flow_valid(known.out, known.gen))
 		return false;
 	*to = known.to;
 	return true;
@@ -511,7 +516,7 @@ static __always_inline void local_of(struct ip *ip, struct bpf_sock_ops *ops)
 }
 
 SEC("sockops")
-int tcp_events(struct bpf_sock_ops *ops)
+int tcp_sockops(struct bpf_sock_ops *ops)
 {
 	struct bpf_sock *sk = ops->sk;
 	__u16 port = ops->local_port;
@@ -519,7 +524,7 @@ int tcp_events(struct bpf_sock_ops *ops)
 	struct redirect client = {};
 	struct flow_key peer = {};
 	struct sock_info *info;
-	struct seen *s;
+	struct flow_event *event;
 	__be32 v4;
 	__u32 idx;
 	__u8 out;
@@ -528,26 +533,26 @@ int tcp_events(struct bpf_sock_ops *ops)
 		return 1;
 	switch (ops->op) {
 	case BPF_SOCK_OPS_TCP_LISTEN_CB:
-		info = bpf_sk_storage_get(&socks, sk, NULL, 0);
-		if (!info || info->kind != SOCK_HERE)
+		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+		if (!info || info->kind != SOCK_NETNS_SELF)
 			break;
-		s = see(SEEN_LISTEN);
-		if (s) {
-			seen_by(s, info, identity_bits(info));
-			s->cookie = bpf_get_socket_cookie(ops);
-			local_of(&s->key.daddr, ops);
-			s->key.dport = bpf_htons(port);
-			tell(s);
+		event = event_reserve(EVENT_LISTEN);
+		if (event) {
+			event_set_sock(event, info, identity_bits(info));
+			event->cookie = bpf_get_socket_cookie(ops);
+			local_of(&event->key.daddr, ops);
+			event->key.dport = bpf_htons(port);
+			event_submit(event);
 		}
 		if (!sock_bound_here(sk) || !proxy_on(port, info->uid, &out))
 			break;
 		idx = out * 2;
-		if (bpf_sock_map_update(ops, &proxies, &idx, BPF_ANY))
+		if (bpf_sock_map_update(ops, &proxy_socks, &idx, BPF_ANY))
 			count(STAT_INSERT_FAILED);
 		break;
 	case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
 		if (port == cfg.relay_port) {
-			info = bpf_sk_storage_get(&socks, sk, NULL,
+			info = bpf_sk_storage_get(&sock_info, sk, NULL,
 						  BPF_SK_STORAGE_GET_F_CREATE);
 			if (info)
 				info->isn = ops->rcv_nxt - 1;
@@ -565,25 +570,25 @@ int tcp_events(struct bpf_sock_ops *ops)
 			map4(&peer.saddr, ops->remote_ip4);
 		local_of(&peer.daddr, ops);
 		if (!bpf_map_lookup_elem(&local_addrs, &peer.daddr) ||
-		    stays_here(&peer.saddr))
+		    addr_is_local(&peer.saddr))
 			break;
-		info = bpf_sk_storage_get(&socks, sk, NULL,
+		info = bpf_sk_storage_get(&sock_info, sk, NULL,
 					  BPF_SK_STORAGE_GET_F_CREATE);
 		if (!info)
 			count(STAT_NO_STORAGE);
-		s = info ? see(SEEN_INBOUND) : NULL;
-		if (!s)
+		event = info ? event_reserve(EVENT_INBOUND) : NULL;
+		if (!event)
 			break;
 		info->watched = 1;
 		peer.sport = bpf_htons(bpf_ntohl(ops->remote_port));
 		peer.dport = bpf_htons(port);
 		peer.proto = IPPROTO_TCP;
-		s->cookie = bpf_get_socket_cookie(ops);
-		s->key = peer;
-		tell(s);
+		event->cookie = bpf_get_socket_cookie(ops);
+		event->key = peer;
+		event_submit(event);
 		break;
 	case BPF_SOCK_OPS_TCP_CONNECT_CB:
-		info = bpf_sk_storage_get(&socks, sk, NULL, 0);
+		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 		if (!info)
 			break;
 		/* no process closes a subflow of MPTCP */
@@ -606,13 +611,15 @@ int tcp_events(struct bpf_sock_ops *ops)
 		client.to = info->peer;
 		client.out = info->out;
 		client.gen = gen_of(info->out);
-		entry_write(&clients, &key, &client, BPF_ANY);
+		entry_write(&tcp_redirects, &key, &client, BPF_ANY);
 		break;
 	case BPF_SOCK_OPS_STATE_CB:
-		s = ops->args[1] == BPF_TCP_CLOSE ? see(SEEN_CLOSED) : NULL;
-		if (s) {
-			s->cookie = bpf_get_socket_cookie(ops);
-			tell(s);
+		event = ops->args[1] == BPF_TCP_CLOSE ?
+				event_reserve(EVENT_CLOSED) :
+				NULL;
+		if (event) {
+			event->cookie = bpf_get_socket_cookie(ops);
+			event_submit(event);
 		}
 		break;
 	}
@@ -630,7 +637,7 @@ int tcp_events(struct bpf_sock_ops *ops)
  */
 static __always_inline int bound(struct bpf_sock *sk, bool v6)
 {
-	struct sock_info *info = bpf_sk_storage_get(&socks, sk, NULL, 0);
+	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 	__u32 uid = bpf_get_current_uid_gid();
 	__u16 port = sk->src_port;
 	struct ip ip;
@@ -649,14 +656,14 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 	}
 	if (uid && cfg.relay_port && port == cfg.relay_port && bound_here(&ip))
 		return 0;
-	if (!info || info->kind != SOCK_HERE || sk->type != SOCK_DGRAM)
+	if (!info || info->kind != SOCK_NETNS_SELF || sk->type != SOCK_DGRAM)
 		return 1;
 	if (!bound_here(&ip))
 		return !info->connecting || is_proxy(info->uid);
 	if (!proxy_on(port, info->uid, &out))
 		return 1;
 	event = out;
-	if (bpf_ringbuf_output(&events, &event, sizeof(event), 0))
+	if (bpf_ringbuf_output(&bind_events, &event, sizeof(event), 0))
 		count(STAT_BIND_LOST);
 	return 1;
 }
@@ -676,15 +683,15 @@ int post_bind6(struct bpf_sock *sk)
 SEC("cgroup/sock_release")
 int sock_release(struct bpf_sock *sk)
 {
-	struct sock_info *info = bpf_sk_storage_get(&socks, sk, NULL, 0);
-	struct seen *s;
+	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	struct flow_event *event;
 
 	if (!info || !info->watched)
 		return 1;
-	s = see(SEEN_CLOSED);
-	if (s) {
-		s->cookie = bpf_get_socket_cookie(sk);
-		tell(s);
+	event = event_reserve(EVENT_CLOSED);
+	if (event) {
+		event->cookie = bpf_get_socket_cookie(sk);
+		event_submit(event);
 	}
 	return 1;
 }

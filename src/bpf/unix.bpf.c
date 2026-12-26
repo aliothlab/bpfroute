@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* unix(): connect() to a socket in the file system. */
 #include <linux/un.h>
 #include "identity.h"
 
 /* What dns says of a process that connects to a socket in the file system:
  * its first rule that holds and does not hijack.
  */
-static __noinline __u8 unix_verdict(__u64 truth)
+static __noinline __u8 unix_verdict(__u64 matched)
 {
 	__u32 i;
 
@@ -13,7 +14,7 @@ static __noinline __u8 unix_verdict(__u64 truth)
 		if (i >= cfg.ndns)
 			break;
 		if (dns_rules[i].out != DNS_HIJACK &&
-		    (truth & dns_rules[i].need) == dns_rules[i].need)
+		    (matched & dns_rules[i].match) == dns_rules[i].match)
 			return dns_rules[i].out;
 	}
 	return DNS_PASS;

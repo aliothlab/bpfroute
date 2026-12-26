@@ -102,7 +102,7 @@ def tests_listing():
     case("SHOW-02")
     at(C1, udp, FOREIGN[4], 80); at(HOST_DEFAULT, udp, FOREIGN[4], 80)
     got = [l.strip() for l in sh(f"{rig.daemon} route {FOREIGN[4]}").splitlines() if l.strip().startswith("udp") and "idle" in l]
-    check("udp flows of a guest and of the host: listed with how long they have been idle",
+    check("udp flows of a LAN host and of the host: listed with how long they have been idle",
           any("vz-nspawn" in l for l in got) and any(" host " in l for l in got) and all(int(l.split()[-2]) <= 120 for l in got), got[:4])
     case("SHOW-03")
     got = sh(f"{rig.daemon} route {unique('reddit.com')}")
@@ -176,11 +176,11 @@ def tests_monitor():
     case("MON-03")
     macs = {}
     for v in (4, 6):
-        row, rows = seen(f"c1 tcp {FOREIGN[v]}: a guest by its interface and its card", lambda: at(C1, tcp, FOREIGN[v], 80),
+        row, rows = seen(f"c1 tcp {FOREIGN[v]}: a LAN host by its interface and its card", lambda: at(C1, tcp, FOREIGN[v], 80),
                          {"t": "begin", "dir": "guest", "if": "vz-nspawn", "mac": bool, "src": bool, "sport": number, "dst": FOREIGN[v],
                           "dport": 80, "proto": "tcp", "proc": None, "out": ids.get("main"), "rule": "final -> main"})
         macs[v] = row and row["mac"]
-        ends(f"c1 tcp {FOREIGN[v]}: it ends when the guest closes it", row, rows)
+        ends(f"c1 tcp {FOREIGN[v]}: it ends when the LAN host closes it", row, rows)
     check("c1 is one device over both families", macs[4] and macs[4] == macs[6] and macs[4] in sh("ip netns exec c1 ip link"), macs)
     for how, word in ((b"c", "closes"), (b"r", "resets")):
         h = [None]
@@ -189,14 +189,14 @@ def tests_monitor():
         rows += st.read(2.5)
         check("c1 tcp held open: it stays", bool(row) and not ended(rows, row), row)
         h[0].end(how); rows = st.read(0.8)
-        check(f"c1 tcp held open: it ends when the guest {word} it", ended(rows, row), rows[:3])
+        check(f"c1 tcp held open: it ends when the LAN host {word} it", ended(rows, row), rows[:3])
     h = [None]
     row, rows = seen("c1 tcp that only the other end has finished: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4], 80)),
                      {"t": "begin", "dir": "guest", "dst": FOREIGN[4], "dport": 80})
     rows += st.read(2.5)
     check("c1 tcp that only the other end has finished: it stays", bool(row) and not ended(rows, row), row)
     h[0].end(); rows = st.read(0.8)
-    check("c1 tcp that only the other end has finished: it ends when the guest finishes too", ended(rows, row), rows[:3])
+    check("c1 tcp that only the other end has finished: it ends when the LAN host finishes too", ended(rows, row), rows[:3])
     leader = subprocess.Popen(["systemd-run", "--scope", "--quiet", "--unit=bpfroute-test-c1box",
                                "ip", "netns", "exec", "c1", "sleep", "300"])
     time.sleep(0.3)

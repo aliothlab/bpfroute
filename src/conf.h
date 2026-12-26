@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+/* The configuration as conf.c read it. */
 #ifndef CONF_H
 #define CONF_H
 

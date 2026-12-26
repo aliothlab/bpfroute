@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* The relay: takes the queries that the programs send to it, passes each to
+ * the resolvers of the outbound that the rules choose, and records the
+ * addresses in the answers for domain(). It resolves nothing itself.
+ */
 #define _GNU_SOURCE
 #define pr_fmt(fmt) "dns: " fmt
 #include <arpa/inet.h>
@@ -27,12 +31,12 @@
 #include "stats.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
- * many queries its guests send.
+ * many queries its LAN hosts send.
  */
 #define MAX_PENDING 256
-#define GUESTS_PENDING (MAX_PENDING / 2)
+#define LAN_PENDING (MAX_PENDING / 2)
 #define MAX_CHILDREN 32
-#define GUESTS_CHILDREN (MAX_CHILDREN / 2)
+#define LAN_CHILDREN (MAX_CHILDREN / 2)
 #define MAX_ANSWERS 64
 #define DNS_TIMEOUT 5
 #define TCP_DEADLINE 15
@@ -46,7 +50,7 @@ struct pending {
 	struct sockaddr_in6 client;
 	struct in6_addr local;
 	time_t deadline;
-	struct ask query;
+	struct dns_query_src query;
 	size_t key_len;
 	__u8 key[CACHE_KEY];
 	char name[DNS_NAME];
@@ -72,21 +76,21 @@ struct child {
 	struct source src;
 	pid_t pid;
 	struct ip client;
-	struct ask query;
+	struct dns_query_src query;
 };
 
 static void on_query(struct source *src);
 static void on_connection(struct source *src);
 
-static int socks_fd;
-static int asks_fd;
-static int forgets_fd;
-static __u32 forgets;
+static int sock_info_fd;
+static int dns_query_src_fd;
+static int flushes_fd;
+static __u32 flushes_seen;
 static struct source udp = { on_query, -1 };
 static struct source tcp = { on_connection, -1 };
 static struct pending pendings[MAX_PENDING];
 static int npending;
-static int nguests_pending;
+static int nlan_pending;
 static struct child children[MAX_CHILDREN];
 static unsigned int resolver_at[OUT_MAX];
 static void (*release)(void);
@@ -123,12 +127,12 @@ static size_t question(const __u8 *m, size_t n, char *name)
 	return at <= n ? at : 0;
 }
 
-static __u8 decide(__u64 truth)
+static __u8 decide(__u64 matched)
 {
 	int i;
 
 	for (i = 0; i < conf.nroutes; i++)
-		if ((truth & conf.routes[i].need) == conf.routes[i].need)
+		if ((matched & conf.routes[i].match) == conf.routes[i].match)
 			return conf.routes[i].out;
 	return OUT_REJECT;
 }
@@ -268,7 +272,8 @@ static bool read_answer(const __u8 *m, size_t n, __u8 out, bool cached,
 	return true;
 }
 
-static void tell_monitor(const struct ip *client, const struct ask *query,
+static void tell_monitor(const struct ip *client,
+			 const struct dns_query_src *query,
 			 const struct answer *a)
 {
 	struct dns_note note = {
@@ -296,7 +301,7 @@ static void tell_monitor(const struct ip *client, const struct ask *query,
 /* Before who asked has the answer, its addresses stand for the name asked. The
  * monitor hears of every answer, the refusals too.
  */
-static void record(const struct ip *client, const struct ask *query,
+static void record(const struct ip *client, const struct dns_query_src *query,
 		   const struct answer *a)
 {
 	__u64 bits = conf_domain_bits(&conf, a->name);
@@ -314,8 +319,8 @@ static void record(const struct ip *client, const struct ask *query,
 }
 
 static void record_message(const struct sockaddr_in6 *to,
-			   const struct ask *query, __u8 out, size_t n,
-			   bool cached)
+			   const struct dns_query_src *query, __u8 out,
+			   size_t n, bool cached)
 {
 	struct answer a;
 	struct ip client;
@@ -325,9 +330,10 @@ static void record_message(const struct sockaddr_in6 *to,
 		record(&client, query, &a);
 }
 
-static bool asked_by(const struct dns_query_key *key, struct ask *query)
+static bool asked_by(const struct dns_query_key *key,
+		     struct dns_query_src *query)
 {
-	if (key->number && entry_read(asks_fd, key, query))
+	if (key->number && entry_read(dns_query_src_fd, key, query))
 		return true;
 	stats_count(STAT_RELAY_UNKNOWN);
 	return false;
@@ -348,7 +354,7 @@ static int upstream(__u8 out, int type)
 {
 	const struct conf_out *o = &conf.outs[out];
 	const struct endpoint *e = &o->dns[resolver_at[out] % o->ndns];
-	struct sock_info info = { .kind = SOCK_HERE, .forced = out + 1 };
+	struct sock_info info = { .kind = SOCK_NETNS_SELF, .forced = out + 1 };
 	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
 				   .sin6_port = e->port };
 	struct sockaddr_in a4 = { .sin_family = AF_INET,
@@ -360,7 +366,7 @@ static int upstream(__u8 out, int type)
 	if (fd < 0)
 		return not_connected(fd);
 	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
-	if (bpf_map_update_elem(socks_fd, &fd, &info, BPF_ANY) ||
+	if (bpf_map_update_elem(sock_info_fd, &fd, &info, BPF_ANY) ||
 	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
 		    v4 ? sizeof(a4) : sizeof(a6)))
 		return not_connected(fd);
@@ -390,11 +396,11 @@ static void answer(const struct sockaddr_in6 *client,
 
 static void drop_pending(struct pending *p)
 {
-	unwatch(&p->src);
+	loop_del(&p->src);
 	close(p->src.fd);
 	p->src.fd = -1;
 	npending--;
-	nguests_pending -= p->query.ifindex != 0;
+	nlan_pending -= p->query.ifindex != 0;
 }
 
 /* The cache's clock: the time asleep counts. */
@@ -406,15 +412,15 @@ static time_t since_boot(void)
 	return ts.tv_sec;
 }
 
-/* `bpfroute forget` empties the cache as well. */
+/* `bpfroute flush` empties the cache as well. */
 static void forget_if_told(void)
 {
-	__u32 zero = 0, n = forgets;
+	__u32 zero = 0, n = flushes_seen;
 
-	bpf_map_lookup_elem(forgets_fd, &zero, &n);
-	if (n != forgets)
+	bpf_map_lookup_elem(flushes_fd, &zero, &n);
+	if (n != flushes_seen)
 		cache_clear();
-	forgets = n;
+	flushes_seen = n;
 }
 
 /* RFC 5452 9.1: an answer has the ID and the question of the query. One that a
@@ -472,9 +478,9 @@ static void on_query(struct source *src)
 	__u8 key[CACHE_KEY], flags = 0;
 	char name[DNS_NAME];
 	struct cmsghdr *cm;
-	struct ask query;
+	struct dns_query_src query;
 	ssize_t n;
-	bool guest;
+	bool lan;
 	int i, fd;
 	__u8 out;
 
@@ -514,11 +520,11 @@ static void on_query(struct source *src)
 		answer(&client, &info.ipi6_addr, kept);
 		return;
 	}
-	guest = query.ifindex;
+	lan = query.ifindex;
 	for (i = 0; i < MAX_PENDING && !p; i++)
 		if (pendings[i].src.fd < 0)
 			p = &pendings[i];
-	if (!p || (guest && nguests_pending == GUESTS_PENDING)) {
+	if (!p || (lan && nlan_pending == LAN_PENDING)) {
 		stats_count(STAT_RELAY_BUSY);
 		return;
 	}
@@ -542,8 +548,8 @@ static void on_query(struct source *src)
 	memcpy(p->name, name, sizeof(name));
 	memcpy(p->type, msg + end - sizeof(p->type), sizeof(p->type));
 	npending++;
-	nguests_pending += guest;
-	watch(&p->src);
+	nlan_pending += lan;
+	loop_add(&p->src);
 }
 
 bool dns_waiting(void)
@@ -658,7 +664,7 @@ static bool tell_parent(int parent, __u8 out, size_t n)
  * reads anything. The first query decides the outbound; once the resolver is
  * connected the child can only read and write.
  */
-static void serve(int client, int parent, const struct ask *query)
+static void serve(int client, int parent, const struct dns_query_src *query)
 {
 	struct __user_cap_header_struct hdr = { _LINUX_CAPABILITY_VERSION_3,
 						0 };
@@ -676,16 +682,16 @@ static void serve(int client, int parent, const struct ask *query)
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	client = fcntl(client, F_DUPFD, 8);
 	parent = fcntl(parent, F_DUPFD, 8);
-	socks_fd = fcntl(socks_fd, F_DUPFD, 8);
+	sock_info_fd = fcntl(sock_info_fd, F_DUPFD, 8);
 	release();
 	if (dup2(client, 3) < 0 || dup2(parent, 4) < 0 ||
-	    dup2(socks_fd, 5) < 0 || syscall(SYS_close_range, 6, ~0U, 0) ||
+	    dup2(sock_info_fd, 5) < 0 || syscall(SYS_close_range, 6, ~0U, 0) ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
 	    syscall(SYS_capset, &hdr, none))
 		_exit(1);
 	client = 3;
 	parent = 4;
-	socks_fd = 5;
+	sock_info_fd = 5;
 	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -707,7 +713,7 @@ static void serve(int client, int parent, const struct ask *query)
 				setsockopt(up, SOL_SOCKET, SO_SNDTIMEO, &tv,
 					   sizeof(tv));
 			}
-			close(socks_fd);
+			close(sock_info_fd);
 			if (!confine())
 				break;
 		} else if (out != first) {
@@ -735,7 +741,7 @@ static void drop_child(struct child *c)
 {
 	if (c->src.fd < 0)
 		return;
-	unwatch(&c->src);
+	loop_del(&c->src);
 	close(c->src.fd);
 	c->src.fd = -1;
 }
@@ -767,7 +773,7 @@ static bool connected_by(int client, struct dns_query_key *key)
 
 	if (getpeername(client, (struct sockaddr *)&peer, &len) ||
 	    getsockname(client, (struct sockaddr *)&local, &local_len) ||
-	    bpf_map_lookup_elem(socks_fd, &client, &info))
+	    bpf_map_lookup_elem(sock_info_fd, &client, &info))
 		return false;
 	*key = (struct dns_query_key){ .port = peer.sin6_port,
 				       .proto = IPPROTO_TCP,
@@ -780,10 +786,10 @@ static bool connected_by(int client, struct dns_query_key *key)
 static void on_connection(struct source *src)
 {
 	int client = accept4(src->fd, NULL, NULL, SOCK_CLOEXEC);
-	int i, pair[2], guests = 0;
+	int i, pair[2], lan_children = 0;
 	struct child *c = NULL;
 	struct dns_query_key key;
-	struct ask query;
+	struct dns_query_src query;
 
 	if (client < 0)
 		return;
@@ -791,11 +797,11 @@ static void on_connection(struct source *src)
 		if (!children[i].pid)
 			c = &children[i];
 		else
-			guests += children[i].query.ifindex != 0;
+			lan_children += children[i].query.ifindex != 0;
 	}
 	if (!connected_by(client, &key) || !asked_by(&key, &query))
 		goto out;
-	if (!c || (query.ifindex && guests >= GUESTS_CHILDREN)) {
+	if (!c || (query.ifindex && lan_children >= LAN_CHILDREN)) {
 		stats_count(STAT_RELAY_BUSY);
 		goto out;
 	}
@@ -810,16 +816,15 @@ static void on_connection(struct source *src)
 		serve(client, pair[1], &query);
 	close(pair[1]);
 	if (c->pid < 0) {
-		pr_warn_ratelimited(
-			"a query over TCP is not answered: fork: %s",
-			strerror(errno));
+		pr_warn_ratelimited("failed to fork TCP worker: %s",
+				    strerror(errno));
 		not_connected(pair[0]);
 		c->pid = 0;
 		goto out;
 	}
 	c->src = (struct source){ on_child, pair[0] };
 	fcntl(pair[0], F_SETFL, O_NONBLOCK);
-	watch(&c->src);
+	loop_add(&c->src);
 out:
 	close(client);
 }
@@ -831,9 +836,8 @@ void dns_child_exited(pid_t pid, int status)
 	if (WIFSIGNALED(status)) {
 		stats_count(WTERMSIG(status) == SIGALRM ? STAT_RELAY_TIMEOUT :
 							  STAT_RELAY_FAILED);
-		pr_warn_ratelimited(
-			"a query over TCP is not answered: its process was killed by SIG%s",
-			sigabbrev_np(WTERMSIG(status)));
+		pr_warn_ratelimited("TCP worker terminated by signal SIG%s",
+				    sigabbrev_np(WTERMSIG(status)));
 	}
 	for (i = 0; i < MAX_CHILDREN; i++)
 		if (children[i].pid == pid) {
@@ -874,18 +878,18 @@ void dns_share_port(void)
  * has; only what the programs sent there reaches it. Queries over UDP are answered from the
  * cache when the configuration asks for one.
  */
-__u16 dns_start(__u16 before, int socks, int asks, int forgets)
+__u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 {
 	struct sockaddr_in6 a = { .sin6_family = AF_INET6 };
 	socklen_t len = sizeof(a);
 	int tries, off = 0, on = 1, i;
 
-	socks_fd = socks;
-	asks_fd = asks;
-	forgets_fd = forgets;
+	sock_info_fd = sock_info;
+	dns_query_src_fd = dns_query_src;
+	flushes_fd = flushes;
 	if (conf.dns_cache) {
 		cache_init(conf.dns_cache);
-		bpf_map_lookup_elem(forgets_fd, &(__u32){ 0 }, &forgets);
+		bpf_map_lookup_elem(flushes_fd, &(__u32){ 0 }, &flushes_seen);
 	}
 	for (i = 0; i < MAX_PENDING; i++)
 		pendings[i].src.fd = -1;
@@ -915,14 +919,14 @@ __u16 dns_start(__u16 before, int socks, int asks, int forgets)
 		    !getsockname(udp.fd, (struct sockaddr *)&a, &len) &&
 		    !bind(tcp.fd, (struct sockaddr *)&a, sizeof(a)) &&
 		    !listen(tcp.fd, 64)) {
-			watch(&udp);
-			watch(&tcp);
-			pr_info("relay on port %u, UDP and TCP, a cache of %u answers",
+			loop_add(&udp);
+			loop_add(&tcp);
+			pr_info("listening on port %u (UDP and TCP), cache size %u",
 				ntohs(a.sin6_port), conf.dns_cache);
 			return ntohs(a.sin6_port);
 		}
 		close(udp.fd);
 		close(tcp.fd);
 	}
-	die("relay: no port is free for both protocols");
+	die("relay: no port is free for both UDP and TCP");
 }

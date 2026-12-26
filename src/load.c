@@ -23,7 +23,7 @@
 #include "records.h"
 #include "stats.h"
 #include "table.h"
-#include "shut.skel.h"
+#include "not_ready.skel.h"
 
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
 #define NEXT_DIR PIN_DIR "/next"
@@ -52,7 +52,7 @@ static bool map_written(const struct bpf_map *map, bool ok)
 	return false;
 }
 
-bool set(struct bpf_map *map, const void *key, const void *value)
+bool map_set(struct bpf_map *map, const void *key, const void *value)
 {
 	return map_written(map, !bpf_map_update_elem(bpf_map__fd(map), key,
 						     value, BPF_ANY));
@@ -66,12 +66,12 @@ bool map_publish_data(struct bpf_map *map, const void *key, const void *data,
 }
 
 /* What a run of this program, of any version, left in the system. */
-struct about about(__u32 which)
+struct load_info load_info_read(__u32 which)
 {
-	int fd = bpf_obj_get(PIN_DIR "/about");
+	int fd = bpf_obj_get(PIN_DIR "/load_info");
 	struct bpf_map_info info = {};
 	__u32 len = sizeof(info);
-	struct about a = {};
+	struct load_info a = {};
 
 	if (fd < 0)
 		return a;
@@ -106,14 +106,14 @@ static void drop_config(const char *path)
 }
 
 /* Pinned maps of another version of this program start empty. */
-static void drop_stale_pins(const struct about *was)
+static void drop_stale_pins(const struct load_info *was)
 {
 	if (was->abi == ABI)
 		return;
 	drop_config(CONFIG_DIR);
 	if (unpin_all(PIN_DIR))
 		pr_notice(
-			"what another version of this program kept in the kernel is dropped: flows and addresses are learnt anew");
+			"couldn't reuse pinned maps: layout mismatch, flushing flows and addresses");
 }
 
 /* The kernel lets go of an unpinned link only later; detaching is immediate. */
@@ -130,7 +130,8 @@ static void unpin_link(const char *path)
 	unlink(path);
 }
 
-bool attach(struct bpf_program *prog, int how, int target, const char *fmt, ...)
+bool prog_attach(struct bpf_program *prog, int how, int target, const char *fmt,
+		 ...)
 {
 	struct bpf_link *link = NULL;
 	char path[128] = LINK_DIR "/";
@@ -143,7 +144,7 @@ bool attach(struct bpf_program *prog, int how, int target, const char *fmt, ...)
 	va_end(ap);
 	if (starting) {
 		if (nwanted == MAX_PINS)
-			die("%s: too many attachments", path);
+			die("%s: too many links", path);
 		wanted[nwanted] = strdup(strrchr(path, '/') + 1);
 		if (!wanted[nwanted++])
 			die("out of memory");
@@ -156,7 +157,7 @@ bool attach(struct bpf_program *prog, int how, int target, const char *fmt, ...)
 		bpf_link__destroy(link);
 		if (ok) {
 			nexchanged++;
-			pr_debug("%s: program exchanged", path);
+			pr_debug("%s: program replaced", path);
 			return true;
 		}
 	}
@@ -192,7 +193,7 @@ bool attach(struct bpf_program *prog, int how, int target, const char *fmt, ...)
 	return ok;
 }
 
-void drop_link(const char *fmt, ...)
+void prog_detach(const char *fmt, ...)
 {
 	char path[128] = LINK_DIR "/";
 	va_list ap;
@@ -218,15 +219,14 @@ static void drop_unwanted_links(void)
 		if (i == nwanted && e->d_name[0] != '.') {
 			snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
 			unpin_link(path);
-			if (strcmp(e->d_name, "shut"))
-				pr_info("%s: detached, no longer needed", path);
+			if (strcmp(e->d_name, "not_ready"))
+				pr_info("%s: detached", path);
 			else
-				pr_info("this host may start connections again");
+				pr_info("startup finished, accepting outgoing connections");
 		}
 	}
 	closedir(dir);
-	pr_info("attached in %d places, %d of them taken over from the run before",
-		nwanted, nexchanged);
+	pr_info("attached %d links, %d reused", nwanted, nexchanged);
 	while (nwanted)
 		free(wanted[--nwanted]);
 }
@@ -239,7 +239,7 @@ static void drop_unwanted_links(void)
  */
 static void place_outbounds(void)
 {
-	int names = bpf_obj_get(CONFIG_DIR "/names");
+	int names = bpf_obj_get(CONFIG_DIR "/outbound_names");
 	int outbounds = bpf_obj_get(CONFIG_DIR "/outbounds");
 	struct conf_out placed[OUT_MAX] = {};
 	struct outbound was[OUT_MAX] = {};
@@ -281,7 +281,7 @@ static void place_outbounds(void)
 	for (i = 0; i < OUT_MAX; i++) {
 		new_place[i] |= was_names[i][0] && !placed[i].name[0];
 		if (was_names[i][0] && new_place[i])
-			pr_info("outbound %.*s is no longer what it was: guests' connections through it are reset",
+			pr_info("outbound %.*s changed, resetting forwarded connections",
 				OUT_NAME, was_names[i]);
 		outs[i] = (struct outbound){
 			.port = placed[i].port,
@@ -311,7 +311,7 @@ static void carry_records(void)
 		.process = bpf_map__fd(skel->maps.process_domains),
 		.program = bpf_map__fd(skel->maps.program_domains),
 		.lan = bpf_map__fd(skel->maps.lan_domains),
-		.forgets = bpf_map__fd(skel->maps.forgets),
+		.flushes = bpf_map__fd(skel->maps.flushes),
 	}, before = {
 		.process = pinned_map("process_domains"),
 		.program = pinned_map("program_domains"),
@@ -331,7 +331,8 @@ static void carry_records(void)
  */
 static void exchange_maps(void)
 {
-	struct bpf_map *const maps[] = { skel->maps.names, skel->maps.outbounds,
+	struct bpf_map *const maps[] = { skel->maps.outbound_names,
+					 skel->maps.outbounds,
 					 skel->maps.process_domains,
 					 skel->maps.program_domains,
 					 skel->maps.lan_domains };
@@ -356,7 +357,7 @@ static void exchange_maps(void)
 	drop_config(NEXT_DIR);
 }
 
-static bool same_routing(const struct about *a, const struct about *b)
+static bool same_routing(const struct load_info *a, const struct load_info *b)
 {
 	return a->mark_tproxy == b->mark_tproxy &&
 	       a->rule_priority == b->rule_priority &&
@@ -366,26 +367,27 @@ static bool same_routing(const struct about *a, const struct about *b)
 /* The rule that the attached programs need goes when they are gone. If the
  * run before got no further than this, they are of the run before that.
  */
-static void note_routing(const struct about *was)
+static void note_routing(const struct load_info *was)
 {
-	struct about before = about(ABOUT_BEFORE);
+	struct load_info before = load_info_read(LOAD_INFO_BEFORE);
 
 	if (!before.rule_table)
 		before = *was;
 	else if (!same_routing(was, &before) && !same_routing(was, &routing))
-		remove_routing(was);
+		net_remove_routing(was);
 	if (same_routing(&before, &routing))
 		before.rule_table = 0;
-	set(skel->maps.about, &(__u32){ ABOUT_BEFORE }, &before);
-	set(skel->maps.about, &(__u32){ ABOUT_NOW }, &routing);
+	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_BEFORE }, &before);
+	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_NOW }, &routing);
 }
 
 static void drop_routing_before(void)
 {
-	struct about before = about(ABOUT_BEFORE);
+	struct load_info before = load_info_read(LOAD_INFO_BEFORE);
 
-	remove_routing(&before);
-	set(skel->maps.about, &(__u32){ ABOUT_BEFORE }, &(struct about){});
+	net_remove_routing(&before);
+	map_set(skel->maps.load_info, &(__u32){ LOAD_INFO_BEFORE },
+		&(struct load_info){});
 }
 
 static void write_accept_local(char value)
@@ -403,7 +405,7 @@ static void write_accept_local(char value)
 /* 1 on lo lets the proxies' answers in: they come from lo with the addresses
  * of this host's own interfaces as their source.
  */
-static __u8 accept_local(const struct about *was)
+static __u8 accept_local(const struct load_info *was)
 {
 	int fd = open(ACCEPT_LOCAL, O_RDONLY | O_CLOEXEC);
 	char value = '0';
@@ -421,34 +423,34 @@ static __u8 accept_local(const struct about *was)
 /* Nothing is attached yet: until everything is, or for as long as that fails,
  * one small program keeps this host from starting connections.
  */
-static void shut_host(void)
+static void block_host(void)
 {
 	int cgroup = open(CGROUP, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	struct shut_bpf *shut = shut_bpf__open_and_load();
+	struct not_ready_bpf *not_ready = not_ready_bpf__open_and_load();
 	struct bpf_link *link;
 
-	if (cgroup < 0 || !shut)
-		die("shut: %s", strerror(errno));
-	link = bpf_program__attach_cgroup(shut->progs.shut, cgroup);
-	if (!link || bpf_link__pin(link, LINK_DIR "/shut"))
-		die(LINK_DIR "/shut: %s", strerror(errno));
+	if (cgroup < 0 || !not_ready)
+		die("not_ready: %s", strerror(errno));
+	link = bpf_program__attach_cgroup(not_ready->progs.not_ready, cgroup);
+	if (!link || bpf_link__pin(link, LINK_DIR "/not_ready"))
+		die(LINK_DIR "/not_ready: %s", strerror(errno));
 	bpf_link__destroy(link);
 	close(cgroup);
-	shut_bpf__destroy(shut);
+	not_ready_bpf__destroy(not_ready);
 }
 
-void keep_host(const char *config)
+void prog_block_until_ready(const char *config)
 {
-	if (!access(LINK_DIR "/shut", F_OK)) {
-		pr_info("this host cannot start connections yet, as before");
+	if (!access(LINK_DIR "/not_ready", F_OK)) {
+		pr_info("still rejecting outgoing connections until startup is finished");
 	} else if (!access(LINK_DIR "/host_egress", F_OK) &&
-		   about(ABOUT_NOW).abi == ABI) {
-		pr_info("the programs of the run before go on routing until they are exchanged");
+		   load_info_read(LOAD_INFO_NOW).abi == ABI) {
+		pr_info("recovered links from previous run, programs still attached");
 	} else if (conf_not_ready_reject(config)) {
-		shut_host();
-		pr_info("this host cannot start connections until everything is attached");
+		block_host();
+		pr_info("rejecting outgoing connections until startup is finished");
 	} else {
-		pr_info("nothing is routed until everything is attached: not-ready is not set");
+		pr_info("not-ready= is not set, connections are not routed until startup is finished");
 	}
 }
 
@@ -478,94 +480,98 @@ static void fill(void)
 	for (p = 0; p < 1 << 16; p++)
 		nports += ports[p] != 0;
 
-	bpf_map__set_max_entries(skel->maps.seen,
-				 conf.monitor.port ? SEEN_RING : getpagesize());
+	bpf_map__set_max_entries(skel->maps.flow_events, conf.monitor.port ?
+								 EVENT_RING :
+								 getpagesize());
 	bpf_program__set_autoload(skel->progs.sock_release, conf.monitor.port);
 	bpf_program__set_autoload(skel->progs.unix_connect, conf.nunixes);
 	if (conf.nunixes)
-		check_connect_hook();
+		hooks_check_connect();
 	if (conf.nunits)
-		check_cgroup_hook();
+		hooks_check_cgroup();
 	bpf_map__set_max_entries(skel->maps.by_unix,
 				 at_least_one(conf.nunixes));
 	bpf_map__set_max_entries(skel->maps.by_uid, at_least_one(conf.nuids));
 	bpf_map__set_max_entries(skel->maps.by_gid, at_least_one(conf.ngids));
 	bpf_map__set_max_entries(skel->maps.by_proc, at_least_one(conf.nprocs));
-	bpf_program__set_autoload(skel->progs.cgroup_made, conf.nunits);
-	bpf_program__set_autoload(skel->progs.cgroup_gone, conf.nunits);
+	bpf_program__set_autoload(skel->progs.cgroup_mkdir, conf.nunits);
+	bpf_program__set_autoload(skel->progs.cgroup_rmdir, conf.nunits);
 	bpf_map__set_max_entries(skel->maps.by_unit, at_least_one(conf.nunits));
 	bpf_map__set_max_entries(skel->maps.by_cgroup,
 				 conf.nunits ? CGROUPS_MAX : 1);
 	bpf_map__set_max_entries(skel->maps.by_mac, at_least_one(conf.nmacs));
 	bpf_map__set_max_entries(skel->maps.by_port, at_least_one(nports));
-	bpf_map__set_max_entries(skel->maps.pages, t->npages);
-	bpf_map__set_max_entries(skel->maps.nets4, at_least_one(t->nnets4));
-	bpf_map__set_max_entries(skel->maps.nets6, at_least_one(t->nnets6));
+	bpf_map__set_max_entries(skel->maps.lpm4_pages, t->nlpm4_pages);
+	bpf_map__set_max_entries(skel->maps.lpm4, at_least_one(t->nlpm4));
+	bpf_map__set_max_entries(skel->maps.lpm6, at_least_one(t->nlpm6));
 	if (bpfroute_bpf__load(skel))
-		die("the kernel does not take the programs: %s",
-		    strerror(errno));
+		die("BPF program load failed: %s", strerror(errno));
 	bpf_object__for_each_program(prog, skel->obj)
 		nprogs += bpf_program__autoload(prog);
-	pr_info("%d programs are in the kernel", nprogs);
+	pr_info("loaded %d programs", nprogs);
 
 	for (i = 0; i < conf.nuids; i++)
-		set(skel->maps.by_uid, &conf.uids[i].id, &conf.uids[i].bits);
+		map_set(skel->maps.by_uid, &conf.uids[i].id,
+			&conf.uids[i].bits);
 	for (i = 0; i < conf.ngids; i++)
-		set(skel->maps.by_gid, &conf.gids[i].id, &conf.gids[i].bits);
+		map_set(skel->maps.by_gid, &conf.gids[i].id,
+			&conf.gids[i].bits);
 	for (i = 0; i < conf.nprocs; i++)
-		set(skel->maps.by_proc, &conf.procs[i].name,
-		    &conf.procs[i].bits);
+		map_set(skel->maps.by_proc, &conf.procs[i].name,
+			&conf.procs[i].bits);
 	for (i = 0; i < conf.nunits; i++)
-		set(skel->maps.by_unit, &conf.units[i].name,
-		    &conf.units[i].bits);
+		map_set(skel->maps.by_unit, &conf.units[i].name,
+			&conf.units[i].bits);
 	for (i = 0; i < conf.nmacs; i++)
-		set(skel->maps.by_mac, &conf.macs[i].mac, &conf.macs[i].bits);
+		map_set(skel->maps.by_mac, &conf.macs[i].mac,
+			&conf.macs[i].bits);
 	for (i = 0; i < conf.nunixes; i++)
-		set(skel->maps.by_unix, &conf.unixes[i].path,
-		    &conf.unixes[i].bits);
+		map_set(skel->maps.by_unix, &conf.unixes[i].path,
+			&conf.unixes[i].bits);
 	for (p = 0; p < 1 << 16; p++) {
 		port = p;
 		if (ports[p])
-			set(skel->maps.by_port, &port, &ports[p]);
+			map_set(skel->maps.by_port, &port, &ports[p]);
 	}
-	for (i = 0; i < t->npages; i++)
-		set(skel->maps.pages, &i, &t->pages[i]);
-	for (i = 0; i < t->nnets4; i++) {
-		k4 = (struct lpm4){ t->nets4[i].net.len,
-				    t->nets4[i].net.ip.a[3] };
-		set(skel->maps.nets4, &k4, &t->nets4[i].bits);
+	for (i = 0; i < t->nlpm4_pages; i++)
+		map_set(skel->maps.lpm4_pages, &i, &t->lpm4_pages[i]);
+	for (i = 0; i < t->nlpm4; i++) {
+		k4 = (struct lpm4){ t->lpm4[i].net.len,
+				    t->lpm4[i].net.ip.a[3] };
+		map_set(skel->maps.lpm4, &k4, &t->lpm4[i].bits);
 	}
-	for (i = 0; i < t->nnets6; i++) {
-		k6.len = t->nets6[i].net.len;
-		memcpy(k6.addr, &t->nets6[i].net.ip, sizeof(k6.addr));
-		set(skel->maps.nets6, &k6, &t->nets6[i].bits);
+	for (i = 0; i < t->nlpm6; i++) {
+		k6.len = t->lpm6[i].net.len;
+		memcpy(k6.addr, &t->lpm6[i].net.ip, sizeof(k6.addr));
+		map_set(skel->maps.lpm6, &k6, &t->lpm6[i].bits);
 	}
 	for (i = 0; i < (__u32)conf.nouts; i++)
 		if (conf.outs[i].owned)
-			set(skel->maps.proxy_uids, &conf.outs[i].owner, &one);
-	memcpy(skel->bss->tops, t->tops, sizeof(t->tops));
+			map_set(skel->maps.proxy_uids, &conf.outs[i].owner,
+				&one);
+	memcpy(skel->bss->lpm4_top, t->lpm4_top, sizeof(t->lpm4_top));
 	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
 	memcpy(skel->bss->routes, conf.routes, sizeof(conf.routes));
 	memcpy(skel->bss->dns_rules, conf.dns, sizeof(conf.dns));
-	free(t->pages);
-	free(t->nets4);
-	free(t->nets6);
+	free(t->lpm4_pages);
+	free(t->lpm4);
+	free(t->lpm6);
 	free(t);
 	free(ports);
 }
 
-void release(void)
+void prog_release(void)
 {
 	ring_buffer__free(binds);
 	bpf_link__destroy(udp_iter);
 	bpfroute_bpf__destroy(skel);
 }
 
-void load(void)
+void prog_load(void)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	struct about was = about(ABOUT_NOW);
+	struct load_info was = load_info_read(LOAD_INFO_NOW);
 	char name[OUT_NAME + 1] = {};
 	__u64 netns;
 	socklen_t len = sizeof(netns);
@@ -580,8 +586,7 @@ void load(void)
 
 	skel = bpfroute_bpf__open_opts(&opts);
 	if (!skel)
-		die("the programs in this file cannot be used: %s",
-		    strerror(errno));
+		die("failed to load object: %s", strerror(errno));
 	drop_stale_pins(&was);
 	place_outbounds();
 	fill();
@@ -605,20 +610,21 @@ void load(void)
 	for (i = 0; i < OUT_MAX; i++) {
 		memset(name, 0, sizeof(name));
 		memcpy(name, conf.outs[i].name, OUT_NAME);
-		set(skel->maps.names, &i, name);
-		set(skel->maps.outbounds, &i, &outs[i]);
+		map_set(skel->maps.outbound_names, &i, name);
+		map_set(skel->maps.outbounds, &i, &outs[i]);
 		port = outs[i].port;
 		out = i;
 		if (port)
-			set(skel->maps.proxy_ports, &port, &out);
+			map_set(skel->maps.proxy_ports, &port, &out);
 	}
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf.hijacks) {
-		dns_in_child(release);
-		cfg->relay_port = dns_start(was.abi == ABI ? was.relay_port : 0,
-					    bpf_map__fd(skel->maps.socks),
-					    bpf_map__fd(skel->maps.asks),
-					    bpf_map__fd(skel->maps.forgets));
+		dns_in_child(prog_release);
+		cfg->relay_port =
+			dns_start(was.abi == ABI ? was.relay_port : 0,
+				  bpf_map__fd(skel->maps.sock_info),
+				  bpf_map__fd(skel->maps.dns_query_src),
+				  bpf_map__fd(skel->maps.flushes));
 	}
 
 	routing.abi = ABI;
@@ -665,7 +671,7 @@ static void on_binds_ready(struct source *src)
 }
 
 /* The listeners: a proxy's is registered, and the monitor hears of each. */
-bool find_listeners(void)
+bool prog_find_listeners(void)
 {
 	struct bpf_link *tcp =
 		bpf_program__attach_iter(skel->progs.tcp_listeners, NULL);
@@ -683,12 +689,12 @@ static void find_sockets(void)
 	if (!udp_iter)
 		udp_iter =
 			bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
-	if (!udp_iter || !find_listeners())
+	if (!udp_iter || !prog_find_listeners())
 		die("socket iterator: %s", strerror(errno));
 	run(udp_iter);
 }
 
-void attach_all(void)
+void prog_attach_all(void)
 {
 	int cgroup = open(CGROUP, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	int ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
@@ -702,8 +708,8 @@ void attach_all(void)
 	 */
 	find_sockets();
 	if (conf.nunits)
-		find_units(cgroup);
-	attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
+		units_find(cgroup);
+	prog_attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
 	net_links();
 	bpf_object__for_each_program(prog, skel->obj) {
 		if (prog == skel->progs.sock_create ||
@@ -715,15 +721,16 @@ void attach_all(void)
 		case BPF_PROG_TYPE_RAW_TRACEPOINT:
 			break;
 		case BPF_PROG_TYPE_SK_LOOKUP:
-			attach(prog, AT_NETNS, ns, "%s",
-			       bpf_program__name(prog));
+			prog_attach(prog, AT_NETNS, ns, "%s",
+				    bpf_program__name(prog));
 			break;
 		case BPF_PROG_TYPE_LSM:
-			attach(prog, AT_LSM, 0, "%s", bpf_program__name(prog));
+			prog_attach(prog, AT_LSM, 0, "%s",
+				    bpf_program__name(prog));
 			break;
 		default:
-			attach(prog, AT_CGROUP, cgroup, "%s",
-			       bpf_program__name(prog));
+			prog_attach(prog, AT_CGROUP, cgroup, "%s",
+				    bpf_program__name(prog));
 		}
 	}
 	find_sockets();
@@ -733,12 +740,13 @@ void attach_all(void)
 	close(ns);
 }
 
-void unload(void)
+void prog_unload(void)
 {
 	static const char *const dirs[] = { LINK_DIR, CONFIG_DIR, NEXT_DIR,
 					    PIN_DIR };
 	int lock = open(PIN_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	struct about was = about(ABOUT_NOW), before = about(ABOUT_BEFORE);
+	struct load_info was = load_info_read(LOAD_INFO_NOW),
+			 before = load_info_read(LOAD_INFO_BEFORE);
 	struct dirent *e;
 	char path[300];
 	unsigned int i;
@@ -758,21 +766,21 @@ void unload(void)
 		unpin_all(dirs[i]);
 		rmdir(dirs[i]);
 	}
-	remove_routing(&was);
-	remove_routing(&before);
+	net_remove_routing(&was);
+	net_remove_routing(&before);
 	if (was.accept_local == LOCAL_WAS_OFF)
 		write_accept_local('0');
 }
 
 /* The sockets that proxies bind from now on. */
-void watch_binds(void)
+void prog_watch_binds(void)
 {
 	static struct source rebound = { on_binds_ready, -1 };
 
-	binds = ring_buffer__new(bpf_map__fd(skel->maps.events), on_bind, NULL,
-				 NULL);
+	binds = ring_buffer__new(bpf_map__fd(skel->maps.bind_events), on_bind,
+				 NULL, NULL);
 	if (!binds)
 		die("ring buffer: %s", strerror(errno));
 	rebound.fd = ring_buffer__epoll_fd(binds);
-	watch(&rebound);
+	loop_add(&rebound);
 }
