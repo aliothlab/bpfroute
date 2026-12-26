@@ -231,6 +231,17 @@ def tests_monitor():
          {"t": "dns", "dir": "out", "proc": py}, 1.5)
     seen("a refused name", lambda: at(HOST_DEFAULT, dns, "8.8.8.8", "x.refused.example"),
          {"t": "dns", "name": "x.refused.example", "rcode": lambda r: r != 0, "out": ids.get("reject")}, 1.5)
+    case("MON-12")
+    a, b, c = (in_cgroup(name) for name in "abc")
+    names = {}
+    for src, server, suffix in ((a, "8.8.8.8", "reddit.com"), (C1, "8.8.8.8", "shared.example.com"), (b, "8.8.8.8", "shared.example.com")):
+        names[src] = unique(suffix); at(src, dns, server, names[src])
+    names[c] = names[b]; names[G] = None
+    for who, src, out in (("the first cgroup", a, "proton"), ("the second", b, "main"), ("one that never asked", c, "main"), ("c1", C1, "main"), ("a guest that never asked", G, None)):
+        seen(f"one address, two names: {who} is shown its own", lambda: at(src, tcp, LEARNED[4], 80),
+             {"t": "begin", "dst": LEARNED[4], "name": names[src], "out": ids[out] if out else (lambda o: o is not None)})
+    for _, path in (a, b, c):
+        os.rmdir(path)
 
     case("MON-05")
     with server_on("::", 5201):

@@ -47,6 +47,7 @@ static __always_inline void seen_by(struct seen *s, struct sock_info *info,
 				    __u64 bits)
 {
 	s->bits = bits;
+	s->cgroup = info->cgroup;
 	s->pid = info->pid;
 	s->uid = info->uid;
 	s->flags = (info->forced ? SEEN_FORCED : 0) |

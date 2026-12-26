@@ -5,7 +5,7 @@
 #include <linux/types.h>
 #include "nh.h"
 
-#define ABI 10
+#define ABI 11
 
 #define LOOPBACK_IFINDEX 1
 
@@ -321,6 +321,7 @@ enum {
 struct seen {
 	__u64 cookie;
 	__u64 bits;
+	__u64 cgroup;
 	struct flow_key key;
 	__u32 pid;
 	__u32 uid;

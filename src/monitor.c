@@ -606,8 +606,6 @@ static bool watched(void)
 	return false;
 }
 
-static const struct addr class_any = { 255, { 0 } }, class_host = { 0, { 0 } };
-
 /* ---- JSON out ---- */
 struct js {
 	char b[4096];
@@ -803,25 +801,16 @@ static const char *proto_name(int proto, char *buf, size_t n)
 	return buf;
 }
 
-struct nkey {
-	struct addr cls, ip;
-};
+/* what an address was last answered for, by the keys of the kernel's tables */
+static struct tab host_names, lan_names;
 
-static struct tab names;
-
-static const char *name_of(const struct addr *ip, const struct addr *cls)
+static const char *name_of(const struct ip *ip, uint64_t who, bool lan)
 {
-	const char *name;
-	struct nkey nk;
+	struct domain_key key = { .ip = *ip, .who = who };
+	const char *name = tab_get(lan ? &lan_names : &host_names, &key);
 
-	memset(&nk, 0, sizeof(nk));
-	nk.ip = *ip;
-	nk.cls = *cls;
-	name = tab_get(&names, &nk);
-	if (name)
-		return name;
-	nk.cls = class_any;
-	return tab_get(&names, &nk);
+	key.who = 0;
+	return name || lan ? name : tab_get(&host_names, &key);
 }
 
 static void client_close(struct client *c)
@@ -889,6 +878,7 @@ struct listener {
 };
 
 struct who {
+	uint64_t id;
 	uint32_t pid, ifindex;
 	struct mac mac;
 	char proc[PROC_NAME];
@@ -1059,7 +1049,7 @@ static void tell_begin(const struct seen *s, enum dir dir,
 	jtext(&j, "rule",
 	      !in && s->rule < RULE_MAX ? rule_text[s->rule] : NULL);
 	jtext(&j, "name",
-	      in ? NULL : name_of(&dst, dir == DIR_GUEST ? &src : &class_host));
+	      in ? NULL : name_of(&s->key.daddr, who->id, dir == DIR_GUEST));
 	jbool(&j, "proxy", s->flags & SEEN_PROXY);
 	jbool(&j, "relay", s->flags & SEEN_FORCED);
 	jbool(&j, "resolver", !in && resolver(s));
@@ -1076,6 +1066,10 @@ static struct who who_of(const struct seen *s)
 			 .ifindex = s->key.ifindex,
 			 .mac = s->mac };
 
+	if (s->key.ifindex)
+		memcpy(&w.id, s->mac.a, sizeof(s->mac.a));
+	else
+		w.id = s->cgroup;
 	memcpy(w.proc, s->proc, sizeof(w.proc));
 	return w;
 }
@@ -1183,15 +1177,12 @@ static int on_seen(void *ctx, void *data, size_t size)
 	return 0;
 }
 
-static void name_put(const struct addr *cls, const struct addr *ip,
+static void name_put(struct tab *names, const struct ip *ip, uint64_t who,
 		     const char *name)
 {
-	struct nkey nk;
+	struct domain_key key = { .ip = *ip, .who = who };
 
-	memset(&nk, 0, sizeof(nk));
-	nk.cls = *cls;
-	nk.ip = *ip;
-	snprintf(tab_put(&names, &nk), 100, "%s", name);
+	snprintf(tab_put(names, &key), 100, "%.99s", name);
 }
 
 /* An answer of the relay: the events that came before it say who asked. */
@@ -1219,8 +1210,10 @@ static void on_note(struct dns_note *n)
 	jraw(&j, ",\"ips\":[");
 	for (int i = 0; i < n->nips; i++) {
 		ip = addr_of(&n->ips[i]);
-		name_put(guest ? &client : &class_host, &ip, n->name);
-		name_put(&class_any, &ip, n->name);
+		name_put(guest ? &lan_names : &host_names, &n->ips[i], who.id,
+			 n->name);
+		if (!guest)
+			name_put(&host_names, &n->ips[i], 0, n->name);
 		jraw(&j, i ? "," : "");
 		jstr(&j, addr_str(&ip, buf));
 	}
@@ -1643,7 +1636,8 @@ static void serve(const char *config, int seen, int parent,
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
 	tab_init(&askers, 4096, sizeof(struct asker), sizeof(struct who));
-	tab_init(&names, 8192, sizeof(struct nkey), 100);
+	tab_init(&host_names, 8192, sizeof(struct domain_key), 100);
+	tab_init(&lan_names, 8192, sizeof(struct domain_key), 100);
 	ring = ring_buffer__new(3, on_seen, NULL, NULL);
 	ls = http_listen();
 	if (!ring || ls < 0)
