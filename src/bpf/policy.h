@@ -6,7 +6,9 @@
 #define BPF_POLICY_H
 
 #include "address.h"
+#include "entry.h"
 #include "lru.h"
+#include "publish.h"
 #include "maps.h"
 
 /* loopback, multicast, broadcast, link-local, unspecified or this host's own */
@@ -29,7 +31,7 @@ static __always_inline bool stays_here(const struct ip *ip)
 }
 
 /* the conditions on an address that hold for this one */
-static __always_inline __u64 addr_bits(const struct ip *ip)
+static __noinline __maybe_unused __u64 addr_bits(const struct ip *ip)
 {
 	struct lpm6 k6 = { 128, { ip->a[0], ip->a[1], ip->a[2], ip->a[3] } };
 	struct lpm4 k4 = { 32, ip->a[3] };
@@ -53,20 +55,12 @@ static __always_inline __u64 addr_bits(const struct ip *ip)
 	return bits ? *bits : 0;
 }
 
-/* on its own, because guest_ingress() has no stack left for it */
-static __noinline __u64 domains_sum(const void *key, __u32 nkey,
-				    const void *copy, __u32 nvalue)
-{
-	return nh(&lru_key, key, nkey, copy, nvalue);
-}
-
 static __always_inline bool domains_of(void *map, const struct domain_key *key,
 				       __u64 *bits)
 {
 	struct addr_domains domains;
 
-	if (!lru_read(map, key, sizeof(*key), &domains, sizeof(domains),
-		      offsetof(struct addr_domains, csum), domains_sum))
+	if (!lru_lookup(map, key, &domains))
 		return false;
 	*bits = domains.bits;
 	return true;
@@ -76,8 +70,7 @@ static __always_inline bool domains_of(void *map, const struct domain_key *key,
  * connects now. A cgroup that never asked may have had another ask for it, so
  * the last answer to anybody of this host counts.
  */
-static __always_inline __u64 domain_bits(const struct ip *ip, __u64 who,
-					 bool lan)
+static __noinline __u64 domain_bits(const struct ip *ip, __u64 who, bool lan)
 {
 	struct domain_key key = { .ip = *ip, .who = who };
 	__u64 bits = 0;
@@ -105,7 +98,7 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 }
 
 /* The first rule of route whose conditions all hold. */
-static __noinline __u32 rule_of(__u64 truth)
+static __noinline __maybe_unused __u32 rule_of(__u64 truth)
 {
 	__u32 i;
 
@@ -166,8 +159,9 @@ static __always_inline bool is_proxy(__u32 uid)
 	return bpf_map_lookup_elem(&proxy_uids, &uid);
 }
 
-static __always_inline __u64 identity_bits(struct sock_info *info)
+static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 {
+	struct held held;
 	__u64 bits = 0, *more;
 
 	more = bpf_map_lookup_elem(&by_uid, &info->uid);
@@ -181,9 +175,8 @@ static __always_inline __u64 identity_bits(struct sock_info *info)
 		if (more)
 			bits |= *more;
 	}
-	more = bpf_map_lookup_elem(&by_cgroup, &info->cgroup);
-	if (more)
-		bits |= *more;
+	if (entry_read(&by_cgroup, &info->cgroup, &held))
+		bits |= held.bits;
 	return bits;
 }
 

@@ -41,21 +41,20 @@ static __always_inline bool listening(__u8 out)
 /* A socket bound to a device cannot reach loopback: it gets the device's own
  * address, where the proxy listens as well.
  */
-static __always_inline bool to_proxy(struct bpf_sock *sk, struct endpoint *dst,
-				     __u16 port)
+static __noinline bool to_proxy(struct bpf_sock *sk, struct endpoint *dst,
+				__u16 port)
 {
 	__u32 ifindex = sk->bound_dev_if;
-	struct dev_addrs *dev;
+	struct dev_addrs dev;
 
 	dst->port = bpf_htons(port);
 	if (!ifindex) {
 		set_loopback(&dst->ip);
 		return true;
 	}
-	dev = bpf_map_lookup_elem(&dev_addrs, &ifindex);
-	if (!dev)
+	if (!published(&dev_addrs, &ifindex, &dev))
 		return false;
-	dst->ip = is_v4(&dst->ip) ? dev->v4 : dev->v6;
+	dst->ip = is_v4(&dst->ip) ? dev.v4 : dev.v6;
 	return !is_zero(&dst->ip);
 }
 
@@ -216,7 +215,7 @@ static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
 	    bpf_get_netns_cookie(ctx) != cfg.netns)
 		return false;
 	key.port = bpf_htons(sk->src_port);
-	if (!lru_lookup(&asked_at, &key, &at))
+	if (!entry_read(&asked_at, &key, &at))
 		return false;
 	*from = at.ip;
 	return bpf_map_lookup_elem(&local_addrs, from);
@@ -385,7 +384,7 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 		map4(&key.ip, sk->src_ip4);
 	key.port = bpf_htons(sk->src_port);
 	key.proxy_port = bpf_ntohs(peer->port);
-	if (!lru_lookup(&clients, &key, &r) || !stays_here(&peer->ip))
+	if (!entry_read(&clients, &key, &r) || !stays_here(&peer->ip))
 		return false;
 	*to = r.to;
 	return true;
@@ -469,7 +468,7 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 		bpf_sk_release(client);
 		return found;
 	}
-	if (!lru_lookup(&clients, &key, &known) ||
+	if (!entry_read(&clients, &key, &known) ||
 	    !current(known.out, known.gen))
 		return false;
 	*to = known.to;
@@ -595,7 +594,7 @@ int tcp_events(struct bpf_sock_ops *ops)
 		client.to = info->peer;
 		client.out = info->out;
 		client.gen = gen_of(info->out);
-		lru_update(&clients, &key, &client, BPF_ANY);
+		entry_write(&clients, &key, &client, BPF_ANY);
 		break;
 	case BPF_SOCK_OPS_STATE_CB:
 		s = ops->args[1] == BPF_TCP_CLOSE ? see(SEEN_CLOSED) : NULL;

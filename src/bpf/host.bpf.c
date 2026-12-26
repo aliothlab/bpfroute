@@ -17,7 +17,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 
 	if (entry && f->kind == FLOW_DECIDED && f->source == cookie &&
 	    !idle(f, now) && current(f->out, f->gen)) {
-		touch(entry, f, now);
+		flow_change(entry, f, now, 0);
 		return f->out;
 	}
 	bits = identity_bits(info);
@@ -30,9 +30,8 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 		nf.out = out_of(rule);
 	}
 	nf.source = cookie;
-	nf.seen = now;
 	nf.gen = gen_of(nf.out);
-	lru_update(&host_flows, &p->key, &nf, BPF_ANY);
+	flow_write(&host_flows, &p->key, &nf, now, entry);
 	s = see(SEEN_HOST);
 	if (s) {
 		seen_by(s, info, bits);
@@ -111,9 +110,9 @@ int host_egress(struct __sk_buff *skb)
 		return 1;
 
 	now = seconds();
-	entry = lru_lookup(&host_flows, &p.key, &f);
+	entry = flow_read(&host_flows, &p.key, &f);
 	if (entry && f.kind == FLOW_INBOUND && !idle(&f, now)) {
-		touch(entry, &f, now);
+		flow_change(entry, &f, now, 0);
 		return 1;
 	}
 	/* a flow is noted only for what leaves this host */
@@ -158,15 +157,13 @@ int host_ingress(struct __sk_buff *skb)
 	if (parse(skb, 0, &p) != PKT_WHOLE || p.key.proto != IPPROTO_UDP)
 		return 1;
 	reverse(&key, &p.key);
-	entry = lru_lookup(&host_flows, &key, &f);
+	entry = flow_read(&host_flows, &key, &f);
 	if (entry && f.kind == FLOW_INBOUND && !idle(&f, now)) {
-		touch(entry, &f, now);
+		flow_change(entry, &f, now, 0);
 	} else if (!entry || idle(&f, now)) {
 		nf.kind = FLOW_INBOUND;
-		nf.seen = now;
 		nf.out = OUT_LOCAL;
-		lru_update(&host_flows, &key, &nf,
-			   entry ? BPF_ANY : BPF_NOEXIST);
+		flow_write(&host_flows, &key, &nf, now, entry);
 		s = p.key.dport != bpf_htons(cfg.relay_port) &&
 				    bpf_map_lookup_elem(&local_addrs,
 							&p.key.daddr) ?
@@ -190,19 +187,18 @@ int uplink_egress(struct __sk_buff *skb)
 {
 	__u32 ifindex = skb->ifindex;
 	struct ethhdr eth = {};
-	__u8 *how;
+	__u32 framing;
 
 	if (!cfg.mark_tproxy || skb->mark != cfg.mark_tproxy)
 		return TCX_NEXT;
 	/* a guest's packet with this mark and on its way out: the routing
 	 * rule is gone
 	 */
-	how = bpf_map_lookup_elem(&armed, &ifindex);
-	if (skb->ingress_ifindex || !how) {
+	if (skb->ingress_ifindex || !published(&armed, &ifindex, &framing)) {
 		count(STAT_NO_RULE);
 		return TCX_DROP;
 	}
-	if (*how == ARMED_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
+	if (framing == ARMED_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
 		return TCX_DROP;
 	eth.h_proto = skb->protocol;
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0))

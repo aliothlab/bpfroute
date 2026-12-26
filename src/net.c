@@ -39,7 +39,7 @@ struct told {
 struct about routing;
 static struct told told[MAX_IFACES];
 static struct iface ifaces[MAX_IFACES];
-static __u8 gen = 1;
+static __u32 gen = 1;
 static time_t retry;
 static bool routing_lost;
 static bool routing_failed;
@@ -294,9 +294,9 @@ static void drop_guest_links(__u32 index)
  */
 static void forget_iface(struct iface *ifc)
 {
-	bpf_map_delete_elem(bpf_map__fd(skel->maps.armed), &ifc->index);
-	bpf_map_delete_elem(bpf_map__fd(skel->maps.by_iif), &ifc->index);
-	bpf_map_delete_elem(bpf_map__fd(skel->maps.dev_addrs), &ifc->index);
+	unpublish(bpf_map__fd(skel->maps.armed), &ifc->index);
+	unpublish(bpf_map__fd(skel->maps.by_iif), &ifc->index);
+	unpublish(bpf_map__fd(skel->maps.dev_addrs), &ifc->index);
 	memset(ifc, 0, sizeof(*ifc));
 }
 
@@ -342,7 +342,7 @@ static void on_link(struct nlmsghdr *h)
 	struct iface *ifc = find_iface(m->ifi_index);
 	int len = IFLA_PAYLOAD(h);
 	const char *name = NULL;
-	__u8 how = framing(m->ifi_type);
+	__u32 how = framing(m->ifi_type);
 	struct rtattr *a;
 	size_t i;
 	bool ok;
@@ -400,9 +400,10 @@ static void on_link(struct nlmsghdr *h)
 			ifc->bits = conf.ifs[i].bits;
 	ifc->lan = how == ARMED_ETHER && in_lan(name);
 	nl_dump(RTM_GETADDR);
-	ok = set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)
-		ok = ok && set(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
+		ok = ok &&
+		     map_publish(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
 		     attach(skel->progs.guest_ingress, AT_TCX, ifc->index,
 			    "guest_in_%u", ifc->index) &&
 		     attach(skel->progs.guest_egress, AT_TCX, ifc->index,
@@ -410,9 +411,9 @@ static void on_link(struct nlmsghdr *h)
 	else
 		drop_guest_links(ifc->index);
 	ok = ok &&
-	     attach(skel->progs.uplink_egress, AT_TCX, ifc->index, "uplink_%u",
-		    ifc->index) &&
-	     set(skel->maps.armed, &ifc->index, &how);
+	     attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
+		    "uplink_egress_%u", ifc->index) &&
+	     map_publish(skel->maps.armed, &ifc->index, &how);
 	err = errno;
 	if (ok) {
 		pr_info("%s (%d): attached%s%s", name, m->ifi_index,
@@ -434,20 +435,20 @@ static void sweep_addrs(void)
 	int fd = bpf_map__fd(skel->maps.local_addrs);
 	struct ip key, next;
 	bool more;
-	__u8 seen;
+	__u32 seen;
 
 	more = !bpf_map_get_next_key(fd, NULL, &key);
 	while (more) {
 		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (!bpf_map_lookup_elem(fd, &key, &seen) && seen != gen)
-			bpf_map_delete_elem(fd, &key);
+		if (published(fd, &key, &seen) && seen != gen)
+			unpublish(fd, &key);
 		key = next;
 	}
 }
 
 static void resync_addrs(void)
 {
-	gen = gen == 255 ? 1 : gen + 1;
+	gen++;
 	nl_dump(RTM_GETADDR);
 	sweep_addrs();
 }
@@ -481,7 +482,8 @@ static void on_addr(struct nlmsghdr *h)
 			memset(&ifc->addrs, 0, sizeof(ifc->addrs));
 		resync_addrs();
 		if (ifc)
-			set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+			map_publish(skel->maps.dev_addrs, &ifc->index,
+				    &ifc->addrs);
 		return;
 	}
 	for (a = IFA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
@@ -499,7 +501,7 @@ static void on_addr(struct nlmsghdr *h)
 		ip.a[2] = MAPPED;
 		if (broadcast) {
 			memcpy(&ip.a[3], broadcast, 4);
-			set(skel->maps.local_addrs, &ip, &gen);
+			map_publish(skel->maps.local_addrs, &ip, &gen);
 		}
 		memcpy(&ip.a[3], local, 4);
 	} else if (m->ifa_family == AF_INET6) {
@@ -507,7 +509,7 @@ static void on_addr(struct nlmsghdr *h)
 	} else {
 		return;
 	}
-	set(skel->maps.local_addrs, &ip, &gen);
+	map_publish(skel->maps.local_addrs, &ip, &gen);
 
 	if (!ifc)
 		return;
@@ -523,7 +525,7 @@ static void on_addr(struct nlmsghdr *h)
 	if (!is_zero(own))
 		return;
 	*own = ip;
-	set(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+	map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 }
 
 static void on_netlink(struct nlmsghdr *h)

@@ -54,7 +54,8 @@ check: $(UNIT:%=test/unit/%)
 test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
 test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/cache.c src/log.c src/lru.c src/stats.c
+test/unit/dns-check: src/cache.c src/log.c src/lru.c src/entry.c \
+		      src/stats.c
 test/unit/dns-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
@@ -80,10 +81,11 @@ check-bpf: test/bpf/prog
 test/bpf/race.skel.h: test/bpf/race.o
 	$(BPFTOOL) gen skeleton $< name race_bpf > $@
 
-test/bpf/race.o: test/bpf/race.bpf.c $(wildcard src/bpf/*.h)
+test/bpf/race.o: test/bpf/race.bpf.c test/bpf/race.h $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-test/bpf/prog: test/bpf/prog.c src/table.c src/lru.c src/stats.c \
+test/bpf/prog: test/bpf/prog.c src/table.c src/lru.c src/entry.c \
+	       src/publish.c src/stats.c \
 	       src/bpfroute.skel.h src/shut.skel.h test/bpf/race.skel.h \
 	       $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \

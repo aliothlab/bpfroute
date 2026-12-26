@@ -31,11 +31,14 @@
 #include <linux/tcp.h>
 #include <linux/udp.h>
 #include "../../src/daemon.h"
+#include "../../src/entry.h"
+#include "../../src/publish.h"
 #include "../../src/bpfroute.skel.h"
 #include "../../src/lru.h"
 #include "../../src/shut.skel.h"
 #include "../../src/stats.h"
 #include "../../src/table.h"
+#include "race.h"
 #include "race.skel.h"
 
 #define TH_FIN 0x01
@@ -152,6 +155,14 @@ static void put(struct bpf_map *map, const void *key, const void *value)
 	if (bpf_map_update_elem(bpf_map__fd(map), key, value, BPF_ANY))
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
 }
+
+/* for the tables that are the daemon's */
+#define put_data(map, key, ...)                                   \
+	do {                                                      \
+		if (!publish(bpf_map__fd(map), key, __VA_ARGS__)) \
+			die("map %s: %s", bpf_map__name(map),     \
+			    strerror(errno));                     \
+	} while (0)
 
 static void empty(struct bpf_map *map)
 {
@@ -429,7 +440,7 @@ static struct flow *guest_flow(const struct pkt *p)
 			      .ifindex = guest };
 	static struct flow f;
 
-	return lru_lookup(bpf_map__fd(skel->maps.guest_flows), &k, &f) ? &f :
+	return entry_read(bpf_map__fd(skel->maps.guest_flows), &k, &f) ? &f :
 									 NULL;
 }
 
@@ -443,7 +454,10 @@ static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
 			      .proto = p->proto,
 			      .ifindex = ifindex };
 
-	put_lru(map, &k, &f);
+	f.id = entry_new_id();
+	f.state = FLOW_STATE(f.id, FLOW_DONE(f.state), FLOW_SEEN(f.state));
+	if (!entry_put(bpf_map__fd(map), &k, sizeof(k), &f, sizeof(f), BPF_ANY))
+		die("map %s: %s", bpf_map__name(map), strerror(errno));
 }
 
 static __u32 seconds(void)
@@ -576,17 +590,17 @@ static void write_policy(void)
 	put(skel->maps.proxy_ports, &(__u16){ 3001 }, &(__u8){ HK });
 	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
 	    &(__u64){ B_MAC2 });
-	put(skel->maps.by_iif, &guest, &(__u64){ B_GUEST });
-	put(skel->maps.dev_addrs, &guest,
-	    &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
-	put(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
-	    &(__u8){ 1 });
-	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
-	    &(__u8){ 1 });
-	put(skel->maps.local_addrs, &(struct ip[]){ ip("10.99.0.2") },
-	    &(__u8){ 1 });
-	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
-	    &(__u8){ 1 });
+	put_data(skel->maps.by_iif, &guest, &(__u64){ B_GUEST });
+	put_data(skel->maps.dev_addrs, &guest,
+		 &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
+	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
+		 &(__u8){ 1 });
+	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
+		 &(__u8){ 1 });
+	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("10.99.0.2") },
+		 &(__u8){ 1 });
+	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
+		 &(__u8){ 1 });
 	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
 	free(t);
 }
@@ -606,11 +620,9 @@ static const struct side {
 
 static int route_to(const char *dst, __u16 port)
 {
-	struct ip d = ip(dst);
-	__u64 args[3] = { d.a[0] | (__u64)d.a[1] << 32,
-			  d.a[2] | (__u64)d.a[3] << 32, htons(port) };
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .ctx_in = args,
-		    .ctx_size_in = sizeof(args));
+	struct endpoint to = { .ip = ip(dst), .port = htons(port) };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &to,
+		    .data_size_in = sizeof(to));
 
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.route), &opts))
 		die("route: %s", strerror(errno));
@@ -648,7 +660,8 @@ static void who_asked(void)
 	__u64 own = own_cgroup();
 
 	begin("[DOM-08] an address stands for the domain that was last answered to who connects");
-	SIDES(s) {
+	SIDES(s)
+	{
 		const struct {
 			const char *what;
 			const __u8 *mac;
@@ -666,8 +679,9 @@ static void who_asked(void)
 		answered(guests, mac_id(mac1), s->foreign, B_DOMAIN);
 		answered(guests, mac_id(mac3), s->foreign, 0);
 		for (int i = 0; i < NETS(t); i++) {
-			struct pkt p = { s->src, s->foreign, 6, 6100 + i, 443,
-					 TH_SYN, .smac = t[i].mac };
+			struct pkt p = { s->src,	  s->foreign, 6,
+					 6100 + i,	  443,	      TH_SYN,
+					 .smac = t[i].mac };
 			struct flow *f;
 
 			from_guest(&p);
@@ -688,8 +702,7 @@ static void who_asked(void)
 		empty(host);
 		answered(guests, 0, s->foreign, B_DOMAIN);
 		check(route_to(s->foreign, 443) == MAIN,
-		      "%s: a guest without a MAC is not this host",
-		      s->name);
+		      "%s: a guest without a MAC is not this host", s->name);
 	}
 	forget_flows();
 	empty(guests);
@@ -833,7 +846,7 @@ static void constant(void)
 		struct pkt ack = { s->src, s->foreign, 6, 4100, 80, TH_ACK, 10 };
 		struct pkt udp = { s->src, s->foreign, 17, 4100, 80, .size = 1 };
 		struct flow held = { .source = mac_id(mac1),
-				     .seen = now,
+				     .state = now,
 				     .gen = 1,
 				     .out = DIRECT };
 		struct flow old = held;
@@ -857,18 +870,19 @@ static void constant(void)
 		begin(s == sides ?
 			      "[GI-04] v4: a UDP flow silent for 120 s is judged afresh, a TCP one is not" :
 			      "[GI-04] v6: a UDP flow silent for 120 s is judged afresh, a TCP one is not");
-		old.seen = now - 121;
+		old.state = FLOW_STATE(0, 0, now - 121);
 		put_flow(skel->maps.guest_flows, &ack, guest, old);
 		put_flow(skel->maps.guest_flows, &udp, guest, old);
 		r = from_guest(&ack);
 		check(r.mark == MARK_DIRECT, "tcp: %u", r.mark);
 		r = from_guest(&udp);
 		check(r.mark == MARK_TPROXY, "udp: %u", r.mark);
-		old.seen = now - 100;
+		old.state = FLOW_STATE(0, 0, now - 100);
 		put_flow(skel->maps.guest_flows, &udp, guest, old);
 		r = from_guest(&udp);
 		f = guest_flow(&udp);
-		check(r.mark == MARK_DIRECT && f && f->seen - now < 5,
+		check(r.mark == MARK_DIRECT && f &&
+			      FLOW_SEEN(f->state) - now < 5,
 		      "udp after 100 s: %u", r.mark);
 
 		begin(s == sides ?
@@ -1200,8 +1214,8 @@ static void hijacked(void)
 			f = guest_flow(&p);
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
 			      "%d: noted wrong", i);
-			check(!bpf_map_lookup_elem(bpf_map__fd(skel->maps.asks),
-						   &who, &ask) &&
+			check(entry_read(bpf_map__fd(skel->maps.asks), &who,
+					 &ask) &&
 				      ask.bits & B_GUEST &&
 				      ask.ifindex == guest &&
 				      ask.who == mac_id(mac1),
@@ -1235,12 +1249,12 @@ static void hijacked(void)
 			r = from_guest(&p);
 			check(r.verdict == TCX_DROP, "later fragment: %d",
 			      r.verdict);
-			put(skel->maps.dev_addrs, &guest, &none);
+			put_data(skel->maps.dev_addrs, &guest, &none);
 			r = from_guest(&(struct pkt){ s->src, s->foreign, 17,
 						      4601, 53, .size = 16 });
 			check(r.verdict != TCX_NEXT && !r.mark,
 			      "no address: %d", r.verdict);
-			put(skel->maps.dev_addrs, &guest, &had);
+			put_data(skel->maps.dev_addrs, &guest, &had);
 		}
 
 		begin(s == sides ?
@@ -1250,7 +1264,7 @@ static void hijacked(void)
 			struct pkt p = { s->src, s->foreign, 17,
 					 4700,	 53,	     .size = 16 };
 			struct flow old = { .source = mac_id(mac1),
-					    .seen = seconds(),
+					    .state = seconds(),
 					    .out = OUT_LOCAL,
 					    .kind = FLOW_NAT,
 					    .to = { ip(s->gate), htons(5299),
@@ -1490,22 +1504,23 @@ static void closing(void)
 	forget_flows();
 	from_guest(&out);
 	f = guest_flow(&out);
-	check(f && !f->over, "after the SYN");
+	check(f && !FLOW_DONE(f->state), "after the SYN");
 	run(skel->progs.guest_egress, &in, guest);
 	f = guest_flow(&out);
-	check(f && f->over == FLOW_PEER_DONE, "after the peer's FIN");
+	check(f && FLOW_DONE(f->state) == FLOW_PEER_DONE,
+	      "after the peer's FIN");
 	out.flags = TH_FIN | TH_ACK;
 	from_guest(&out);
 	f = guest_flow(&out);
-	check(f && f->over == FLOW_OVER, "after both");
+	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after both");
 	out.flags = TH_SYN;
 	from_guest(&out);
 	f = guest_flow(&out);
-	check(f && !f->over, "opened again");
+	check(f && !FLOW_DONE(f->state), "opened again");
 	in.flags = TH_RST;
 	run(skel->progs.guest_egress, &in, guest);
 	f = guest_flow(&out);
-	check(f && f->over == FLOW_OVER, "after the peer's reset");
+	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after the peer's reset");
 	begin("[GE-02] what goes to a guest is not judged");
 	{
 		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
@@ -1533,7 +1548,7 @@ static void uplinks(void)
 		      0);
 	check(r.verdict == TCX_DROP, "an interface nobody prepared: %d",
 	      r.verdict);
-	put(skel->maps.armed, &uplink, &(__u8){ ARMED_ETHER });
+	put_data(skel->maps.armed, &uplink, &(__u32){ ARMED_ETHER });
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
 		      0);
 	check(r.verdict == REDIRECT && r.n == n && r.f[12] == 8 &&
@@ -1765,7 +1780,7 @@ static void delivered(void)
 		for (i = 0; i < 4; i++) {
 			struct pkt p = { s->local, s->foreign, i & 1 ? 17 : 6,
 					 6000 + i, 443,	       .size = 1 };
-			struct flow f = { .seen = seconds(),
+			struct flow f = { .state = seconds(),
 					  .gen = 1,
 					  .out = i / 2 };
 
@@ -1801,7 +1816,7 @@ static void delivered(void)
 		for (i = 6; i <= 17; i += 11) {
 			struct pkt p = { s->local, s->foreign, i,
 					 7000,	   443,	       .size = 1 };
-			struct flow f = { .seen = seconds(),
+			struct flow f = { .state = seconds(),
 					  .gen = 9,
 					  .out = MAIN };
 
@@ -1833,7 +1848,9 @@ static void delivered(void)
 
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
 			check(r == SK_DROP, "proto %d, not sent: %d", i, r);
-			put_lru(skel->maps.asks, &who, &ask);
+			if (!entry_write(bpf_map__fd(skel->maps.asks), &who,
+					 &ask, BPF_ANY))
+				die("map asks: %s", strerror(errno));
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
 			check(r == SK_PASS && !got, "proto %d, sent: %d", i, r);
 		}
@@ -1997,90 +2014,6 @@ static void races(void)
 	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
 }
 
-/* As if the entry had gone to somebody else while it was read. */
-static void spoil(struct bpf_map *map, const void *key, void *value,
-		  size_t size)
-{
-	int fd = bpf_map__fd(map);
-
-	if (bpf_map_lookup_elem(fd, key, value))
-		die("map %s: %s", bpf_map__name(map), strerror(errno));
-	((__u8 *)value)[size - 1] ^= 1;
-	put(map, key, value);
-}
-
-#define SPOIL(map, key, type)                                      \
-	do {                                                       \
-		type value;                                        \
-		spoil(map, key, &value, offsetof(type, csum) + 8); \
-	} while (0)
-
-static void spoil_all(struct bpf_map *map, size_t key_size, size_t size)
-{
-	__u8 key[128], value[128];
-
-	if (key_size > sizeof(key) || size > sizeof(value) ||
-	    bpf_map_get_next_key(bpf_map__fd(map), NULL, key))
-		die("map %s is empty", bpf_map__name(map));
-	do
-		spoil(map, key, value, size);
-	while (!bpf_map_get_next_key(bpf_map__fd(map), key, key));
-}
-
-static void half_read(void)
-{
-	struct pkt ack = { "192.168.50.10", "8.8.8.8", 6, 8000, 80, TH_ACK };
-	struct pkt udp = { "192.168.50.10", "8.8.8.8", 17, 8000, 80, .size = 1 };
-	struct pkt dns = { "192.168.50.10", "8.8.8.8", 17, 8001, 53, .size = 1 };
-	struct pkt back = { "192.168.50.1", "192.168.50.10", 17, RELAY,
-			    8001,	    .size = 1 };
-	struct pkt frag = { "192.168.50.10", "8.8.8.8",	   17,	      8002, 443,
-			    .size = 16,	     .more = true, .id = 8000 };
-	struct flow held = { .source = mac_id(mac1),
-			     .seen = seconds(),
-			     .gen = 1,
-			     .out = DIRECT };
-	struct domain_key learnt = { .ip = ip("151.101.65.140") };
-	struct ip a, b;
-	struct result r;
-	size_t size = offsetof(struct flow, csum) + 8;
-
-	begin("[LRU-01] an entry that is not whole is as good as none");
-	forget_flows();
-	put_flow(skel->maps.guest_flows, &ack, guest, held);
-	put_flow(skel->maps.guest_flows, &udp, guest, held);
-	r = from_guest(&ack);
-	check(r.verdict == -1 && r.mark == MARK_DIRECT, "whole, tcp: %d %u",
-	      r.verdict, r.mark);
-	spoil_all(skel->maps.guest_flows, sizeof(struct flow_key), size);
-	r = from_guest(&ack);
-	check(r.verdict == REDIRECT, "tcp: %d", r.verdict);
-	r = from_guest(&udp);
-	check(r.verdict == -1 && r.mark == MARK_TPROXY, "udp: %d %u", r.verdict,
-	      r.mark);
-
-	r = from_guest(&frag);
-	spoil_all(skel->maps.frags, sizeof(struct frag_key), 16);
-	frag.frag = 3;
-	r = from_guest(&frag);
-	check(r.verdict == TCX_DROP, "a later fragment: %d", r.verdict);
-
-	r = from_guest(&dns);
-	r = run(skel->progs.guest_egress, &back, guest);
-	check(sums_hold(&r, &a, &b) && same(&a, "8.8.8.8"),
-	      "whole, an answer comes from who was asked");
-	spoil_all(skel->maps.dns_back, sizeof(struct flow_key), size);
-	r = run(skel->progs.guest_egress, &back, guest);
-	check(sums_hold(&r, &a, &b) && same(&a, "192.168.50.1"),
-	      "an answer is left as it is");
-
-	check(route_to("151.101.65.140", 443) == (HK | ROUTE_RECORDED),
-	      "whole, an address");
-	SPOIL(skel->maps.host_domains, &learnt, struct addr_domains);
-	check(route_to("151.101.65.140", 443) == MAIN, "an address");
-	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
-}
-
 /* ---- what is counted */
 
 static __u64 before[STAT_MAX];
@@ -2145,7 +2078,6 @@ static void counted(void)
 	struct dev_addrs none = {}, had = { ip("192.168.50.1"), ip("fd50::1") };
 	struct ring_buffer *ring = ring_buffer__new(
 		bpf_map__fd(skel->maps.seen), on_seen, NULL, NULL);
-	size_t size = offsetof(struct flow, csum) + 8;
 	int i, sent = SEEN_RING / sizeof(struct seen) + 100;
 	__u64 cookie;
 	__u8 f[4096];
@@ -2183,22 +2115,16 @@ static void counted(void)
 	raised("a fragment on its own", STAT_FRAG_NO_FIRST, 1);
 	from_guest(&query);
 	raised("a query in fragments", STAT_QUERY_DROPPED, 1);
-	put(skel->maps.dev_addrs, &guest, &none);
+	put_data(skel->maps.dev_addrs, &guest, &none);
 	query.more = false;
 	query.sport++;
 	from_guest(&query);
-	put(skel->maps.dev_addrs, &guest, &had);
+	put_data(skel->maps.dev_addrs, &guest, &had);
 	raised("a query with no address to go to", STAT_QUERY_DROPPED, 1);
 	n = build(f, &udp);
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, guest,
 		  0);
 	raised("a guest's packet with the proxy's mark", STAT_NO_RULE, 1);
-	spoil_all(skel->maps.dns_back, sizeof(struct flow_key), size);
-	run(skel->progs.guest_egress,
-	    &(struct pkt){ "192.168.50.1", "192.168.50.10", 17, RELAY, 8100,
-			   .size = 1 },
-	    guest);
-	raised("an entry that is not whole, twice", STAT_ENTRY_REUSED, 2);
 	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
 	      "delivered without a proxy");
 	raised("no proxy is there", STAT_NO_PROXY, 1);
@@ -2222,8 +2148,13 @@ static struct race_bpf *race;
 
 static void *run_race(void *prog)
 {
+	static char packet[64];
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
 
+	if (bpf_program__type(prog) == BPF_PROG_TYPE_SCHED_CLS) {
+		opts.data_in = packet;
+		opts.data_size_in = sizeof(packet);
+	}
 	while (!stop)
 		if (bpf_prog_test_run_opts(bpf_program__fd(prog), &opts))
 			return (void *)1;
@@ -2233,14 +2164,18 @@ static void *run_race(void *prog)
 static void reused(void)
 {
 	pthread_t threads[4];
+	struct bpf_map *map;
 	void *failed;
 	int i;
 
-	begin("[LRU-02] an entry that goes to another flow while it is read is noticed every time");
-	race = race_bpf__open_and_load();
+	begin("[LRU-01] an entry that goes to another flow while it is read is never taken for the one that was looked for, nor marked as it");
+	race = race_bpf__open();
 	if (!race)
 		die("race: %s", strerror(errno));
-	race->bss->lru_key = lru_key;
+	bpf_object__for_each_map(map, race->obj)
+		bpf_map__set_pin_path(map, NULL);
+	if (race_bpf__load(race))
+		die("race: %s", strerror(errno));
 	stop = false;
 	for (i = 0; i < 4; i++)
 		pthread_create(&threads[i], NULL, run_race,
@@ -2253,10 +2188,73 @@ static void reused(void)
 	}
 	printf("# read %llu times: whoever trusts what stands there was wrong %llu times; %llu found nothing whole\n",
 	       race->bss->nread, race->bss->ntrusted, race->bss->nmissed);
-	check(race->bss->nread, "nothing was read");
+	check(race->bss->nread && race->bss->nmarked, "nothing was read");
 	check(!race->bss->nmixed,
 	      "%llu mixed entries were taken for whole ones",
 	      race->bss->nmixed);
+	check(!race->bss->nstrayed, "%llu other flows were marked as over",
+	      race->bss->nstrayed);
+	race_bpf__destroy(race);
+}
+
+#define KEYS 64
+
+/* One key is always there while others come and go around it. */
+static void *write_tables(void *unused)
+{
+	int fd = bpf_map__fd(race->maps.published_words);
+	struct words w = {};
+	__u32 n = 0, i, key;
+
+	(void)unused;
+	while (!stop) {
+		n++;
+		key = n & 1 ? 0 : 1 + rand() % (KEYS - 1);
+		w.key = key;
+		for (i = 0; i < WORDS; i++)
+			w.word[i] = n;
+		if (n % 8 == 2)
+			unpublish(fd, &key);
+		else if (!publish(fd, &key, &w))
+			return (void *)1;
+	}
+	return NULL;
+}
+
+static void published_reads(void)
+{
+	pthread_t writer, plain, readers[2];
+	void *failed;
+	int i;
+
+	begin("[LRU-02] what the daemon writes is found every time and is whole, whatever else comes and goes");
+	race = race_bpf__open_and_load();
+	if (!race)
+		die("race: %s", strerror(errno));
+	stop = false;
+	pthread_create(&writer, NULL, write_tables, NULL);
+	pthread_create(&plain, NULL, run_race, race->progs.plain_writer);
+	for (i = 0; i < 2; i++)
+		pthread_create(&readers[i], NULL, run_race,
+			       race->progs.table_reader);
+	sleep(10);
+	stop = true;
+	pthread_join(writer, &failed);
+	check(!failed, "writer: %s", strerror(errno));
+	pthread_join(plain, &failed);
+	check(!failed, "plain writer: %s", strerror(errno));
+	for (i = 0; i < 2; i++) {
+		pthread_join(readers[i], &failed);
+		check(!failed, "reader %d: %s", i, strerror(errno));
+	}
+	printf("# read %llu times: a table that is simply written had nothing where something stood %llu times, and something else %llu times\n",
+	       race->bss->nreads, race->bss->plain_missed,
+	       race->bss->plain_mixed);
+	check(race->bss->nreads, "nothing was read");
+	check(!race->bss->missed, "%llu times nothing was found",
+	      race->bss->missed);
+	check(!race->bss->mixed, "%llu times something else was found",
+	      race->bss->mixed);
 	race_bpf__destroy(race);
 }
 
@@ -2320,9 +2318,9 @@ int main(void)
 	delivered();
 	random_frames();
 	races();
-	half_read();
 	counted();
 	reused();
+	published_reads();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
 	       failures);

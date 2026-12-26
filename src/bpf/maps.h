@@ -35,12 +35,21 @@ struct {
 	__type(value, struct nh_key);
 } nh_key __weak SEC(".maps");
 
+/* the last id that a program gave to an entry, of any table */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, __u64);
+} entry_ids __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, struct flow);
+	__type(value, ENTRY(struct flow, struct flow_key));
 } host_flows __weak SEC(".maps");
 
 struct {
@@ -48,7 +57,7 @@ struct {
 	__uint(max_entries, 32768);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, struct flow);
+	__type(value, ENTRY(struct flow, struct flow_key));
 } guest_flows __weak SEC(".maps");
 
 /* What was answered to this host and what to the guests: a guest can
@@ -72,7 +81,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct asker);
-	__type(value, struct ask);
+	__type(value, ENTRY(struct ask, struct asker));
 } asks __weak SEC(".maps");
 
 /* what conf_domain_marks says of the configuration of the two */
@@ -129,7 +138,7 @@ struct {
 	__uint(max_entries, 8192);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct redirect_key);
-	__type(value, struct redirect);
+	__type(value, ENTRY(struct redirect, struct redirect_key));
 } clients __weak SEC(".maps");
 
 /* a guest's hijacked query as it looks after the redirection: where its
@@ -140,7 +149,7 @@ struct {
 	__uint(max_entries, 4096);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct flow_key);
-	__type(value, struct flow);
+	__type(value, ENTRY(struct flow, struct flow_key));
 } dns_back __weak SEC(".maps");
 
 struct {
@@ -177,14 +186,14 @@ struct {
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, 1);
 	__type(key, __u64);
-	__type(value, __u64);
+	__type(value, ENTRY(struct held, __u64));
 } by_cgroup __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 256);
 	__type(key, __u32);
-	__type(value, __u64);
+	__type(value, PUBLISHED(__u64));
 } by_iif __weak SEC(".maps");
 
 struct {
@@ -233,7 +242,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct ip);
-	__type(value, __u8);
+	__type(value, PUBLISHED(__u32));
 } local_addrs __weak SEC(".maps");
 
 /* The address of this host a guest sent a datagram to. The kernel answers a
@@ -244,21 +253,21 @@ struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, struct asked_at);
-	__type(value, struct own_addr);
+	__type(value, ENTRY(struct own_addr, struct asked_at));
 } asked_at __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 256);
 	__type(key, __u32);
-	__type(value, __u8);
+	__type(value, PUBLISHED(__u32));
 } armed __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 256);
 	__type(key, __u32);
-	__type(value, struct dev_addrs);
+	__type(value, PUBLISHED(struct dev_addrs));
 } dev_addrs __weak SEC(".maps");
 
 /* the class of every /24 of a /16; tops says which page a /16 has */

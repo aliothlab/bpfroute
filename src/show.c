@@ -14,7 +14,7 @@
 #include <linux/sock_diag.h>
 #include <bpf/bpf.h>
 #include "daemon.h"
-#include "lru.h"
+#include "entry.h"
 #include "stats.h"
 
 int pinned(const char *name)
@@ -171,10 +171,11 @@ static void show_flows(const char *map, int names, const struct ip *dst)
 		more = !bpf_map_get_next_key(fd, &key, &next);
 		idle = 0;
 		if (!memcmp(&key.daddr, dst, sizeof(*dst)) &&
-		    lru_lookup(fd, &key, &f) && f.kind == FLOW_DECIDED &&
-		    is_current(f.out, f.gen) && f.over != FLOW_OVER &&
+		    entry_read(fd, &key, &f) && f.kind == FLOW_DECIDED &&
+		    is_current(f.out, f.gen) &&
+		    FLOW_DONE(f.state) != FLOW_OVER &&
 		    (!key.ifindex || if_indextoname(key.ifindex, dev)))
-			idle = (int)((__u32)ts.tv_sec - f.seen) + 1;
+			idle = (int)((__u32)ts.tv_sec - FLOW_SEEN(f.state)) + 1;
 		if (idle && (key.proto != IPPROTO_UDP || idle <= UDP_IDLE))
 			printf("      %s  %s %u -> %u  %s  %s  idle %d s\n",
 			       key.proto == IPPROTO_TCP ? "tcp" : "udp",
@@ -243,7 +244,7 @@ static void show_clients(int names, const struct ip *dst)
 	more = !bpf_map_get_next_key(fd, NULL, &key);
 	while (more) {
 		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (lru_lookup(fd, &key, &c) && c.out < OUT_MAX &&
+		if (entry_read(fd, &key, &c) && c.out < OUT_MAX &&
 		    is_current(c.out, c.gen) &&
 		    !memcmp(&c.to.ip, dst, sizeof(*dst)) &&
 		    connected(diag, &key))
@@ -262,19 +263,13 @@ static void show_clients(int names, const struct ip *dst)
 static void route_address(const struct ip *dst)
 {
 	static int prog = -1, names;
-	int key;
-	__u64 args[3] = { dst->a[0] | (__u64)dst->a[1] << 32,
-			  dst->a[2] | (__u64)dst->a[3] << 32, 0 };
-	LIBBPF_OPTS(bpf_test_run_opts, run, .ctx_in = args,
-		    .ctx_size_in = sizeof(args));
+	struct endpoint to = { .ip = *dst };
+	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &to,
+		    .data_size_in = sizeof(to));
 
 	if (prog < 0) {
 		prog = pinned("config/route");
 		names = pinned("config/names");
-		key = pinned("nh_key");
-		if (bpf_map_lookup_elem(key, &(__u32){ 0 }, &lru_key))
-			die("map nh_key: %s", strerror(errno));
-		close(key);
 	}
 	if (bpf_prog_test_run_opts(prog, &run))
 		die("route: %s", strerror(errno));

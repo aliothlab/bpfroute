@@ -22,6 +22,7 @@
 #include <bpf/bpf.h>
 #include "cache.h"
 #include "daemon.h"
+#include "entry.h"
 #include "lru.h"
 #include "stats.h"
 
@@ -316,7 +317,7 @@ static bool asked_by(const struct sockaddr_in6 *client, __u8 proto,
 	struct asker who = { .port = client->sin6_port, .proto = proto };
 
 	memcpy(&who.ip, &client->sin6_addr, sizeof(who.ip));
-	if (lru_lookup(asks_fd, &who, ask))
+	if (entry_read(asks_fd, &who, ask))
 		return true;
 	stats_count(STAT_RELAY_UNKNOWN);
 	return false;
