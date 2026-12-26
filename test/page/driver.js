@@ -71,8 +71,11 @@
     look: async words => { const q = document.getElementById('q'); q.value = words; q.dispatchEvent(new Event('input')); await wait(20); return table(); },
     filter: async words => { await does.look(words); return everything(); },
     forget: () => { forget(); paint(); },
-    /* what of the head, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it */
-    cut: () => all('th button, td .route, td.num, td.time').filter(el => {
+    /* the terms of each language, and of what kind each is */
+    terms: () => Object.fromEntries(Object.entries(T).map(([l, terms]) => [l, Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.trim() && 'text' : typeof v]))])),
+    /* what of the head, sorted by any of it, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; and the bar */
+    cut: () => all('th').map(th => th.setAttribute('aria-sort', 'descending')) && all('.bar, th button, td .route, td.num, td.time').filter(el => {
+      if (el.matches('.bar')) return el.scrollWidth > el.clientWidth;
       const a = el.getBoundingClientRect(), b = (el.matches('td') ? el.parentNode : el).closest('th, td, tr').getBoundingClientRect();
       return a.width && (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || a.left < b.left - 1 || a.right > b.right + 1 || a.top < b.top - 1 || a.bottom > b.bottom + 1);
     }).map(text),
