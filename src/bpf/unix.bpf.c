@@ -71,8 +71,8 @@ int unix_connect(__u64 *ctx)
 		who.uid = cred->fsuid.val;
 		who.gid = cred->fsgid.val;
 	}
-	read_proc(task, who.proc);
-	who.cgroup = bpf_get_current_cgroup_id();
+	read_proc(task, who.program.proc);
+	who.program.cgroup = bpf_get_current_cgroup_id();
 	if (unix_verdict(*bits | identity_bits(&who)) == DNS_REJECT)
 		return -ECONNREFUSED;
 	return 0;

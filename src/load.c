@@ -19,8 +19,8 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "load.h"
-#include "lru.h"
 #include "net.h"
+#include "records.h"
 #include "stats.h"
 #include "table.h"
 #include "shut.skel.h"
@@ -297,84 +297,32 @@ static void place_outbounds(void)
 	conf.nouts = OUT_MAX;
 }
 
-/* An address recorded for a name keeps the conditions that still name the
- * same domains, wherever they now stand. The records of the configuration
- * before stay as they are, for its programs.
- */
-static void carry_map(const char *name, struct bpf_map *map, const __u8 *to)
+static int pinned_map(const char *name)
 {
-	struct addr_domains old, kept;
-	struct domain_key key, next;
 	char path[64];
-	bool more;
-	int fd, i;
 
 	snprintf(path, sizeof(path), CONFIG_DIR "/%s", name);
-	fd = bpf_obj_get(path);
-	if (fd < 0)
-		return;
-	more = !bpf_map_get_next_key(fd, NULL, &key);
-	while (more) {
-		more = !bpf_map_get_next_key(fd, &key, &next);
-		if (lru_lookup(fd, &key, &old)) {
-			kept = (struct addr_domains){ .carried = 1 };
-			for (i = 0; i < ATOM_MAX; i++)
-				if (old.bits & 1ull << i && to[i] < ATOM_MAX)
-					kept.bits |= 1ull << to[i];
-			if (lru_update(bpf_map__fd(map), &key, &kept, BPF_ANY))
-				die("map %s: %s", name, strerror(errno));
-		}
-		key = next;
-	}
-	close(fd);
+	return bpf_obj_get(path);
 }
 
-static void carry_domains(void)
+static void carry_records(void)
 {
-	int was_marks = bpf_obj_get(CONFIG_DIR "/domain_marks");
-	__u64 was[ATOM_MAX] = {}, marks[ATOM_MAX];
-	__u8 to[ATOM_MAX];
-	__u32 i, j;
+	struct record_maps maps = {
+		.process = bpf_map__fd(skel->maps.process_domains),
+		.program = bpf_map__fd(skel->maps.program_domains),
+		.lan = bpf_map__fd(skel->maps.lan_domains),
+		.forgets = bpf_map__fd(skel->maps.forgets),
+	}, before = {
+		.process = pinned_map("process_domains"),
+		.program = pinned_map("program_domains"),
+		.lan = pinned_map("lan_domains"),
+	};
 
-	conf_domain_marks(&conf, marks);
-	for (i = 0; i < ATOM_MAX; i++) {
-		set(skel->maps.domain_marks, &i, &marks[i]);
-		if (was_marks >= 0)
-			bpf_map_lookup_elem(was_marks, &i, &was[i]);
-	}
-	for (i = 0; i < ATOM_MAX; i++) {
-		for (j = 0; j < ATOM_MAX && (!was[i] || was[i] != marks[j]);
-		     j++)
-			;
-		to[i] = j;
-	}
-	carry_map("host_domains", skel->maps.host_domains, to);
-	carry_map("lan_domains", skel->maps.lan_domains, to);
-	if (was_marks >= 0)
-		close(was_marks);
-}
-
-static void take_lru_key(void)
-{
-	int fd = bpf_map__fd(skel->maps.nh_key);
-	static const struct nh_key none;
-
-	if (bpf_map_lookup_elem(fd, &(__u32){ 0 }, &lru_key))
-		die("map nh_key: %s", strerror(errno));
-	if (!memcmp(&lru_key, &none, sizeof(none))) {
-		if (getrandom(&lru_key, sizeof(lru_key), 0) != sizeof(lru_key))
-			die("getrandom: %s", strerror(errno));
-		set(skel->maps.nh_key, &(__u32){ 0 }, &lru_key);
-	}
-	skel->bss->lru_key = lru_key;
-}
-
-static __u32 times_forgotten(void)
-{
-	__u32 n = 0;
-
-	bpf_map_lookup_elem(bpf_map__fd(skel->maps.forgets), &(__u32){ 0 }, &n);
-	return n;
+	records_init(&maps);
+	records_carry(&before);
+	close(before.process);
+	close(before.program);
+	close(before.lan);
 }
 
 /* What belongs to this configuration alone takes the place of what belonged
@@ -384,9 +332,9 @@ static __u32 times_forgotten(void)
 static void exchange_maps(void)
 {
 	struct bpf_map *const maps[] = { skel->maps.names, skel->maps.outbounds,
-					 skel->maps.host_domains,
-					 skel->maps.lan_domains,
-					 skel->maps.domain_marks };
+					 skel->maps.process_domains,
+					 skel->maps.program_domains,
+					 skel->maps.lan_domains };
 	char path[64];
 	unsigned int i;
 
@@ -622,7 +570,6 @@ void load(void)
 	__u64 netns;
 	socklen_t len = sizeof(netns);
 	struct config *cfg;
-	__u32 forgotten;
 	__u16 port;
 	__u8 out;
 	__u32 i;
@@ -638,9 +585,7 @@ void load(void)
 	drop_stale_pins(&was);
 	place_outbounds();
 	fill();
-	take_lru_key();
-	forgotten = times_forgotten();
-	carry_domains();
+	carry_records();
 
 	cfg = &skel->bss->cfg;
 	cfg->netns = netns;
@@ -670,13 +615,10 @@ void load(void)
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf.hijacks) {
 		dns_in_child(release);
-		cfg->relay_port =
-			dns_start(was.abi == ABI ? was.relay_port : 0,
-				  bpf_map__fd(skel->maps.socks),
-				  bpf_map__fd(skel->maps.asks),
-				  bpf_map__fd(skel->maps.host_domains),
-				  bpf_map__fd(skel->maps.lan_domains),
-				  bpf_map__fd(skel->maps.forgets));
+		cfg->relay_port = dns_start(was.abi == ABI ? was.relay_port : 0,
+					    bpf_map__fd(skel->maps.socks),
+					    bpf_map__fd(skel->maps.asks),
+					    bpf_map__fd(skel->maps.forgets));
 	}
 
 	routing.abi = ABI;
@@ -688,9 +630,6 @@ void load(void)
 						  was.accept_local;
 	note_routing(&was);
 	exchange_maps();
-	if (times_forgotten() != forgotten)
-		forget_domains(bpf_map__fd(skel->maps.host_domains),
-			       bpf_map__fd(skel->maps.lan_domains));
 }
 
 static void run(struct bpf_link *iter)

@@ -34,7 +34,6 @@
 #include "../../src/entry.h"
 #include "../../src/publish.h"
 #include "../../src/bpfroute.skel.h"
-#include "../../src/lru.h"
 #include "../../src/shut.skel.h"
 #include "../../src/stats.h"
 #include "../../src/table.h"
@@ -126,13 +125,6 @@ static __attribute__((format(printf, 2, 3))) bool check(bool ok,
 	putchar('\n');
 	return false;
 }
-
-#define put_lru(map, key, value)                                       \
-	do {                                                           \
-		if (lru_update(bpf_map__fd(map), key, value, BPF_ANY)) \
-			die("map %s: %s", bpf_map__name(map),          \
-			    strerror(errno));                          \
-	} while (0)
 
 static void sh(const char *cmd)
 {
@@ -354,6 +346,7 @@ struct result {
 	int err;
 	int verdict;
 	__u32 mark;
+	__u32 priority;
 	size_t n;
 	__u8 f[4096];
 };
@@ -375,6 +368,7 @@ static struct result run_frame(struct bpf_program *prog, const __u8 *f,
 	r.err = bpf_prog_test_run_opts(bpf_program__fd(prog), &o);
 	r.verdict = (int)o.retval;
 	r.mark = out.mark;
+	r.priority = out.priority;
 	r.n = o.data_size_out;
 	return r;
 }
@@ -510,12 +504,79 @@ static __u64 mac_id(const __u8 *mac)
 	return id;
 }
 
-static void answered(struct bpf_map *map, __u64 who, const char *dst,
-		     __u64 bits)
+static __u64 own_cgroup(void)
 {
-	struct domain_key key = { .ip = ip(dst), .who = who };
+	union {
+		struct file_handle handle;
+		char room[sizeof(struct file_handle) + sizeof(__u64)];
+	} h = { .handle.handle_bytes = sizeof(__u64) };
+	char line[256] = "", path[300];
+	FILE *f = fopen("/proc/self/cgroup", "r");
+	int mount;
+	__u64 id;
 
-	put_lru(map, &key, &(struct addr_domains){ .bits = bits });
+	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
+		die("/proc/self/cgroup: %s", line);
+	fclose(f);
+	line[strcspn(line, "\n")] = 0;
+	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
+	if (name_to_handle_at(AT_FDCWD, path, &h.handle, &mount, 0))
+		die("%s: %s", path, strerror(errno));
+	memcpy(&id, h.handle.f_handle, sizeof(id));
+	return id;
+}
+
+static struct addr_domain stands_for(__u64 bits)
+{
+	return (struct addr_domain){ .known.bits = bits };
+}
+
+static void lan_answered(const __u8 *mac, const char *dst, __u64 bits)
+{
+	struct domain_key key = { .ip = ip(dst), .who = mac_id(mac) };
+	struct addr_domain d = stands_for(bits);
+
+	put_data(skel->maps.lan_domains, &key, &d);
+}
+
+static void program_answered(__u64 cgroup, const char *proc, const char *dst,
+			     __u64 bits)
+{
+	struct program_key key = { .ip = ip(dst), .program.cgroup = cgroup };
+	struct addr_domain d = stands_for(bits);
+
+	strcpy(key.program.proc, proc);
+	put_data(skel->maps.program_domains, &key, &d);
+}
+
+/* What /proc has is in hundredths of a second, so that several ids are possible
+ * for one process.
+ */
+static void process_answered(const char *dst, __u64 bits)
+{
+	struct domain_key key = { .ip = ip(dst) };
+	struct addr_domain d = stands_for(bits);
+	FILE *f = fopen("/proc/self/stat", "r");
+	unsigned long long ticks, at;
+
+	if (!f || fscanf(f,
+			 "%*d %*s %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u "
+			 "%*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+			 &ticks) != 1)
+		die("/proc/self/stat");
+	fclose(f);
+	for (at = ticks * 10000000; at < (ticks + 1) * 10000000 + (1 << 20);
+	     at += 1 << 20) {
+		key.who = PROCESS_ID(getpid(), at);
+		put_data(skel->maps.process_domains, &key, &d);
+	}
+}
+
+static void forget_domains(void)
+{
+	empty(skel->maps.process_domains);
+	empty(skel->maps.program_domains);
+	empty(skel->maps.lan_domains);
 }
 
 static void write_policy(void)
@@ -542,9 +603,6 @@ static void write_policy(void)
 	bpf_map__set_max_entries(skel->maps.seen, SEEN_RING);
 	if (bpfroute_bpf__load(skel))
 		die("load: %s", strerror(errno));
-	if (getrandom(&lru_key, sizeof(lru_key), 0) != sizeof(lru_key))
-		die("getrandom: %s", strerror(errno));
-	skel->bss->lru_key = lru_key;
 	memcpy(skel->bss->tops, t->tops, sizeof(t->tops));
 	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
 	for (i = 0; i < t->npages; i++)
@@ -601,7 +659,7 @@ static void write_policy(void)
 		 &(__u8){ 1 });
 	put_data(skel->maps.local_addrs, &(struct ip[]){ ip("fd99::2") },
 		 &(__u8){ 1 });
-	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
+	program_answered(own_cgroup(), "prog", "151.101.65.140", B_DOMAIN);
 	free(t);
 }
 
@@ -629,37 +687,13 @@ static int route_to(const char *dst, __u16 port)
 	return opts.retval;
 }
 
-static __u64 own_cgroup(void)
-{
-	union {
-		struct file_handle handle;
-		char room[sizeof(struct file_handle) + sizeof(__u64)];
-	} h = { .handle.handle_bytes = sizeof(__u64) };
-	char line[256] = "", path[300];
-	FILE *f = fopen("/proc/self/cgroup", "r");
-	int mount;
-	__u64 id;
-
-	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
-		die("/proc/self/cgroup: %s", line);
-	fclose(f);
-	line[strcspn(line, "\n")] = 0;
-	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
-	if (name_to_handle_at(AT_FDCWD, path, &h.handle, &mount, 0))
-		die("%s: %s", path, strerror(errno));
-	memcpy(&id, h.handle.f_handle, sizeof(id));
-	return id;
-}
-
 /* Two domains with the same address: each source by what it was told last. */
 static void who_asked(void)
 {
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
-	struct bpf_map *host = skel->maps.host_domains,
-		       *guests = skel->maps.lan_domains;
 	__u64 own = own_cgroup();
 
-	begin("[DOM-08] an address stands for the domain that was last answered to who connects");
+	begin("[DOM-08] an address stands for the domain that was last answered to who connects, and to nobody else");
 	SIDES(s)
 	{
 		const struct {
@@ -673,11 +707,9 @@ static void who_asked(void)
 		};
 
 		forget_flows();
-		empty(host);
-		empty(guests);
-		answered(host, 0, s->foreign, B_DOMAIN);
-		answered(guests, mac_id(mac1), s->foreign, B_DOMAIN);
-		answered(guests, mac_id(mac3), s->foreign, 0);
+		forget_domains();
+		lan_answered(mac1, s->foreign, B_DOMAIN);
+		lan_answered(mac3, s->foreign, 0);
 		for (int i = 0; i < NETS(t); i++) {
 			struct pkt p = { s->src,	  s->foreign, 6,
 					 6100 + i,	  443,	      TH_SYN,
@@ -689,24 +721,32 @@ static void who_asked(void)
 			check(f && f->out == t[i].want, "%s, %s: %d", s->name,
 			      t[i].what, f ? f->out : -1);
 		}
-		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
-		      "%s: a cgroup that never asked", s->name);
-		answered(host, own, s->foreign, 0);
 		check(route_to(s->foreign, 443) == MAIN,
-		      "%s: a cgroup that asked for a name without a rule",
+		      "%s: LAN hosts asked, this host did not", s->name);
+		program_answered(own, "grop", s->foreign, B_DOMAIN);
+		check(route_to(s->foreign, 443) == MAIN,
+		      "%s: another program of the unit asked", s->name);
+		program_answered(own + 1, "prog", s->foreign, B_DOMAIN);
+		check(route_to(s->foreign, 443) == MAIN,
+		      "%s: the same file in another unit asked", s->name);
+		program_answered(own, "prog", s->foreign, B_DOMAIN);
+		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		      "%s: another process of the program asked", s->name);
+		process_answered(s->foreign, 0);
+		check(route_to(s->foreign, 443) == MAIN,
+		      "%s: it asked itself for a name without a rule", s->name);
+		process_answered(s->foreign, B_DOMAIN);
+		program_answered(own, "prog", s->foreign, 0);
+		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
+		      "%s: it asked itself, then another process", s->name);
+		put(skel->maps.forgets, &(__u32){ 0 }, &(__u32){ 1 });
+		check(route_to(s->foreign, 443) == MAIN, "%s: after a flush",
 		      s->name);
-		answered(host, own, s->foreign, B_DOMAIN);
-		answered(host, 0, s->foreign, 0);
-		check(route_to(s->foreign, 443) == (HK | ROUTE_RECORDED),
-		      "%s: a cgroup that asked, then another", s->name);
-		empty(host);
-		answered(guests, 0, s->foreign, B_DOMAIN);
-		check(route_to(s->foreign, 443) == MAIN,
-		      "%s: a guest without a MAC is not this host", s->name);
+		put(skel->maps.forgets, &(__u32){ 0 }, &(__u32){ 0 });
 	}
 	forget_flows();
-	empty(guests);
-	answered(host, 0, "151.101.65.140", B_DOMAIN);
+	forget_domains();
+	program_answered(own, "prog", "151.101.65.140", B_DOMAIN);
 }
 
 static void route_program(void)
@@ -1198,12 +1238,18 @@ static void hijacked(void)
 			struct pkt ans = { s->gate, s->src,   t[i].proto,
 					   RELAY,   4500 + i, TH_SYN | TH_ACK,
 					   40 };
-			struct asker who = { ip(s->src), htons(4500 + i),
-					     t[i].proto, 0 };
-			struct ask ask = {};
+			struct dns_query_key who = { .proto = t[i].proto };
+			struct ask query = {};
 			const __u8 *l4;
 
 			r = from_guest(&p);
+			who.number = r.priority;
+			if (p.proto == IPPROTO_TCP) {
+				who.from = ip(s->src);
+				who.to = ip(s->gate);
+				who.port = htons(p.sport);
+				who.number = 1000;
+			}
 			l4 = r.f + ETH_HLEN + (s == sides ? 20 : 40);
 			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
 			      "%d: %d %u", i, r.verdict, r.mark);
@@ -1215,10 +1261,10 @@ static void hijacked(void)
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
 			      "%d: noted wrong", i);
 			check(entry_read(bpf_map__fd(skel->maps.asks), &who,
-					 &ask) &&
-				      ask.bits & B_GUEST &&
-				      ask.ifindex == guest &&
-				      ask.who == mac_id(mac1),
+					 &query) &&
+				      query.bits & B_GUEST &&
+				      query.ifindex == guest &&
+				      query.who == mac_id(mac1),
 			      "%d: the relay does not know who asks", i);
 			back = run(skel->progs.guest_egress, &ans, guest);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
@@ -1255,6 +1301,31 @@ static void hijacked(void)
 			check(r.verdict != TCX_NEXT && !r.mark,
 			      "no address: %d", r.verdict);
 			put_data(skel->maps.dev_addrs, &guest, &had);
+		}
+
+		begin(s == sides ?
+			      "[DNSG-06] v4: two LAN hosts that ask from the same address and port are told apart" :
+			      "[DNSG-06] v6: two LAN hosts that ask from the same address and port are told apart");
+		{
+			struct pkt p = { s->src, s->foreign, 17,
+					 4650,	 53,	     .size = 16 };
+			struct dns_query_key first = { .proto = 17 },
+					     second = first;
+			struct ask query = {};
+			int fd = bpf_map__fd(skel->maps.asks);
+
+			first.number = from_guest(&p).priority;
+			p.smac = mac2;
+			second.number = from_guest(&p).priority;
+			check(first.number && second.number &&
+				      first.number != second.number,
+			      "%u %u", first.number, second.number);
+			check(entry_read(fd, &first, &query) &&
+				      query.who == mac_id(mac1),
+			      "the first: %llx", query.who);
+			check(entry_read(fd, &second, &query) &&
+				      query.who == mac_id(mac2),
+			      "the second: %llx", query.who);
 		}
 
 		begin(s == sides ?
@@ -1521,7 +1592,7 @@ static void closing(void)
 	run(skel->progs.guest_egress, &in, guest);
 	f = guest_flow(&out);
 	check(f && FLOW_DONE(f->state) == FLOW_OVER, "after the peer's reset");
-	begin("[GE-02] what goes to a guest is not judged");
+	begin("[GE-02] what goes to a LAN host is not judged");
 	{
 		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
 				 5501,	    .size = 20 };
@@ -1843,16 +1914,27 @@ static void delivered(void)
 			      "[SKL-03] v4: the relay hears only who was sent to it" :
 			      "[SKL-03] v6: the relay hears only who was sent to it");
 		for (i = 6; i <= 17; i += 11) {
-			struct asker who = { ip(s->src), htons(7100), i, 0 };
-			struct ask ask = { .ifindex = guest };
+			struct pkt p = { s->src, s->gate, i,
+					 7100,	 RELAY,	  .size = 1 };
+			struct flow nat = {};
+			__u64 cookie;
+			int fd[2];
 
+			fd[0] = listener(SOCK_STREAM | SOCK_NONBLOCK, RELAY,
+					 &cookie);
+			fd[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, RELAY,
+					 &cookie);
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
-			check(r == SK_DROP, "proto %d, not sent: %d", i, r);
-			if (!entry_write(bpf_map__fd(skel->maps.asks), &who,
-					 &ask, BPF_ANY))
-				die("map asks: %s", strerror(errno));
-			r = look(i, s->src, 7100, s->gate, RELAY, &got);
-			check(r == SK_PASS && !got, "proto %d, sent: %d", i, r);
+			check(r == SK_DROP, "proto %d, from outside: %d", i, r);
+			if (i == 17) {
+				r = arrives(&p, true, fd, 2);
+				check(r < 0, "not sent: %d", r);
+				put_flow(skel->maps.dns_back, &p, guest, nat);
+				r = arrives(&p, true, fd, 2);
+				check(r == 1, "sent: %d", r);
+			}
+			close(fd[0]);
+			close(fd[1]);
 		}
 
 		begin(s == sides ?
@@ -1961,8 +2043,7 @@ static void *change(void *arg)
 		gen++;
 		set_gen(MAIN, 3000, gen);
 		set_gen(HK, gen & 1 ? 3001 : 0, gen);
-		answered(skel->maps.lan_domains, mac_id(mac1), "8.8.8.8",
-			 gen & 2 ? B_DOMAIN : 0);
+		lan_answered(mac1, "8.8.8.8", gen & 2 ? B_DOMAIN : 0);
 	}
 	return NULL;
 }
@@ -2009,9 +2090,8 @@ static void races(void)
 	pthread_join(changer, NULL);
 	set_gen(MAIN, 3000, 1);
 	set_gen(HK, 3001, 1);
-	empty(skel->maps.lan_domains);
-	empty(skel->maps.host_domains);
-	answered(skel->maps.host_domains, 0, "151.101.65.140", B_DOMAIN);
+	forget_domains();
+	program_answered(own_cgroup(), "prog", "151.101.65.140", B_DOMAIN);
 }
 
 /* ---- what is counted */
@@ -2124,7 +2204,7 @@ static void counted(void)
 	n = build(f, &udp);
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, guest,
 		  0);
-	raised("a guest's packet with the proxy's mark", STAT_NO_RULE, 1);
+	raised("a LAN host's packet with the proxy's mark", STAT_NO_RULE, 1);
 	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
 	      "delivered without a proxy");
 	raised("no proxy is there", STAT_NO_PROXY, 1);

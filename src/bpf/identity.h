@@ -23,8 +23,27 @@ static __always_inline void read_proc(struct task_struct *task, char *name)
 		__builtin_memcpy(name, buf, PROC_NAME);
 }
 
+static __always_inline __u64 process_id(struct task_struct *task)
+{
+	struct task_struct *leader = task->group_leader;
+	__u64 began = leader ? leader->start_boottime : 0;
+
+	return PROCESS_ID(task->tgid, began);
+}
+
+static __always_inline void set_program(struct sock_info *info)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+
+	read_proc(task, info->program.proc);
+	info->program.cgroup = bpf_get_current_cgroup_id();
+	info->process = process_id(task);
+	info->bits = identity_bits(info);
+}
+
 /* The identity a socket's file gets: the creating thread's fsuid and fsgid. */
-static __always_inline void set_identity(struct sock_info *info, __u64 netns)
+static __noinline __maybe_unused int set_identity(struct sock_info *info,
+						  __u64 netns)
 {
 	struct task_struct *task = bpf_get_current_task_btf();
 	const struct cred *cred = task->cred;
@@ -37,12 +56,11 @@ static __always_inline void set_identity(struct sock_info *info, __u64 netns)
 	info->pid = task->tgid;
 	if (netns != cfg.netns) {
 		info->kind = SOCK_ELSEWHERE;
-		return;
+		return 0;
 	}
 	info->kind = SOCK_HERE;
-	read_proc(task, info->proc);
-	info->cgroup = bpf_get_current_cgroup_id();
-	info->bits = identity_bits(info);
+	set_program(info);
+	return 0;
 }
 
 /* A socket made under an earlier configuration gets today's conditions. Only

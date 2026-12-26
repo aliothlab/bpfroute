@@ -66,8 +66,8 @@ static __always_inline bool to_proxy_port(const struct endpoint *dst)
 	       bpf_map_lookup_elem(&proxy_ports, &port);
 }
 
-static __always_inline int outgoing(struct bpf_sock_addr *ctx,
-				    struct endpoint *dst, bool connecting)
+static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
+			       bool connecting)
 {
 	bool tcp = ctx->protocol == IPPROTO_TCP;
 	struct bpf_sock *sk = ctx->sk;
@@ -94,6 +94,9 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 	if (info->kind == SOCK_UNSET) {
 		set_identity(info, bpf_get_netns_cookie(ctx));
 		info->subflow = tcp;
+	} else if (info->kind == SOCK_HERE && !info->process) {
+		/* older than these programs: it is of who uses it first */
+		set_program(info);
 	}
 	refresh(info);
 	if (connecting)
@@ -116,7 +119,7 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 		return refuse();
 	via = *dst;
 	truth = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
-				      info->cgroup, false);
+				      info->process, &info->program);
 	if (!info->forced && hijacks(truth)) {
 		if (!to_proxy(sk, &via, cfg.relay_port)) {
 			count(STAT_QUERY_DROPPED);
@@ -543,7 +546,16 @@ int tcp_events(struct bpf_sock_ops *ops)
 			count(STAT_INSERT_FAILED);
 		break;
 	case BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB:
-		if (!cfg.monitor || port == cfg.relay_port)
+		if (port == cfg.relay_port) {
+			info = bpf_sk_storage_get(&socks, sk, NULL,
+						  BPF_SK_STORAGE_GET_F_CREATE);
+			if (info)
+				info->isn = ops->rcv_nxt - 1;
+			else
+				count(STAT_NO_STORAGE);
+			break;
+		}
+		if (!cfg.monitor)
 			break;
 		peer.saddr.a[0] = ops->remote_ip6[0];
 		peer.saddr.a[1] = ops->remote_ip6[1];

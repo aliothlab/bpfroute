@@ -4,9 +4,8 @@
 
 #include <linux/types.h>
 #include <linux/bpf.h>
-#include "nh.h"
 
-#define ABI 12
+#define ABI 13
 
 #define LOOPBACK_IFINDEX 1
 
@@ -18,6 +17,7 @@
 #define ATOM_MAX 64
 #define RULE_MAX 256
 #define PROC_NAME 64
+#define DNS_NAME 256
 #define UNIT_NAME 256
 #define CGROUP_PATH 1024
 #define CGROUPS_MAX 65536
@@ -56,6 +56,21 @@ struct rule {
 	__u8 pad[7];
 };
 
+/* The program a socket is of: a file by its name, as proc() has it, and the
+ * unit that runs it.
+ */
+struct program {
+	__u64 cgroup;
+	char proc[PROC_NAME];
+};
+
+/* A process by its number and when it began, in units of 2^20 ns: a number is
+ * given again only after every other one has been.
+ */
+#define PROCESS_ID(pid, began) \
+	((__u64)(pid) << 42 | ((began) >> 20 & ((1ull << 42) - 1)))
+#define PROCESS_PID(id) ((__u32)((id) >> 42))
+
 /* What is known of a socket. connect() and sendmsg() write it with the socket
  * locked; a packet on its way out reads it without the lock, so nothing a
  * later call may change decides over a packet of an earlier one. That goes for
@@ -65,10 +80,12 @@ struct rule {
  * peer: where connect() was asked to go, while redirected or relayed says that
  * it was sent elsewhere. asked: where the last query that was taken over was
  * going, by connect() or by sendmsg(). relay: where the queries went instead.
+ * isn: with what sequence number the client of a connection to the relay began.
  */
 struct sock_info {
 	__u64 bits;
-	__u64 cgroup;
+	struct program program;
+	__u64 process;
 	__u32 uid;
 	__u32 gid;
 	__u32 config;
@@ -82,11 +99,11 @@ struct sock_info {
 	__u8 out;
 	__u8 watched;
 	__u8 subflow;
-	__u8 pad[7];
+	__u8 pad[3];
+	__u32 isn;
 	struct endpoint peer;
 	struct endpoint asked;
 	struct endpoint relay;
-	char proc[PROC_NAME];
 };
 
 /* gen changes when the place in the list is given to another outbound: what
@@ -148,23 +165,37 @@ struct own_addr {
 	__u64 id;
 };
 
-/* An address and who was answered with it: in host_domains a cgroup, or 0 for
- * whoever of this host was the last; in lan_domains the MAC of a guest.
- */
+/* An address and who was answered with it: a process, or a LAN host's MAC. */
 struct domain_key {
 	struct ip ip;
 	__u64 who;
 };
 
-/* The conditions of route that name the domain the address was last answered
- * for, none if none does. carried: noted under another configuration. csum:
- * the sum of nh.h over what stands before it.
+/* the same for whichever process of a program was the last */
+struct program_key {
+	struct ip ip;
+	struct program program;
+};
+
+/* The conditions of route that name the domain that the address was last
+ * answered for, if any. It counts while forgotten is what the table forgets
+ * says. order and place are the daemon's, see records.c.
  */
-struct addr_domains {
+struct known_domain {
 	__u64 bits;
-	__u32 carried;
-	__u32 pad;
-	__u64 csum;
+	__u64 order;
+	__u32 forgotten;
+	__u32 place;
+};
+
+/* The programs read known alone; the name is there for the next configuration
+ * to find its own conditions, and who asked, a program or a LAN host by its MAC
+ * in place of the cgroup, for the daemon.
+ */
+struct addr_domain {
+	struct known_domain known;
+	struct program who;
+	char name[DNS_NAME];
 };
 
 /* ifindex: the interface a guest's packets come in on, 0 for this host */
@@ -178,7 +209,7 @@ struct flow_key {
 	__u32 ifindex;
 };
 
-/* source: who sends it, the cookie of a socket of this host or a guest's MAC.
+/* source: who sends it, the cookie of a socket of this host or a LAN host's MAC.
  * state: the only word that is changed in place. It says when the flow was last
  * seen, in seconds since boot, which ends have finished, and with the last bits
  * of id which write it is of, so that it is never changed in another flow.
@@ -229,22 +260,30 @@ struct redirect {
 	__u64 id;
 };
 
-struct asker {
-	struct ip ip;
+/* A query as the relay hears of it. A port may be somebody else's by the time
+ * something from it is read, so a datagram is known by a number that it was
+ * given, which it carries as its priority, and a connection by its two ends
+ * and the sequence number that it began with.
+ */
+struct dns_query_key {
+	struct ip from;
+	struct ip to;
 	__be16 port;
 	__u8 proto;
 	__u8 pad;
+	__u32 number;
 };
 
-/* who sent a hijacked query: its conditions, who it is in a domain_key, and
- * the interface it came in on, 0 for this host
+/* Who sent a hijacked query: its conditions, who it is in a domain_key, the
+ * program, if it is one of this host, and the interface it came in on if not.
  */
 struct ask {
 	__u64 bits;
+	__u64 id;
 	__u64 who;
+	struct program program;
 	__u32 ifindex;
 	__u32 pad;
-	__u64 id;
 };
 
 /* the one that runs, and the one whose routing rule is still to be removed */
@@ -338,15 +377,14 @@ enum {
 	SEEN_INBOUND,
 	SEEN_CLOSED,
 	SEEN_LISTEN,
-	SEEN_ASK,
 };
 
 #define SEEN_FORCED 1
 #define SEEN_PROXY 2
 
 /* What the monitor is told: a flow and the rule that decided it, a flow or a
- * socket that is over, who listens on an address and port, who sent a query
- * that the relay answers. An address the kernel has not chosen yet is zero.
+ * socket that is over, who listens on an address and port. An address the kernel
+ * has not chosen yet is zero.
  */
 #define SEEN_RING (1 << 18)
 #define SEEN_WAKE_NS 20000000
@@ -354,7 +392,8 @@ enum {
 struct seen {
 	__u64 cookie;
 	__u64 bits;
-	__u64 cgroup;
+	__u64 process;
+	struct program program;
 	struct flow_key key;
 	__u32 pid;
 	__u32 uid;
@@ -364,7 +403,6 @@ struct seen {
 	struct mac mac;
 	__u16 flags;
 	__u16 pad[3];
-	char proc[PROC_NAME];
 };
 
 #endif

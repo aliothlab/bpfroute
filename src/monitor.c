@@ -35,6 +35,7 @@
 
 #include "daemon.h"
 #include "entry.h"
+#include "publish.h"
 #include "stats.h"
 
 #define VERSION_OF_EVENTS 1
@@ -801,18 +802,6 @@ static const char *proto_name(int proto, char *buf, size_t n)
 	return buf;
 }
 
-/* what an address was last answered for, by the keys of the kernel's tables */
-static struct tab host_names, lan_names;
-
-static const char *name_of(const struct ip *ip, uint64_t who, bool lan)
-{
-	struct domain_key key = { .ip = *ip, .who = who };
-	const char *name = tab_get(lan ? &lan_names : &host_names, &key);
-
-	key.who = 0;
-	return name || lan ? name : tab_get(&host_names, &key);
-}
-
 static void client_close(struct client *c)
 {
 	close(c->fd);
@@ -878,7 +867,6 @@ struct listener {
 };
 
 struct who {
-	uint64_t id;
 	uint32_t pid, ifindex;
 	struct mac mac;
 	char proc[PROC_NAME];
@@ -899,10 +887,46 @@ extern const char monitor_page_end[] __attribute__((visibility("hidden")));
 
 static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, guest_flows = -1;
+static int process_domains = -1, program_domains = -1, lan_domains = -1;
+static int forgets = -1;
 static int stats = -1, relay_stats = -1;
 static char rule_text[RULE_MAX][120];
-static struct tab by_cookie, by_flow, udp_socks, listeners, listening, askers;
+static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
 static uint32_t next_id = 1;
+
+static bool known(int fd, const void *key, char *name)
+{
+	struct addr_domain d;
+	uint32_t n, zero = 0;
+
+	if (!published(fd, key, &d) ||
+	    bpf_map_lookup_elem(forgets, &zero, &n) || n != d.known.forgotten)
+		return false;
+	memcpy(name, d.name, DNS_NAME);
+	name[DNS_NAME - 1] = '\0';
+	return true;
+}
+
+/* What the address was last answered for to who connects: the programs in the
+ * kernel look in the same places in the same order.
+ */
+static const char *name_of(const struct seen *s)
+{
+	struct program_key program = { .ip = s->key.daddr,
+				       .program = s->program };
+	struct domain_key key = { .ip = s->key.daddr, .who = s->process };
+	static char name[DNS_NAME];
+
+	if (s->key.ifindex) {
+		memcpy(&key.who, s->mac.a, sizeof(s->mac.a));
+		return known(lan_domains, &key, name) ? name : NULL;
+	}
+	if (s->process && known(process_domains, &key, name))
+		return name;
+	return s->program.proc[0] && known(program_domains, &program, name) ?
+		       name :
+		       NULL;
+}
 
 static struct addr addr_of(const struct ip *ip)
 {
@@ -1048,8 +1072,7 @@ static void tell_begin(const struct seen *s, enum dir dir,
 	jnum(&j, "out", !in, s->out);
 	jtext(&j, "rule",
 	      !in && s->rule < RULE_MAX ? rule_text[s->rule] : NULL);
-	jtext(&j, "name",
-	      in ? NULL : name_of(&s->key.daddr, who->id, dir == DIR_GUEST));
+	jtext(&j, "name", in ? NULL : name_of(s));
 	jbool(&j, "proxy", s->flags & SEEN_PROXY);
 	jbool(&j, "relay", s->flags & SEEN_FORCED);
 	jbool(&j, "resolver", !in && resolver(s));
@@ -1066,11 +1089,7 @@ static struct who who_of(const struct seen *s)
 			 .ifindex = s->key.ifindex,
 			 .mac = s->mac };
 
-	if (s->key.ifindex)
-		memcpy(&w.id, s->mac.a, sizeof(s->mac.a));
-	else
-		w.id = s->cgroup;
-	memcpy(w.proc, s->proc, sizeof(w.proc));
+	memcpy(w.proc, s->program.proc, sizeof(w.proc));
 	return w;
 }
 
@@ -1105,7 +1124,7 @@ static void begin_listening(const struct seen *s)
 		l = tab_put(&listeners, &at);
 	l->sockets++;
 	l->pid = s->pid;
-	memcpy(l->proc, s->proc, sizeof(l->proc));
+	memcpy(l->proc, s->program.proc, sizeof(l->proc));
 }
 
 static void end_listening(uint64_t cookie)
@@ -1136,7 +1155,6 @@ static void inbound(const struct seen *s)
 
 static int on_seen(void *ctx, void *data, size_t size)
 {
-	struct asker asker = {};
 	struct seen copy, *s = &copy;
 	struct who who;
 
@@ -1144,7 +1162,7 @@ static int on_seen(void *ctx, void *data, size_t size)
 	if (size < sizeof(copy))
 		return 0;
 	memcpy(&copy, data, sizeof(copy));
-	copy.proc[sizeof(copy.proc) - 1] = '\0';
+	copy.program.proc[PROC_NAME - 1] = '\0';
 	who = who_of(s);
 	switch (s->what) {
 	case SEEN_HOST:
@@ -1167,30 +1185,15 @@ static int on_seen(void *ctx, void *data, size_t size)
 	case SEEN_LISTEN:
 		begin_listening(s);
 		break;
-	case SEEN_ASK:
-		asker.ip = s->key.saddr;
-		asker.port = s->key.sport;
-		asker.proto = s->key.proto;
-		*(struct who *)tab_put(&askers, &asker) = who;
-		break;
 	}
 	return 0;
 }
 
-static void name_put(struct tab *names, const struct ip *ip, uint64_t who,
-		     const char *name)
-{
-	struct domain_key key = { .ip = *ip, .who = who };
-
-	snprintf(tab_put(names, &key), 100, "%.99s", name);
-}
-
-/* An answer of the relay: the events that came before it say who asked. */
+/* An answer of the relay. */
 static void on_note(struct dns_note *n)
 {
-	struct addr client = addr_of(&n->who.ip), first = addr_of(&n->ips[0]);
-	const struct who *asked = tab_get(&askers, &n->who);
-	struct who who = asked ? *asked : (struct who){};
+	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
+	struct who who = { .ifindex = n->query.ifindex };
 	bool guest = who.ifindex;
 	struct js j = { .n = 0 };
 	char buf[INET6_ADDRSTRLEN];
@@ -1199,6 +1202,12 @@ static void on_note(struct dns_note *n)
 	n->name[sizeof(n->name) - 1] = '\0';
 	if (n->nips > DNS_NOTE_IPS)
 		n->nips = DNS_NOTE_IPS;
+	if (guest) {
+		memcpy(who.mac.a, &n->query.who, sizeof(who.mac.a));
+	} else {
+		who.pid = PROCESS_PID(n->query.who);
+		memcpy(who.proc, n->query.program.proc, sizeof(who.proc) - 1);
+	}
 	jbegin(&j, "dns");
 	jnow(&j);
 	jtext(&j, "dir", dir_name[guest ? DIR_GUEST : DIR_OUT]);
@@ -1210,10 +1219,6 @@ static void on_note(struct dns_note *n)
 	jraw(&j, ",\"ips\":[");
 	for (int i = 0; i < n->nips; i++) {
 		ip = addr_of(&n->ips[i]);
-		name_put(guest ? &lan_names : &host_names, &n->ips[i], who.id,
-			 n->name);
-		if (!guest)
-			name_put(&host_names, &n->ips[i], 0, n->name);
 		jraw(&j, i ? "," : "");
 		jstr(&j, addr_str(&ip, buf));
 	}
@@ -1626,6 +1631,10 @@ static void serve(const char *config, int seen, int parent,
 	notes = 4;
 	host_flows = read_only("host_flows");
 	guest_flows = read_only("guest_flows");
+	process_domains = read_only("config/process_domains");
+	program_domains = read_only("config/program_domains");
+	lan_domains = read_only("config/lan_domains");
+	forgets = read_only("forgets");
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");
 	lost_before = lost_ever();
@@ -1636,9 +1645,6 @@ static void serve(const char *config, int seen, int parent,
 	tab_init(&listeners, 1024, sizeof(struct endpoint),
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
-	tab_init(&askers, 4096, sizeof(struct asker), sizeof(struct who));
-	tab_init(&host_names, 8192, sizeof(struct domain_key), 100);
-	tab_init(&lan_names, 8192, sizeof(struct domain_key), 100);
 	ring = ring_buffer__new(3, on_seen, NULL, NULL);
 	ls = http_listen();
 	if (!ring || ls < 0)

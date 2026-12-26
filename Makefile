@@ -13,7 +13,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
 
 SOURCES = $(wildcard src/*.c)
-HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h src/bpf/nh.h
+HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
 BPF = data socket host guest proxy unix unit query
 
@@ -36,7 +36,7 @@ src/shut.skel.h: src/bpf/shut.o
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-UNIT = conf-check conf-fuzz table-check cache-check dns-check log-check
+UNIT = conf-check conf-fuzz table-check cache-check records-check dns-check log-check
 
 # make clean check SANITIZE=address,undefined
 SANITIZE ?=
@@ -48,14 +48,15 @@ check: $(UNIT:%=test/unit/%)
 	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
 	test/unit/table-check 1
 	test/unit/cache-check
+	test/unit/records-check
 	test/unit/dns-check
 	test/unit/log-check
 
 test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
 test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/cache.c src/log.c src/lru.c src/entry.c \
-		      src/stats.c
+test/unit/dns-check: src/cache.c src/log.c src/entry.c src/publish.c \
+		      src/records.c src/stats.c
 test/unit/dns-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
@@ -84,8 +85,8 @@ test/bpf/race.skel.h: test/bpf/race.o
 test/bpf/race.o: test/bpf/race.bpf.c test/bpf/race.h $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-test/bpf/prog: test/bpf/prog.c src/table.c src/lru.c src/entry.c \
-	       src/publish.c src/stats.c \
+test/bpf/prog: test/bpf/prog.c src/table.c src/entry.c src/publish.c \
+	       src/stats.c \
 	       src/bpfroute.skel.h src/shut.skel.h test/bpf/race.skel.h \
 	       $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \

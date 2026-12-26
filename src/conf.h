@@ -132,7 +132,6 @@ struct conf {
 bool conf_not_ready_reject(const char *path);
 void conf_read(const char *path, struct conf *c);
 __u64 conf_domain_bits(const struct conf *c, const char *name);
-void conf_domain_marks(const struct conf *c, __u64 marks[ATOM_MAX]);
 bool conf_parse_ip(const char *s, struct ip *ip);
 
 #endif

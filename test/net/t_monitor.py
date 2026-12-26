@@ -236,8 +236,8 @@ def tests_monitor():
     names = {}
     for src, server, suffix in ((a, "8.8.8.8", "reddit.com"), (C1, "8.8.8.8", "shared.example.com"), (b, "8.8.8.8", "shared.example.com")):
         names[src] = unique(suffix); at(src, dns, server, names[src])
-    names[c] = names[b]; names[G] = None
-    for who, src, out in (("the first cgroup", a, "proton"), ("the second", b, "main"), ("one that never asked", c, "main"), ("c1", C1, "main"), ("a guest that never asked", G, None)):
+    names[c] = names[G] = None
+    for who, src, out in (("the first cgroup", a, "proton"), ("the second", b, "main"), ("one that never asked", c, "main"), ("c1", C1, "main"), ("a LAN host that never asked", G, None)):
         seen(f"one address, two names: {who} is shown its own", lambda: at(src, tcp, LEARNED[4], 80),
              {"t": "begin", "dst": LEARNED[4], "name": names[src], "out": ids[out] if out else (lambda o: o is not None)})
     for _, path in (a, b, c):
@@ -330,8 +330,8 @@ def tests_monitor():
         check("the child can gain none", field("NoNewPrivs") == "1", field("NoNewPrivs"))
         fds = [os.readlink(f"/proc/{kids[0]}/fd/{f}") for f in os.listdir(f"/proc/{kids[0]}/fd")]
         bpf = sorted(f for f in fds if "bpf" in f)
-        check("of the kernel programs the child holds the event stream and four tables to read",
-              bpf == ["anon_inode:bpf-map"] * 5, bpf)
+        check("of the kernel programs the child holds the event stream and eight tables to read",
+              bpf == ["anon_inode:bpf-map"] * 9, bpf)
         check("the child holds no file", not [f for f in fds if f.startswith("/") and not f.startswith("/dev/null")], fds)
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",

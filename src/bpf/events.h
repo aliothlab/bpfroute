@@ -47,12 +47,12 @@ static __always_inline void seen_by(struct seen *s, struct sock_info *info,
 				    __u64 bits)
 {
 	s->bits = bits;
-	s->cgroup = info->cgroup;
+	s->process = info->process;
+	s->program = info->program;
 	s->pid = info->pid;
 	s->uid = info->uid;
 	s->flags = (info->forced ? SEEN_FORCED : 0) |
 		   (is_proxy(info->uid) ? SEEN_PROXY : 0);
-	__builtin_memcpy(s->proc, info->proc, sizeof(s->proc));
 	info->watched = 1;
 }
 

@@ -121,7 +121,6 @@ int deliver(struct bpf_sk_lookup *ctx)
 	struct flow_key key = {};
 	__be32 remote4, local4;
 	struct flow *entry = NULL, f;
-	struct asker who = {};
 	bool guest;
 	__u8 *out;
 
@@ -162,12 +161,12 @@ int deliver(struct bpf_sk_lookup *ctx)
 		return SK_DROP;
 	}
 
-	/* the relay hears who was sent to it here */
+	/* host_egress lets nothing else of this host's get here */
 	if (cfg.relay_port && port == cfg.relay_port) {
-		who.ip = key.saddr;
-		who.port = key.sport;
-		who.proto = key.proto;
-		return bpf_map_lookup_elem(&asks, &who) ? SK_PASS : SK_DROP;
+		if (guest && bpf_map_lookup_elem(&dns_back, &key))
+			return SK_PASS;
+		return !guest && ifindex == LOOPBACK_IFINDEX ? SK_PASS :
+							       SK_DROP;
 	}
 
 	out = bpf_map_lookup_elem(&proxy_ports, &port);

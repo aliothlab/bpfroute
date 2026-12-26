@@ -45,15 +45,14 @@ int pinned(const char *name);
 
 void show_stat(void);
 void show_forget(void);
-void forget_domains(int host, int lan);
 void show_route(char *arg);
 
-#define DNS_NAME 256
 #define DNS_NOTE_IPS 6
 
 /* an answer that the relay gave */
 struct dns_note {
-	struct asker who;
+	struct ip client;
+	struct ask query;
 	__u16 qtype;
 	__u8 out;
 	__u8 rcode;
@@ -64,8 +63,7 @@ struct dns_note {
 	char name[DNS_NAME];
 };
 
-__u16 dns_start(__u16 before, int socks, int asks, int host_domains,
-		int lan_domains, int forgets);
+__u16 dns_start(__u16 before, int socks, int asks, int forgets);
 void dns_share_port(void);
 bool dns_waiting(void);
 void dns_expire(void);

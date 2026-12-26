@@ -26,15 +26,6 @@ struct {
 	__type(value, struct sock_info);
 } socks __weak SEC(".maps");
 
-/* made once, for all configurations: what one notes another reads */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __u32);
-	__type(value, struct nh_key);
-} nh_key __weak SEC(".maps");
-
 /* the last id that a program gave to an entry, of any table */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -60,39 +51,40 @@ struct {
 	__type(value, ENTRY(struct flow, struct flow_key));
 } guest_flows __weak SEC(".maps");
 
-/* What was answered to this host and what to the guests: a guest can
- * neither replace nor push out what this host relies on.
+/* What was answered to whom. The daemon alone writes these, and it decides what
+ * makes room when one is full, so that nobody pushes out what others rely on.
  */
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 32768);
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
 	__type(key, struct domain_key);
-	__type(value, struct addr_domains);
-} host_domains __weak SEC(".maps");
+	__type(value, PUBLISHED(struct addr_domain));
+} process_domains __weak SEC(".maps");
 
 struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 32768);
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct program_key);
+	__type(value, PUBLISHED(struct addr_domain));
+} program_domains __weak SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
 	__type(key, struct domain_key);
-	__type(value, struct addr_domains);
+	__type(value, PUBLISHED(struct addr_domain));
 } lan_domains __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
-	__type(key, struct asker);
-	__type(value, ENTRY(struct ask, struct asker));
+	__type(key, struct dns_query_key);
+	__type(value, ENTRY(struct ask, struct dns_query_key));
 } asks __weak SEC(".maps");
 
-/* what conf_domain_marks says of the configuration of the two */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, ATOM_MAX);
-	__type(key, __u32);
-	__type(value, __u64);
-} domain_marks __weak SEC(".maps");
-
-/* counted up by `bpfroute forget`: the relay's cache is from before */
+/* Counted up by `bpfroute flush`. What was recorded or kept at another count is
+ * from before.
+ */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
