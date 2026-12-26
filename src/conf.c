@@ -19,6 +19,7 @@
 #define WORD_MAX 256
 #define RULE_TEXT 120
 #define VALUES_MAX 1024
+#define DOMAIN_STEP 16
 
 enum token {
 	T_WORD,
@@ -1323,15 +1324,6 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 	}
 }
 
-static __u32 hash(const char *s)
-{
-	__u32 h = 2166136261u;
-
-	for (; *s; s++)
-		h = (h ^ (__u8)*s) * 16777619u;
-	return h;
-}
-
 static __u8 domain_class(__u64 bits)
 {
 	int i;
@@ -1345,86 +1337,149 @@ static __u8 domain_class(__u64 bits)
 	return i;
 }
 
-static void add_domain(const char *name, __u64 bits)
+static void turn_round(char *s)
 {
-	size_t i = hash(name) & conf->domain_mask, n = strlen(name) + 1;
-	char *entry;
+	size_t i, n = strlen(s);
+	char c;
 
-	for (; conf->domain_slots[i]; i = (i + 1) & conf->domain_mask) {
-		entry = conf->domains + conf->domain_slots[i];
-		if (!strcmp(entry, name)) {
-			bits |= conf->domain_class[(__u8)entry[-1]];
-			entry[-1] = domain_class(bits);
-			return;
-		}
+	for (i = 0; i < n / 2; i++) {
+		c = s[i];
+		s[i] = s[n - 1 - i];
+		s[n - 1 - i] = c;
 	}
-	entry = conf->domains + conf->domains_len;
-	entry[0] = domain_class(bits);
-	memcpy(entry + 1, name, n);
-	conf->domain_slots[i] = conf->domains_len + 1;
-	conf->domains_len += n + 1;
-	conf->ndomains++;
+}
+
+static int by_name(const void *a, const void *b)
+{
+	const struct inline_name *x = a, *y = b;
+
+	return strcmp(x->name, y->name);
+}
+
+static size_t in_common(const char *a, const char *b)
+{
+	size_t n = 0;
+
+	while (a[n] && a[n] == b[n])
+		n++;
+	return n;
+}
+
+/* names: sorted, turned round; the same one may be there more than once */
+static void pack_domains(const struct inline_name *names, size_t count,
+			 size_t bytes)
+{
+	const char *before = "";
+	size_t len = 0, same, i;
+	__u64 bits;
+
+	if (bytes > 0xffffffff)
+		fail("too many domains");
+	conf->domains = malloc(bytes + 1);
+	conf->domain_index = calloc(count / DOMAIN_STEP + 1, sizeof(__u32));
+	if (!conf->domains || !conf->domain_index)
+		fail("out of memory");
+	for (i = 0; i < count; i++) {
+		bits = names[i].bits;
+		while (i + 1 < count &&
+		       !strcmp(names[i].name, names[i + 1].name))
+			bits |= names[++i].bits;
+		same = in_common(names[i].name, before);
+		if (conf->ndomains % DOMAIN_STEP == 0) {
+			conf->domain_index[conf->ndomains / DOMAIN_STEP] = len;
+			same = 0;
+		}
+		conf->domains[len++] = domain_class(bits);
+		conf->domains[len++] = same;
+		strcpy(conf->domains + len, names[i].name + same);
+		len += strlen(names[i].name + same) + 1;
+		before = names[i].name;
+		conf->ndomains++;
+	}
+	conf->domains = realloc(conf->domains, len + 1);
+	if (!conf->domains)
+		fail("out of memory");
 }
 
 static void build_domains(void)
 {
 	size_t count = ninline_names, bytes = 0, i, off;
+	struct inline_name *names;
 	struct set *set;
 
-	for (i = 0; i < ninline_names; i++)
-		bytes += strlen(inline_names[i].name) + 2;
-	for (set = sets; set < sets + nsets; set++) {
-		if (!set->domain)
-			continue;
-		bytes += set->names_len;
-		for (off = 0; off < set->names_len;
-		     off += strlen(set->names + off) + 1) {
-			count++;
-			bytes++;
-		}
-	}
-	if (bytes >= 0xffffffff)
-		fail("too many domains");
-	for (conf->domain_mask = 15; conf->domain_mask < count * 2;
-	     conf->domain_mask = conf->domain_mask * 2 + 1)
-		;
-	conf->domain_slots = calloc(conf->domain_mask + 1, sizeof(__u32));
-	conf->domains = malloc(bytes + 1);
-	if (!conf->domain_slots || !conf->domains)
-		fail("out of memory");
-	for (i = 0; i < ninline_names; i++) {
-		add_domain(inline_names[i].name, inline_names[i].bits);
-		free(inline_names[i].name);
-	}
-	for (set = sets; set < sets + nsets; set++) {
-		if (!set->domain)
-			continue;
-		for (off = 0; off < set->names_len;
+	for (set = sets; set < sets + nsets; set++)
+		for (off = 0; set->domain && off < set->names_len;
 		     off += strlen(set->names + off) + 1)
-			add_domain(set->names + off, set->bits);
-		free(set->names);
+			count++;
+	names = calloc(count ? count : 1, sizeof(*names));
+	if (!names)
+		fail("out of memory");
+	for (i = 0; i < ninline_names; i++)
+		names[i] = inline_names[i];
+	for (set = sets; set < sets + nsets; set++)
+		for (off = 0; set->domain && off < set->names_len;
+		     off += strlen(set->names + off) + 1)
+			names[i++] = (struct inline_name){ set->names + off,
+							   set->bits };
+	for (i = 0; i < count; i++) {
+		turn_round(names[i].name);
+		bytes += strlen(names[i].name) + 3;
 	}
+	qsort(names, count, sizeof(*names), by_name);
+	pack_domains(names, count, bytes);
+	free(names);
+	for (i = 0; i < ninline_names; i++)
+		free(inline_names[i].name);
+	for (set = sets; set < sets + nsets; set++)
+		free(set->names);
 	free(inline_names);
+}
+
+/* the conditions that name this domain itself, which is turned round */
+static __u64 bits_of_domain(const struct conf *c, const char *name)
+{
+	size_t low = 0, high = (c->ndomains - 1) / DOMAIN_STEP + 1, mid, i;
+	const char *entry;
+	char whole[WORD_MAX];
+	int order;
+
+	while (high - low > 1) {
+		mid = (low + high) / 2;
+		if (strcmp(c->domains + c->domain_index[mid] + 2, name) > 0)
+			high = mid;
+		else
+			low = mid;
+	}
+	entry = c->domains + c->domain_index[low];
+	for (i = low * DOMAIN_STEP;
+	     i < c->ndomains && i < (low + 1) * DOMAIN_STEP; i++) {
+		strcpy(whole + (__u8)entry[1], entry + 2);
+		order = strcmp(whole, name);
+		if (!order)
+			return c->domain_class[(__u8)entry[0]];
+		if (order > 0)
+			break;
+		entry += strlen(entry + 2) + 3;
+	}
+	return 0;
 }
 
 /* every condition that names the domain or one it lies under */
 __u64 conf_domain_bits(const struct conf *c, const char *name)
 {
-	const char *entry;
 	__u64 bits = 0, met;
+	char turned[WORD_MAX];
 	size_t i;
 
-	if (!c->ndomains)
+	if (!c->ndomains || strlen(name) >= sizeof(turned))
 		return 0;
-	for (; name; name = strchr(name, '.') ? strchr(name, '.') + 1 : NULL) {
-		for (i = hash(name) & c->domain_mask; c->domain_slots[i];
-		     i = (i + 1) & c->domain_mask) {
-			entry = c->domains + c->domain_slots[i];
-			if (!strcmp(entry, name)) {
-				bits |= c->domain_class[(__u8)entry[-1]];
-				break;
-			}
-		}
+	strcpy(turned, name);
+	turn_round(turned);
+	for (i = strlen(turned); i; i--) {
+		if (turned[i] && turned[i] != '.')
+			continue;
+		turned[i] = '\0';
+		bits |= bits_of_domain(c, turned);
 	}
 	for (i = 0, met = bits; i < (size_t)c->njoined; i++) {
 		if ((met & c->joined[i].need) == c->joined[i].need)

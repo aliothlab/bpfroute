@@ -117,12 +117,14 @@ struct conf {
 	struct unix_bits *unixes;
 	size_t nunixes;
 
-	/* each name after the byte that numbers its class */
+	/* The names from their last letter to their first, sorted, so that one
+	 * begins as the one before it does. Each is the number of its class, how
+	 * many letters it has in common with the one before, and the others.
+	 * domain_index has the place of every 16th, which stands whole.
+	 */
 	char *domains;
-	size_t domains_len;
 	size_t ndomains;
-	__u32 *domain_slots;
-	size_t domain_mask;
+	__u32 *domain_index;
 	__u64 domain_class[256];
 	int ndomain_classes;
 	struct joined joined[MATCH_MAX];

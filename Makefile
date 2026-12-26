@@ -36,7 +36,7 @@ src/not_ready.skel.h: src/bpf/not_ready.o
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-UNIT = conf-check conf-fuzz table-check cache-check records-check dns-check log-check \
+UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check dns-check log-check \
        sweep-check
 
 # make clean check SANITIZE=address,undefined
@@ -47,6 +47,7 @@ check: export UBSAN_OPTIONS = halt_on_error=1
 check: $(UNIT:%=test/unit/%)
 	test/unit/conf.sh test/unit/conf-check
 	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
+	test/unit/domain-check
 	test/unit/table-check 1
 	test/unit/cache-check
 	test/unit/records-check
@@ -54,7 +55,7 @@ check: $(UNIT:%=test/unit/%)
 	test/unit/log-check
 	test/unit/sweep-check
 
-test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
 test/unit/cache-check: src/cache.c
 test/unit/dns-check: src/cache.c src/log.c src/entry.c src/publish.c \
