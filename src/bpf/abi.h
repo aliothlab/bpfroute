@@ -3,6 +3,7 @@
 #define ABI_H
 
 #include <linux/types.h>
+#include "nh.h"
 
 #define ABI 9
 
@@ -108,10 +109,25 @@ struct mac {
 	__u16 pad;
 };
 
+/* The values of the LRU tables end with csum, the sum of nh.h over what
+ * stands before it, and with what is changed in place.
+ */
+
 struct asked_at {
 	struct ip peer;
 	__be16 peer_port;
 	__be16 port;
+};
+
+struct own_addr {
+	struct ip ip;
+	__u64 csum;
+};
+
+/* the conditions of route that name a domain an address was answered for */
+struct record {
+	__u64 bits;
+	__u64 csum;
 };
 
 /* ifindex: the interface a guest's packets come in on, 0 for this host */
@@ -130,13 +146,14 @@ struct flow_key {
  */
 struct flow {
 	__u64 source;
-	__u32 seen;
+	struct endpoint to;
 	__u32 gen;
 	__u8 out;
 	__u8 kind;
-	__u8 over;
-	__u8 pad;
-	struct endpoint to;
+	__u8 pad[6];
+	__u64 csum;
+	__u32 seen;
+	__u32 over;
 };
 
 /* proto: as the IP header or the fragment header has it, before any other
@@ -163,7 +180,8 @@ struct redirect {
 	struct endpoint to;
 	__u32 gen;
 	__u8 out;
-	__u8 pad[3];
+	__u8 pad[7];
+	__u64 csum;
 };
 
 struct asker {
@@ -180,6 +198,7 @@ struct ask {
 	__u64 bits;
 	__u32 ifindex;
 	__u32 pad;
+	__u64 csum;
 };
 
 /* the one that runs, and the one whose routing rule is still to be removed */

@@ -6,6 +6,7 @@
 #define BPF_POLICY_H
 
 #include "address.h"
+#include "lru.h"
 #include "maps.h"
 
 /* loopback, multicast, broadcast, link-local, unspecified or this host's own */
@@ -57,13 +58,13 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 {
 	__u64 bits = addr_bits(ip) & cfg.daddr_mask, *more;
 	__u16 port = bpf_ntohs(dport);
+	struct record record;
 
 	more = bpf_map_lookup_elem(&by_port, &port);
 	if (more)
 		bits |= *more;
-	more = bpf_map_lookup_elem(&records, ip);
-	if (more)
-		bits |= *more;
+	if (lru_lookup(&records, ip, &record))
+		bits |= record.bits;
 	return bits | (proto == IPPROTO_TCP ? cfg.tcp_bits : cfg.udp_bits);
 }
 

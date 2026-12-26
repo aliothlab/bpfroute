@@ -10,12 +10,13 @@ static __always_inline __u32 seconds(void)
 	return bpf_ktime_get_coarse_ns() / 1000000000;
 }
 
-static __always_inline struct flow *flow_of(void *map,
-					    const struct flow_key *key)
+/* f: what was noted of the flow. What is returned is where it is noted. */
+static __always_inline struct flow *
+flow_of(void *map, const struct flow_key *key, struct flow *f)
 {
-	struct flow *f = bpf_map_lookup_elem(map, key);
+	struct flow *entry = lru_lookup(map, key, f);
 
-	return f && current(f->out, f->gen) ? f : NULL;
+	return entry && current(f->out, f->gen) ? entry : NULL;
 }
 
 static __always_inline bool idle(const struct flow *f, __u32 now)
@@ -23,10 +24,11 @@ static __always_inline bool idle(const struct flow *f, __u32 now)
 	return (__s32)(now - f->seen) > UDP_IDLE;
 }
 
-static __always_inline void touch(struct flow *f, __u32 now)
+static __always_inline void touch(struct flow *entry, const struct flow *f,
+				  __u32 now)
 {
 	if (f->seen != now)
-		f->seen = now;
+		entry->seen = now;
 }
 
 static __always_inline void reverse(struct flow_key *to,
@@ -50,7 +52,7 @@ static __always_inline void note_asker(const struct pkt *p, __u64 bits)
 	who.proto = p->key.proto;
 	ask.bits = bits;
 	ask.ifindex = p->key.ifindex;
-	bpf_map_update_elem(&asks, &who, &ask, BPF_ANY);
+	lru_update(&asks, &who, &ask, BPF_ANY);
 }
 
 #endif

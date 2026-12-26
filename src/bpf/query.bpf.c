@@ -10,6 +10,7 @@ int route(struct bpf_raw_tracepoint_args *ctx)
 {
 	__u64 hi = ctx->args[0], lo = ctx->args[1];
 	__be16 port = ctx->args[2];
+	struct record record;
 	struct ip dst;
 	int ret;
 
@@ -19,7 +20,7 @@ int route(struct bpf_raw_tracepoint_args *ctx)
 	dst.a[3] = lo >> 32;
 	ret = stays_here(&dst) ? OUT_LOCAL :
 				 route_of(dst_bits(&dst, port, IPPROTO_TCP));
-	if (bpf_map_lookup_elem(&records, &dst))
+	if (lru_lookup(&records, &dst, &record))
 		ret |= ROUTE_RECORDED;
 	return ret;
 }

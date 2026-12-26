@@ -19,6 +19,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "load.h"
+#include "lru.h"
 #include "net.h"
 #include "table.h"
 #include "shut.skel.h"
@@ -290,7 +291,8 @@ static void carry_records(void)
 {
 	int fd = bpf_obj_get(CONFIG_DIR "/records");
 	int was_marks = bpf_obj_get(CONFIG_DIR "/domain_marks");
-	__u64 was[ATOM_MAX] = {}, marks[ATOM_MAX], bits, kept;
+	__u64 was[ATOM_MAX] = {}, marks[ATOM_MAX];
+	struct record old, kept;
 	__u8 to[ATOM_MAX];
 	struct ip key, next;
 	__u32 i, j;
@@ -311,19 +313,35 @@ static void carry_records(void)
 	more = fd >= 0 && !bpf_map_get_next_key(fd, NULL, &key);
 	while (more) {
 		more = !bpf_map_get_next_key(fd, &key, &next);
-		kept = 0;
-		if (!bpf_map_lookup_elem(fd, &key, &bits))
+		kept.bits = 0;
+		if (lru_lookup(fd, &key, &old))
 			for (i = 0; i < ATOM_MAX; i++)
-				if (bits & 1ull << i && to[i] < ATOM_MAX)
-					kept |= 1ull << to[i];
-		if (kept)
-			set(skel->maps.records, &key, &kept);
+				if (old.bits & 1ull << i && to[i] < ATOM_MAX)
+					kept.bits |= 1ull << to[i];
+		if (kept.bits && lru_update(bpf_map__fd(skel->maps.records),
+					    &key, &kept, BPF_ANY))
+			die("map records: %s", strerror(errno));
 		key = next;
 	}
 	if (fd >= 0)
 		close(fd);
 	if (was_marks >= 0)
 		close(was_marks);
+}
+
+static void take_lru_key(void)
+{
+	int fd = bpf_map__fd(skel->maps.nh_key);
+	static const struct nh_key none;
+
+	if (bpf_map_lookup_elem(fd, &(__u32){ 0 }, &lru_key))
+		die("map nh_key: %s", strerror(errno));
+	if (!memcmp(&lru_key, &none, sizeof(none))) {
+		if (getrandom(&lru_key, sizeof(lru_key), 0) != sizeof(lru_key))
+			die("getrandom: %s", strerror(errno));
+		set(skel->maps.nh_key, &(__u32){ 0 }, &lru_key);
+	}
+	skel->bss->lru_key = lru_key;
 }
 
 static __u32 times_forgotten(void)
@@ -594,6 +612,7 @@ void load(void)
 	drop_stale_pins(&was);
 	place_outbounds();
 	fill();
+	take_lru_key();
 	forgotten = times_forgotten();
 	carry_records();
 

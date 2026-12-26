@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "daemon.h"
+#include "lru.h"
 
 #define VERSION_OF_EVENTS 1
 
@@ -1254,9 +1255,9 @@ static void expire(void)
 			back.sport = key.dport;
 			back.dport = key.sport;
 		}
-		over = bpf_map_lookup_elem(r->dir == DIR_GUEST ? guest_flows :
-								 host_flows,
-					   &back, &f) ||
+		over = !lru_lookup(r->dir == DIR_GUEST ? guest_flows :
+							 host_flows,
+				   &back, &f) ||
 		       (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
 		       f.over == FLOW_OVER ||
 		       ((r->proto == IPPROTO_UDP || f.over) &&

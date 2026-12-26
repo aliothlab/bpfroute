@@ -191,22 +191,26 @@ static __always_inline void put6(struct bpf_sock_addr *ctx,
 	ctx->user_port = a->port;
 }
 
-static __always_inline const struct ip *
-answers_from(struct bpf_sock_addr *ctx, const struct endpoint *peer)
+/* The address of this host that the peer spoke to, if it is known. */
+static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
+					 const struct endpoint *peer,
+					 struct ip *from)
 {
 	struct asked_at key = {
 		.peer = peer->ip,
 		.peer_port = peer->port,
 	};
 	struct bpf_sock *sk = ctx->sk;
-	struct ip *from;
+	struct own_addr at;
 
 	if (!sk || ctx->protocol != IPPROTO_UDP ||
 	    bpf_get_netns_cookie(ctx) != cfg.netns)
-		return NULL;
+		return false;
 	key.port = bpf_htons(sk->src_port);
-	from = bpf_map_lookup_elem(&asked_at, &key);
-	return from && bpf_map_lookup_elem(&local_addrs, from) ? from : NULL;
+	if (!lru_lookup(&asked_at, &key, &at))
+		return false;
+	*from = at.ip;
+	return bpf_map_lookup_elem(&local_addrs, from);
 }
 
 static __always_inline int outgoing4(struct bpf_sock_addr *ctx, bool connecting)
@@ -259,7 +263,6 @@ static __always_inline bool stuck_on_loopback(struct bpf_sock_addr *ctx,
 SEC("cgroup/sendmsg4")
 int sendmsg4(struct bpf_sock_addr *ctx)
 {
-	const struct ip *at;
 	struct endpoint to;
 	struct ip from;
 
@@ -272,16 +275,14 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 			ctx->msg_src_ip4 = 0;
 		return 1;
 	}
-	at = answers_from(ctx, &to);
-	if (at && is_v4(at))
-		ctx->msg_src_ip4 = at->a[3];
+	if (answers_from(ctx, &to, &from) && is_v4(&from))
+		ctx->msg_src_ip4 = from.a[3];
 	return 1;
 }
 
 SEC("cgroup/sendmsg6")
 int sendmsg6(struct bpf_sock_addr *ctx)
 {
-	const struct ip *at;
 	struct endpoint to;
 	struct ip from;
 
@@ -297,10 +298,8 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 			return 1;
 		__builtin_memset(&from, 0, sizeof(from));
 	} else {
-		at = answers_from(ctx, &to);
-		if (!at || is_v4(at))
+		if (!answers_from(ctx, &to, &from) || is_v4(&from))
 			return 1;
-		from = *at;
 	}
 	ctx->msg_src_ip6[0] = from.a[0];
 	ctx->msg_src_ip6[1] = from.a[1];
@@ -349,24 +348,26 @@ int recvmsg6(struct bpf_sock_addr *ctx)
 /* An MPTCP socket never comes to connect(): its first subflow does, a socket
  * of the kernel's with the same addresses.
  */
-static __always_inline const struct endpoint *
-connected_to(struct bpf_sock_addr *ctx, const struct endpoint *peer)
+static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
+					 const struct endpoint *peer,
+					 struct endpoint *to)
 {
 	struct redirect_key key = {};
 	struct bpf_sock *sk = ctx->sk;
 	struct sock_info *info;
-	struct redirect *r;
+	struct redirect r;
 
 	if (!sk)
-		return NULL;
+		return false;
 	if (sk->protocol != IPPROTO_MPTCP) {
 		info = bpf_sk_storage_get(&socks, sk, NULL, 0);
-		return info && (info->redirected || info->relayed) ?
-			       &info->peer :
-			       NULL;
+		if (!info || (!info->redirected && !info->relayed))
+			return false;
+		*to = info->peer;
+		return true;
 	}
 	if (bpf_get_netns_cookie(ctx) != cfg.netns)
-		return NULL;
+		return false;
 	key.ip.a[0] = sk->src_ip6[0];
 	key.ip.a[1] = sk->src_ip6[1];
 	key.ip.a[2] = sk->src_ip6[2];
@@ -375,33 +376,31 @@ connected_to(struct bpf_sock_addr *ctx, const struct endpoint *peer)
 		map4(&key.ip, sk->src_ip4);
 	key.port = bpf_htons(sk->src_port);
 	key.proxy_port = bpf_ntohs(peer->port);
-	r = bpf_map_lookup_elem(&clients, &key);
-	return r && stays_here(&peer->ip) ? &r->to : NULL;
+	if (!lru_lookup(&clients, &key, &r) || !stays_here(&peer->ip))
+		return false;
+	*to = r.to;
+	return true;
 }
 
 SEC("cgroup/getpeername4")
 int getpeername4(struct bpf_sock_addr *ctx)
 {
-	const struct endpoint *to;
-	struct endpoint peer;
+	struct endpoint peer, to;
 
 	get4(ctx, &peer);
-	to = connected_to(ctx, &peer);
-	if (to)
-		put4(ctx, to);
+	if (connected_to(ctx, &peer, &to))
+		put4(ctx, &to);
 	return 1;
 }
 
 SEC("cgroup/getpeername6")
 int getpeername6(struct bpf_sock_addr *ctx)
 {
-	const struct endpoint *to;
-	struct endpoint peer;
+	struct endpoint peer, to;
 
 	get6(ctx, &peer);
-	to = connected_to(ctx, &peer);
-	if (to)
-		put6(ctx, to);
+	if (connected_to(ctx, &peer, &to))
+		put6(ctx, &to);
 	return 1;
 }
 
@@ -416,7 +415,7 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 	struct bpf_sock_tuple t = {};
 	struct redirect_key key = {};
 	struct sock_info *info;
-	struct redirect *known;
+	struct redirect known;
 	bool found = false;
 	__u16 port;
 	__u32 len;
@@ -461,10 +460,10 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 		bpf_sk_release(client);
 		return found;
 	}
-	known = bpf_map_lookup_elem(&clients, &key);
-	if (!known || !current(known->out, known->gen))
+	if (!lru_lookup(&clients, &key, &known) ||
+	    !current(known.out, known.gen))
 		return false;
-	*to = known->to;
+	*to = known.to;
 	return true;
 }
 
@@ -584,7 +583,7 @@ int tcp_events(struct bpf_sock_ops *ops)
 		client.to = info->peer;
 		client.out = info->out;
 		client.gen = gen_of(info->out);
-		bpf_map_update_elem(&clients, &key, &client, BPF_ANY);
+		lru_update(&clients, &key, &client, BPF_ANY);
 		break;
 	case BPF_SOCK_OPS_STATE_CB:
 		s = ops->args[1] == BPF_TCP_CLOSE ? see(SEEN_CLOSED) : NULL;

@@ -113,7 +113,7 @@ int deliver(struct bpf_sk_lookup *ctx)
 	__u16 port = ctx->local_port;
 	struct flow_key key = {};
 	__be32 remote4, local4;
-	struct flow *f = NULL;
+	struct flow *entry = NULL, f;
 	struct asker who = {};
 	bool guest;
 	__u8 *out;
@@ -139,16 +139,16 @@ int deliver(struct bpf_sk_lookup *ctx)
 	guest = bpf_map_lookup_elem(&by_iif, &ifindex);
 	if (guest) {
 		key.ifindex = ifindex;
-		f = flow_of(&guest_flows, &key);
+		entry = flow_of(&guest_flows, &key, &f);
 	} else if (ifindex == LOOPBACK_IFINDEX) {
-		f = flow_of(&host_flows, &key);
+		entry = flow_of(&host_flows, &key, &f);
 	}
-	if (f) {
-		if (f->out == OUT_REJECT)
+	if (entry) {
+		if (f.out == OUT_REJECT)
 			return SK_DROP;
-		if (!proxy(f->out))
+		if (!proxy(f.out))
 			return SK_PASS;
-		return to_registered(ctx, f->out);
+		return to_registered(ctx, f.out);
 	}
 	if ((guest || ifindex == LOOPBACK_IFINDEX) && !stays_here(&key.daddr))
 		return SK_DROP;

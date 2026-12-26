@@ -22,6 +22,7 @@
 #include <bpf/bpf.h>
 #include "cache.h"
 #include "daemon.h"
+#include "lru.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
  * many queries its guests send.
@@ -198,6 +199,7 @@ static int addresses(const __u8 *m, size_t n, struct ip *ips)
 static void record(const struct sockaddr_in6 *client, __u8 proto, __u8 out,
 		   const __u8 *m, size_t n, __u64 bits, bool cached)
 {
+	struct record known = { .bits = bits };
 	struct ip ips[MAX_ANSWERS];
 	int i, found = addresses(m, n, ips);
 	struct dns_note note;
@@ -205,7 +207,7 @@ static void record(const struct sockaddr_in6 *client, __u8 proto, __u8 out,
 
 	for (i = 0; bits && i < found; i++)
 		if (global_unicast(&ips[i]) &&
-		    bpf_map_update_elem(records_fd, &ips[i], &bits, BPF_ANY))
+		    lru_update(records_fd, &ips[i], &known, BPF_ANY))
 			pr_warn_ratelimited(
 				"an answer's address is not recorded: %s",
 				strerror(errno));
@@ -236,7 +238,7 @@ static bool asked_by(const struct sockaddr_in6 *client, __u8 proto,
 	struct asker who = { .port = client->sin6_port, .proto = proto };
 
 	memcpy(&who.ip, &client->sin6_addr, sizeof(who.ip));
-	return !bpf_map_lookup_elem(asks_fd, &who, ask);
+	return lru_lookup(asks_fd, &who, ask);
 }
 
 /* A socket to the resolver of an outbound that leaves through that outbound,

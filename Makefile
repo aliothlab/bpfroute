@@ -13,7 +13,8 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
 
 SOURCES = $(wildcard src/*.c)
-HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h
+HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h src/bpf/nh.h
+BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
 BPF = data socket host guest proxy unix unit query
 
 bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/shut.skel.h \
@@ -33,8 +34,7 @@ src/shut.skel.h: src/bpf/shut.o
 # BTF needs -g. The file names it records are made relative, and the DWARF
 # sections, which gen object leaves out, never reach the installed program.
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
-	$(CLANG) -O2 -g -Wall -Wextra -target bpf \
-		-ffile-prefix-map=$(CURDIR)=. -c $< -o $@
+	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 UNIT = conf-check conf-fuzz table-check cache-check dns-check log-check
 
@@ -54,7 +54,7 @@ check: $(UNIT:%=test/unit/%)
 test/unit/conf-check test/unit/conf-fuzz: src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
 test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/cache.c src/log.c
+test/unit/dns-check: src/cache.c src/log.c src/lru.c
 test/unit/dns-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
@@ -73,8 +73,14 @@ check-page:
 check-bpf: test/bpf/prog
 	test/bpf/prog
 
-test/bpf/prog: test/bpf/prog.c src/table.c src/bpfroute.skel.h src/shut.skel.h \
-	       $(HEADERS)
+test/bpf/race.skel.h: test/bpf/race.o
+	$(BPFTOOL) gen skeleton $< name race_bpf > $@
+
+test/bpf/race.o: test/bpf/race.bpf.c $(wildcard src/bpf/*.h)
+	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
+
+test/bpf/prog: test/bpf/prog.c src/table.c src/lru.c src/bpfroute.skel.h \
+	       src/shut.skel.h test/bpf/race.skel.h $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
 		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf
 
@@ -95,7 +101,8 @@ uninstall:
 	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf
 
 clean:
-	rm -f bpfroute src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog \
+	rm -f bpfroute src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
+	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)
 
 .PHONY: check check-plan check-page check-bpf install uninstall clean
