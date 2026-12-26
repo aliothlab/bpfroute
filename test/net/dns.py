@@ -40,6 +40,9 @@ def answer(q, here, peer, proto):
                     return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 120, 0, 0) + question + rr * 120
             elif qtype == 28:
                 rr = b"\xc0\x0c" + struct.pack("!HHIH", 28, 1, ttl, 16) + socket.inet_pton(socket.AF_INET6, a6)
+            elif qtype == 65:
+                hints = struct.pack("!HH", 4, 4) + socket.inet_pton(socket.AF_INET, a4) + struct.pack("!HH", 6, 16) + socket.inet_pton(socket.AF_INET6, a6)
+                rr = b"\xc0\x0c" + struct.pack("!HHIH", 65, 1, ttl, 3 + len(hints)) + b"\0\1\0" + hints
             break
     else:
         return q[:2] + b"\x81\x83" + struct.pack("!HHHH", 1, 0, 0, 0) + question

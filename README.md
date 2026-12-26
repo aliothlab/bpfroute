@@ -363,7 +363,7 @@ sudo bpfroute unload
 - 转发的流量只管 `lan` 里的接口。别的接口上经本机转发的流量照内核和防火墙原来的规则走。
 - `unix() -> reject` 拦的是 `connect()`。经 D-Bus 找 systemd-resolved 的程序（`org.freedesktop.resolve1`）不经过这个套接字，它们的名字照旧由 systemd-resolved 问它的上游，不按 `route` 分。
 - `dns-cache` 只管经 UDP 来的查询；经 TCP 来的每次都问上游。
-- `domain()` 认的是本程序回答过的地址。程序自带的加密 DNS、写死的地址、`/etc/hosts`、程序启动前别处缓存的地址不在其中，这些连接按 `daddr()` 和后面的规则走。一个答案里超过 64 个的地址不记。重启机器、`bpfroute unload` 之后，或者记录多到让位时（本机和来宾各 32768 条），也是这样，直到再查一次。
+- `domain()` 认的是本程序回答过的地址，HTTPS 记录里附带的也算。程序自带的加密 DNS、写死的地址、`/etc/hosts`、程序启动前别处缓存的地址不在其中，这些连接按 `daddr()` 和后面的规则走。一个答案里超过 64 个的地址不记。重启机器、`bpfroute unload` 之后，或者记录多到让位时（本机和来宾各 32768 条），也是这样，直到再查一次。
 - `br_netfilter` 加载时，同一网桥上容器之间的包会经过防火墙的 forward 链；本程序和容器出网不受影响。
 - 绑定到网卡的套接字（`SO_BINDTODEVICE`）也分流。
 - 套接字绑在不属于本机的地址上时不能 `connect`（代理除外）。

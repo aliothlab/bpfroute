@@ -148,6 +148,51 @@ static void answers(void)
 	      addresses(m, n, ips) == MAX_ANSWERS);
 }
 
+static void hints(void)
+{
+	static const __u8 v6[16] = { 0x20, 1, 0x48, 0x60 },
+			  v4[] = { 9, 9, 9, 9 };
+	static const __u8 data[] = {
+		0, 1, 1, 'w', 0,			/* priority, target */
+		0, 1, 0, 3, 2, 'h', '3',		/* alpn */
+		0, 4, 0, 8, 8, 8, 8, 8, 8, 8, 4, 4,	/* ipv4hint */
+		0, 6, 0, 16, 0x20, 1, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0,					/* ipv6hint */
+	};
+	struct ip ips[MAX_ANSWERS];
+	size_t n, q, i, cut;
+	bool sane = true;
+
+	q = ends(bytes(12, "\3www\7example\3com", 16));
+	m[q - 3] = TYPE_HTTPS;
+	n = record_at(q, TYPE_HTTPS, 1, data, sizeof(data));
+	m[2] |= 0x80;
+	check("the hints of an HTTPS record are addresses",
+	      addresses(m, n, ips) == 3 &&
+		      !memcmp(&ips[0].a[3], "\10\10\10\10", 4) &&
+		      !memcmp(&ips[1].a[3], "\10\10\4\4", 4) &&
+		      is_v4(&ips[1]) && !memcmp(&ips[2], v6, 16));
+	for (i = 0; i < n; i++)
+		sane &= addresses(m, i, ips) == 0;
+	check("cut anywhere it is no record", sane);
+	for (cut = 0; cut < sizeof(data); cut++) {
+		n = record_at(ends(bytes(12, "\3www\7example\3com", 16)),
+			      TYPE_HTTPS, 1, data, cut);
+		m[2] |= 0x80;
+		sane &= addresses(m, n, ips) <= 2;
+	}
+	check("nor are hints that are cut", sane);
+	q = ends(bytes(12, "\3www\7example\3com", 16));
+	m[q - 3] = TYPE_HTTPS;
+	n = record_at(record_at(q, TYPE_HTTPS, 1, data, 5), 1, 1, v4, 4);
+	m[2] |= 0x80;
+	m[7] = m[11] = 1;
+	check("the addresses beside it count",
+	      addresses(m, n, ips) == 1 && !memcmp(&ips[0].a[3], v4, 4));
+	m[q - 3] = TYPE_A;
+	check("those beside another answer do not", !addresses(m, n, ips));
+}
+
 static void accepted(void)
 {
 	struct pending p = { .id = { 0x12, 0x34 },
@@ -225,6 +270,9 @@ static void worth(void)
 
 static void noise(void)
 {
+	static const __u8 https[] = { 0, 1, 0, 0,  4, 0, 4, 8, 8, 8, 8,
+				      0, 6, 0, 16, 1, 2, 3, 4, 5, 6, 7,
+				      8, 9, 1, 2,  3, 4, 5, 6, 7 };
 	static const __u8 v4[] = { 8, 8, 8, 8 };
 	struct pending p = { .id = { 0x12, 0x34 }, .type = { 0, 1, 0, 1 } };
 	struct ip ips[MAX_ANSWERS];
@@ -237,6 +285,7 @@ static void noise(void)
 	for (round = 0; round < 300000; round++) {
 		n = ends(bytes(12, "\3www\7example\3com", 16));
 		n = record_at(n, 1, 1, v4, 4);
+		n = record_at(n, TYPE_HTTPS, 1, https, sizeof(https));
 		m[2] |= 0x80;
 		for (i = random() % 6; i; i--)
 			m[random() % n] = random();
@@ -258,6 +307,7 @@ int main(void)
 {
 	questions();
 	answers();
+	hints();
 	accepted();
 	refusals();
 	worth();
