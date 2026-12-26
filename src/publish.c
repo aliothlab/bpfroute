@@ -55,10 +55,14 @@ bool publish_data(int fd, const void *key, const void *data, size_t size)
 		errno = E2BIG;
 		return false;
 	}
-	if (deleted)
-		wait_for_programs();
-	deleted = false;
 	memcpy(value.data, data, size);
+	if (deleted) {
+		if (!bpf_map_update_elem(fd, key, &value,
+					 BPF_F_LOCK | BPF_EXIST))
+			return true;
+		wait_for_programs();
+		deleted = false;
+	}
 	return !bpf_map_update_elem(fd, key, &value, BPF_F_LOCK);
 }
 
