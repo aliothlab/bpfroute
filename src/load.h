@@ -8,7 +8,6 @@
 #include "bpfroute.skel.h"
 
 #define LINK_DIR PIN_DIR "/links"
-#define CGROUP "/sys/fs/cgroup"
 
 enum { AT_CGROUP, AT_NETNS, AT_TCX, AT_LSM, AT_TRACE };
 

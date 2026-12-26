@@ -321,6 +321,42 @@ def tests_monitor():
     gone = {e["id"] for e in st.read(1.5) if e["t"] == "end"}
     check("the service has gone: so have its clients", len(rows) == 50 and {e["id"] for e in rows} <= gone, (len(rows), len(gone)))
 
+    case("MON-15")
+    for unit, tunnel, port in (("main", 7001, 10000), ("proton", 7101, 10001)):
+        for proto in ("tcp", "udp"):
+            seen(f"a client by {proto} of the server @{unit}: which of the two services it is",
+                 lambda: at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel),
+                 {"t": "begin", "dir": "in", "proto": proto, "dport": port, "proc": "ssserver", "unit": f"shadowsocks-rust-server@{unit}.service"}, 1.5)
+    inside = lambda what: ["python3", "-c", f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r}); from lib import *; {what}"]
+    run = lambda how, what: subprocess.run(["systemd-run", "--quiet", "--collect", *how, *inside(what)], check=True)
+    asked = unique("example.com")
+    run(["--wait", "--unit=mon-client"], f"dns('8.8.8.8', {asked!r}); tcp({FOREIGN[4]!r}, 80); time.sleep(2)")
+    rows = st.read(1)
+    check("what a service here begins and asks for: the service",
+          {(e["t"], e["unit"]) for e in rows if e["t"] == "begin" and e["dst"] == FOREIGN[4] and e["dport"] == 80 or e["t"] == "dns" and e["name"] == asked}
+          == {("begin", "mon-client.service"), ("dns", "mon-client.service")}, rows[:4])
+    run(["--scope", "--unit=mon-scope"], f"tcp({FOREIGN[4]!r}, 80); time.sleep(2)")
+    rows = [e for e in st.read(1) if e["t"] == "begin" and py(e["proc"])]
+    check("a program that is in no service: none", len(rows) == 1 and rows[0]["unit"] is None, rows[:2])
+    run(["--unit=mon-outer", "--property=Delegate=yes", "--property=DelegateSubgroup=mon-inner.service"], "serve(5202)")
+    run(["--unit=mon-plain", "--property=Delegate=yes", "--property=DelegateSubgroup=below"], "serve(5203)"); time.sleep(3)
+    for what, port, unit in (("one service inside another: the inner one", 5202, "mon-inner.service"), ("a cgroup that a service made in its own: the service", 5203, "mon-plain.service")):
+        for proto, ask in (("tcp", tcp), ("udp", udp)):
+            seen(f"{what}, {proto}", lambda: at(PHONE, ask, HOST[4], port), {"t": "begin", "dir": "in", "proto": proto, "dport": port, "unit": unit})
+    sh("systemctl stop mon-outer mon-plain")
+    bottom = "/sys/fs/cgroup/mon-hostile"
+    os.makedirs(bottom + "/deep" * 60)
+    for n in range(10000):
+        os.mkdir(f"{bottom}/wide-{n}")
+    pid = os.fork()
+    if pid == 0:
+        open(f"{bottom}{'/deep' * 60}/cgroup.procs", "w").write("0"); serve(5202)
+    time.sleep(1)
+    seen("the server is 60 cgroups down, next to 10000 others: its client is told all the same, without a service",
+         lambda: at(PHONE, tcp, HOST[4], 5202), {"t": "begin", "dir": "in", "dport": 5202, "proc": py, "unit": None}, 3)
+    os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); time.sleep(0.3)
+    sh(f"find {bottom} -depth -type d -exec rmdir {{}} +")
+
     case("MON-06")
     st.s.close(); time.sleep(0.3)
     port = 20000 + os.getpid() % 20000
@@ -368,14 +404,14 @@ def tests_monitor():
         trace.send_signal(signal.SIGINT); trace.wait()
         calls = open("/run/bpfroute-test.strace").read()
         check("the new child confined itself: what it may read, then the restriction, then no capability",
-              len(re.findall(r"landlock_add_rule\(.*\) = 0", calls)) == 1 and
+              len(re.findall(r"landlock_add_rule\(.*\) = 0", calls)) == 2 and
               re.search(r"PR_SET_NO_NEW_PRIVS.* = 0\n(.*\n)*.*landlock_restrict_self\(\d+, 0\)\s+= 0\n(.*\n)*.*capset\(.* = 0", calls) is not None,
               calls[-600:])
         got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
         check("the monitor died: traffic was not touched", via(got, "main", FOREIGN[4], 80), got)
         st = Stream(); st.read(1.5)
         seen("the new monitor knows the services that were there before it", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-             {"t": "begin", "dir": "in", "proto": "tcp", "proc": "ssserver"}, 1.5)
+             {"t": "begin", "dir": "in", "proto": "tcp", "proc": "ssserver", "unit": "shadowsocks-rust-server@main.service"}, 1.5)
         st.s.close()
 
     case("MON-08")

@@ -108,7 +108,7 @@ class Told:
     def begin(self, dir, **over):
         self.ids += 1
         e = {"t": "begin", "id": self.ids, "ts": self.now, "dir": dir, "proto": "tcp", "src": None, "sport": None, "dst": "203.0.113.9", "dport": 443,
-             "proc": None, "pid": None, "if": None, "mac": None, "machine": None, "out": None if dir == "in" else 1,
+             "proc": None, "pid": None, "unit": None, "if": None, "mac": None, "machine": None, "out": None if dir == "in" else 1,
              "rule": None if dir == "in" else "final -> main", "name": None, "proxy": False, "relay": False, "resolver": False,
              "src_geo": None, "dst_geo": None}
         return self.add({**e, **over})
@@ -117,7 +117,7 @@ class Told:
         self.add({"t": "end", "id": id, "ts": self.now})
 
     def dns(self, dir, name, **over):
-        e = {"t": "dns", "ts": self.now, "dir": dir, "src": None, "proc": None, "pid": None, "if": None, "mac": None, "machine": None,
+        e = {"t": "dns", "ts": self.now, "dir": dir, "src": None, "proc": None, "pid": None, "unit": None, "if": None, "mac": None, "machine": None,
              "name": name, "qtype": 1, "rcode": 0, "ips": ["198.51.100.7"], "geo": None, "out": 1, "cached": False}
         self.add({**e, **over})
 
@@ -229,8 +229,8 @@ def main():
     at = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), 0)
     check(f"all {len(other)} programs under other names: nothing else on the page changes", a == b, (a[max(0, at - 200):at + 200], b[max(0, at - 200):at + 200]))
     source = page[:page.index("/* Appended to the page")].replace(re.search(r"base64,[^)]*", page)[0], "") + (here.parent.parent / "src/monitor.c").read_text()
-    check("neither the page nor the monitor has the name of one in it", not [p for p in other if len(p) > 3 and re.search(rf"\b{re.escape(p)}\b", source)],
-          [p for p in other if len(p) > 3 and re.search(rf"\b{re.escape(p)}\b", source)])
+    known = [p for p in other if len(p) > 3 and p != "bpfroute" and re.search(rf"\b{re.escape(p)}\b", source)]
+    check("neither the page nor the monitor has the name of one in it, except this program's own", not known, known)
 
     case("PAGE-03")
     t = Told()
@@ -278,6 +278,20 @@ def main():
     check("a protocol without ports", [r["kind"] for r in rows if r["target"] == "203.0.113.2"] == ["icmp"], rows)
     check("an address that is not of the internet says of what kind it is", any(r["target"] == "224.0.0.251 组播" for r in rows), rows)
 
+    case("PAGE-18")
+    t = Told()
+    for port, unit in ((10000, "server@one.service"), (10001, "server@two.service"), (80, "web.service"), (22, None)):
+        t.begin("in", src="198.51.100.1", sport=port, dst="192.0.2.1", dport=port, proc="web", pid=port, unit=unit)
+    t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", dport=81, unit="<i>.service")
+    t.begin("out", proc="web", unit="server@one.service"); t.begin("out", proc="web", unit="server@two.service")
+    rows, one, full = show(t.list, ("tab", "active"), ("filter", "server@two"), ("filter", "server@one.service"))
+    beside = {r["kind"]: (r["target"], r["target_"]) for r in rows if r["source"] == "198.51.100.1"}
+    check("two services of one program: each beside its name", (beside["tcp/10000"], beside["tcp/10001"]) == (("web", "server@one · here"), ("web", "server@two · here")), beside)
+    check("a service called as its program, and none: the name alone", beside["tcp/80"] == beside["tcp/22"] == ("web", "here"), beside)
+    check("a process that is not known, in a service that is", beside["tcp/81"] == (UNKNOWN, "<i> · here"), beside)
+    check("the filter finds a service", [[r["kind"] for r in x] for x in (one, full)] == [["tcp/10001"], ["tcp/10000"]], (one, full))
+    check("what the program begins stays one row", [r["conns"] for r in rows if r["source"] == "web"] == ["2"], rows)
+
     case("PAGE-06")
     t = Told()
     t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=22, proc="shell", pid=4); early = list(t.list)
@@ -308,7 +322,7 @@ def main():
     t.dns("out", "nobody.example", qtype=28, ips=[])
     t.dns("out", "nobody.example", qtype=65, ips=[])
     t.dns("out", "nobody.example", qtype=258, ips=[])
-    t.begin("out", dst="1.1.1.1", dport=53, proto="udp", proc=None, pid=1, relay=True)
+    t.begin("out", dst="1.1.1.1", dport=53, proto="udp", proc="relay", pid=1, relay=True)
     t.begin("out", dst="9.9.9.9", dport=53, proto="udp", proc="resolved", pid=1, resolver=True, out=0)
     t.begin("out", dst="203.0.113.77", proc="tunnel", pid=1, proxy=True, out=0)
     rows, sources, active, inner = show(t.list, ("tab", "dns"), "sources", ("tab", "active"), "internal")
@@ -320,7 +334,7 @@ def main():
         (UNKNOWN, "nobody.example", "HTTPS"): ("—", "main", None), (UNKNOWN, "nobody.example", "TYPE258"): ("—", "main", None)}, got)
     check("and a source counts its queries", [(r["name"], r["count"]) for r in sources] == [("here", 5), (UNKNOWN, 3), ("fox", 2), ("192.168.9.5", 3)], sources)
     check("what the splitting itself needs is hidden until it is asked for", [r["source"] for r in active] == ["fox"] and
-          sorted(r["source"] for r in inner) == ["fox", "resolved", "tunnel", UNKNOWN], (active, inner))
+          sorted(r["source"] for r in inner) == ["fox", "relay", "resolved", "tunnel"], (active, inner))
 
     case("PAGE-16")
     t = Told()

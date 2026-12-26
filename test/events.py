@@ -3,7 +3,7 @@ import pathlib, re
 
 NULL = type(None)
 GEO = {"org": (str, NULL), "asn": (str, NULL), "cc": (str, NULL)}
-WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
+WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "unit": (str, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
 FIELDS = {
     "hello": {"v": (int,), "host": (str,), "outs": (dict,)},
     "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "lan"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
@@ -48,7 +48,7 @@ def wrong(e):
         d = e["dir"]
         if (d == "lan") != (e["mac"] is not None and e["if"] is not None) or (d != "lan" and (e["mac"] or e["machine"])):
             out.append("a LAN host has a mac and an interface, nobody else has")
-        if d == "lan" and (e["proc"] or e["pid"]):
+        if d == "lan" and (e["proc"] or e["pid"] or e["unit"]):
             out.append("a LAN host has no process here")
         if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):
             out.append("what comes in was not routed")
