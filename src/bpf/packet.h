@@ -78,8 +78,8 @@ static __always_inline int skip_exthdrs(struct __sk_buff *skb, struct pkt *p)
 }
 
 /* Addresses and ports of a TCP or UDP packet whose IP header starts at l3. */
-static __noinline __maybe_unused int parse(struct __sk_buff *skb, __u32 l3,
-					   struct pkt *p)
+__weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
+			    struct pkt *p __arg_nonnull)
 {
 	int kind = PKT_WHOLE;
 	struct ipv6hdr ip6;

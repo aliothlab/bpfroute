@@ -6,7 +6,7 @@
 /* What dns says of a process that connects to a socket in the file system:
  * its first rule that holds and does not hijack.
  */
-static __noinline __u8 unix_verdict(__u64 matched)
+__noinline int unix_verdict(__u64 matched)
 {
 	__u32 i;
 
@@ -33,32 +33,24 @@ int unix_connect(__u64 *ctx)
 	const char *address = (const char *)ctx[1];
 	int named = (int)ctx[2] - (int)offsetof(struct sockaddr_un, sun_path);
 	struct task_struct *task;
-	struct unix_path path = {};
+	char path[UNIX_PATH + 1] = {};
 	struct sock_info who = {};
 	const struct cred *cred;
 	struct nsproxy *ns;
 	struct net *net;
 	__u16 family = 0;
-	bool over = false;
 	__u64 *bits;
-	__u32 i;
 
 	if (named < 2 || named > UNIX_PATH)
 		return 0;
 	if (bpf_probe_read_kernel(&family, sizeof(family), address) ||
 	    family != AF_UNIX)
 		return 0;
-	if (bpf_probe_read_kernel(path.s, named,
-				  address + offsetof(struct sockaddr_un,
-						     sun_path)))
+	if (bpf_probe_read_kernel_str(path, named + 1,
+				      address + offsetof(struct sockaddr_un,
+							 sun_path)) < 0)
 		return 0;
-	for (i = 0; i < UNIX_PATH; i++) {
-		if (over)
-			path.s[i] = 0;
-		else if (!path.s[i])
-			over = true;
-	}
-	bits = bpf_map_lookup_elem(&by_unix, &path);
+	bits = bpf_map_lookup_elem(&by_unix, path);
 	if (!bits)
 		return 0;
 
