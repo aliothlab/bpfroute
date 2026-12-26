@@ -5,7 +5,7 @@ from t_monitor import Stream, page
 TABLES = ("host_flows", "lan_flows", "tcp_redirects", "dns_nat", "dns_query_src", "udp_local_addrs", "frag_verdicts")
 
 
-def ask_many(server, first, n, suffix="example.com"):
+def ask_many(server, first, n, suffix="baidu.com"):
     """n names nobody asked for yet, some at a time; how many were answered."""
     s = socket.socket(fam(server), socket.SOCK_DGRAM); s.connect((server, 53)); s.settimeout(0.5); got = 0
     for at_ in range(first, first + n, 32):
@@ -50,7 +50,7 @@ def sizes():
 def one_round(askers, first):
     """What a machine does all day: queries, connections, a page opened and closed, interfaces and services that come and go."""
     for (src, server), asker in askers.items():
-        asker.run(ask_many, server, 0, 1200); asker.run(ask_many, server, 0, 100, "soa.invalid"); asker.run(ask_tcp, server, 0, 20)
+        asker.run(ask_many, server, 0, 1200); asker.run(ask_many, server, 0, 100, "example.com"); asker.run(ask_many, server, 0, 100, "soa.invalid"); asker.run(ask_tcp, server, 0, 20)
         at(src, burst, FOREIGN[4], 443, 300); at(src, burst, FOREIGN[6], 443, 100); at(src, burst, CN[4], 443, 300)
         at(src, tcp, FOREIGN[4], 80); at(src, udp, FOREIGN[4], 443); at(src, datagrams, first, 400)
     sh("ip link add leak0 type dummy; ip link set leak0 up; ip addr add 10.77.0.1/24 dev leak0; ip link del leak0")
@@ -65,6 +65,8 @@ def tests_leak(fill=6000, warm=3, rounds=6):
     for (src, server), asker in askers.items():
         got = int(asker.run(ask_many, server, 0, fill))
         check(f"{fill} names, more than are kept, are answered", got > fill * 0.95, got)
+    got = sh(f"journalctl -u {rig.daemon} -o cat _PID=$(systemctl show -P MainPID {rig.daemon}) | grep -c failed")
+    check("every answer is recorded", got == "0", got)
     seen = []
     for n in range(warm + rounds):
         one_round(askers, n * 800); watching.read(3); seen.append(held())
