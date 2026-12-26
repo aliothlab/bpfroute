@@ -345,13 +345,32 @@ static int not_connected(int fd)
 	return -1;
 }
 
+/* the resolver of an outbound that is asked next */
+static const struct endpoint *resolver(__u8 out)
+{
+	const struct conf_out *o = &conf.outs[out];
+
+	return &o->dns[resolver_at[out] % o->ndns];
+}
+
+/* A resolver on this host, such as systemd-resolved, has a cache of its own
+ * and knows better when to empty it: the network may have changed.
+ */
+static bool caches_itself(const struct endpoint *e)
+{
+	const __u32 *a = e->ip.a;
+
+	if (is_v4(&e->ip))
+		return ntohl(a[3]) >> 24 == 127;
+	return !a[0] && !a[1] && !a[2] && a[3] == htonl(1);
+}
+
 /* A socket to the resolver of an outbound that leaves through that outbound,
  * whatever the rules say about this program.
  */
 static int upstream(__u8 out, int type)
 {
-	const struct conf_out *o = &conf.outs[out];
-	const struct endpoint *e = &o->dns[resolver_at[out] % o->ndns];
+	const struct endpoint *e = resolver(out);
 	struct sock_info info = { .kind = SOCK_NETNS_SELF, .forced = out + 1 };
 	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
 				   .sin6_port = e->port };
@@ -506,7 +525,7 @@ static void on_query(struct source *src)
 		answer(&client, &info.ipi6_addr, end);
 		return;
 	}
-	if (conf.dns_cache) {
+	if (conf.dns_cache && !caches_itself(resolver(out))) {
 		forget_if_told();
 		key_len = cache_key(msg, n, end, key, &flags, &room);
 	}

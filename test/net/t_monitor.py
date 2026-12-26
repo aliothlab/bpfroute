@@ -238,6 +238,10 @@ def tests_monitor():
         seen("a connection to an address that was resolved carries the name", lambda: at(HOST_DEFAULT, tcp, row["ips"][0], 80),
              {"t": "begin", "dir": "out", "dst": row["ips"][0], "name": qname})
     seen("the same query again: from the cache", lambda: at(HOST_DEFAULT, dns, "8.8.8.8", qname), {"t": "dns", "name": qname, "cached": True}, 1.5)
+    qname = unique("baidu.com")
+    for when in ("a query", "the same again"):
+        seen(f"{when} through a resolver of this host: not from the cache of this program", lambda: at(HOST_DEFAULT, dns, "8.8.8.8", qname),
+             {"t": "dns", "name": qname, "out": ids.get("direct"), "cached": False}, 1.5)
     qname = unique("example.com")
     row, rows = seen("c1 dns query", lambda: at(C1, dns, "8.8.8.8", qname),
                      {"t": "dns", "dir": "lan", "if": "vz-nspawn", "mac": macs[4], "name": qname}, 1.5)

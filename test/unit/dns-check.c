@@ -268,6 +268,36 @@ static void worth(void)
 	}
 }
 
+static void own_caches(void)
+{
+	static const struct {
+		const char *ip;
+		bool own;
+	} t[] = {
+		{ "127.0.0.53", true },
+		{ "127.0.0.1", true },
+		{ "127.255.255.255", true },
+		{ "::1", true },
+		{ "126.255.255.255", false },
+		{ "128.0.0.0", false },
+		{ "192.168.0.1", false },
+		{ "1.1.1.1", false },
+		{ "::", false },
+		{ "::2", false },
+		{ "fd00::1", false },
+		{ "2606:4700:4700::1111", false },
+	};
+	struct endpoint e;
+	size_t i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		e = (struct endpoint){ .ip.a[2] = MAPPED };
+		if (!inet_pton(AF_INET, t[i].ip, &e.ip.a[3]))
+			inet_pton(AF_INET6, t[i].ip, &e.ip);
+		check(t[i].ip, caches_itself(&e) == t[i].own);
+	}
+}
+
 static void noise(void)
 {
 	static const __u8 https[] = { 0, 1, 0, 0,  4, 0, 4, 8, 8, 8, 8,
@@ -303,8 +333,19 @@ static void noise(void)
 	}
 }
 
+static bool report(const char *what)
+{
+	bool ok = !failed;
+
+	printf("%s %s\n", ok ? "ok" : "not ok", what);
+	failed = 0;
+	return ok;
+}
+
 int main(void)
 {
+	bool ok;
+
 	questions();
 	answers();
 	hints();
@@ -312,7 +353,8 @@ int main(void)
 	refusals();
 	worth();
 	noise();
-	printf("%s [DNS-30] what the relay reads from the network\n",
-	       failed ? "not ok" : "ok");
-	return failed != 0;
+	ok = report("[DNS-30] what the relay reads from the network");
+	own_caches();
+	ok &= report("[CACHE-08] which resolvers have a cache of their own");
+	return !ok;
 }
