@@ -79,7 +79,7 @@ def tests_listing():
     section("13  bpfroute route: the outbound of an address and the connections to it that still exist")
     case("SHOW-01")
     def listed(dst, held):
-        return [l.strip() for l in sh(f"{rig.daemon} route {dst}").splitlines() if f" {held.port} -> " in l]
+        return [l.strip() for l in sh(f"{rig.daemon} route {dst}").splitlines() if f":{held.port} -> " in l]
 
     for v in (4, 6):
         h = Held(HOST_HK, FOREIGN[v])
@@ -105,10 +105,21 @@ def tests_listing():
     check("udp flows of a LAN host and of the host: listed with how long they have been idle",
           any("vz-nspawn" in l for l in got) and any(" host " in l for l in got) and all(int(l.split()[-2]) <= 120 for l in got), got[:4])
     case("SHOW-03")
-    got = sh(f"{rig.daemon} route {unique('reddit.com')}")
-    check("a name: the outbound its domain rule gives, and that outbound's dns", "[proton]" in got and "10.2.0.1" in got, got[:200])
-    got = sh(f"{rig.daemon} route https://{unique('example.com')}/path?x=1")
-    check("a URL: its host is what is asked", "[main]" in got and "ERR" not in got, got[:200])
+    for suffix, out, resolvers, addresses in (("reddit.com", "proton", "10.2.0.1, 2a07:b944::2:1", LEARNED),
+                                              ("example.com", "main", "1.1.1.1, 1.0.0.1", SITE)):
+        host = unique(suffix)
+        for what, arg in (("a name", host), ("a URL: its host is what is asked", f"https://{host}/path?x=1")):
+            got = sh(f"{rig.daemon} route {arg}").split("\n\n")
+            check(f"{what}: its outbound and who resolves it", got[0].splitlines() == [f"{host} -> {out}", f"  dns  {resolvers}"], got[0])
+            check(f"{what}: a block for each address, with its outbound",
+                  sorted(b.splitlines()[0] for b in got[1:]) == sorted(f"  {ip} -> {out}" for ip in addresses.values()), got[1:])
+    got = sh(f"{rig.daemon} route refused.example")
+    check("a name whose outbound is reject", got.splitlines() == ["refused.example -> reject", "  dns  refused"], got)
+    got = sh(f"{rig.daemon} route {(host := unique('invalid'))}").splitlines()
+    check("a name that does not exist: that there is no address, and why",
+          got[0] == f"{host} -> main" and len(got) == 3 and got[2].startswith("  no address: ") and len(got[2]) > 14, got)
+    got = sh(f"{rig.daemon} route 127.0.0.1 ::1")
+    check("two of this host's own addresses: a block for each", got == "127.0.0.1 -> local\n\n::1 -> local", got)
 
 
 UNITS = " ".join(f"shadowsocks-rust-{kind}" for kind in ("local@main", "local@hk", "local@proton", "server@main", "server@proton"))
