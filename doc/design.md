@@ -269,7 +269,7 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 
 - `Restart=always`：守护进程自己不会结束，不经 systemctl 的 SIGTERM 也要重新启动，不能当作使用者要停。
 - 命令行和监测要打开的表，经 `/run/bpfroute/bpf` 去找，它指向守护进程拿着的那个描述符。守护进程不在，它就打不开，于是说得准“没有在运行”。
-- `AssertPathExists=!/sys/fs/bpf/bpfroute`：公用的 bpffs 上还有手动运行的一份，或者以前版本的一份，就不启动，因为两份一起挂着谁也说不清结果。
+- `ExecStartPre=+/usr/bin/test ! -e /sys/fs/bpf/bpfroute`：手动运行的一份被强行杀掉，它的程序会留在公用的 bpffs 上。那时不启动，因为两份一起挂着谁也说不清结果；每 5 秒再看一次，和配置写错时一样，`systemctl stop` 随时停得下来。带 `+` 才看得到公用的 bpffs（`PrivateBPF=`）。不用 `AssertPathExists=`：条件不满足时 systemd 不改单元的状态，也就不丢描述符库，设为开机启动之后，重启会停在程序还挂着、守护进程不在的地方，`stop` 也停不掉（`unit.c:unit_submit_to_release_resources_queue`）。
 
 没有选的：再加一个单元替它在停的时候还原。守护进程不在时，要靠两个单元之间的依赖去推出是停还是重启。
 

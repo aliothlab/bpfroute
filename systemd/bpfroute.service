@@ -1,7 +1,6 @@
 [Unit]
 Description=Traffic splitting
 DefaultDependencies=no
-AssertPathExists=!/sys/fs/bpf/bpfroute
 After=local-fs.target systemd-sysusers.service
 Wants=network-pre.target bpfroute-server.path bpfroute-client.path
 Before=network-pre.target
@@ -9,6 +8,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
+ExecStartPre=+/usr/bin/test ! -e /sys/fs/bpf/bpfroute
 ExecStart=/usr/bin/bpfroute
 Restart=always
 RestartSec=5

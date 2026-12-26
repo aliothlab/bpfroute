@@ -338,7 +338,7 @@
 | STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop`；守护进程被杀、还没有重新启动时 `stop`，隔 0 到 0.3 秒各两次 | 前者原来的照常，后者本机不能发起连接；`stop` 之后没有一个程序还挂着，本机直连；再启动、停止一次之后规则、路由和 `accept_local` 也都还原 | R7 R8；`systemd.service(5)`：服务停了，描述符库就清空 |
 | STOP-06 | 看单元怎么写的 | 不随 `shutdown.target` 停 | R7 R8；`systemd.special(7)`：随关机停的单元才写 `Conflicts=shutdown.target` |
 | STOP-07 | `daemon-reload`、`daemon-reexec`，之后重启服务；守护进程不在、等着重新启动时 `daemon-reexec` | 什么都不变；之后的守护进程照样接得过来 | R7；systemd 263 `service_serialize()` 写下描述符库 |
-| STOP-08 | 公用的 bpffs 上已经有一份（手动运行的，或者两个单元的旧版本） | 不启动，说明是哪一个条件不满足；不留下任何东西 | W9；`systemd.unit(5)` 的 `AssertPathExists=` |
+| STOP-08 | 设为开机启动；公用的 bpffs 上已经有一份（手动运行后被强行杀掉的） | `restart` 报告失败，已经挂着的不动，每 5 秒再试；`stop` 之后什么都不留；停着时 `start` 也报告失败，不挂上任何东西；那一份没了，自己起来 | W9；`systemd.service(5)` 的 `ExecStartPre=` 和 `Restart=` |
 | STOP-09 | 关机，守护进程在；一个不随关机停、不理信号的程序不停地去连被规则拒绝的端口 | 从头到尾每一次都被拒绝，直到它自己结束 | R7 R8；`systemd-shutdown` 先对所有进程发 SIGTERM，再等它们结束 |
 | STOP-10 | 同上，但是关机时守护进程不在，正等着重新启动 | 所有单元停下之前照常拒绝；systemd 换成 `systemd-shutdown` 的前一刻起不再拒绝，也就是直连。这是预期的：程序不在，内核里的那一份只由 systemd 拿着，systemd 退出时放手 | 见 [design.md](design.md) 的“停和重启” |
 | FAIL-01 | 换上有错误的配置 | 不接受；原来的照常工作 | R7 W9 |

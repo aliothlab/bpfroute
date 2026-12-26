@@ -627,11 +627,18 @@ def tests_stop():
     check("and is found", len(set(was) & set(got)) == len(was) - 1, (was, got))
 
     case("STOP-08")
-    sh("mkdir /sys/fs/bpf/bpfroute"); got = sh(f"systemctl restart {unit} 2>&1; systemctl show -P ActiveState {unit}")
-    check("another one has its programs where everybody's are: this one does not start", got.endswith("\ninactive"), got)
+    sh(f"systemctl enable --runtime {unit}; mkdir /sys/fs/bpf/bpfroute"); was = links()
+    got = sh(f"systemctl restart {unit} 2>/dev/null; echo $?; systemctl show -P SubState {unit}")
+    check("another one has its programs where everybody's are: this one does not start, and tries again", got == "1\nauto-restart", got)
+    got = links(); check("what is attached stays", got == was, (was, got))
+    got = sh(f"systemctl stop {unit}; systemctl show -P ActiveState -P NFileDescriptorStore {unit}")
+    check("it can be stopped", got == "inactive\n0", got)
     got = wait_for(lambda: "ERR" * bool(links()) or "none")
     check("and nothing of it is attached", got == "none", links())
-    sh(f"rmdir /sys/fs/bpf/bpfroute; systemctl start {unit}")
+    got = sh(f"systemctl start {unit} 2>/dev/null; echo $?"); check("nor does it start from nothing", got == "1" and not links(), (got, links()))
+    sh("rmdir /sys/fs/bpf/bpfroute"); got = wait_for(lambda: sh(f"systemctl is-active {unit}").replace("activating", "ERR"), 15)
+    check("the other one gone, it starts by itself", got == "active" and links(), got)
+    sh(f"systemctl disable --runtime {unit}")
     wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[4], 80)); rig.relay = find_relay()
 
 
