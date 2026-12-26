@@ -174,7 +174,10 @@ def plain(name):
 
 
 def queries(rows):
-    return collections.Counter((r["source"], r["source_"], r["name"], r["type"], r["answer"], r["out"]) for r in rows)
+    got = collections.Counter()
+    for r in rows:
+        got[(r["source"], r["source_"], r["name"], r["type"], r["answer"], r["out"])] += int(r["times"])
+    return got
 
 
 def differ(a, b):
@@ -205,7 +208,8 @@ def main():
     for n, name in enumerate(("active", "closed")):
         check(f"{name}: every connection in one row, with its source, destination, rule and outbound: {sum(want[name].values())} in {len(want[name])}",
               flows(got[n]) == want[name], differ(flows(got[n]), want[name]))
-    check(f"every query: {sum(want['dns'].values())}", queries(got[2]) == want["dns"], differ(queries(got[2]), want["dns"]))
+    check(f"dns: every query in one row, with who asked, the answer and the outbound: {sum(want['dns'].values())} in {len(want['dns'])}",
+          queries(got[2]) == want["dns"] and len(got[2]) == len(want["dns"]), differ(queries(got[2]), want["dns"]))
     check("the numbers on the tabs are those of what is under them", got[3] == {k: sum(v.values()) for k, v in want.items()}, got[3])
     for rail, name in ((got[5], "active"), (got[7], "closed")):
         hosts, procs = [r for r in rail[1:] if not r["proc"]], [r for r in rail if r["proc"]]
@@ -310,7 +314,7 @@ def main():
     t.begin("out", dst="203.0.113.77", proc="tunnel", pid=1, proxy=True, out=0)
     rows, rail, active, inner = show(t.list, ("tab", "dns"), "rail", ("tab", "active"), "internal")
     got = {(r["source"], r["name"], r["type"]): (r["answer"], r["out"], r.get("out_")) for r in rows}
-    check("every query stands with who asked, the answer and the outbound it came through", got == {
+    check("every query stands with who asked, the answer and the outbound it came through", len(rows) == 8 and got == {
         ("fox", "a.example", "A"): ("198.51.100.7", "main", None), ("fox", "kept.example", "A"): ("198.51.100.7, 198.51.100.8", "main", "缓存"),
         ("192.168.9.5", "bad.example", "A"): ("NXDOMAIN", "main", None), ("192.168.9.5", "no.example", "A"): ("REFUSED", "拒绝", None),
         ("192.168.9.5", "odd.example", "A"): ("RCODE23", "main", None), (UNKNOWN, "nobody.example", "AAAA"): ("NODATA", "main", None),
@@ -318,6 +322,35 @@ def main():
     check("and the side counts queries", [(r["name"], r["count"]) for r in rail] == [("全部来源", 8), ("here", 5), (UNKNOWN, 3), ("fox", 2), ("192.168.9.5", 3)], rail)
     check("what the splitting itself needs is hidden until it is asked for", [r["source"] for r in active] == ["fox"] and
           sorted(r["source"] for r in inner) == ["fox", "resolved", "tunnel", UNKNOWN], (active, inner))
+
+    case("PAGE-16")
+    t = Told()
+    ask = lambda **over: t.dns("out", "a.example", proc="fox", **over)
+    seen = lambda rows: [(r["source"], r["name"], r["type"], r["answer"], r["out"], r["times"], r.get("out_")) for r in rows]
+    row = lambda times, cached=None, **over: tuple({"source": "fox", "name": "a.example", "type": "A", "answer": "198.51.100.7", "out": "main",
+                                                     "times": str(times), "cached": cached, **over}.values())
+    stages = []
+    for cached in (False, True, False):
+        ask(cached=cached); stages.append(list(t.list))
+    got = [seen(show(s, ("tab", "dns"))[0]) for s in stages]
+    check("asked, asked again and answered from the cache, asked anew after that: one row that counts, and says cached of the last time alone",
+          got == [[row(1)], [row(2, "缓存")], [row(3)]], got)
+    t.now += 90000; ask(pid=3)
+    check("a day later, by another process of the program: the row is still there and it is the same", seen(show(t.list, ("tab", "dns"))[0]) == [row(4)], "")
+    ask(ips=["198.51.100.8"]); ask(ips=["198.51.100.7", "198.51.100.8"]); ask(rcode=2, ips=[]); ask(ips=[]); ask(out=2); ask(qtype=28, ips=["2001:db8::7"])
+    t.dns("out", "b.example", proc="fox", pid=2); t.dns("out", "a.example", proc="hen", pid=2)
+    t.dns("lan", "a.example", src="192.168.9.5", **CARD); t.dns("lan", "a.example", src="192.168.9.6", **{**CARD, "mac": "02:00:00:00:00:02"})
+    t.dns("lan", "a.example", src="2001:db8::5", **CARD)
+    rows, tabs, rail, by_times, by_name = show(t.list, ("tab", "dns"), "tabs", "rail", ("sort", "times"), ("sort", "name"))
+    want = [row(2, source="192.168.9.5"), row(1, source="192.168.9.6"), row(1, source="hen"), row(1, name="b.example"), row(1, type="AAAA", answer="2001:db8::7"),
+            row(1, out="hk"), row(1, answer="NODATA"), row(1, answer="SERVFAIL"), row(1, answer="198.51.100.7, 198.51.100.8"), row(1, answer="198.51.100.8"), row(4)]
+    check("another answer, outbound, type, name, program or device is another row; another address of the device is not; the last asked first", seen(rows) == want, seen(rows))
+    check("the numbers on the tab and at the side are of queries", tabs["dns"] == 15 and [(r["name"], r["count"]) for r in rail] ==
+          [("全部来源", 15), ("here", 12), ("fox", 11), ("hen", 1), ("192.168.9.5", 2), ("192.168.9.6", 1)], (tabs, rail))
+    check("sorted by how often, the most first", [r["times"] for r in by_times] == ["4", "2"] + ["1"] * 9, by_times)
+    ask()
+    rows = seen(show(t.list, ("tab", "dns"))[0])
+    check("the answer that it had before: that row again, now the first", rows == [row(5), *want[:-1]], rows)
 
     case("PAGE-08")
     plain_page = show(recorded, *whole)
@@ -386,10 +419,14 @@ def main():
         t.dns("out", f"n{n}.example", proc="fox", pid=1)
     t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", proc="served", pid=2)
     t.list.insert(1, t.list.pop())
-    got = show(t.list, "tabs", "forget", "tabs", ("filter", "10.0.0.0"), "tabs", ("filter", "10.0.25.99"), "tabs")
-    check("a page left open keeps the last 5000 that are over, the last 5000 queries, and what is open",
-          got[0] == {"active": 1, "closed": 6500, "dns": 6500} and got[2] == {"active": 1, "closed": 5000, "dns": 5000}, (got[0], got[2]))
+    for _ in range(3):
+        t.dns("out", "n7.example", proc="fox", pid=1)
+    got = show(t.list, "tabs", "forget", "tabs", ("filter", "10.0.0.0"), "tabs", ("filter", "10.0.25.99"), "tabs",
+               ("filter", "n1500.example"), "tabs", ("filter", "n1501.example"), "tabs", ("filter", "n7.example"), "tabs")
+    check("a page left open keeps the last 5000 that are over, the last 5000 different queries, and what is open",
+          got[0] == {"active": 1, "closed": 6500, "dns": 6503} and got[2] == {"active": 1, "closed": 5000, "dns": 5003}, (got[0], got[2]))
     check("the oldest go first", got[4]["closed"] == 0 and got[6]["closed"] == 1, (got[4], got[6]))
+    check("of the queries those that were not asked again for the longest", [got[n]["dns"] for n in (8, 10, 12)] == [0, 1, 4], got[7:])
 
     case("PAGE-13")
     t = Told()
@@ -412,13 +449,16 @@ def main():
 
     case("PAGE-15")
     t = Told()
+    t.begin("out", proc="x", pid=1, dst="203.0.113.0", out=0, rule="final -> x")
+    t.dns("out", "a-long-name-0.example", proc="x", pid=1, out=0, cached=True, ips=[]); t.now += 59 * 60
     for n, out in enumerate((0, 1, 2, 254)):
         for _ in range(120):
             t.begin("out", proc="x", pid=1, dst=f"203.0.113.{n}", out=out, rule="final -> x")
-        t.dns("out", f"a-long-name-{n}.example", proc="x", pid=1, out=out)
+        for _ in range(12000 if n == 1 else 2):
+            t.dns("out", f"a-long-name-{n}.example", proc="x", pid=1, out=out, cached=True)
     for where in ("", "phone"):
         rows, cut, _, cut_dns, _, cut_dns_en, _, cut_en = show(t.list, ("tab", "active"), "cut", ("tab", "dns"), "cut", "lang", "cut", ("tab", "active"), "cut", path=where)
-        check(f"{where or 'a wide window'}: the head, the outbounds and the numbers fit, in both languages",
+        check(f"{where or 'a wide window'}: the head, the outbounds, the numbers and the times fit, in both languages",
               len(rows) == 4 and (cut, cut_dns, cut_en, cut_dns_en) == ([], [], [], []), (cut, cut_dns, cut_en, cut_dns_en))
 
 
