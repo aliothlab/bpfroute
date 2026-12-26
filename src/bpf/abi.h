@@ -339,8 +339,14 @@ enum {
 	STAT_MAX
 };
 
-/* what the kernel answers `bpfroute route` with */
-#define ROUTE_RECORDED 0x100
+/* What `bpfroute route` asks the kernel: the outbound of a connection to there
+ * from the caller, who is of this program, or of none.
+ */
+struct route_query {
+	struct endpoint to;
+	__u32 pad;
+	struct program program;
+};
 
 struct lpm4 {
 	__u32 len;
