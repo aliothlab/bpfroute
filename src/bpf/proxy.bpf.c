@@ -79,7 +79,7 @@ int tcp_listeners(struct bpf_iter__tcp *ctx)
 	info = bpf_sk_storage_get(&socks, skc, NULL, 0);
 	s = info && info->kind == SOCK_HERE ? see(SEEN_LISTEN) : NULL;
 	if (s) {
-		seen_by(s, info);
+		seen_by(s, info, identity_bits(info));
 		s->cookie = bpf_get_socket_cookie(skc);
 		if (skc->skc_family == AF_INET)
 			map4(&s->key.daddr, skc->skc_rcv_saddr);

@@ -136,7 +136,7 @@ static __always_inline int outgoing(struct bpf_sock_addr *ctx,
 	info->out = out;
 	s = see(SEEN_HOST);
 	if (s) {
-		seen_by(s, info);
+		seen_by(s, info, info->bits);
 		s->cookie = bpf_get_socket_cookie(ctx);
 		s->pid = bpf_get_current_pid_tgid() >> 32;
 		s->key.daddr = dst->ip;
@@ -523,7 +523,7 @@ int tcp_events(struct bpf_sock_ops *ops)
 			break;
 		s = see(SEEN_LISTEN);
 		if (s) {
-			seen_by(s, info);
+			seen_by(s, info, identity_bits(info));
 			s->cookie = bpf_get_socket_cookie(ops);
 			local_of(&s->key.daddr, ops);
 			s->key.dport = bpf_htons(port);

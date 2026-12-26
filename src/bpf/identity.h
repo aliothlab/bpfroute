@@ -45,7 +45,10 @@ static __always_inline void set_identity(struct sock_info *info, __u64 netns)
 	info->bits = identity_bits(info);
 }
 
-/* A socket made under an earlier configuration gets today's conditions. */
+/* A socket made under an earlier configuration gets today's conditions. Only
+ * for who has the socket locked: while programs are exchanged, those of the
+ * other configuration do the same.
+ */
 static __always_inline void refresh(struct sock_info *info)
 {
 	if (info->config == cfg.id || info->kind != SOCK_HERE)

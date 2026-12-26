@@ -41,9 +41,10 @@ static __always_inline void tell(struct seen *s)
 	bpf_ringbuf_submit(s, flags);
 }
 
-static __always_inline void seen_by(struct seen *s, struct sock_info *info)
+static __always_inline void seen_by(struct seen *s, struct sock_info *info,
+				    __u64 bits)
 {
-	s->bits = info->bits;
+	s->bits = bits;
 	s->pid = info->pid;
 	s->uid = info->uid;
 	s->flags = (info->forced ? SEEN_FORCED : 0) |
