@@ -776,6 +776,15 @@ static void add_element(struct set *set, const char *s)
 	set->names_len += n;
 }
 
+/* FNV-1a */
+static void note_text(const char *s, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		conf->digest = (conf->digest ^ (__u8)s[i]) * 0x100000001b3;
+}
+
 static void add_file(struct set *set, const char *name)
 {
 	const char *was_path = path;
@@ -793,6 +802,7 @@ static void add_file(struct set *set, const char *name)
 	line = 0;
 	while (getline(&text, &size, f) > 0) {
 		line++;
+		note_text(text, strlen(text));
 		text[strcspn(text, "#\n")] = '\0';
 		item = text + strspn(text, " \t\r");
 		item[strcspn(item, " \t\r")] = '\0';
@@ -1580,6 +1590,8 @@ void conf_read(const char *file, struct conf *c)
 			line += text[i] == '\n';
 		fail("unexpected zero byte");
 	}
+	conf->digest = 0xcbf29ce484222325;
+	note_text(text, n);
 	at = text;
 	next_line = 1;
 	seen = scan_sections();

@@ -47,7 +47,7 @@ def tests_unit():
     rules = ("\tunit(probe-unit.service, probe-early.service, probe-socket.service) -> hk\n"
              "\tunit(probe.slice) && dport(443) -> proton\n")
     kept = reconfigured(lambda t: t.replace("\tproc(probe-proc)", rules + "\tproc(probe-proc)"))
-    got = sh("bpftool prog show name cgroup_mkdir; ls /sys/fs/bpf/bpfroute/links")
+    got = sh("bpftool prog show name cgroup_mkdir; ls /run/bpfroute/bpf/links")
     check("the program is told of new cgroups", "cgroup_mkdir" in got and "cgroup_rmdir" in got, got)
     got = cgroups_known()
     check("the two units that were running are known",
@@ -124,7 +124,7 @@ def tests_unit():
 
     case("UNIT-07")
     reconfigured(kept)
-    got = sh("bpftool prog show name cgroup_mkdir; ls /sys/fs/bpf/bpfroute/links")
+    got = sh("bpftool prog show name cgroup_mkdir; ls /run/bpfroute/bpf/links")
     check("without unit() the program is not told of cgroups", "cgroup_mkdir" not in got, got)
     got = started(f"{run} --wait --pipe --unit=probe-unit {here} {FOREIGN[4]} 80")
     check("without the rule: the unit -> main", via(got, "main", FOREIGN[4], 80), got)

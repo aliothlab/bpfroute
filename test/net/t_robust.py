@@ -105,7 +105,7 @@ def tests_robust():
         if not via(got, "main", FOREIGN[v], 80):
             print(sh(f"bpfroute route {FOREIGN[v]}; ss -uanp | grep -c ss-local; ss -uanp | grep sslocal | head -8; "
                      "journalctl -u shadowsocks-rust-local@main -u bpfroute -n 12 --no-pager | cut -c1-200; "
-                     "bpftool map dump pinned /sys/fs/bpf/bpfroute/config/outbounds 2>&1 | head -20"))
+                     "bpftool map dump pinned /run/bpfroute/bpf/config/outbounds 2>&1 | head -20"))
 
 
 def tests_hard():
@@ -257,7 +257,7 @@ def tests_hard():
         leaked = rig.world.new()
         check(f"{rig.daemon} never came up after boot: nothing left this host", not leaked, leaked[:2])
         for what, packet, passes in while_shut():
-            got = verdict(f"/sys/fs/bpf/{rig.daemon}/links/not_ready", packet)
+            got = verdict("not_ready", packet)
             check(f"{rig.daemon} never came up after boot: {what} {'passes' if passes else 'is dropped'}", got == passes, got)
         got = at(HOST_DEFAULT, tcp, "127.0.0.1", 5201)
         check(f"{rig.daemon} never came up after boot: loopback works", got == "pong", got)
@@ -392,6 +392,15 @@ def tests_exchange():
             for v in (4, 6):
                 reach(f"{when}: {who}", src, LEARNED[v], 80, "proton")
 
+    def run_by_hand():
+        """The configuration as it is, by a daemon that keeps what is in the kernel where one of another configuration finds it."""
+        p = subprocess.Popen([rig.daemon], stderr=subprocess.PIPE, text=True)
+        for line in p.stderr:
+            if "ready" in line:
+                break
+        rig.relay = find_relay()
+        return p
+
     def start_with(instead, conf="swapped"):
         """Another configuration, begun in a mount namespace where the last step before the programs are attached is `instead`."""
         return subprocess.Popen(["unshare", "-m", "sh", "-c",
@@ -399,8 +408,9 @@ def tests_exchange():
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     case("EXCH-01")
-    sh(rig.flush); learnt(); decided("before")
-    leave(); sh(f"mkfifo {fifo}")
+    stop(); d = run_by_hand()
+    learnt(); decided("before")
+    d.kill(); d.wait(); sh(f"mkfifo {fifo}")
     p = start_with(fifo)
     held = lambda: "held" if "wait_for_partner" in sh(f"cat /proc/{p.pid}/stack") else "ERR not yet"
     check("the domain conditions change places; all is loaded, nothing is attached yet", wait_for(held, 120) == "held", sh(f"cat /proc/{p.pid}/stack"))
@@ -420,7 +430,7 @@ def tests_exchange():
     decided("exchanged")
     p.kill(); p.wait()
     case("EXCH-05")
-    sh(f"systemctl start {rig.daemon}"); leave()
+    d = run_by_hand(); d.kill(); d.wait()
     open(f"{RUN}/renamed.conf", "w").write(re.sub(r"^\tmain \{", "\tother {", kept, count=1, flags=re.M).replace("-> main", "-> other"))
     flow = Flow(HOST_DEFAULT, "udp", FOREIGN[4]); flow.read()
     p = start_with(fifo, "renamed"); wait_for(held)
@@ -452,9 +462,13 @@ def tests_exchange():
     p.kill(); p.wait(); os.unlink(fifo)
     for name in ("swapped", "renamed", "rerouted"):
         os.unlink(f"{RUN}/{name}.conf")
-    sh(f"systemctl start {rig.daemon}"); rig.relay = find_relay()
+    d = run_by_hand()
     decided("and back again")
     check("and the rule and routes with them", numbers() == (2, 0, 2, 0), numbers())
+    d.send_signal(signal.SIGINT); d.wait()
+    got = (numbers(), os.path.exists("/sys/fs/bpf/bpfroute"), links())
+    check("interrupted: nothing is left of it", got == ((0, 0, 0, 0), False, []), got)
+    sh(f"systemctl start {rig.daemon}"); rig.relay = find_relay()
 
 
 def conf_error(text):
@@ -462,12 +476,25 @@ def conf_error(text):
     kept = open(path).read(); open(path, "w").write(text(kept)); return path, kept
 
 
+def links():
+    """The numbers of the links of every program that this one attaches, wherever they are pinned."""
+    progs = {p["id"] for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in OURS}
+    return sorted(l["id"] for l in json.loads(sh("bpftool -j link show")) if l.get("prog_id") in progs)
+
+
+def link_exists(id):
+    BPF_LINK_GET_FD_BY_ID, NR_BPF = 30, 321
+    attr = ctypes.create_string_buffer(struct.pack("I", id), 128)
+    fd = ctypes.CDLL(None, use_errno=True).syscall(NR_BPF, BPF_LINK_GET_FD_BY_ID, attr, len(attr))
+    if fd >= 0:
+        os.close(fd)
+    return fd >= 0
+
+
 def attached():
     """Everything there is of it in the kernel, by the numbers that a new one would not have."""
-    links = [f"{l['id']} {l.get('pinned')}" for l in json.loads(sh("bpftool -jf link show"))
-             if any("/bpfroute/" in p for p in l.get("pinned", []))]
-    return "\n".join(links + [sh("ip rule show prio 900; ip -6 rule show prio 900; ip route show table 100; ip -6 route show table 100;"
-                                 "ls /sys/fs/bpf | grep bpfroute; cat /proc/sys/net/ipv4/conf/lo/accept_local")])
+    return "\n".join([str(links()), sh("ip rule show prio 900; ip -6 rule show prio 900; ip route show table 100; ip -6 route show table 100;"
+                                       "ls /sys/fs/bpf | grep bpfroute; ls /run/bpfroute; cat /proc/sys/net/ipv4/conf/lo/accept_local")])
 
 
 def tests_stop():
@@ -477,42 +504,54 @@ def tests_stop():
                 for proto, fn in (("tcp", tcp), ("udp", udp))]
     path, kept = conf_error(lambda t: t)
     stop(); sh(f"systemctl start {unit}"); rig.relay = find_relay()
-    lsm = "/sys/fs/bpf/bpfroute/links/unix_connect"
-    same = lambda: "\n".join(l for l in attached().splitlines() if lsm not in l)
+    # the link of an LSM program takes no other program: that one is attached anew
+    lsm = json.loads(sh("bpftool -j link show pinned /run/bpfroute/bpf/links/unix_connect"))["id"]
+    was = [n for n in links() if n != lsm]
+    kept_on = lambda: set(was) <= set(links()) and sh("cat /proc/sys/net/ipv4/conf/lo/accept_local") == "1"
 
     case("STOP-01")
     flows = {f"{who} {proto}": Flow(src, proto, FOREIGN[4]) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for proto in ("tcp", "udp")}
     for f in flows.values():
         f.read()
-    was = same()
-    watch = subprocess.Popen(["sh", "-c", "while sleep 0.02; do systemctl show -P ActiveState bpfroute-attached; ls /sys/fs/bpf/bpfroute/links/connect4; done 2>&1"],
-                             stdout=subprocess.PIPE, text=True, start_new_session=True)
+    seen, over = set(), threading.Event()
+
+    def watch():
+        while not over.wait(0.02):
+            seen.update(link_exists(n) for n in was)
+
+    watcher = threading.Thread(target=watch); watcher.start()
     for _ in range(2):
         sh(f"systemctl restart {unit}")
-    os.killpg(watch.pid, signal.SIGKILL); seen = sorted(set(watch.communicate()[0].split()))
-    check("systemctl restart: the same links, rules, routes and sysctl", same() == was, f"{was}\n{same()}")
-    check("and not for a moment were they gone", seen == ["/sys/fs/bpf/bpfroute/links/connect4", "active"], seen)
+    over.set(); watcher.join()
+    check("systemctl restart: the same links and sysctl", kept_on(), f"{was}\n{attached()}")
+    check("and not for a moment were they gone", seen == {True}, seen)
     for what, f in flows.items():
         got = f.again()
         check(f"and an open flow goes on: {what}", f"src={EXIT['main'][4]}" in got, got)
 
     case("STOP-02")
     for sig in ("KILL", "TERM"):
-        sh(f"kill -{sig} $(systemctl show -P MainPID {unit})"); time.sleep(1)
-        got = sh(f"systemctl is-active {unit}")
-        check(f"somebody sends SIG{sig}: systemd is about to start it again", got == "activating", got)
-        check("and what is in the kernel is as it was", same() == was, same())
+        got = leave(sig)
+        check(f"somebody sends SIG{sig}: systemd is about to start it again", got == "auto-restart", got)
+        check("and what is in the kernel is as it was", kept_on(), attached())
+        for command in ("stat", "flush", f"route {FOREIGN[4]}", "route example.com"):
+            got = sh(f"bpfroute {command} 2>&1; echo $?")
+            check(f"meanwhile bpfroute {command} says that none runs", got == "bpfroute: bpfroute is not running\n1", got)
         for who, src, v, proto, fn in everyone[:4]:
             got = at(src, fn, FOREIGN[v], 80)
             check(f"meanwhile {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
+        soon()
         got = wait_for(lambda: "ERR" * (sh(f"systemctl is-active {unit}") != "active") or "active", 60)
-        check("and it comes back", got == "active", got)
+        check("and it comes back by itself", got == "active", got)
+        check("and has taken over what was there", kept_on(), attached())
 
     case("STOP-03")
     got = stop()
-    check("systemctl stop: the unit of what is attached ends as well", got == "inactive", got)
+    check("systemctl stop: it has stopped, and not failed", got == "inactive", got)
     got = attached()
-    check("links, maps, rules and routes are gone, accept_local is as it was", got == "0", got)
+    check("links, maps, rules and routes are gone, accept_local is as it was", got == "[]\n0", got)
+    got = sh("bpfroute stat 2>&1; echo $?")
+    check("and bpfroute stat says that none runs", got == "bpfroute: bpfroute is not running\n1", got)
     rig.world.mark()
     for who, src, v, proto, fn in everyone:
         got = at(src, fn, FOREIGN[v], 80)
@@ -532,25 +571,52 @@ def tests_stop():
 
     case("STOP-05")
     try:
-        open(path, "w").write(kept + "nonsense\n")
-        for before in ("", "stop"):
-            if before:
+        for what in ("it ran", "it was stopped"):
+            if what == "it was stopped":
                 stop()
-            sh(f"systemctl restart {unit}"); got = attached()
-            check(f"it cannot come up{', after a stop' * bool(before)}: something stays attached", got != "0" and "bpfroute" in got, got)
-            stop(); got = attached()
-            check("systemctl stop: nothing does", got == "0", got)
+            open(path, "w").write(kept + "nonsense\n")
+            sh(f"systemctl restart {unit}"); got = links()
+            check(f"{what}, and cannot come up: something stays attached", got != [], got)
+            sh(f"systemctl restart {unit}"); again = links()
+            check("nor at the next try: the same does", again == got, (got, again))
+            stop(); got = wait_for(lambda: "ERR" * bool(links()) or "none")
+            check("systemctl stop: nothing does", got == "none", links())
             got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
             check("and this host connects directly", via(got, "direct", FOREIGN[4], 80), got)
+            open(path, "w").write(kept); sh(f"systemctl start {unit}"); stop(); got = attached()
+            check("started and stopped once more: nothing is left at all", got == "[]\n0", got)
+        sh(f"systemctl start {unit}")
+        for n in range(8):
+            sh(f"systemctl kill -s KILL {unit}; sleep 0.{n % 4}; systemctl stop {unit}")
+            got = wait_for(lambda: "ERR" * bool(links()) or "none")
+            check(f"killed, and stopped before it is back, {n % 4} tenths of a second later: nothing stays", got == "none", links())
+            sh(f"systemctl start {unit}")
     finally:
         open(path, "w").write(kept); sh(f"systemctl start {unit}")
 
     case("STOP-06")
-    for u in (unit, f"{rig.daemon}-attached.service"):
-        got = sh(f"systemctl show -P Conflicts -P Before {u}")
-        check(f"shutting down does not stop {u}", "shutdown.target" not in got, got)
-    got = sh(f"systemctl stop {rig.daemon}-attached 2>&1; systemctl restart {rig.daemon}-attached 2>&1; systemctl is-active {unit}")
-    check("nobody stops what is attached by itself", got.count("refused") == 2 and got.endswith("\nactive"), got)
+    got = sh(f"systemctl show -P Conflicts -P Before {unit}")
+    check("shutting down does not stop it", "shutdown.target" not in got, got)
+
+    case("STOP-07")
+    was = links()
+    for command in ("daemon-reload", "daemon-reexec"):
+        sh(f"systemctl {command}; sleep 1"); got = links()
+        check(f"systemctl {command}: nothing changes", got == was, (was, got))
+        sh(f"systemctl restart {unit}"); got = links()
+        check("and a restart after it finds what was there", len(set(was) & set(got)) == len(was) - 1, (was, got))
+        was = got
+    leave("KILL"); sh("systemctl daemon-reexec; sleep 1"); got = links()
+    check("daemon-reexec while it waits to be started again: it stays attached", got == was, (was, got))
+    back(); got = links()
+    check("and is found", len(set(was) & set(got)) == len(was) - 1, (was, got))
+
+    case("STOP-08")
+    sh("mkdir /sys/fs/bpf/bpfroute"); got = sh(f"systemctl restart {unit} 2>&1; systemctl show -P ActiveState {unit}")
+    check("another one has its programs where everybody's are: this one does not start", got.endswith("\ninactive"), got)
+    got = wait_for(lambda: "ERR" * bool(links()) or "none")
+    check("and nothing of it is attached", got == "none", links())
+    sh(f"rmdir /sys/fs/bpf/bpfroute; systemctl start {unit}")
     wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[4], 80)); rig.relay = find_relay()
 
 
@@ -580,17 +646,16 @@ def tests_failure():
     check("and it is started again", not got.startswith("ERR"), got)
 
     case("FAIL-03")
-    leave(); rig.world.mark()
+    rig.world.mark()
     for n in range(12):
-        p = subprocess.Popen([f"/usr/bin/{rig.daemon}"], stderr=subprocess.DEVNULL)
+        sh(f"systemctl kill -s KILL {unit}; systemctl start --no-block {unit}")
         time.sleep(0.05 + 0.12 * n)
         for src in (HOST_DEFAULT, C1):
             at(src, burst, FOREIGN[4], 443, 3)
-        p.kill(); p.wait()
     time.sleep(0.5)
     leaked = [e for e in rig.world.new() if e["src"] in HOST.values() and FOREIGN[4] in e["dst"]]
     check("killed at twelve moments of its start, under traffic: nothing leaves directly", not leaked, leaked[:2])
-    sh(f"systemctl start {unit}")
+    sh(f"systemctl restart {unit}")
     for who, src, v, proto, fn in probes:
         got = wait_for(lambda: at(src, fn, FOREIGN[v], 80))
         check(f"and started whole: {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
@@ -598,8 +663,6 @@ def tests_failure():
     case("FAIL-04")
     got = sh(f"{rig.daemon} 2>&1; echo $?")
     check("a second one beside it refuses to run", got.endswith("\n1"), got)
-    got = sh(f"{rig.daemon} unload 2>&1; echo $?")
-    check("unload while it runs refuses", got.endswith("\n1"), got)
     got = at(HOST_DEFAULT, udp, FOREIGN[4], 80)
     check("and nothing changed", via(got, "main", FOREIGN[4], 80), got)
 
@@ -607,7 +670,7 @@ def tests_failure():
     stop(); sh(f"mkdir -p {drop}; printf '[Service]\\nLimitNOFILE=24\\nLimitNOFILESoft=24\\n' > {drop}/few.conf;"
        "systemctl daemon-reload")
     sh(f"systemctl start {unit}"); rig.world.mark()
-    got = sh(f"systemctl is-active {unit}; ls /sys/fs/bpf/{rig.daemon}/links")
+    got = sh(f"systemctl is-active {unit}; bpftool prog show name not_ready")
     check("the kernel refuses part of it: it does not come up, and says so", not got.startswith("active") and "not_ready" in got, got)
     for who, src, v, proto, fn in probes:
         got = at(src, fn, CN[v], 80)
@@ -617,5 +680,5 @@ def tests_failure():
     sh(f"rm -r {drop}; systemctl daemon-reload; systemctl reset-failed {unit}; systemctl restart {unit}"); time.sleep(1)
     got = wait_for(lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80))
     check("the cause gone: it comes up, and lets go of what kept the host from connecting",
-          via(got, "main", FOREIGN[4], 80) and "not_ready" not in sh(f"ls /sys/fs/bpf/{rig.daemon}/links"), got)
+          via(got, "main", FOREIGN[4], 80) and not sh("bpftool prog show name not_ready"), got)
     rig.relay = find_relay()

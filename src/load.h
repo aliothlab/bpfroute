@@ -28,8 +28,9 @@ void hooks_check_connect(void);
 void hooks_check_cgroup(void);
 void units_find(int cgroup);
 
+void prog_recover(void);
 void prog_block_until_ready(const char *config);
-void prog_load(void);
+void prog_load(const char *config);
 void prog_watch_binds(void);
 void prog_attach_all(void);
 bool prog_find_listeners(void);

@@ -65,6 +65,7 @@ src/
   net.c    netlink：接口、地址、路由规则
   units.c  hooks.c show.c util.c
   log.c    日志，说什么见 log.md
+  state.c  守护进程不在时留下的：钉住的表和链接、改过的系统设置
   entry.c  读写内核里的程序写的哈希表  publish.c  写守护进程自己的
   stats.c  失败计数：读内核的，记守护进程自己的
   conf.c   配置语言      table.c  地址表
@@ -179,7 +180,7 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 1. 新配置先完整地读一遍，有错就退出，内核里的一切不动。
 2. 出站按名字、端口、所有者对上原来的位置；对不上的拿新位置和新的 `gen`。LAN 主机的流里记的是位置，所以出站在配置里换顺序不影响任何连接（R2）。
 3. 装入新的程序和表。两套程序都看得懂的表沿用：套接字信息、流、改写过的连接。问过的名字也沿用（`domain_names`）。和配置绑在一起的，新程序有自己的一份：拿问过的全部名字对新配置的条件和 `must` 重新算一遍，放进新的 `domains`，所以新加的、改了的 `domain()` 条件和 `must` 对已经问过的地址立刻成立，和一开始就是新配置的结果一样；代理的套接字重新登记一遍。旧的一份不动。这时写这些表的旧守护进程已经退出，新的还没有开始回答，算的过程中不会有新的记录。
-4. 新配置自己的那几张表钉在 `/sys/fs/bpf/bpfroute/config/`。整个目录用 `renameat2(RENAME_EXCHANGE)` 一步换过去，谁打开它看到的都是同一套配置。
+4. 新配置自己的那几张表钉在 `config/` 目录里。整个目录用 `renameat2(RENAME_EXCHANGE)` 一步换过去，谁打开它看到的都是同一套配置。
 5. 逐个替换挂载点。任何时刻每个挂载点上都有程序，不是旧的就是新的。
 6. 删掉新配置里没有的挂载点，再删掉只有旧程序需要的路由规则。
 
@@ -201,13 +202,26 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 
 ## 停和重启
 
-`systemctl restart` 对守护进程来说就是停一次再启动一次，收到的是同一个 SIGTERM，它分不出来，也不该猜。分得出来的是 systemd，所以把内核里的那一份交给另一个单元 `bpfroute-attached.service`：它没有进程，停的时候运行 `bpfroute unload`；`bpfroute.service` 需要它，而它写着 `StopWhenUnneeded=yes`。需要它的单元停了，没有任务在排队，也不等着自动重启，systemd 才停它（`unit_is_unneeded()`）。重启是一个任务，停下的那一半做完时它还在；崩溃之后等着重试的 5 秒也不算停。
+分得出停和重启的是 systemd，不是守护进程，所以由 systemd 拿着内核里的那一份，停了就放手。
+
+钉在 bpffs 上的东西，在那个 bpffs 没有了的时候自己消失：链接摘下，表释放。服务有一个自己的 bpffs（`PrivateBPF=yes`），别的程序看不到，也不会动它。守护进程把它的描述符交给 systemd 的描述符库（`FileDescriptorStoreMax=1`，`sd_pid_notify_with_fds(3)`），下一个守护进程启动时拿回来。
+
+| 发生了什么 | 描述符库 | 内核里的 |
+| --- | --- | --- |
+| `systemctl restart`，换配置 | systemd 留着 | 不变，新的守护进程逐个接过来 |
+| 守护进程崩溃、被杀，5 秒后自动重启 | 留着 | 不变 |
+| `daemon-reload`、`daemon-reexec` | 留着 | 不变 |
+| `systemctl stop`，不论守护进程在不在 | 丢掉 | 全部消失 |
+| 关机、重启机器，守护进程在 | systemd 在最后一步之前丢掉 | 守护进程自己还拿着一个，等别的程序都结束了才退出，所以一直拦到最后 |
+| 关机、重启机器，守护进程恰好不在（刚崩溃，或者配置写错起不来） | 同上 | 随之消失。那时还没有结束的程序可以直连。程序不在，没有人替它撑到最后，这是预期的行为 |
+
+规则、路由和 `accept_local` 不是 BPF 的东西，不跟着描述符走，由守护进程还原：`systemctl stop` 发的是 SIGINT，`restart` 发的是 SIGTERM（`KillSignal=`、`RestartKillSignal=`）。收到 SIGINT 就摘下链接、删掉规则和路由、把 `accept_local` 改回去；收到 SIGTERM 就只是退出。改之前是什么，写在 `/run/bpfroute/state` 里，在哪一步被杀掉，下一个都接得着。守护进程恰好不在时 `stop`，链接和表照样消失，规则、路由和 `accept_local` 会留到下次启动或者关机：没有程序打标记，那条规则谁也匹配不到，`accept_local` 只管 `lo` 上收不收源地址是本机的包，都不影响流量。
 
 - `Restart=always`：守护进程自己不会结束，不经 systemctl 的 SIGTERM 也要重新启动，不能当作使用者要停。
-- 两个单元都不写 `Conflicts=shutdown.target`：关机时别的程序还在收尾，这时还原就会漏出去。守护进程由最后的 systemd-shutdown 结束，内核里的一直留到内核停下。
-- 还原在 `systemctl stop` 返回之后紧接着进行；马上 `start` 的话，systemd 等它做完。
+- 命令行和监测要打开的表，经 `/run/bpfroute/bpf` 去找，它指向守护进程拿着的那个描述符。守护进程不在，它就打不开，于是说得准“没有在运行”。
+- `AssertPathExists=!/sys/fs/bpf/bpfroute`：公用的 bpffs 上还有手动运行的一份，或者以前版本的一份，就不启动，因为两份一起挂着谁也说不清结果。
 
-没有选的：把链接放进 systemd 的描述符库（`FileDescriptorStoreMax=`），`stop` 时随描述符消失。规则、路由和 `accept_local` 不跟着描述符走，仍然要有人分清停和重启；网页和命令行要打开的表也没有了路径。
+没有选的：再加一个单元替它在停的时候还原。守护进程不在时，要靠两个单元之间的依赖去推出是停还是重启。
 
 ## 第一次启动
 

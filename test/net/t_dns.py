@@ -150,7 +150,7 @@ def tests_cache():
     qname = unique("reddit.com")
     at(HOST_DEFAULT, dns, "127.0.0.1", qname)
     reach("host, the name just asked:", HOST_DEFAULT, LEARNED[4], 80, "proton", ("tcp",))
-    table = "/sys/fs/bpf/bpfroute/config/domains"
+    table = "/run/bpfroute/bpf/config/domains"
     for e in json.loads(sh(f"bpftool -j map dump pinned {table}")):
         sh(f"bpftool map delete pinned {table} key hex {' '.join(b[2:] for b in e['key'])}")
     reach("host, the records of the address deleted:", HOST_DEFAULT, LEARNED[4], 80, "main", ("tcp",))

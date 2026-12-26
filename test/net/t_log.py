@@ -3,7 +3,7 @@ from lib import *
 
 DROP = "/run/systemd/system/bpfroute.service.d"
 CONF = "/etc/bpfroute/bpfroute.conf"
-LINKS = "/sys/fs/bpf/bpfroute/links"
+LINKS = "/run/bpfroute/bpf/links"
 LEVEL = {"3": "err", "4": "warning", "5": "notice", "6": "info", "7": "debug"}
 ENDS = "received SIGTERM, shutting down, programs still attached"
 
@@ -18,7 +18,7 @@ class Journal:
         sh("journalctl --sync")
         after = f"--after-cursor='{self.cursor}'" if self.cursor else "-n 1"
         out = []
-        for line in sh(f"journalctl -t bpfroute -u bpfroute -u bpfroute-attached -o json -p {least} {after}").splitlines():
+        for line in sh(f"journalctl -t bpfroute -u bpfroute -o json -p {least} {after}").splitlines():
             e = json.loads(line)
             out.append((LEVEL[e["PRIORITY"]], e["MESSAGE"]))
         self.cursor = sh("journalctl -n 0 --show-cursor").split("cursor: ")[1]
@@ -109,7 +109,7 @@ def tests_log():
     case("LOG-13")
     stop()
     said("stopped: what is undone", log.new(),
-         [("info", ENDS), ("info", f"load: detached {links} links"), None, ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
+         [("info", "received SIGINT, shutting down"), ("info", f"load: detached {links} links"), None, ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
          [routing("removed")])
     restart(); time.sleep(1); log.new()
 
@@ -215,7 +215,7 @@ def tests_log():
     log.new(); ok = restart(); leave(); got = log.new()
     check("the kernel refuses the programs: the last line is an error",
           not ok and got[-1][0] == "err" and got[-1][1].startswith("load: BPF program load failed: "), got[-3:])
-    sh(f"rm -r {DROP}; systemctl daemon-reload; systemctl reset-failed bpfroute"); restart(); time.sleep(1)
+    sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); time.sleep(1)
     got = log.new()
     check("started after that: this host still starts nothing, until it is ready",
           got[1] == ("info", "load: still rejecting outgoing connections until startup is finished") and
@@ -253,12 +253,11 @@ def tests_log():
     for command in ("check", "stat", "flush", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
         check(f"bpfroute {command.split()[0]} that succeeds says nothing", got == "0", got)
-    stop(); got = sh("bpfroute unload 2>&1; echo $?")
-    check("nor does bpfroute unload with nothing left to undo", got == "0", got)
+    stop()
     got = sh("timeout -s INT 12 bpfroute run 2>&1 >/dev/null").splitlines()
     check("in a terminal the service says the same, without levels",
           all(l.startswith("bpfroute: ") for l in got) and "bpfroute: ready" in got
-          and got[-1] == "bpfroute: received SIGINT, shutting down, programs still attached", got[-3:])
+          and "bpfroute: received SIGINT, shutting down" in got and got[-1] == "bpfroute: load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0", got[-6:])
     log.new(); restart(); time.sleep(1)
     rig.relay = find_relay()
 

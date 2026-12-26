@@ -21,6 +21,7 @@
 #include "entry.h"
 #include "publish.h"
 #include "records.h"
+#include "state.h"
 #include "stats.h"
 
 int pin_open(const char *name)
@@ -28,6 +29,8 @@ int pin_open(const char *name)
 	char path[64];
 	int fd;
 
+	if (access(PIN_DIR, F_OK))
+		die("bpfroute is not running");
 	snprintf(path, sizeof(path), PIN_DIR "/%s", name);
 	fd = bpf_obj_get(path);
 	if (fd < 0)
@@ -444,8 +447,25 @@ static void route_address(const struct ip *dst, int indent)
 	lines_free(&connections);
 }
 
-/* Who answers a query for the name from a process that no condition names,
- * by the configuration file, and the addresses the name has now.
+/* The configuration that the daemon runs. Its conditions have numbers that only
+ * the same text gives again.
+ */
+static void read_conf(void)
+{
+	struct state state;
+
+	close(pin_open("config/route"));
+	state = state_read();
+	if (state.abi != ABI)
+		die("the bpfroute that runs is of another version, restart it");
+	conf_read(state.config, &conf);
+	if (conf.digest != state.digest)
+		die("%s or a list it names has changed, restart bpfroute first",
+		    state.config);
+}
+
+/* Who answers a query for the name from a process that no condition names, and
+ * the addresses the name has now.
  */
 static void route_name(const char *name)
 {
@@ -457,7 +477,7 @@ static void route_name(const char *name)
 	__u64 bits;
 
 	if (!conf.nouts)
-		conf_read(CONF_PATH, &conf);
+		read_conf();
 	bits = conf_domain_bits(&conf, name);
 	for (i = 0; (bits & conf.routes[i].match) != conf.routes[i].match; i++)
 		;

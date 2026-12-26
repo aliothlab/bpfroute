@@ -13,7 +13,9 @@
 /* an IPv4 address is kept as an IPv4-mapped IPv6 one */
 #define MAPPED htonl(0xffff)
 
-#define PIN_DIR "/sys/fs/bpf/bpfroute"
+#define RUN_DIR "/run/bpfroute"
+/* leads to where the daemon that runs pins what it has in the kernel */
+#define PIN_DIR RUN_DIR "/bpf"
 /* what belongs to the configuration in use alone */
 #define CONFIG_DIR PIN_DIR "/config"
 #define CGROUP "/sys/fs/cgroup"
@@ -38,9 +40,6 @@ bool is_zero(const struct ip *ip);
 const char *ip_str(const struct ip *ip);
 
 extern struct conf conf;
-
-/* What a run of this program, of any version, left in the system. */
-struct load_info load_info_read(__u32 which);
 
 /* the descriptor of what is pinned under this name */
 int pin_open(const char *name);

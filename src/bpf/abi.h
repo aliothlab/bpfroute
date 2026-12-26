@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/bpf.h>
 
-#define ABI 16
+#define ABI 17
 
 #define LOOPBACK_IFINDEX 1
 
@@ -299,19 +299,6 @@ struct dns_query_src {
 	struct program program;
 	__u32 ifindex;
 	__u32 pad;
-};
-
-/* the one that runs, and the one whose routing rule is still to be removed */
-enum { LOAD_INFO_NOW, LOAD_INFO_BEFORE, LOAD_INFO_MAX };
-
-struct load_info {
-	__u32 abi;
-	__u32 mark_tproxy;
-	__u32 rule_priority;
-	__u32 rule_table;
-	__u16 relay_port;
-	__u8 accept_local;
-	__u8 pad;
 };
 
 /* What `bpfroute stat` shows; doc/stat.md says what each means. The ones from

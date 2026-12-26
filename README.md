@@ -24,7 +24,7 @@ make check
 sudo make install
 ```
 
-装下 `/usr/bin/bpfroute`、`bpfroute.service` 和它带着的 `bpfroute-attached.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）。只有这一个程序。
+装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）。只有这一个程序。
 
 还有 bash、zsh、fish 的补全，在各自规定的目录里：Tab 补全子命令，`run` 和 `check` 后面补全文件，`route` 后面补全这台机器知道的主机名。bash 要装 `bash-completion` 才会去读它（zsh 要在 `.zshrc` 里启用过 `compinit`），开着的终端要重新打开。
 
@@ -267,7 +267,7 @@ bpfroute check
 
 | | 启动时 | `systemctl stop` 时 |
 | --- | --- | --- |
-| `/sys/fs/bpf/bpfroute/` | 内核里的程序和表 | 删掉 |
+| `/run/bpfroute/` | 内核里的程序和表的入口（在服务自己的 bpffs 里，别的程序看不到），改过系统的什么 | 删掉 |
 | 路由规则 `fwmark mark.tproxy lookup rule.table`，IPv4 和 IPv6 | 装上，被别的程序删掉就补回 | 删掉 |
 | 路由 `local default dev lo table rule.table`，IPv4 和 IPv6 | 同上 | 删掉 |
 | `net.ipv4.conf.lo.accept_local` | 设为 1 | 改回原值 |
@@ -282,12 +282,15 @@ bpfroute check
 | --- | --- | --- |
 | `systemctl stop bpfroute` | 全部还原，见上表 | 直连 |
 | `systemctl restart bpfroute` | 不动，新的装好后逐个替换 | 照常分流，开着的连接不断 |
-| 进程崩溃、被杀 | 不动，5 秒后自动重启 | 同上，这期间不回答 DNS 查询 |
-| 关机、重启机器 | 不动，直到内核停下 | 照常分流 |
+| 进程崩溃、被杀，配置写错起不来 | 不动，每 5 秒自动重启 | 同上，这期间不回答 DNS 查询 |
+| 关机、重启机器 | 不动，守护进程等别的程序都结束了才退出 | 照常分流，直到最后 |
+| 关机、重启机器，恰好在它崩溃之后、或者起不来的时候 | 随 systemd 结束而消失 | 还没有结束的程序直连 |
 
 `stop` 之后想拦住本来不该直连的流量：LAN 主机和容器的，用标记写自己的 nft 规则（见“[global](#global)”），没有标记的就是没经本程序判过的。本机自己的不能这样拦，它的直连本来就不带标记，这样写会把正常的直连也拦掉；要拦，就在 `stop` 之后自己另加载一条禁止出站的规则，启动之前再去掉。
 
-`bpfroute-attached.service` 代表内核里的那一份，不用管它，也不能单独停：没有别的单元需要它时 systemd 自己停它（`StopWhenUnneeded=`），重启途中的 `bpfroute.service` 仍然算需要。
+内核里的那一份由 systemd 拿着：服务停了它就放手，不论守护进程那时在不在。守护进程不在的时候 `stop`，流量一样立刻直连，只是路由规则、路由和 `accept_local` 要到下次启动或者关机才还原；没有带标记的包，它们不起作用。
+
+不经 systemd 直接运行 `bpfroute` 时，按 Ctrl-C 全部还原。
 
 ## 地址表和域名表
 
@@ -404,7 +407,7 @@ sudo systemctl stop bpfroute
 - 转发的流量只管 `lan` 里的接口。别的接口上经本机转发的流量照内核和防火墙原来的规则走。
 - `unix() -> reject` 拦的是 `connect()`。经 D-Bus 找 systemd-resolved 的程序（`org.freedesktop.resolve1`）不经过这个套接字，它们的名字照旧由 systemd-resolved 问它的上游，不按 `route` 分，它们的连接也不会符合 `domain()`。
 - `dns-cache` 只管经 UDP 来的查询；经 TCP 来的每次都问上游。
-- `domain()` 认的是本程序回答过的地址，HTTPS 记录里附带的也算。程序自带的加密 DNS、写死的地址、`/etc/hosts`、程序启动前别处缓存的地址不在其中，这些连接按 `daddr()` 和后面的规则走。一个答案里超过 64 个的地址不记。重启机器、`bpfroute unload` 之后，也是这样，直到再查一次。记录一共 32768 条，本机每查到一个地址记两条（进程的、程序的），LAN 主机一条；同一个地址查了几个名字，每个名字都记。满了以后让位的是占得最多的那个程序或设备自己最旧的，挤不到别人的；LAN 主机一共挤不掉本机的一半，反过来也一样。
+- `domain()` 认的是本程序回答过的地址，HTTPS 记录里附带的也算。程序自带的加密 DNS、写死的地址、`/etc/hosts`、程序启动前别处缓存的地址不在其中，这些连接按 `daddr()` 和后面的规则走。一个答案里超过 64 个的地址不记。重启机器、`systemctl stop` 之后，也是这样，直到再查一次。记录一共 32768 条，本机每查到一个地址记两条（进程的、程序的），LAN 主机一条；同一个地址查了几个名字，每个名字都记。满了以后让位的是占得最多的那个程序或设备自己最旧的，挤不到别人的；LAN 主机一共挤不掉本机的一半，反过来也一样。
 - `br_netfilter` 加载时，同一网桥上容器之间的包会经过防火墙的 forward 链；本程序和容器出网不受影响。
 - 绑定到网卡的套接字（`SO_BINDTODEVICE`）也分流。
 - 套接字绑在不属于本机的地址上时不能 `connect`（代理除外）。
