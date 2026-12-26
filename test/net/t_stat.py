@@ -34,14 +34,14 @@ def tests_stat():
     check("connections and queries that go well, or are refused by a rule: nothing goes up", not raised(was), raised(was))
 
     case("STAT-04")
-    sh("systemctl stop shadowsocks-rust-local@main"); time.sleep(0.5)
+    away(local_unit("main")); time.sleep(0.5)
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             was = stat(); at(src, fn, FOREIGN[4], 80); got = raised(was)
             check(f"no proxy, {who} {proto}: no_proxy, nothing else", list(got) == ["no_proxy"], got)
     was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], unique("example.com"), 1, "tcp"); got = raised(was)
     check("no proxy, a query over tcp: the resolver was not reached", got.get("relay_failed") == 1 and set(got) == {"relay_failed", "no_proxy"}, got)
-    sh("systemctl start shadowsocks-rust-local@main"); time.sleep(2)
+    again(local_unit("main")); time.sleep(2)
     was = stat(); at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("the proxy is back: nothing goes up", not raised(was), raised(was))
 

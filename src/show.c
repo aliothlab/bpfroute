@@ -352,15 +352,12 @@ static void find_connections(struct lines *l, int names, const struct ip *dst)
 static void add_name(struct lines *l, const struct domain_key *key,
 		     const struct asked *a, bool must)
 {
-	const __u8 *mac = (const __u8 *)&key->who;
 	char **at = lines_add(l);
 
 	cell(&at[0], "%s%s", a->name, must ? " (must)" : "");
-	if (key->kind == ASKED_BY_LAN)
-		cell(&at[1], "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
-		     mac[2], mac[3], mac[4], mac[5]);
-	else
-		cell(&at[1], "%s", a->program.proc);
+	cell(&at[1], "%s",
+	     key->kind == ASKED_BY_LAN ? device_str(key->who) :
+					 a->program.proc);
 }
 
 /* A name takes one line, whoever asked for it. A program that did in several

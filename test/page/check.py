@@ -109,18 +109,23 @@ class Told:
     def begin(self, dir, **over):
         self.ids += 1
         e = {"t": "begin", "id": self.ids, "ts": self.now, "dir": dir, "proto": "tcp", "src": None, "sport": None, "dst": "203.0.113.9", "dport": 443,
-             "proc": None, "pid": None, "unit": None, "if": None, "mac": None, "machine": None, "out": None if dir == "in" else 1,
+             "proc": None, "pid": None, "unit": None, "if": None, "inbound": None, "mac": None, "device": None, "machine": None, "out": None if dir == "in" else 1,
              "rule": None if dir == "in" else "final -> main", "name": None, "proxy": False, "relay": False, "resolver": False,
              "src_geo": None, "dst_geo": None}
-        return self.add({**e, **over})
+        return self.add(numbered({**e, **over}))
 
     def end(self, id):
         self.add({"t": "end", "id": id, "ts": self.now})
 
     def dns(self, dir, name, **over):
-        e = {"t": "dns", "ts": self.now, "dir": dir, "src": None, "proc": None, "pid": None, "unit": None, "if": None, "mac": None, "machine": None,
+        e = {"t": "dns", "ts": self.now, "dir": dir, "src": None, "proc": None, "pid": None, "unit": None, "if": None, "inbound": None, "mac": None, "device": None, "machine": None,
              "name": name, "qtype": 1, "rcode": 0, "ips": ["198.51.100.7"], "geo": None, "out": 1, "cached": False}
-        self.add({**e, **over})
+        self.add(numbered({**e, **over}))
+
+
+def numbered(e):
+    """What has a MAC is that device."""
+    return {**e, "device": e["device"] or e["mac"]}
 
 
 def label(stream, out):
@@ -137,15 +142,15 @@ def expected(stream):
     device, owner = {}, {}
     for e in stream:
         if e.get("dir") == "lan":
-            d = device.setdefault((e["if"], e["mac"]), {"machine": None, 4: None, 6: None})
+            d = device.setdefault((e["if"] or e["inbound"], e["device"]), {"machine": None, 4: None, 6: None})
             v = 6 if ":" in e["src"] else 4
             d["machine"], d[v] = e["machine"] or d["machine"], d[v] or e["src"]
-            owner[e["src"]] = (e["if"], e["mac"])
+            owner[e["src"]] = (e["if"] or e["inbound"], e["device"])
     out = {"active": collections.Counter(), "closed": collections.Counter(), "dns": collections.Counter()}
     for e in stream:
         if e["t"] not in ("begin", "dns"):
             continue
-        card = (e["if"], e["mac"]) if e["dir"] == "lan" else owner.get(e["src"]) if e["dir"] == "in" else None
+        card = (e["if"] or e["inbound"], e["device"]) if e["dir"] == "lan" else owner.get(e["src"]) if e["dir"] == "in" else None
         if card:
             source = (device[card]["machine"] or device[card][4] or device[card][6], card[0])
         else:
@@ -312,6 +317,22 @@ def main():
     check("then by the name it is registered under; another card or interface is another device",
           [(r["name"], r["small"], r["count"]) for r in sources] == [("box", "br0", 4), ("192.168.9.6", "br0", 1), ("192.168.9.7", "wlan0", 1)], sources)
     check("opened: all it has, from it and to this host", len(rows) == 4 and {r["source"] for r in rows} == {"box"} and any(r["name"] == "shell" for r in rows), rows)
+
+    case("PAGE-19")
+    t = Told()
+    phone, far = {"inbound": "main", "mac": "02:00:00:00:00:01"}, {"inbound": "main", "device": "2001:db8:7:8::/64"}
+    t.begin("lan", src="192.168.9.5", sport=1, dst="203.0.113.1", **phone); t.begin("lan", src="fd00::5", sport=2, dst="203.0.113.2", **phone)
+    t.begin("lan", src="2001:db8:7:8::1", sport=3, dst="203.0.113.3", **far); t.begin("lan", src="2001:db8:7:8::2", sport=3, dst="203.0.113.3", **far)
+    t.begin("lan", src="198.51.100.4", sport=4, dst="203.0.113.4", inbound="main", device="198.51.100.4")
+    t.begin("lan", src="198.51.100.4", sport=5, dst="203.0.113.5", inbound="other", device="198.51.100.4")
+    t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=10000, proc="served", pid=4)
+    t.dns("lan", "a.example", src="2001:db8:7:8::3", **far)
+    sources, rows, asked = show(t.list, "sources", ("open", "192.168.9.5"), ("tab", "dns"))
+    check("each device that comes through an inbound is a source of its own, with the inbound beside its name, whatever address it uses",
+          sorted((r["name"], r["small"], r["count"]) for r in sources) == [("192.168.9.5", "main", 3), ("198.51.100.4", "main", 1), ("198.51.100.4", "other", 1),
+                                                                         ("2001:db8:7:8::1", "main", 2)], sources)
+    check("opened: where it goes, and its connection to the server itself", {r["name"] for r in rows} == {"203.0.113.1", "203.0.113.2", "served"}, rows)
+    check("its queries are its own", [(r["source"], r["name"]) for r in asked] == [("2001:db8:7:8::1", "a.example")], asked)
 
     case("PAGE-07")
     t = Told()

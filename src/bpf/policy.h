@@ -185,10 +185,32 @@ static __always_inline bool is_proxy(__u32 uid)
 	return bpf_map_lookup_elem(&proxy_uids, &uid);
 }
 
+/* the conditions on a device that came through an inbound that hold */
+static __always_inline __u64 device_bits(const struct origin *origin)
+{
+	struct mac mac = {};
+	__u64 bits = 0, *more;
+	struct ip from;
+
+	more = bpf_map_lookup_elem(&by_inbound, origin->inbound);
+	if (more)
+		bits |= *more;
+	__builtin_memcpy(mac.a, origin->mac, sizeof(mac.a));
+	more = bpf_map_lookup_elem(&by_mac, &mac);
+	if (more)
+		bits |= *more;
+	__builtin_memcpy(&from, origin->addr, sizeof(from));
+	if (cfg.saddr_mask)
+		bits |= addr_bits(&from) & cfg.saddr_mask;
+	return bits;
+}
+
 static __noinline __maybe_unused __u64 identity_bits(struct sock_info *info)
 {
 	__u64 bits = 0, *more;
 
+	if (info->device)
+		return device_bits(&info->origin);
 	more = bpf_map_lookup_elem(&by_uid, &info->uid);
 	if (more)
 		bits |= *more;

@@ -152,7 +152,7 @@ def tests_listing():
     got = sh(f"{rig.daemon} route reddit.com").splitlines()[:1]
     check("as it was: route answers again", got == ["reddit.com -> proton"], got)
 
-UNITS = " ".join(f"shadowsocks-rust-{kind}" for kind in ("local@main", "local@hk", "local@proton", "server@main", "server@proton"))
+UNITS = " ".join([*map(local_unit, ("main", "hk", "proton")), *map(server_unit, ("main", "proton"))])
 
 
 def geoip(path, bits, networks):
@@ -328,12 +328,13 @@ def tests_monitor():
             seen(f"a client of a udp server on this host at {HOST[v]}", lambda: at(PHONE, udp, HOST[v], 5201),
                  {"t": "begin", "dir": "in", "dport": 5201, "proto": "udp", "proc": py, "pid": number})
     st.read(0.5)
-    sh("systemctl restart shadowsocks-rust-server@main"); time.sleep(2); st.read(0.3)
-    row, rows = seen("what ssserver fetches for a client is ssserver's, whoever the client",
+    sh(f"systemctl restart {server_unit('main')}"); time.sleep(2); st.read(0.3)
+    whose = {"dir": "lan", "proc": None, "inbound": "main", "src": "99.99.99.2"} if OWN else {"dir": "out", "proc": SERVER}
+    row, rows = seen("what a server fetches for a client is the client's, or that of a server that says nothing of it",
                      lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-                     {"t": "begin", "dir": "out", "proc": "ssserver", "dst": FOREIGN[4], "dport": 80, "out": ids.get("main")}, 1.5)
+                     {"t": "begin", "dst": FOREIGN[4], "dport": 80, "out": ids.get("main"), **whose}, 1.5)
     check("and its client is shown as having come in",
-          any(e["t"] == "begin" and e["dir"] == "in" and e["proc"] == "ssserver" for e in rows), rows[:3])
+          any(e["t"] == "begin" and e["dir"] == "in" and e["proc"] == SERVER for e in rows), rows[:3])
     at(HOST_DEFAULT, tcp, "127.0.0.1", 9); at(C1, tcp, sh("ip -4 -o addr show vz-nspawn | awk '$4 ~ /^192/ {print $4}' | cut -d/ -f1"), 9)
     rows = st.read(0.7)
     check("what stays on this host is not shown", not [e for e in rows if e["t"] == "begin" and e["dport"] == 9], rows[:2])
@@ -375,7 +376,7 @@ def tests_monitor():
         for proto in ("tcp", "udp"):
             seen(f"a client by {proto} of the server @{unit}: which of the two services it is",
                  lambda: at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel),
-                 {"t": "begin", "dir": "in", "proto": proto, "dport": port, "proc": "ssserver", "unit": f"shadowsocks-rust-server@{unit}.service"}, 1.5)
+                 {"t": "begin", "dir": "in", "proto": proto, "dport": port, "proc": SERVER, "unit": server_unit(unit) + ".service"}, 1.5)
     inside = lambda what: ["python3", "-c", f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r}); from lib import *; {what}"]
     run = lambda how, what: subprocess.run(["systemd-run", "--quiet", "--collect", *how, *inside(what)], check=True)
     asked = unique("example.com")
@@ -462,7 +463,7 @@ def tests_monitor():
         check("the monitor died: traffic was not touched", via(got, "main", FOREIGN[4], 80), got)
         st = Stream(); st.read(1.5)
         seen("the new monitor knows the services that were there before it", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-             {"t": "begin", "dir": "in", "proto": "tcp", "proc": "ssserver", "unit": "shadowsocks-rust-server@main.service"}, 1.5)
+             {"t": "begin", "dir": "in", "proto": "tcp", "proc": SERVER, "unit": server_unit("main") + ".service"}, 1.5)
         seen("the file was changed since the daemon read it: the rule is still the one that decided", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80),
              {"t": "begin", "dir": "out", "dst": FOREIGN[4], "out": ids.get("main"), "rule": "final -> main"})
         open("/etc/bpfroute/bpfroute.conf", "w").write(conf)
@@ -513,7 +514,7 @@ def tests_monitor():
     stop(); sh("systemctl start bpfroute"); time.sleep(3)
     st = Stream(); st.read(1.5)
     seen("loaded afresh: a client of a server that was listening before is shown, with the server's process",
-         lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": "ssserver", "pid": number}, 1.5)
+         lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": SERVER, "pid": number}, 1.5)
     at(C1, dns, "8.8.8.8", unique("example.com")); at(C1, dns, "8.8.8.8", unique("example.com"), 1, "tcp")
     rows = st.read(1.5)
     check("loaded afresh: a hijacked query is shown as a query", any(e["t"] == "dns" and e["dir"] == "lan" for e in rows), rows[:2])
@@ -522,11 +523,11 @@ def tests_monitor():
     sh(f"systemctl restart {UNITS}"); time.sleep(2)
     st = Stream(); st.read(1.5)
     seen("the service was started again: its process is known", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-         {"t": "begin", "dir": "in", "dport": 10000, "proc": "ssserver"}, 1.5)
+         {"t": "begin", "dir": "in", "dport": 10000, "proc": SERVER}, 1.5)
     sh("systemctl restart bpfroute"); time.sleep(3)
     st = Stream(); st.read(1.5)
     seen("this program was started again: it still is", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-         {"t": "begin", "dir": "in", "dport": 10000, "proc": "ssserver"}, 1.5)
+         {"t": "begin", "dir": "in", "dport": 10000, "proc": SERVER}, 1.5)
 
     case("MON-11")
     st.read(0.5)

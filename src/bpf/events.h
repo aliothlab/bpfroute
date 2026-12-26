@@ -54,7 +54,8 @@ static __always_inline void event_set_sock(struct flow_event *event,
 	event->pid = info->pid;
 	event->uid = info->uid;
 	event->flags = (info->forced ? EVENT_FORCED : 0) |
-		       (is_proxy(info->uid) ? EVENT_PROXY : 0);
+		       (is_proxy(info->uid) ? EVENT_PROXY : 0) |
+		       (info->device ? EVENT_DEVICE : 0);
 	info->watched = 1;
 }
 

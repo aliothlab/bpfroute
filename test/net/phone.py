@@ -61,9 +61,10 @@ def tcp(listener, socks, address):
         threading.Thread(target=connection, args=(listener.accept()[0], socks, address), daemon=True).start()
 
 
-def answers(s, listener, client, header):
+def answers(s, listener, client):
     while True:
-        listener.sendto(s.recv(65536)[header:], client)
+        data = s.recv(65536)
+        listener.sendto(data[4 + {1: 6, 4: 18}[data[3]]:], client)
 
 
 def udp(listener, socks, address):
@@ -74,7 +75,7 @@ def udp(listener, socks, address):
             held, port = ask(socks, 3, packed("0.0.0.0", 0))
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("127.0.0.1", port))
             known[client] = (s, held)
-            threading.Thread(target=answers, args=(s, listener, client, 3 + (19 if address[0] == 4 else 7)), daemon=True).start()
+            threading.Thread(target=answers, args=(s, listener, client), daemon=True).start()
         known[client][0].send(b"\0\0\0" + address + data)
 
 

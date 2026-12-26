@@ -1,6 +1,7 @@
 """That nothing is held for ever: the same traffic again and again takes no more memory."""
 from lib import *
 from t_monitor import Stream, page
+from t_shadowsocks import SERVICES, Tunnels
 
 TABLES = ("host_flows", "lan_flows", "tcp_redirects", "dns_nat", "dns_query_src", "udp_local_addrs", "frag_verdicts")
 
@@ -35,12 +36,24 @@ def datagrams(first, n):
     return "sent"
 
 
+def datagrams_by(port, n):
+    """One datagram each from a socket of its own to a port of this device."""
+    for _ in range(n):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(b"q", ("127.0.0.1", port))
+    return "sent"
+
+
+def anonymous(service):
+    """kB of each process of a service that no file backs."""
+    return [int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
+            for pid in sorted(map(int, open(f"/sys/fs/cgroup/system.slice/{service}.service/cgroup.procs").read().split()))]
+
+
 def held():
     """kB of the daemon and of the monitor that no file backs, and of the service in the kernel."""
     group = f"/sys/fs/cgroup/system.slice/{rig.daemon}.service"
-    of = [int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
-          for pid in sorted(map(int, open(f"{group}/cgroup.procs").read().split()))]
-    return *of, int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
+    return *anonymous(rig.daemon), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
 
 
 def sizes():
@@ -80,3 +93,25 @@ def tests_leak(fill=6000, warm=3, rounds=6):
     watching.s.close()
     left = until(lambda: all(n <= before[0][t] + 5 for t, n in sizes().items()), True, 200)
     check("three minutes later nothing is left of it in the kernel's tables", left, (before[0], sizes()))
+    if OWN:
+        case("LEAK-03"); tunnelled()
+
+
+def tunnelled(rounds=5):
+    """The server and the client: what a device sends through the one leaves by the other.
+    While it goes on they hold what every datagram's socket of the last two minutes needs, so
+    what counts is what is left when all of that has ended and what was freed is given back."""
+    left = []
+    with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), (CN[4], 80), ("www.reddit.com", 80)) as far:
+        for n in range(2 * rounds):
+            for port in far.ports.values():
+                at(far.src, burst, "127.0.0.1", port, 200)
+            at(far.src, datagrams_by, far.ports[FOREIGN[4], 80], 200)
+            for t in far.ports:
+                far.ask(t); far.ask(t, "udp")
+            at(HOST_DEFAULT, burst, FOREIGN[4], 443, 300); at(HOST_DEFAULT, datagrams, n * 400, 400)
+            if n % rounds == rounds - 1:
+                time.sleep(200); left.append([sum(anonymous(s)) for s in SERVICES])
+    for who, (first, last) in zip(SERVICES, zip(*left)):
+        check(f"{who}: what is left after {2 * rounds} rounds is no more than after {rounds}, and less than 4 MiB",
+              last <= first + 128 and last < 4096, (first, last))

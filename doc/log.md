@@ -47,7 +47,8 @@ LogLevelMax=debug
 | `info` | `load: still rejecting outgoing connections until startup is finished` | 上一次没能启动完，本机还关着 |
 | `info` | `load: not-ready= is not set, connections are not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
 | `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
-| `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站 |
+| `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站；只在一个地址上监听时写地址和端口 |
+| `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |
 | `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出站 |
 | `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |
 | `notice` | `load: couldn't reuse pinned maps: layout mismatch, flushing flows and addresses` | 升级后表的结构变了 |
@@ -64,6 +65,7 @@ LogLevelMax=debug
 | `info` | `load: startup finished, accepting outgoing connections` | 撤掉 `not-ready` 的那一个程序 |
 | `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
+| `info` | `shadowsocks: /run/bpfroute/server.conf written` | 给服务端或客户端的配置是新的。内容和原来一样时不写，它们也不重启 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
 | `warning` | `monitor: failed to open /var/lib/bpfroute/ipinfo_lite.mmdb: No such file or directory, GeoIP data unavailable` | `geoip` 写了，文件没有或者不对 |

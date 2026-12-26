@@ -758,6 +758,15 @@ def resolved_by(src_name, src, server, suffix, resolvers, out, proto="udp", answ
     return got
 
 
+# With OWN=1, as env.sh had it, bpfroute runs the servers and the clients of main and hk itself.
+OWN = bool(os.environ.get("OWN"))
+SERVER = "shadowsocks" if OWN else "ssserver"
+def local_unit(out): return "bpfroute-client" if OWN and out != "proton" else f"shadowsocks-rust-local@{out}"
+def away(unit): sh("systemctl stop " + f"{unit}.path " * unit.startswith("bpfroute-") + unit)   # the path unit would start it again
+def again(unit): sh("systemctl start " + f"{unit}.path " * unit.startswith("bpfroute-") + unit)
+def server_unit(which): return "bpfroute-server" if OWN else f"shadowsocks-rust-server@{which}"
+
+
 def sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
 

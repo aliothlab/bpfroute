@@ -201,9 +201,9 @@ const order = new Intl.Collator('en', {numeric: true}).compare;
 function sourceOf(e) {
   if (e.dir === 'out') return {proc: e.proc};
   if (e.dir === 'in') return {addr: e.src};
-  const id = e.if + ' ' + e.mac;
+  const id = (e.if || e.inbound) + ' ' + (e.device || e.mac);
   let d = devices.get(id);
-  if (!d) devices.set(id, d = {id, if: e.if, machine: null, addrs: new Set()});
+  if (!d) devices.set(id, d = {id, by: e.if || e.inbound, machine: null, addrs: new Set()});
   if (e.machine) d.machine = e.machine;
   if (e.src) { d.addrs.add(e.src); byAddr.set(e.src, d); }
   return {device: id};
@@ -263,7 +263,7 @@ function scope(ip) {
 /* An address that a device of the LAN has used is that device, also where it connects to this host. */
 function hostOf(x) {
   const f = x.from, d = f.addr ? byAddr.get(f.addr) : devices.get(f.device);
-  if (d) return {id: d.id, kind: d.machine ? 'box' : 'lan', name: d.machine || [...d.addrs].find(a => !a.includes(':')) || [...d.addrs][0] || d.id, sub: d.if, addrs: [...d.addrs]};
+  if (d) return {id: d.id, kind: d.machine ? 'box' : 'lan', name: d.machine || [...d.addrs].find(a => !a.includes(':')) || [...d.addrs][0] || d.id, sub: d.by, addrs: [...d.addrs]};
   if (f.addr) return {id: f.addr, kind: 'net', name: f.addr, sub: x.geo ? '' : t[scope(f.addr)] || '', addrs: []};
   return {id: '', kind: 'here', name: hostname, sub: '', addrs: []};
 }

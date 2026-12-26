@@ -11,7 +11,9 @@
 #include "../../src/conf.h"
 
 #define TEXTS 200
+#define KEY "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
+static char key[] = "/tmp/conf-fuzz-key.XXXXXX";
 static char *texts[TEXTS];
 static size_t ntexts;
 
@@ -28,6 +30,12 @@ static void take(const char *dir, const char *file)
 	if (!f || !out)
 		abort();
 	while (fgets(line, sizeof(line), f)) {
+		at = strstr(line, "KEYS/good");
+		if (at) {
+			fprintf(out, "%.*s%s%s", (int)(at - line), line, key,
+				at + 9);
+			continue;
+		}
 		at = strstr(line, "DIR/");
 		if (at)
 			fprintf(out, "%.*s%s/%s", (int)(at - line), line, dir,
@@ -89,7 +97,7 @@ int main(int argc, char **argv)
 {
 	static char text[1 << 16], said[4096];
 	char path[] = "/tmp/conf-fuzz.XXXXXX";
-	int i, rounds, status, bad = 0, taken = 0, fd = mkstemp(path);
+	int i, rounds, status, bad = 0, taken = 0, fd = mkstemp(path), k_fd = mkstemp(key);
 	bool whole;
 	static struct conf c;
 	struct dirent *e;
@@ -100,7 +108,7 @@ int main(int argc, char **argv)
 	DIR *d;
 
 	d = argc == 3 ? opendir(argv[1]) : NULL;
-	if (!d || fd < 0)
+	if (!d || fd < 0 || dprintf(k_fd, KEY "\n") < 0)
 		return 2;
 	while ((e = readdir(d)))
 		if (strstr(e->d_name, ".conf"))
@@ -143,6 +151,7 @@ int main(int argc, char **argv)
 		}
 	}
 	unlink(path);
+	unlink(key);
 	printf("%s [CONF-03] %d texts, %d of them taken\n",
 	       bad ? "not ok" : "ok", i, taken);
 	return bad != 0;

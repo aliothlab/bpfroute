@@ -2,6 +2,8 @@
 # Runs inside the test VM, as root. Builds a host with a hotspot and containers
 # from the files in host/, and the world around it.
 #   env.sh up | down | world | bpfroute [OUTBOUND OF THE HOTSPOT | like-host]
+# With OWN=1 bpfroute has inbounds and outbounds of type shadowsocks, in place of
+# the servers and of all but one client of shadowsocks-rust.
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 U=$T/host
 RUN=/run/bpfroute-test
@@ -9,6 +11,7 @@ KEY=$(printf 'bpfroute-test-key-0123456789abcdef' | head -c 32 | base64)
 W4="8.8.8.8 8.8.4.4 1.1.1.1 1.0.0.1 151.101.1.140 151.101.65.140 151.101.129.140 114.114.114.114 220.181.38.148 5.154.155.54 5.154.155.1 10.2.0.1"
 W6="2001:4860:4860::8888 2606:4700:4700::1111 2a04:4e42::140 2a04:4e42:200::140 2a04:4e42:400::140 240e::148 2a07:b944::2:1"
 NS="w xm xh xp p c1 c2 g"
+OWN=${OWN:-}
 UNITS="shadowsocks-rust-local@main shadowsocks-rust-local@hk shadowsocks-rust-local@proton shadowsocks-rust-server@main shadowsocks-rust-server@proton"
 
 ss_json() { # port
@@ -164,6 +167,24 @@ world() {
 	sleep 2
 }
 
+# What the configuration has for the servers and for the clients.
+proxy() { # name number dns
+	if [ "$OWN" ]; then
+		printf '%s {\n\t\ttype = shadowsocks\n\t\tserver = %s\n\t\tkey = test.key\n\t\tport = %s\n\t\tdns = %s\n\t}\n' \
+			$1 $([ $2 = 2 ] && echo [2001:19f0:2::2]:8388 || echo 45.76.$2.2:8388) $((34683 + $2)) "$3"
+	else
+		printf '%s {\n\t\ttype = tproxy\n\t\tport = %s\n\t\tdns = %s\n\t\towner = ss-local\n\t}\n' \
+			$1 $((34683 + $2)) "$3"
+	fi
+}
+
+inbounds() {
+	[ "$OWN" ] || return
+	printf 'inbound {\n'
+	printf '\t%s {\n\t\ttype = shadowsocks\n\t\tlisten = %s\n\t\tkey = test.key\n\t}\n' main 10000 proton 10001
+	printf '}\n'
+}
+
 setup() { # [outbound of the hotspot, or like-host]
 	local hotspot="iifname(wlan0) -> ${1:-direct}"
 
@@ -173,6 +194,14 @@ setup() { # [outbound of the hotspot, or like-host]
 	cat $T/cn-v4.txt $T/cn-v6.txt > /var/lib/bpfroute/cn.ip
 	printf 'baidu.com\n' > /var/lib/bpfroute/cn.domain
 	cp /usr/bin/python3 $RUN/probe-proc
+	(umask 077; echo $KEY > /etc/bpfroute/test.key)
+	if [ "$OWN" ]; then
+		servers='inbound(main, proton)' of_proton='inbound(proton)'
+		systemctl stop $UNITS
+		UNITS=shadowsocks-rust-local@proton
+	else
+		servers='skgid(ss-server)' of_proton=
+	fi
 	cat > /etc/bpfroute/bpfroute.conf <<EOF
 global {
 	not-ready = reject
@@ -192,23 +221,15 @@ global {
 	}
 }
 
+$(inbounds)
+
 outbound {
 	direct {
 		type = direct
 		dns  = 127.0.0.53
 	}
-	main {
-		type  = tproxy
-		port  = 34684
-		dns   = 1.1.1.1, 1.0.0.1
-		owner = ss-local
-	}
-	hk {
-		type  = tproxy
-		port  = 34685
-		dns   = 1.1.1.1, 2606:4700:4700::1111
-		owner = ss-local
-	}
+	$(proxy main 1 "1.1.1.1, 1.0.0.1")
+	$(proxy hk 2 "1.1.1.1, 2606:4700:4700::1111")
 	proton {
 		type = tproxy
 		port = 34686
@@ -257,7 +278,8 @@ route {
 	skgid(tproxy-direct, ss-local) -> direct
 	skgid(tproxy-hk)               -> hk
 	skgid(tproxy-proton)           -> proton
-	skgid(ss-server) {
+	$([ -z "$OWN" ] || echo "$of_proton -> proton")
+	$servers {
 		dport(853) -> reject
 	}
 	proc(probe-proc) && dport(443) -> hk

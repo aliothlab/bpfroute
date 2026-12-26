@@ -458,6 +458,7 @@ static void fill(void)
 								 getpagesize());
 	bpf_program__set_autoload(skel->progs.sock_release, conf.monitor.port);
 	bpf_program__set_autoload(skel->progs.unix_connect, conf.nunixes);
+	bpf_program__set_autoload(skel->progs.take_origin, conf.nins);
 	if (conf.nunixes)
 		hooks_check_connect();
 	if (conf.nunits)
@@ -473,6 +474,10 @@ static void fill(void)
 	bpf_map__set_max_entries(skel->maps.by_cgroup,
 				 conf.nunits ? CGROUPS_MAX : 1);
 	bpf_map__set_max_entries(skel->maps.by_mac, at_least_one(conf.nmacs));
+	bpf_map__set_max_entries(skel->maps.by_inbound,
+				 at_least_one(conf.nins));
+	bpf_map__set_max_entries(skel->maps.server_ports,
+				 at_least_one(conf.nins));
 	bpf_map__set_max_entries(skel->maps.by_port, at_least_one(nports));
 	bpf_map__set_max_entries(skel->maps.lpm4_pages, t->nlpm4_pages);
 	bpf_map__set_max_entries(skel->maps.lpm4, at_least_one(t->nlpm4));
@@ -498,6 +503,12 @@ static void fill(void)
 	for (i = 0; i < conf.nmacs; i++)
 		map_set(skel->maps.by_mac, &conf.macs[i].mac,
 			&conf.macs[i].bits);
+	for (i = 0; i < conf.nins; i++) {
+		map_set(skel->maps.by_inbound, &conf.ins[i].name,
+			&conf.ins[i].bits);
+		port = ntohs(conf.ins[i].listen.port);
+		map_set(skel->maps.server_ports, &port, &one);
+	}
 	for (i = 0; i < conf.nunixes; i++)
 		map_set(skel->maps.by_unix, &conf.unixes[i].path,
 			&conf.unixes[i].bits);
@@ -581,6 +592,7 @@ void prog_load(const char *config)
 	cfg->mark_tproxy = conf.mark_tproxy;
 	cfg->mark_direct = conf.mark_direct;
 	cfg->mark_hijack = conf.mark_hijack;
+	cfg->server_uid = conf.server_uid;
 	cfg->monitor = conf.monitor.port != 0;
 	cfg->nroutes = conf.nroutes;
 	cfg->ndns = conf.ndns;

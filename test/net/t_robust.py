@@ -7,7 +7,7 @@ def tests_robust():
     probes = (("host", HOST_DEFAULT), ("c1", C1))
 
     case("RST-01")
-    sh("systemctl stop shadowsocks-rust-local@main")
+    away(local_unit("main"))
     rig.world.mark()
     for who, src in probes:
         for v in (4, 6):
@@ -16,7 +16,7 @@ def tests_robust():
                 check(f"sslocal@main stopped: {who} {proto} {FOREIGN[v]} fails", got.startswith("ERR") or got == "closed", got)
     leaked = [e for e in rig.world.new() if e["dst"].startswith((FOREIGN[4] + ":", FOREIGN[6] + ":"))]
     check("sslocal@main stopped: nothing for it reached the world", not leaked, leaked[:2])
-    sh("systemctl start shadowsocks-rust-local@main")
+    again(local_unit("main"))
     for who, src in probes:
         for v in (4, 6):
             for proto, fn in (("tcp", tcp), ("udp", udp)):
@@ -91,7 +91,7 @@ def tests_robust():
         got = at(src, fn, CN[v], 80)
         check(f"{rig.daemon} stopped: {who} {proto} {CN[v]} -> direct", via(got, "direct", CN[v], 80), got)
     rig.world.mark()
-    sh("systemctl restart shadowsocks-rust-local@main"); time.sleep(2)
+    sh(f"systemctl restart {local_unit('main')}"); time.sleep(2)
     for who, src, v, proto, fn in both:
         got = at(src, fn, FOREIGN[v], 443)
         check(f"{rig.daemon} stopped, sslocal@main restarted: {who} {proto} {FOREIGN[v]} -> main or fails",
@@ -149,7 +149,7 @@ def tests_hard():
     check(f"c1 a new connection from the same port, address learned meanwhile -> proton", via(got, "proton", LATER[4], 80), got)
 
     case("HARD-05")
-    sh("systemctl stop shadowsocks-rust-local@hk"); time.sleep(0.5)
+    away(local_unit("hk")); time.sleep(0.5)
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -160,7 +160,7 @@ def tests_hard():
     leaked = [e for e in rig.world.new() if e.get("dst") == f"{FOREIGN[4]}:80"]
     check("sslocal@hk stopped, another listener on its port: hk-group tcp fails", got.startswith("ERR") and not leaked, got)
     check("sslocal@hk stopped, another listener on its port: it gets nothing", seen.startswith("nothing"), seen)
-    sh("systemctl start shadowsocks-rust-local@hk")
+    again(local_unit("hk"))
     got = wait_for(lambda: at(HOST_HK, tcp, FOREIGN[4], 80))
     check("sslocal@hk started again: hk-group tcp -> hk", via(got, "hk", FOREIGN[4], 80), got)
 
@@ -208,7 +208,7 @@ def tests_hard():
     case("RELOAD-04")
     conf = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     kept = open(conf).read()
-    block = lambda name: re.search(r"^\t%s \{\n.*?^\t\}\n" % name, kept, re.M | re.S).group(0)
+    block = lambda name: re.search(r"^\t%s \{\n.*?^\t\}\n" % name, kept[kept.index("\noutbound {"):], re.M | re.S).group(0)
     hk, proton = block("hk"), block("proton")
     moved = kept.replace(hk, "\0").replace(proton, hk).replace("\0", proton)
     assert moved != kept
@@ -408,6 +408,8 @@ def tests_exchange():
             if "ready" in line:
                 break
         rig.relay = find_relay()
+        if OWN:  # bpfroute.service has them started
+            sh("systemctl start bpfroute-server bpfroute-client")
         return p
 
     def start_with(instead, conf="swapped"):
@@ -440,7 +442,7 @@ def tests_exchange():
     p.kill(); p.wait()
     case("EXCH-05")
     d = run_by_hand(); d.kill(); d.wait()
-    open(f"{RUN}/renamed.conf", "w").write(re.sub(r"^\tmain \{", "\tother {", kept, count=1, flags=re.M).replace("-> main", "-> other"))
+    open(f"{RUN}/renamed.conf", "w").write(re.sub(r"(^outbound \{.*?^\t)main \{", r"\1other {", kept, count=1, flags=re.M | re.S).replace("-> main", "-> other"))
     flow = Flow(HOST_DEFAULT, "udp", FOREIGN[4]); flow.read()
     p = start_with(fifo, "renamed"); wait_for(held)
     for when in ("an outbound is on its way out", "killed there"):
@@ -477,7 +479,11 @@ def tests_exchange():
     d.send_signal(signal.SIGINT); d.wait()
     got = (numbers(), os.path.exists("/sys/fs/bpf/bpfroute"), links())
     check("interrupted: nothing is left of it", got == ((0, 0, 0, 0), False, []), got)
+    if OWN:  # what bpfroute.service does for them, too
+        sh("systemctl stop bpfroute-server bpfroute-client")
     sh(f"systemctl start {rig.daemon}"); rig.relay = find_relay()
+    if OWN:
+        sh("systemctl start bpfroute-server bpfroute-client")
 
 
 def conf_error(text):

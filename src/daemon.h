@@ -38,6 +38,8 @@ void loop_wait(int timeout);
 bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
 const char *ip_str(const struct ip *ip);
+/* what the number of a device stands for, see abi.h */
+const char *device_str(__u64 number);
 
 /* The file that this process runs, as the programs in the kernel name it. It is
  * known by that name from the first call on, even if it is replaced.
@@ -52,6 +54,12 @@ int pin_open(const char *name);
 void show_stat(void);
 void show_flush(void);
 void show_route(char *arg);
+
+/* not of this host: from a LAN host, or a device that came through an inbound */
+static inline bool from_device(const struct dns_query_src *query)
+{
+	return query->ifindex || query->device;
+}
 
 #define DNS_NOTE_IPS 6
 
@@ -76,6 +84,10 @@ void dns_expire(void);
 void dns_child_exited(pid_t pid, int status);
 void dns_in_child(void (*release)(void));
 void dns_notes(int fd);
+
+/* the services beside this one, see shadowsocks.c */
+void shadowsocks_tell(void);
+void shadowsocks_stop(void);
 
 pid_t monitor_start(int seen, void (*release)(void));
 

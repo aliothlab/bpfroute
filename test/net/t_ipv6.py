@@ -524,14 +524,20 @@ def changes():
         near(who, src, CN[6], 80, SECOND); reach(who, src, FOREIGN[6], 80, "main")
 
 
+def of_client(out):
+    return "/etc/bpfroute/bpfroute.conf" if OWN else f"/etc/shadowsocks-rust/local/{out}.json"
+
+
 def alone():
     """Nothing but IPv6 on the uplink, and the proxies' servers reached by it."""
     case("IP6-17")
-    path = "/etc/shadowsocks-rust/local/{}.json"; kept = {o: open(path.format(o)).read() for o in ("main", "hk")}
+    kept = {o: open(of_client(o)).read() for o in ("main", "hk")}
     try:
         uplink("IPv6AcceptRA=yes\nIPv6PrivacyExtensions=yes\n")
-        for n, o in enumerate(kept, 1):
-            open(path.format(o), "w").write(kept[o].replace(f"45.76.{n}.2", EXIT[o][6])); sh(f"systemctl restart shadowsocks-rust-local@{o}")
+        for o in kept:
+            text = open(of_client(o)).read()
+            open(of_client(o), "w").write(text.replace(f"server = {EXIT[o][4]}:", f"server = [{EXIT[o][6]}]:") if OWN else text.replace(EXIT[o][4], EXIT[o][6]))
+            sh(f"systemctl restart {'bpfroute' if OWN else local_unit(o)}")
         until(lambda: "10.99" not in sh("ip -4 addr show dev eth0") and bool(own(SECOND)), True, 20); time.sleep(2)
         check("the uplink has no IPv4", not sh("ip -4 route show default"), sh("ip -4 route show"))
         for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
@@ -547,4 +553,4 @@ def alone():
         resolved_by("c1", C1, rig.gateway["c1"][6], "example.com", PUBLIC_DNS, "main", "tcp", SITE[4])
     finally:
         for o, text in kept.items():
-            open(path.format(o), "w").write(text); sh(f"systemctl restart shadowsocks-rust-local@{o}")
+            open(of_client(o), "w").write(text); sh(f"systemctl restart {'bpfroute' if OWN else local_unit(o)}")

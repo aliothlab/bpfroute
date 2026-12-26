@@ -779,10 +779,10 @@ static const char *const words[] = {
 	",\"pid\":",
 	",\"unit\":",
 	".service\"",
-	",\"if\":null,\"mac\":null,\"machine\":null",
+	",\"if\":null,\"mac\":null,\"device\":null,\"inbound\":null,\"machine\":null",
 	",\"if\":\"",
 	"\",\"mac\":\"",
-	"\",\"machine\":",
+	"\",\"inbound\":null,\"machine\":",
 	",\"out\":",
 	",\"rule\":\"",
 	",\"name\":",
@@ -1018,9 +1018,13 @@ struct listener {
 	struct program program;
 };
 
+/* A process, or a device by its number: inbound is what that came through, empty
+ * if it is on an interface.
+ */
 struct who {
 	uint32_t pid, ifindex;
-	struct mac mac;
+	uint64_t device;
+	char inbound[INBOUND_NAME];
 	struct program program;
 };
 
@@ -1078,17 +1082,18 @@ static bool find_name(const struct domain_key *key, uint32_t rule,
 static const char *name_of(const struct flow_event *s)
 {
 	struct domain_key key = { .ip = s->key.daddr,
-				  .kind = s->key.ifindex ? ASKED_BY_LAN :
-							   ASKED_BY_PROCESS,
 				  .who = s->process };
+	bool device = s->key.ifindex || s->flags & EVENT_DEVICE;
 	static struct asked a;
+
+	key.kind = device ? ASKED_BY_LAN : ASKED_BY_PROCESS;
 
 	if (s->key.ifindex)
 		memcpy(&key.who, s->mac.a, sizeof(s->mac.a));
 	if (key.who && find_name(&key, s->rule, &a))
 		return a.name;
 	key.kind = ASKED_BY_PROGRAM;
-	if (s->key.ifindex || !s->program.proc[0] ||
+	if (device || !s->program.proc[0] ||
 	    bpf_map_lookup_elem(maps.programs, &s->program, &key.who))
 		return NULL;
 	return find_name(&key, s->rule, &a) ? a.name : NULL;
@@ -1106,25 +1111,24 @@ static bool has_ports(int proto)
 	       proto == IPPROTO_UDPLITE;
 }
 
-/* Who is at this host's end, or which LAN host. */
+/* Who is at this host's end, or which device. */
 static void jwho(struct js *j, enum dir dir, const struct who *w,
 		 const struct addr *src)
 {
-	char dev[IF_NAMESIZE] = "", mac[18] = "";
-	const uint8_t *a = w->mac.a;
+	bool mac = w->device && DEVICE_IS_MAC(w->device);
+	char dev[IF_NAMESIZE] = "";
 	bool lan = dir == DIR_LAN;
 
-	if (lan) {
+	if (w->ifindex)
 		if_indextoname(w->ifindex, dev);
-		snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
-			 a[0], a[1], a[2], a[3], a[4], a[5]);
-	}
 	jtext(j, "proc", lan ? NULL : w->program.proc);
 	jnum(j, "pid", !lan && w->pid, w->pid);
 	jtext(j, "unit", lan ? NULL : service_of(w->program.cgroup));
 	jtext(j, "if", dev);
-	jtext(j, "mac", mac);
-	jtext(j, "machine", lan ? machine_of(src) : NULL);
+	jtext(j, "mac", mac ? device_str(w->device) : NULL);
+	jtext(j, "device", w->device ? device_str(w->device) : NULL);
+	jtext(j, "inbound", w->inbound);
+	jtext(j, "machine", lan && w->ifindex ? machine_of(src) : NULL);
 }
 
 static void count(struct tab *t, const void *key, int by)
@@ -1215,10 +1219,17 @@ static bool resolver(const struct flow_event *s)
 	return false;
 }
 
+/* What a device sends that came through an inbound goes out from a socket of this
+ * host, which ends as those do: only here is it the device's.
+ */
 static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
 {
-	struct addr src = addr_of(&s->key.saddr), dst = addr_of(&s->key.daddr);
+	bool device = s->flags & EVENT_DEVICE;
+	struct addr src = device ? addr_v6(s->origin.addr) :
+				   addr_of(&s->key.saddr),
+		    dst = addr_of(&s->key.daddr);
+	__be16 sport = device ? s->origin.port : s->key.sport;
 	bool ports = has_ports(s->key.proto), in = dir == DIR_IN;
 	bool refused = !in && s->out >= OUT_MAX;
 	struct row *row = refused ? NULL : begin_row(s, dir);
@@ -1229,10 +1240,11 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jbegin(&j, "begin");
 	jnum(&j, "id", true, id);
 	jnow(&j);
+	dir = device ? DIR_LAN : dir;
 	jtext(&j, "dir", dir_name[dir]);
 	jtext(&j, "proto", proto_name(s->key.proto, proto, sizeof(proto)));
 	jaddr(&j, "src", &src);
-	jnum(&j, "sport", ports && s->key.sport, ntohs(s->key.sport));
+	jnum(&j, "sport", ports && sport, ntohs(sport));
 	jaddr(&j, "dst", &dst);
 	jnum(&j, "dport", ports, ntohs(s->key.dport));
 	jwho(&j, dir, who, &src);
@@ -1252,10 +1264,18 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 
 static struct who who_of(const struct flow_event *s)
 {
-	return (struct who){ .pid = s->pid,
-			     .ifindex = s->key.ifindex,
-			     .mac = s->mac,
-			     .program = s->program };
+	struct who who = { .ifindex = s->key.ifindex };
+
+	if (s->flags & EVENT_DEVICE) {
+		who.device = s->process;
+		memcpy(who.inbound, s->origin.inbound, INBOUND_NAME - 1);
+	} else if (who.ifindex) {
+		memcpy(&who.device, s->mac.a, sizeof(s->mac.a));
+	} else {
+		who.pid = s->pid;
+		who.program = s->program;
+	}
+	return who;
 }
 
 /* The kernel gives a connection to the socket bound to its address before one
@@ -1327,7 +1347,8 @@ static int on_event(void *ctx, void *data, size_t size)
 	if (size < sizeof(copy))
 		return 0;
 	memcpy(&copy, data, sizeof(copy));
-	copy.program.proc[PROC_NAME - 1] = '\0';
+	if (!(copy.flags & EVENT_DEVICE))
+		copy.program.proc[PROC_NAME - 1] = '\0';
 	who = who_of(s);
 	switch (s->what) {
 	case EVENT_HOST:
@@ -1359,7 +1380,7 @@ static void on_note(struct dns_note *n)
 {
 	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
 	struct who who = { .ifindex = n->query.ifindex };
-	bool lan = who.ifindex;
+	bool lan = from_device(&n->query);
 	struct js j = { .n = 0 };
 	char buf[INET6_ADDRSTRLEN];
 	struct addr ip;
@@ -1367,9 +1388,12 @@ static void on_note(struct dns_note *n)
 	n->name[sizeof(n->name) - 1] = '\0';
 	if (n->nips > DNS_NOTE_IPS)
 		n->nips = DNS_NOTE_IPS;
-	if (lan) {
-		memcpy(who.mac.a, &n->query.noted.source, sizeof(who.mac.a));
-	} else {
+	if (lan)
+		who.device = n->query.noted.source;
+	if (n->query.device) {
+		memcpy(who.inbound, n->query.origin.inbound, INBOUND_NAME - 1);
+		client = addr_v6(n->query.origin.addr);
+	} else if (!lan) {
 		who.pid = PROCESS_PID(n->query.noted.source);
 		who.program = n->query.program;
 		who.program.proc[PROC_NAME - 1] = '\0';
@@ -1537,7 +1561,7 @@ static void hello(struct client *c)
 		jraw(&j, "\"%d\":{\"name\":", i);
 		jstr(&j, conf.outs[i].name);
 		jraw(&j, ",\"type\":\"%s\"},",
-		     conf.outs[i].tproxy ? "proxy" : "direct");
+		     conf.outs[i].port ? "proxy" : "direct");
 	}
 	jraw(&j, "\"%d\":{\"name\":\"reject\",\"type\":\"reject\"}}}\n\n",
 	     OUT_REJECT);

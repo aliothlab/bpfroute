@@ -686,7 +686,7 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 				    strerror(errno));
 		return false;
 	}
-	if (query->ifindex) {
+	if (from_device(query)) {
 		key.kind = ASKED_BY_LAN;
 		key.who = query->noted.source;
 		other = put(&key, name, NULL, bits);

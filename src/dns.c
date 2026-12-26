@@ -31,7 +31,7 @@
 #include "stats.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
- * many queries its LAN hosts send.
+ * many queries come from others.
  */
 #define MAX_PENDING 256
 #define LAN_PENDING (MAX_PENDING / 2)
@@ -314,7 +314,7 @@ static void tell_monitor(const struct ip *client,
  */
 static bool asked_by_us(const struct dns_query_src *query)
 {
-	return !query->ifindex &&
+	return !from_device(query) &&
 	       !strncmp(query->program.proc, own_proc(), PROC_NAME - 1);
 }
 
@@ -451,7 +451,7 @@ static void drop_pending(struct pending *p)
 	close(p->src.fd);
 	p->src.fd = -1;
 	npending--;
-	nlan_pending -= p->query.ifindex != 0;
+	nlan_pending -= from_device(&p->query);
 }
 
 /* The cache's clock: the time asleep counts. */
@@ -571,7 +571,7 @@ static void on_query(struct source *src)
 		answer(&client, &info, kept);
 		return;
 	}
-	lan = query.ifindex;
+	lan = from_device(&query);
 	for (i = 0; i < MAX_PENDING && !p; i++)
 		if (pendings[i].src.fd < 0)
 			p = &pendings[i];
@@ -848,11 +848,11 @@ static void on_connection(struct source *src)
 		if (!children[i].pid)
 			c = &children[i];
 		else
-			lan_children += children[i].query.ifindex != 0;
+			lan_children += from_device(&children[i].query);
 	}
 	if (!connected_by(client, &key) || !asked_by(&key, &query))
 		goto out;
-	if (!c || (query.ifindex && lan_children >= LAN_CHILDREN)) {
+	if (!c || (from_device(&query) && lan_children >= LAN_CHILDREN)) {
 		stats_count(STAT_RELAY_BUSY);
 		goto out;
 	}

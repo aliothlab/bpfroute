@@ -1,6 +1,6 @@
 # bpfroute
 
-分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出站，决定在内核（BPF）里做。它不解析域名，不实现代理协议，不改流量的内容。
+分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出站，决定在内核（BPF）里做。它不解析域名，不改流量的内容。Shadowsocks 2022 的服务端和客户端是另外两个没有特权的进程，写进配置才有；别的代理照样可以接。
 
 ## 安装
 
@@ -9,7 +9,7 @@ Arch Linux：包 `bpfroute-git`，PKGBUILD 在 [aliothlab/archrepo](https://gith
 从源码：
 
 ```bash
-sudo pacman -S --needed base-devel clang bpf libbpf systemd-libs
+sudo pacman -S --needed base-devel clang bpf libbpf openssl systemd-libs
 ```
 
 ```bash
@@ -24,16 +24,17 @@ make check
 sudo make install
 ```
 
-装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）。只有这一个程序。
+装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）；还有 `/usr/lib/bpfroute/shadowsocks`、`bpfroute-server.service`、`bpfroute-client.service` 和它们的两个用户，配置里用到时才启动，不用自己启用。
 
 还有 bash、zsh、fish 的补全，在各自规定的目录里：Tab 补全子命令，`run` 和 `check` 后面补全文件，`route` 后面补全这台机器知道的主机名。bash 要装 `bash-completion` 才会去读它（zsh 要在 `.zshrc` 里启用过 `compinit`），开着的终端要重新打开。
 
 ## 配置
 
-`/etc/bpfroute/bpfroute.conf`。五段，各写一次，顺序固定：
+`/etc/bpfroute/bpfroute.conf`。六段，各写一次，顺序固定：
 
 ```
 global   { 程序自己的设置和它留给系统的接口 }
+inbound  { 别的设备连进来的入口 }
 outbound { 出站 }
 set      { 事先知道的地址集合和域名集合 }
 dns      { 哪些 DNS 查询由它接管 }
@@ -45,7 +46,7 @@ route    { 哪条流走哪个出站 }
 | 写法 | 用在 |
 | --- | --- |
 | `名字 { … }` | 段、出站、集合、`route` 里的一层嵌套 |
-| `属性 = 值[, 值]` | `global`、`outbound` |
+| `属性 = 值[, 值]` | `global`、`inbound`、`outbound` |
 | `条件(值[, 值]) [&& 条件(…)] -> 去向` | `dns`、`route` |
 
 没有写的就没有：没有内置的出站、集合、端口、默认去向。
@@ -78,10 +79,10 @@ global {
 | `not-ready = reject` | 开机后第一次加载完成之前，以及加载失败期间，本机不能发起连接 | 这段时间本机直连 |
 | `lan = 接口, …` | 把本机当路由器的设备所在的接口（容器网桥、热点）。从这些接口进来、要转发出去的流量按 `route` 走，没有哪条规则匹配就落到 `final`；它们发到 53 端口的查询按 `dns` 走 | 没有 LAN 主机：别的机器经本机转发的流量它一概不碰，照内核和防火墙的规则走 |
 | `dns-cache = 条数` | 被接管的查询的答案留多少条（1 到 65536），见“dns”；上游是本机回环地址的不留 | 不留，每次查询都问上游 |
-| `mark.tproxy` | 交给代理的包带的标记 | 有 `tproxy` 出站时必须写 |
+| `mark.tproxy` | 交给代理的包带的标记 | 有 `tproxy`、`shadowsocks` 出站时必须写 |
 | `mark.direct` | LAN 主机的直连包带的标记 | 不打标记 |
 | `mark.hijack` | LAN 主机被接管的 DNS 查询带的标记 | 不打标记 |
-| `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 有 `tproxy` 出站时必须写 |
+| `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 同上 |
 | `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出站、是哪条规则定的。`listen` 是它的地址和端口，只能是回环地址；`geoip` 是 GeoIP 数据库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
 
 标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack` 和 `mark.tproxy`，否则 LAN 主机的 DNS 查询到不了本程序，交给代理的包到不了代理。用 `fib daddr type unicast` 放行后者不够：上联没有 IPv6 的时候，去 IPv6 地址的包不符合它。例子，LAN 主机只有程序判为直连的才转发，没经程序判过的一律出不去：
@@ -95,6 +96,36 @@ table inet filter {
     }
 }
 ```
+
+### inbound
+
+```
+inbound {
+	phone {
+		type   = shadowsocks
+		listen = 10000
+		key    = phone.key
+	}
+}
+```
+
+一个入站是一个 Shadowsocks 2022 服务端。连进来的每台设备的流量按 `route` 走，和 `lan` 里的设备一样，不算这个服务端进程的；监测里也是这台设备的。
+
+| | 含义 |
+| --- | --- |
+| `type` | 只有 `shadowsocks`，加密方法是 `2022-blake3-aes-256-gcm` |
+| `listen` | 端口，或者 `地址:端口`、`[v6]:端口`。只写端口时监听所有地址。TCP 和 UDP 都监听。这个端口别的用户不能再绑定 |
+| `key` | 密钥文件，相对路径在 `/etc/bpfroute/` 下找。里面是 32 字节的 base64，和别的实现的 `password` 相同；要属于 root，别人不能读写 |
+
+做一个密钥：
+
+```bash
+sudo sh -c 'umask 077; openssl rand -base64 32 > /etc/bpfroute/phone.key'
+```
+
+两端的时钟相差不能超过 30 秒。防火墙要放行这个端口的 TCP 和 UDP。
+
+不写这一段：没有服务端，没有这个进程，内核里也没有为它装入什么。结构、权限、怎样从 shadowsocks-rust 换过来，在 [doc/shadowsocks.md](doc/shadowsocks.md)。
 
 ### outbound
 
@@ -110,6 +141,13 @@ outbound {
 		dns   = 1.1.1.1, 2606:4700:4700::1111
 		owner = ss-local
 	}
+	hk {
+		type   = shadowsocks
+		server = 203.0.113.1:8443
+		key    = hk.key
+		port   = 34685
+		dns    = 1.1.1.1
+	}
 }
 ```
 
@@ -117,8 +155,9 @@ outbound {
 | --- | --- |
 | `type = direct` | 不经代理 |
 | `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
+| `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server`（`地址:端口` 或 `[v6]:端口`，不能是域名），`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个 `direct` 出站，不用写规则 |
 | `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答，或者没有路可走，换下一个；会用到只有 IPv6 的网络时，里面要有 IPv6 地址）；`none` 表示这个出站的查询一律被拒绝 |
-| `owner` | 只有这个用户的套接字能成为这个出站 |
+| `owner` | `tproxy` 才有：只有这个用户的套接字能成为这个出站 |
 
 不写 `owner` 时，谁在这个端口上监听谁就是代理：代理没在运行的时候，本机任何用户都可以占住端口冒充它。
 
@@ -220,7 +259,8 @@ route {
 | `proc(名字)` | 进程的可执行文件名（不含目录，最长 63 字节），创建套接字时取 | 本机进程 |
 | `unit(单元)` | 进程在这个 systemd 单元里，或在它下面任意一层；写单元的全名（`.service` `.scope` `.slice`），创建套接字时取 | 本机进程 |
 | `iifname(接口)` | 流量进来的接口，必须是 `lan` 里的 | LAN 主机 |
-| `smac(MAC)` `saddr(地址, @集合)` | 来源的 MAC、地址 | LAN 主机 |
+| `inbound(名字)` | 流量从哪个 `inbound` 进来 | 经 `inbound` 的设备 |
+| `smac(MAC)` `saddr(地址, @集合)` | 来源的 MAC、地址。经 `inbound` 的设备，地址是它连进来用的；和本机在同一个网络上时有 MAC | LAN 主机、经 `inbound` 的设备 |
 | `daddr(地址, @集合)` | 目的地址 | 都 |
 | `dport(端口, 起-止)` `proto(tcp, udp)` | 目的端口、协议 | 都 |
 | `domain(域名, @集合)` | 被查的名字；连接的目的地址，对连它的程序或 LAN 主机来说，是不是这些名字解析出来的（见“[一个地址属于两个域名](#一个地址属于两个域名)”） | 都 |
@@ -228,7 +268,7 @@ route {
 
 #### 一个地址属于两个域名
 
-大型 CDN 上，不同的网站会解析到同一个地址。程序不改答案里的地址，看到的只有真实的地址，所以谁查的就记给谁：LAN 主机按 MAC；本机按进程，这个进程自己没查过时，看同一个程序（同一个单元里、可执行文件同名）的别的进程最近一次查到的。各自以最近一次得到的答案为准，名字不在任何 `domain()` 里也算数。别的程序、别的设备查了什么，对它没有任何影响。
+大型 CDN 上，不同的网站会解析到同一个地址。程序不改答案里的地址，看到的只有真实的地址，所以谁查的就记给谁：LAN 主机按 MAC；经 `inbound` 的设备也按 MAC，从别的网络来的按 IPv4 地址或者 IPv6 地址的前 64 位；本机按进程，这个进程自己没查过时，看同一个程序（同一个单元里、可执行文件同名）的别的进程最近一次查到的。各自以最近一次得到的答案为准，名字不在任何 `domain()` 里也算数。别的程序、别的设备查了什么，对它没有任何影响。
 
 一个域名必须走某个出站，不许同一个地址上的别的域名盖掉它，就在去向后面写 `(must)`：
 
@@ -247,13 +287,13 @@ route {
 - 整份配置里不同的条件至多 64 个，带 `must` 的 `domain()` 算两个。
 
 - 都没写 `must` 时会判错的：同一个进程先后查了两个共用地址、出站不同的域名，再用手里的旧答案去连前一个。它会走后一个域名的出站，直到它再查一次前一个。`bpfroute stat` 的 `domain_conflict` 数的是这样的一对域名碰上了几次。
-- 算同一个来源的：经同一个 ssserver 出去的几部手机；LAN 主机后面还有路由器时，它后面的所有设备。
+- 算同一个来源的：经同一个外面的代理服务端（比如 ssserver）出去的几部手机；LAN 主机后面还有路由器时，它后面的所有设备。
 - 自己和同程序的进程都没有查过的，`domain()` 对它就不成立，按 `daddr()` 和后面的规则走。名字交给别的程序去查的就是这种：不写 `unix(…) -> reject` 时，查询全是 systemd-resolved 的。
 - `must` 管的是查过的名字。地址不是经本程序查到的（程序自带的加密 DNS、写死的地址），它不知道是哪个域名。这种也绝对不能走错的，用 `unit()`、`skuid()`、`smac()` 这样的来源条件定死出站。
 
 #### 哪些流量归它管
 
-LAN 主机是从 `lan` 里的接口进来、要转发出去的流量；别的接口上经本机转发的流量不归它管。发给本机自己的流量不归它管。一条规则里同时写本机进程的条件和 LAN 主机的条件是错误。
+LAN 主机是从 `lan` 里的接口进来、要转发出去的流量；别的接口上经本机转发的流量不归它管。发给本机自己的流量不归它管。经 `inbound` 进来的流量归它管，按那台设备判定。一条规则里同时写本机进程的条件和设备的条件是错误，同时写 `iifname()` 和 `inbound()` 也是。
 
 每条流的出站在它开始时定下，之后不变。
 
@@ -384,7 +424,7 @@ ready
 
 出站和规则是分流当时的判定，不是事后从 conntrack 标记反推的；不抓包、不扫 `/proc`、不读 nftables。因此不显示没有进程在听的入站包（ICMP、扫描）和监测启动之前就已经建立的连接；没被接管的 DNS 查询（`dns` 里判为 `pass` 的）显示为普通连接。
 
-代理服务替哪个客户端发起了哪条出站连接，只有它自己知道，内核里没有这层关系，页面不猜：一行是客户端到这个服务，另一行是这个服务到外面，分开列。
+经 `inbound` 的流量显示在那台设备名下。外面的代理服务替哪个客户端发起了哪条出站连接，只有它自己知道，内核里没有这层关系，页面不猜：一行是客户端到这个服务，另一行是这个服务到外面，分开列。
 
 它是守护进程的一个子进程：启动后放弃全部权限，用 Landlock 把文件系统收到只剩系统消息总线（容器名从那里来）、cgroup 的目录名（服务名从那里来）和 GeoIP 数据库所在的目录，手里只有事件流和几张只读的表。它退出不影响分流，守护进程会把它重新起起来。页面没有登录，所以只允许回环地址，并且拒绝 Host 不是这个地址的请求。只在内存里保留最近的记录，还开着的连接不管多早开始都留着。内核不为每条连接唤醒它：页面开着时它每 100 毫秒取一次事件，没有页面开着时每秒一次，积压到环的四分之一才提前叫它。
 
@@ -404,6 +444,7 @@ sudo systemctl stop bpfroute
 
 ## 行为上要知道的
 
+- 经 `inbound` 的设备，共用一个 IPv4 地址连进来的分不开（比如同一个路由器后面、从互联网上来的几台）；给它们各写一个 `inbound`。
 - 转发的流量只管 `lan` 里的接口。别的接口上经本机转发的流量照内核和防火墙原来的规则走。
 - `unix() -> reject` 拦的是 `connect()`。经 D-Bus 找 systemd-resolved 的程序（`org.freedesktop.resolve1`）不经过这个套接字，它们的名字照旧由 systemd-resolved 问它的上游，不按 `route` 分，它们的连接也不会符合 `domain()`。
 - `dns-cache` 只管经 UDP 来的查询；经 TCP 来的每次都问上游。
@@ -448,11 +489,13 @@ sudo systemctl stop bpfroute
 
 监测是另一个子进程：只带着事件流和记答案的那条管道，另外以只读方式打开流、记下的地址和计数这几张表；绑好监听端口后设 `no_new_privs`，用 Landlock 把文件系统收到只读的 `/run/dbus` 和 GeoIP 数据库所在目录、只能列目录的 `/sys/fs/cgroup`，禁止再绑定或连接任何 TCP、UDP 端口，然后丢掉全部权限。其中任何一步失败它就退出，不会不受限地跑。
 
+服务端和客户端各有自己的用户，监听之后放掉全部权限，不能读守护进程的任何东西，见 [doc/shadowsocks.md](doc/shadowsocks.md)。
+
 不要给它加 `MemoryMax=`：每个套接字的那一小块状态记在这个服务的内存账上。
 
 ## 设计
 
-[doc/requirements.md](doc/requirements.md) 是需求，[doc/design.md](doc/design.md) 是设计和取舍，[doc/log.md](doc/log.md) 是全部日志，[doc/stat.md](doc/stat.md) 是全部计数，[doc/test-plan.md](doc/test-plan.md) 是全部情况和每一步的预期。
+[doc/requirements.md](doc/requirements.md) 是需求，[doc/design.md](doc/design.md) 是设计和取舍，[doc/log.md](doc/log.md) 是全部日志，[doc/stat.md](doc/stat.md) 是全部计数，[doc/shadowsocks.md](doc/shadowsocks.md) 是服务端和客户端，[doc/test-plan.md](doc/test-plan.md) 是全部情况和每一步的预期。
 
 ## 测试
 
@@ -464,7 +507,9 @@ sudo systemctl stop bpfroute
 | `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
 | `make check-completion` | 装到一个空目录，在终端里对着每个 shell 按 Tab，看最后运行的是什么 | 装了 bash 和 bash-completion、zsh、fish 的机器，缺哪个跳过哪个；不需要 root |
 | `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |
-| `test/net/run.py` | 外面的世界实际收到了什么 | 用完就扔的虚拟机 |
+| `make fuzz-shadowsocks` | 随机的报文喂给 Shadowsocks 的解析，`FUZZ_SECONDS=` 改时间 | 有 clang 的机器，不需要 root |
+| `make check-shadowsocks` | 服务端和客户端单独跑：按规范另写的一份实现、shadowsocks-rust、sing-box 对着它；`check-shadowsocks-san` 用能发现内存错误的版本 | 用完就扔的虚拟机 |
+| `test/net/run.py` | 外面的世界实际收到了什么。搭环境时 `OWN=1`，服务端和客户端换成自带的 | 用完就扔的虚拟机 |
 
 内存和未定义行为的检查：
 

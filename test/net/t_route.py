@@ -458,7 +458,7 @@ def tests_constant():
 def tests_server():
     section("8  clients of this host's ssserver")
     case("SRV-01")
-    sh("systemctl restart shadowsocks-rust-server@main shadowsocks-rust-server@proton"); time.sleep(2)  # forgets the names it resolved
+    sh(f"systemctl restart {server_unit('main')} {server_unit('proton')}"); time.sleep(2)  # forgets the names it resolved
     tunnel = lambda port, proto="tcp": at(PHONE, tcp, "127.0.0.1", port, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", port)
     for port, proto, dst, out in ((7001, "tcp", "8.8.8.8:80", "main"), (7001, "udp", "8.8.8.8:80", "main"),
                                   (7002, "tcp", "220.181.38.148:80", "direct"), (7002, "udp", "220.181.38.148:80", "direct"),
@@ -467,7 +467,9 @@ def tests_server():
                                   (7101, "tcp", "8.8.8.8:80", "proton"), (7102, "tcp", "220.181.38.148:80", "proton")):
         got = tunnel(port, proto)
         v = 6 if dst.count(":") > 1 else 4
-        check(f"client {proto} to {dst} -> {out}", f"src={EXIT[out][v]} dst={dst}" in got, got)
+        # a name: a server takes one of its addresses, of either family
+        other = {SITE[4]: SITE[6], LEARNED[4]: LEARNED[6]}.get(dst.removesuffix(":80"))
+        check(f"client {proto} to {dst} -> {out}", f"src={EXIT[out][v]} dst={dst}" in got or other and via(got, out, other, 80), got)
     for port, what in ((7003, "8.8.8.8:853"), (7008, "8.8.8.8:3478")):
         rig.world.mark()
         got = tunnel(port)

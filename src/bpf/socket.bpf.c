@@ -24,6 +24,63 @@ int sock_create(struct bpf_sock *sk)
 	return 1;
 }
 
+/* A device by its number, see abi.h. */
+static __always_inline __u64 device_number(const struct origin *origin)
+{
+	__u64 number = 0;
+
+	__builtin_memcpy(&number, origin->mac, sizeof(origin->mac));
+	if (number)
+		return number;
+	if (!origin->addr[0] && !origin->addr[1])
+		return DEVICE_V4 | bpf_ntohl(origin->addr[3]);
+	return (__u64)bpf_ntohl(origin->addr[0]) << 32 |
+	       bpf_ntohl(origin->addr[1]);
+}
+
+static __always_inline int cannot(int err)
+{
+	bpf_set_retval(-err);
+	return 0;
+}
+
+/* A server says of which device the traffic of its socket is. From then on the
+ * socket is judged as that device, and not as the server. A connection has that
+ * said once, before it is begun. The kernel holds the lock of the socket:
+ * kernel/bpf/cgroup.c, __cgroup_bpf_run_filter_setsockopt().
+ */
+SEC("cgroup/setsockopt")
+int take_origin(struct bpf_sockopt *ctx)
+{
+	struct origin *origin = ctx->optval;
+	struct bpf_sock *sk = ctx->sk;
+	struct sock_info *info;
+
+	if (ctx->level != SOL_BPFROUTE)
+		return 1;
+	if (ctx->optname != BPFROUTE_ORIGIN || !sk)
+		return cannot(ENOPROTOOPT);
+	if ((__u32)bpf_get_current_uid_gid() != cfg.server_uid)
+		return cannot(EPERM);
+	if (ctx->optlen != sizeof(*origin) ||
+	    (void *)(origin + 1) > ctx->optval_end ||
+	    !bpf_map_lookup_elem(&by_inbound, origin->inbound))
+		return cannot(EINVAL);
+	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	if (!info || info->kind != SOCK_NETNS_SELF ||
+	    (sk->protocol == IPPROTO_TCP && info->connecting))
+		return cannot(EINVAL);
+	__builtin_memset(&info->program, 0, sizeof(info->program));
+	info->origin = *origin;
+	info->device = 1;
+	info->process = device_number(&info->origin);
+	info->bits = identity_bits(info);
+	info->config = cfg.id;
+	/* the kernel itself knows nothing of it */
+	ctx->optlen = -1;
+	return 1;
+}
+
 static __always_inline int refuse(void)
 {
 	bpf_set_retval(-ECONNREFUSED);
@@ -149,7 +206,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		return refuse();
 	via = *dst;
 	matched = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
-					info->process, &info->program);
+					info->process, asking_program(info));
 	if (!info->forced && hijacks(matched)) {
 		if (!to_proxy(ctx, &via, cfg.relay_port)) {
 			count(STAT_QUERY_DROPPED);
@@ -720,9 +777,10 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 	return 1;
 }
 
-/* Nobody but root takes the relay's port on an address of this host, whether
- * the relay is there or not: the relay shares it with the proxies' sockets
- * that answer from a remote address with a port of that number.
+/* Nobody but root takes the relay's port on an address of this host, and nobody
+ * but the servers an inbound's, whether they are there or not: they share it with
+ * the proxies' sockets that answer from a remote address with a port of that
+ * number.
  *
  * A UDP socket that is being connected takes no address that is not this
  * host's: connect looks at the address before it takes the socket's lock for
@@ -749,6 +807,9 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 		map4(&ip, sk->src_ip4);
 	}
 	if (uid && cfg.relay_port && port == cfg.relay_port && bound_here(&ip))
+		return 0;
+	if (cfg.server_uid && uid != cfg.server_uid &&
+	    bpf_map_lookup_elem(&server_ports, &port) && bound_here(&ip))
 		return 0;
 	if (!info || info->kind != SOCK_NETNS_SELF || sk->type != SOCK_DGRAM)
 		return 1;

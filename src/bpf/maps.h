@@ -234,6 +234,15 @@ struct {
 	__type(value, __u64);
 } by_mac __weak SEC(".maps");
 
+/* every inbound, with conditions or without */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1);
+	__type(key, struct inbound_name);
+	__type(value, __u64);
+} by_inbound __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -272,6 +281,15 @@ struct {
 	__type(key, __u16);
 	__type(value, __u8);
 } proxy_ports __weak SEC(".maps");
+
+/* what the inbounds listen on */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1);
+	__type(key, __u16);
+	__type(value, __u8);
+} server_ports __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);

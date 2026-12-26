@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <arpa/inet.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../../src/conf.h"
+
+/* In place of the one of libc: the users of the servers and the clients may not
+ * be there where this is built.
+ */
+struct passwd *getpwnam(const char *name)
+{
+	static struct passwd pw;
+
+	pw.pw_uid = !strcmp(name, SERVER_USER) ? 901 :
+		    !strcmp(name, CLIENT_USER) ? 902 :
+		    !strcmp(name, "nobody")    ? 65534 :
+						 0;
+	return pw.pw_uid || !strcmp(name, "root") ? &pw : NULL;
+}
 
 /* The rule for a connection to a port of an address that these names were asked
  * for, the last one last.

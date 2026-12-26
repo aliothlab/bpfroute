@@ -3,7 +3,7 @@ import pathlib, re
 
 NULL = type(None)
 GEO = {"org": (str, NULL), "asn": (str, NULL), "cc": (str, NULL)}
-WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "unit": (str, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
+WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "unit": (str, NULL), "if": (str, NULL), "mac": (str, NULL), "device": (str, NULL), "inbound": (str, NULL), "machine": (str, NULL)}
 FIELDS = {
     "hello": {"v": (int,), "version": (str,), "host": (str,), "outs": (dict,)},
     "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "lan"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
@@ -46,8 +46,10 @@ def wrong(e):
             out.append(f"{k}: {v!r}")
     if e["t"] == "begin" and not out:
         d = e["dir"]
-        if (d == "lan") != (e["mac"] is not None and e["if"] is not None) or (d != "lan" and (e["mac"] or e["machine"])):
-            out.append("a LAN host has a mac and an interface, nobody else has")
+        if (d == "lan") != (e["device"] is not None) or (d == "lan") != ((e["if"] is None) != (e["inbound"] is None)):
+            out.append("a device has a number, and came over an interface or an inbound; nobody else did")
+        if (e["if"] and e["mac"] is None) or (e["mac"] and e["mac"] != e["device"]) or (e["machine"] and not e["if"]):
+            out.append("on an interface a device is its mac; only there it is a machine")
         if d == "lan" and (e["proc"] or e["pid"] or e["unit"]):
             out.append("a LAN host has no process here")
         if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):

@@ -85,8 +85,8 @@ def connected_twice(proto, dst, other):
         try:
             if proto == "tcp" and to == other:
                 libc.connect(s.fileno(), struct.pack("H14x", socket.AF_UNSPEC), 16)
-            s.connect((to, 80)); s.send(b"q")
-            out.append(f"{s.getpeername()[0]} {s.recv(300).decode()}")
+            s.connect((to, 80)); peer = s.getpeername()[0]; s.send(b"q")
+            out.append(f"{peer} {s.recv(300).decode()}")
         except OSError as e:
             out.append("ERR " + name(e))
     return " | ".join(out)
@@ -262,7 +262,7 @@ def world_at(port):
     code = re.sub(r"for p in \(80, 443, 853.*?\):", f"for p in ({port},):", code)
     code = re.sub(r"for p in \(80, 443, 3478.*?\):", f"for p in ({port},):", code)
     p = subprocess.Popen(["ip", "netns", "exec", "w", sys.executable, "-c", code, f"{RUN}/world.log", *FOREIGN.values(), *CN.values()])
-    time.sleep(1)
+    wait_for(lambda: "there" if sh(f"ip netns exec w ss -Hlun 'sport = :{port}' | wc -l") == str(len(FOREIGN) + len(CN)) else "ERR not yet")
     return p
 
 

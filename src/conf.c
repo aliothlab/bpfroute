@@ -6,12 +6,15 @@
 #define pr_fmt(fmt) "config: " fmt
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "conf.h"
 #include "log.h"
 
@@ -41,6 +44,7 @@ enum kind {
 	K_PROC,
 	K_UNIT,
 	K_IIFNAME,
+	K_INBOUND,
 	K_SMAC,
 	K_SADDR,
 	K_DADDR,
@@ -51,21 +55,22 @@ enum kind {
 	K_COUNT,
 };
 
-enum { S_GLOBAL, S_OUTBOUND, S_SET, S_DNS, S_ROUTE, S_COUNT };
+enum { S_GLOBAL, S_INBOUND, S_OUTBOUND, S_SET, S_DNS, S_ROUTE, S_COUNT };
 
 #define HOST_KINDS                                                     \
 	(1u << K_SKUID | 1u << K_SKGID | 1u << K_PROC | 1u << K_UNIT | \
 	 1u << K_UNIX)
-#define LAN_KINDS (1u << K_IIFNAME | 1u << K_SMAC | 1u << K_SADDR)
+#define DEVICE_KINDS \
+	(1u << K_IIFNAME | 1u << K_INBOUND | 1u << K_SMAC | 1u << K_SADDR)
 #define PACKET_KINDS (1u << K_DADDR | 1u << K_DPORT | 1u << K_PROTO)
 
 static const char *const kind_names[K_COUNT] = {
-	"skuid", "skgid", "proc",  "unit",  "iifname", "smac",
+	"skuid", "skgid", "proc",  "unit",  "iifname", "inbound", "smac",
 	"saddr", "daddr", "dport", "proto", "domain",  "unix",
 };
 
 static const char *const section_names[S_COUNT] = {
-	"global", "outbound", "set", "dns", "route",
+	"global", "inbound", "outbound", "set", "dns", "route",
 };
 
 struct set {
@@ -410,6 +415,16 @@ static bool parse_domain(const char *s, char *name)
 	return label;
 }
 
+/* An address and a port, both there: 1.2.3.4:443, [2001:db8::1]:443. */
+static bool parse_address(const char *s, struct endpoint *e)
+{
+	const char *port = strrchr(s, ':');
+
+	return port && port > s &&
+	       (s[0] == '[' ? port[-1] == ']' : strchr(s, ':') == port) &&
+	       parse_endpoint(s, e);
+}
+
 static __u32 user_id(const char *s)
 {
 	struct passwd *pw = getpwnam(s);
@@ -505,12 +520,7 @@ static void parse_monitor(void)
 		if (is("listen")) {
 			once(&seen, 0, "listen");
 			one_value("listen");
-			if (!strrchr(word, ':') ||
-			    strrchr(word, ':')[-1] == ':' ||
-			    (word[0] != '[' &&
-			     strchr(word, ':') != strrchr(word, ':')) ||
-			    !parse_endpoint(word, &conf->monitor) ||
-			    !conf->monitor.port)
+			if (!parse_address(word, &conf->monitor))
 				fail("%s: not an address and a port", word);
 			a = conf->monitor.ip.a;
 			if (a[0] || a[1] ||
@@ -661,10 +671,161 @@ static void parse_dns_servers(struct conf_out *o)
 	end_line();
 }
 
+static bool base64(char c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+	       (c >= '0' && c <= '9') || c == '+' || c == '/';
+}
+
+bool conf_read_key(const char *file, char key[KEY_TEXT + 1], const char **why)
+{
+	int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK), i;
+	struct stat st;
+	char end;
+	bool ok;
+
+	*why = NULL;
+	if (fd < 0 || fstat(fd, &st))
+		*why = strerror(errno);
+	else if (!S_ISREG(st.st_mode))
+		*why = "not a file";
+	else if ((st.st_uid && st.st_uid != geteuid()) || st.st_mode & 077)
+		*why = "others can read or change this key: chown root and chmod 600";
+	ok = !*why && read(fd, key, KEY_TEXT) == KEY_TEXT &&
+	     (!read(fd, &end, 1) || (end == '\n' && !read(fd, &end, 1)));
+	if (fd >= 0)
+		close(fd);
+	/* 256 bits: the last character has four of them */
+	for (i = 0; ok && i < KEY_TEXT - 1; i++)
+		ok = base64(key[i]);
+	key[KEY_TEXT] = '\0';
+	if (*why || (ok && key[KEY_TEXT - 1] == '=' &&
+		     strchr("AEIMQUYcgkosw048", key[KEY_TEXT - 2])))
+		return !*why;
+	*why = "not a key, one is made by: openssl rand -base64 32";
+	return false;
+}
+
+static char *key_value(void)
+{
+	char key[KEY_TEXT + 1], *file;
+	const char *why;
+
+	one_value("key");
+	if (asprintf(&file, "%s%s", word[0] == '/' ? "" : CONF_DIR "/", word) <
+	    0)
+		fail("out of memory");
+	if (!conf_read_key(file, key, &why))
+		fail("%s: %s", file, why);
+	explicit_bzero(key, sizeof(key));
+	next();
+	end_line();
+	return file;
+}
+
+static void shadowsocks_value(void)
+{
+	if (!is("shadowsocks"))
+		fail("unknown type '%s', expected shadowsocks", word);
+	next();
+	end_line();
+}
+
+static struct conf_in *find_in(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < conf->nins; i++)
+		if (!strcmp(conf->ins[i].name.s, name))
+			return &conf->ins[i];
+	return NULL;
+}
+
+static bool everywhere(const struct ip *ip)
+{
+	return !(ip->a[0] | ip->a[1] | ip->a[2] | ip->a[3]);
+}
+
+static void parse_inbound(struct conf_in *in)
+{
+	enum { TYPE, LISTEN, KEY };
+	const struct conf_in *other;
+	unsigned int seen = 0;
+
+	open_block();
+	while (!closed()) {
+		if (is("type")) {
+			once(&seen, TYPE, "type");
+			one_value("type");
+			shadowsocks_value();
+		} else if (is("listen")) {
+			once(&seen, LISTEN, "listen");
+			one_value("listen");
+			if (parse_port(word, &in->listen.port))
+				in->listen.port = htons(in->listen.port);
+			else if (!parse_address(word, &in->listen))
+				fail("%s: not a port, nor an address and a port",
+				     word);
+			next();
+			end_line();
+		} else if (is("key")) {
+			once(&seen, KEY, "key");
+			in->key = key_value();
+		} else {
+			fail("unknown key '%s' in inbound, expected type, listen, key",
+			     token());
+		}
+	}
+	if (!(seen & 1u << TYPE))
+		fail("inbound %s: missing type", in->name.s);
+	if (!in->listen.port)
+		fail("inbound %s: missing listen", in->name.s);
+	if (!in->key)
+		fail("inbound %s: missing key", in->name.s);
+	for (other = conf->ins; other < in; other++)
+		if (other->listen.port == in->listen.port &&
+		    (everywhere(&other->listen.ip) || everywhere(&in->listen.ip) ||
+		     !memcmp(&other->listen.ip, &in->listen.ip,
+			     sizeof(in->listen.ip))))
+			fail("inbound %s: listens where %s does", in->name.s,
+			     other->name.s);
+	close_block();
+}
+
+/* The name of an inbound or an outbound. */
+static void check_name(const char *what, size_t size)
+{
+	if (tok != T_WORD)
+		fail("expected the name of an %s", what);
+	if (strlen(word) >= size)
+		fail("%s: name is longer than %zu characters", word, size - 1);
+}
+
+static void parse_inbounds(void)
+{
+	struct conf_in *in;
+
+	while (!closed()) {
+		check_name("inbound", INBOUND_NAME);
+		if (find_in(word))
+			fail("duplicate inbound %s", word);
+		in = push(conf->ins, conf->nins);
+		memset(in, 0, sizeof(*in));
+		strcpy(in->name.s, word);
+		next();
+		parse_inbound(in);
+	}
+	if (conf->nins)
+		conf->server_uid = user_id(SERVER_USER);
+	close_block();
+}
+
 static void parse_outbound(struct conf_out *o)
 {
-	enum { TYPE, PORT, DNS, OWNER };
+	enum { TYPE, PORT, DNS, OWNER, SERVER, KEY };
 	unsigned int seen = 0;
+	const char *type;
+	bool proxy;
 	int i;
 
 	open_block();
@@ -672,10 +833,11 @@ static void parse_outbound(struct conf_out *o)
 		if (is("type")) {
 			once(&seen, TYPE, "type");
 			one_value("type");
-			if (!is("direct") && !is("tproxy"))
-				fail("unknown type '%s', expected direct, tproxy",
-				     word);
 			o->tproxy = is("tproxy");
+			o->shadowsocks = is("shadowsocks");
+			if (!is("direct") && !o->tproxy && !o->shadowsocks)
+				fail("unknown type '%s', expected direct, tproxy, shadowsocks",
+				     word);
 			next();
 			end_line();
 		} else if (is("port")) {
@@ -699,8 +861,18 @@ static void parse_outbound(struct conf_out *o)
 			o->owned = true;
 			next();
 			end_line();
+		} else if (is("server")) {
+			once(&seen, SERVER, "server");
+			one_value("server");
+			if (!parse_address(word, &o->server))
+				fail("%s: not an address and a port", word);
+			next();
+			end_line();
+		} else if (is("key")) {
+			once(&seen, KEY, "key");
+			o->key = key_value();
 		} else {
-			fail("unknown key '%s' in outbound, expected type, port, dns, owner",
+			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, key",
 			     token());
 		}
 	}
@@ -708,18 +880,29 @@ static void parse_outbound(struct conf_out *o)
 		fail("outbound %s: missing type", o->name);
 	if (!(seen & 1u << DNS))
 		fail("outbound %s: missing dns", o->name);
-	if (o->tproxy && !o->port)
-		fail("outbound %s: type tproxy needs a port", o->name);
-	if (!o->tproxy && o->port)
-		fail("outbound %s: type direct takes no port", o->name);
+	type = o->tproxy ? "tproxy" : o->shadowsocks ? "shadowsocks" : "direct";
+	proxy = o->tproxy || o->shadowsocks;
+	if (proxy && !o->port)
+		fail("outbound %s: type %s needs a port", o->name, type);
+	if (!proxy && o->port)
+		fail("outbound %s: type %s takes no port", o->name, type);
 	if (!o->tproxy && o->owned)
-		fail("outbound %s: type direct takes no owner", o->name);
-	if (o->tproxy && !conf->mark_tproxy)
-		fail("outbound %s: type tproxy needs mark { tproxy } in global",
-		     o->name);
-	if (o->tproxy && !conf->rule_table)
-		fail("outbound %s: type tproxy needs rule { priority, table } in global",
-		     o->name);
+		fail("outbound %s: type %s takes no owner", o->name, type);
+	if (o->shadowsocks && (!(seen & 1u << SERVER) || !o->key))
+		fail("outbound %s: type %s needs server and key", o->name, type);
+	if (!o->shadowsocks && (seen & 1u << SERVER || o->key))
+		fail("outbound %s: type %s takes no server and no key", o->name,
+		     type);
+	if (proxy && !conf->mark_tproxy)
+		fail("outbound %s: type %s needs mark { tproxy } in global",
+		     o->name, type);
+	if (proxy && !conf->rule_table)
+		fail("outbound %s: type %s needs rule { priority, table } in global",
+		     o->name, type);
+	if (o->shadowsocks) {
+		o->owned = true;
+		o->owner = conf->client_uid = user_id(CLIENT_USER);
+	}
 	close_block();
 }
 
@@ -731,14 +914,10 @@ static void parse_outbounds(void)
 	unsigned int i;
 
 	while (!closed()) {
-		if (tok != T_WORD)
-			fail("expected the name of an outbound");
+		check_name("outbound", OUT_NAME);
 		for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
 			if (is(reserved[i]))
 				fail("%s cannot name an outbound", word);
-		if (strlen(word) >= OUT_NAME)
-			fail("%s: name is longer than %d characters", word,
-			     OUT_NAME - 1);
 		if (find_out(word) >= 0)
 			fail("duplicate outbound %s", word);
 		if (conf->nouts == OUT_MAX)
@@ -916,7 +1095,8 @@ static void apply(enum kind kind, const char *v, __u64 bit)
 	struct unit_bits *unit;
 	struct port_bits *ports;
 	struct unix_bits *sock;
-	struct inline_name *in;
+	struct inline_name *inl;
+	struct conf_in *in;
 	struct mac_bits *mac;
 	struct net_bits *net;
 	struct if_bits *ifc;
@@ -984,6 +1164,12 @@ static void apply(enum kind kind, const char *v, __u64 bit)
 		strcpy(ifc->name, v);
 		ifc->bits = bit;
 		break;
+	case K_INBOUND:
+		in = find_in(v);
+		if (!in)
+			fail("unknown inbound '%s'", v);
+		in->bits |= bit;
+		break;
 	case K_SMAC:
 		mac = push(conf->macs, conf->nmacs);
 		memset(mac, 0, sizeof(*mac));
@@ -1045,9 +1231,9 @@ static void apply(enum kind kind, const char *v, __u64 bit)
 		}
 		if (!parse_domain(v, name))
 			fail("%s: not a domain", v);
-		in = push(inline_names, ninline_names);
-		in->name = copy(name);
-		in->bits = bit;
+		inl = push(inline_names, ninline_names);
+		inl->name = copy(name);
+		inl->bits = bit;
 		break;
 	case K_UNIX:
 		if (v[0] != '/')
@@ -1193,7 +1379,7 @@ static char *rule_text(void)
 	return copy(text);
 }
 
-static void add_rule(bool dns, __u64 match, __u8 out)
+static void add_rule(bool dns, __u64 match, __u8 out, char *text)
 {
 	struct rule *rules = dns ? conf->dns : conf->routes;
 	int *n = dns ? &conf->ndns : &conf->nroutes;
@@ -1201,9 +1387,32 @@ static void add_rule(bool dns, __u64 match, __u8 out)
 	if (*n == RULE_MAX)
 		fail("more than %d rules", RULE_MAX);
 	if (!dns)
-		conf->route_text[*n] = rule_text();
+		conf->route_text[*n] = text;
 	rules[*n].match = match;
 	rules[(*n)++].out = out;
+}
+
+/* What the clients send goes as it is, or it would come back to them: to their
+ * servers, and the answers that they hand on.
+ */
+static void add_client_rule(void)
+{
+	bool known;
+	__u64 bit;
+	char *text;
+	int out;
+
+	for (out = 0; out < conf->nouts && conf->outs[out].port; out++)
+		;
+	if (out == conf->nouts)
+		fail("an outbound of type shadowsocks needs one of type direct besides");
+	conf->outs[out].used = true;
+	bit = match_bit(copy("skuid(" CLIENT_USER ")"), &known);
+	add_id(&conf->uids, &conf->nuids, conf->client_uid, bit);
+	if (asprintf(&text, "skuid(" CLIENT_USER ") -> %s",
+		     conf->outs[out].name) < 0)
+		fail("out of memory");
+	add_rule(false, bit, out, text);
 }
 
 /* The rules of domain() with must stand above those without, or one of them
@@ -1280,7 +1489,7 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 			expect(T_ARROW, "->");
 			out = target(false);
 			must(false, 0);
-			add_rule(false, 0, out);
+			add_rule(false, 0, out, rule_text());
 			final_seen = true;
 			continue;
 		}
@@ -1292,9 +1501,11 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 				break;
 			next();
 		}
-		if ((kinds & HOST_KINDS) && (kinds & LAN_KINDS)) {
+		if (!(~kinds & (1u << K_IIFNAME | 1u << K_INBOUND)))
+			fail("iifname() cannot be specified with inbound()");
+		if ((kinds & HOST_KINDS) && (kinds & DEVICE_KINDS)) {
 			h = __builtin_ctz(kinds & HOST_KINDS);
-			g = __builtin_ctz(kinds & LAN_KINDS);
+			g = __builtin_ctz(kinds & DEVICE_KINDS);
 			fail("%s() cannot be specified with %s()",
 			     kind_names[h], kind_names[g]);
 		}
@@ -1309,7 +1520,7 @@ static void statements(bool dns, __u64 outer, unsigned int outer_kinds,
 				fail("reject in dns takes unix(): a query is refused by route");
 			out = target(dns);
 			match = join_domains(match, must(dns, kinds));
-			add_rule(dns, match, out);
+			add_rule(dns, match, out, dns ? NULL : rule_text());
 		} else if (tok == T_OPEN) {
 			if (inside)
 				fail("blocks cannot be nested more than one level");
@@ -1597,7 +1808,7 @@ static unsigned int scan_sections(void)
 		} else if (tok == T_WORD && !depth) {
 			section = find_section();
 			if (section == S_COUNT)
-				fail("unknown section '%s', expected global, outbound, set, dns, route",
+				fail("unknown section '%s', expected global, inbound, outbound, set, dns, route",
 				     word);
 			if (seen & 1u << section)
 				fail("duplicate section %s", word);
@@ -1611,30 +1822,47 @@ static unsigned int scan_sections(void)
 	return seen;
 }
 
+/* An address and a port, with the brackets that IPv6 needs. */
+#define ADDRESS_TEXT (INET6_ADDRSTRLEN + 8)
+
+static void address_text(char *text, const struct endpoint *e)
+{
+	bool v4 = !e->ip.a[0] && !e->ip.a[1] && e->ip.a[2] == MAPPED;
+	char ip[INET6_ADDRSTRLEN];
+
+	inet_ntop(v4 ? AF_INET : AF_INET6, v4 ? &e->ip.a[3] : e->ip.a, ip,
+		  sizeof(ip));
+	snprintf(text, ADDRESS_TEXT, v4 ? "%s:%u" : "[%s]:%u", ip,
+		 ntohs(e->port));
+}
+
 static void log_summary(void)
 {
-	char resolvers[DNS_MAX * (INET6_ADDRSTRLEN + 10) + 1],
-		ip[INET6_ADDRSTRLEN];
+	char resolvers[DNS_MAX * (ADDRESS_TEXT + 2) + 1], text[ADDRESS_TEXT];
+	const struct conf_in *in;
 	const struct conf_out *o;
-	const struct endpoint *e;
 	size_t n;
-	bool v4;
 	int i;
 
+	for (in = conf->ins; in < conf->ins + conf->nins; in++) {
+		if (everywhere(&in->listen.ip))
+			snprintf(text, sizeof(text), "port %u",
+				 ntohs(in->listen.port));
+		else
+			address_text(text, &in->listen);
+		pr_info("inbound %s: shadowsocks, %s", in->name.s, text);
+	}
 	for (o = conf->outs; o < conf->outs + conf->nouts; o++) {
 		resolvers[0] = '\0';
 		for (i = 0, n = 0; i < o->ndns; i++) {
-			e = &o->dns[i];
-			v4 = !e->ip.a[0] && !e->ip.a[1] && e->ip.a[2] == MAPPED;
-			inet_ntop(v4 ? AF_INET : AF_INET6,
-				  v4 ? &e->ip.a[3] : e->ip.a, ip, sizeof(ip));
+			address_text(text, &o->dns[i]);
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,
-				      v4 ? "%s%s:%u" : "%s[%s]:%u",
-				      i ? ", " : "", ip, ntohs(e->port));
+				      "%s%s", i ? ", " : "", text);
 		}
-		if (o->tproxy)
-			pr_info("outbound %s: tproxy, port %u, resolvers: %s",
-				o->name, o->port, n ? resolvers : "none");
+		if (o->port)
+			pr_info("outbound %s: %s, port %u, resolvers: %s",
+				o->name, o->tproxy ? "tproxy" : "shadowsocks",
+				o->port, n ? resolvers : "none");
 		else
 			pr_info("outbound %s: direct, resolvers: %s", o->name,
 				n ? resolvers : "none");
@@ -1691,6 +1919,11 @@ void conf_read(const char *file, struct conf *c)
 			open_block();
 			parse_global();
 			break;
+		case S_INBOUND:
+			next();
+			open_block();
+			parse_inbounds();
+			break;
 		case S_OUTBOUND:
 			next();
 			open_block();
@@ -1710,6 +1943,8 @@ void conf_read(const char *file, struct conf *c)
 		case S_ROUTE:
 			next();
 			open_block();
+			if (conf->client_uid)
+				add_client_rule();
 			statements(false, 0, 0, false);
 			if (!final_seen)
 				fail("missing final in route");

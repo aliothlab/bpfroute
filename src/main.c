@@ -71,6 +71,7 @@ static void on_signal(struct source *src)
 		return;
 	if (si.ssi_signo == SIGINT) {
 		pr_info("received SIGINT, shutting down");
+		shadowsocks_stop();
 		prog_unload();
 		exit(0);
 	}
@@ -140,6 +141,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	prog_watch_wakeups();
 	prog_attach_all();
 	dns_share_port();
+	shadowsocks_tell();
 	malloc_trim(0);
 	starting = false;
 	watch_again = conf.monitor.port ? now() : 0;

@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/epoll.h>
@@ -73,6 +74,24 @@ const char *ip_str(const struct ip *ip)
 		inet_ntop(AF_INET, &ip->a[3], buf, sizeof(buf));
 	else
 		inet_ntop(AF_INET6, ip, buf, sizeof(buf));
+	return buf;
+}
+
+const char *device_str(__u64 number)
+{
+	static char buf[INET6_ADDRSTRLEN + sizeof("/64")];
+	const __u8 *mac = (const __u8 *)&number;
+	struct ip ip = { { 0, 0, MAPPED, htonl(number) } };
+
+	if (DEVICE_IS_V4(number))
+		return ip_str(&ip);
+	if (DEVICE_IS_MAC(number)) {
+		snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x",
+			 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	} else {
+		ip = (struct ip){ { htonl(number >> 32), htonl(number) } };
+		snprintf(buf, sizeof(buf), "%s/64", ip_str(&ip));
+	}
 	return buf;
 }
 

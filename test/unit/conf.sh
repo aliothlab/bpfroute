@@ -4,10 +4,16 @@
 D=$(cd "$(dirname "$0")/conf" && pwd)
 T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
+key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+umask 077
+echo $key > "$T/good"; printf %s $key > "$T/no-newline"
+cp "$T/good" "$T/open"; chmod 640 "$T/open"
+printf '%s\n\n' $key > "$T/two-lines"; echo $key:$key > "$T/two-keys"; : > "$T/empty"
+echo ${key%8=}9= > "$T/more-bits"; echo AAECAwQFBgcICQoLDA0ODw== > "$T/short"
 pass=0; fail=0
 for f in "$D"/*.conf; do
 	n=$(basename "$f")
-	sed "s|DIR/|$D/|g" "$f" > "$T/$n"
+	sed "s|DIR/|$D/|g; s|KEYS/|$T/|g" "$f" > "$T/$n"
 	out=$("$@" "$T/$n" 2>&1); rc=$?
 	case $n in
 	ok-*) [ $rc = 0 ] && ok=1 || ok=0 ;;
@@ -15,6 +21,7 @@ for f in "$D"/*.conf; do
 		[ $rc = 1 ] && grep -qF -- "$want" <<<"$out" && grep -qE '^bpfroute: config: /[^ ]*:[0-9]+: ' <<<"$out" && ok=1 || ok=0 ;;
 	esac
 	if [ $ok = 1 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf '# FAIL %s: rc=%s %s\n' "$n" "$rc" "$out"; fi
+	grep -qF AAECAw <<<"$out" && { fail=$((fail + 1)); echo "# FAIL $n: says a key"; }
 	[ "$V" ] && printf '%-34s %s\n' "$n" "$out"
 done
 { printf 'outbound {\n\tdirect {\n\t\ttype = direct\n\t\tdns = none\n\t}\n}\nroute {\n'

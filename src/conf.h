@@ -9,21 +9,41 @@
 #include <linux/types.h>
 #include "bpf/abi.h"
 
-#define CONF_PATH "/etc/bpfroute/bpfroute.conf"
+#define CONF_DIR "/etc/bpfroute"
+#define CONF_PATH CONF_DIR "/bpfroute.conf"
 #define DATA_DIR "/var/lib/bpfroute"
+/* of the programs of shadowsocks: see systemd/bpfroute.sysusers */
+#define SERVER_USER "bpfroute-server"
+#define CLIENT_USER "bpfroute-client"
+/* 32 bytes in base64 */
+#define KEY_TEXT 44
 #define DNS_MAX 4
 #define SET_NAME 32
 #define LAN_MAX 16
 
+/* key: the path of the file. An outbound of type shadowsocks is an outbound whose
+ * proxy is this program's own.
+ */
 struct conf_out {
 	char name[OUT_NAME];
 	bool tproxy;
+	bool shadowsocks;
 	bool owned;
 	bool used;
 	__u16 port;
 	__u32 owner;
+	struct endpoint server;
+	char *key;
 	int ndns;
 	struct endpoint dns[DNS_MAX];
+};
+
+/* listen: an address of zeros is any */
+struct conf_in {
+	struct inbound_name name;
+	struct endpoint listen;
+	char *key;
+	__u64 bits;
 };
 
 struct id_bits {
@@ -97,6 +117,11 @@ struct conf {
 
 	struct conf_out outs[OUT_MAX];
 	int nouts;
+	struct conf_in *ins;
+	size_t nins;
+	/* who runs the servers and the clients, if there are any */
+	__u32 server_uid;
+	__u32 client_uid;
 
 	struct id_bits *uids;
 	size_t nuids;
@@ -150,6 +175,10 @@ struct conf {
 bool conf_not_ready_reject(const char *path);
 void conf_read(const char *path, struct conf *c);
 __u64 conf_domain_bits(const struct conf *c, const char *name);
+/* What stands in the file of a key, which nobody but root may read. false and what
+ * is wrong, never the key. Whoever calls it wipes it.
+ */
+bool conf_read_key(const char *path, char key[KEY_TEXT + 1], const char **why);
 bool conf_parse_ip(const char *s, struct ip *ip);
 
 #endif

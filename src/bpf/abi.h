@@ -7,8 +7,9 @@
 
 #include <linux/types.h>
 #include <linux/bpf.h>
+#include "origin.h"
 
-#define ABI 21
+#define ABI 22
 
 #define LOOPBACK_IFINDEX 1
 
@@ -82,6 +83,24 @@ struct program {
 	char proc[PROC_NAME];
 };
 
+/* Whose something is: of a program of this host, or of a device that came through
+ * an inbound. Which of them, a field beside it says.
+ */
+#define PROGRAM_OR_DEVICE               \
+	union {                         \
+		struct program program; \
+		struct origin origin;   \
+	}
+
+/* A device by a number: its MAC, or else where it comes from, an IPv4 address or
+ * the /64 of an IPv6 one, as that is what a network gives to one place. The first
+ * 16 bits tell which: 0, 1, or those of an IPv6 address, which are neither for
+ * any that is routed.
+ */
+#define DEVICE_V4 (1ull << 48)
+#define DEVICE_IS_MAC(number) (!((number) >> 48))
+#define DEVICE_IS_V4(number) ((number) >> 48 == 1)
+
 /* A process by its number and when it began, in units of 2^20 ns: a number is
  * given again only after every other one has been.
  */
@@ -101,10 +120,12 @@ struct program {
  * going, by connect() or by sendmsg(). relay: where the queries went instead.
  * isn: with what sequence number the client of a connection to the relay began.
  * remote: it speaks from an address that is not this host's, as a proxy does.
+ * device: the socket is a server's and carries the traffic of one, of origin and
+ * not of the server's program; process is the number of that device.
  */
 struct sock_info {
 	__u64 bits;
-	struct program program;
+	PROGRAM_OR_DEVICE;
 	__u64 process;
 	__u32 uid;
 	__u32 gid;
@@ -120,7 +141,8 @@ struct sock_info {
 	__u8 watched;
 	__u8 subflow;
 	__u8 remote;
-	__u8 pad[2];
+	__u8 device;
+	__u8 pad;
 	__u32 isn;
 	struct endpoint peer;
 	struct endpoint asked;
@@ -153,7 +175,7 @@ struct published {
 /* What every value begins with that the programs write: see entry.h. state is the
  * only word that is changed in place: when the entry was last of use, in seconds
  * since boot, and above that FLOW_* and NOTED_GONE. source: who it is of, the
- * cookie of a socket of this host, a process or a LAN host's MAC.
+ * cookie of a socket of this host, a process or a device: a LAN host by its MAC.
  */
 struct noted {
 	__u64 state;
@@ -324,14 +346,15 @@ struct dns_query_key {
 };
 
 /* Who sent a hijacked query: its conditions, the process as its source and the
- * program, or the MAC as its source and the interface it came in on.
+ * program, or the MAC as its source and the interface it came in on. device: it is
+ * that of origin, which came through an inbound.
  */
 struct dns_query_src {
 	struct noted noted;
 	__u64 bits;
-	struct program program;
+	PROGRAM_OR_DEVICE;
 	__u32 ifindex;
-	__u32 pad;
+	__u32 device;
 };
 
 /* What `bpfroute stat` shows; doc/stat.md says what each means. The ones from
@@ -413,6 +436,10 @@ struct proc_name {
 	char s[PROC_NAME];
 };
 
+struct inbound_name {
+	char s[INBOUND_NAME];
+};
+
 struct unit_name {
 	char s[UNIT_NAME];
 };
@@ -436,10 +463,12 @@ struct config {
 	__u32 mark_tproxy;
 	__u32 mark_direct;
 	__u32 mark_hijack;
+	__u32 server_uid;
 	__u16 relay_port;
 	__u16 nroutes;
 	__u16 ndns;
 	__u16 monitor;
+	__u32 pad;
 };
 
 enum {
@@ -452,6 +481,7 @@ enum {
 
 #define EVENT_FORCED 1
 #define EVENT_PROXY 2
+#define EVENT_DEVICE 4
 
 /* What the monitor is told: a flow and the rule that decided it, a flow or a
  * socket that is over, who listens on an address and port. An address the kernel
@@ -464,7 +494,7 @@ struct flow_event {
 	__u64 cookie;
 	__u64 bits;
 	__u64 process;
-	struct program program;
+	PROGRAM_OR_DEVICE;
 	struct flow_key key;
 	__u32 pid;
 	__u32 uid;

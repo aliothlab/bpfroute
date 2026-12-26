@@ -85,6 +85,15 @@ static __always_inline void refresh(struct sock_info *info)
 	info->config = cfg.id;
 }
 
+/* The program that addresses were answered to besides the process, none for a
+ * device.
+ */
+static __always_inline const struct program *
+asking_program(const struct sock_info *info)
+{
+	return info->device ? NULL : &info->program;
+}
+
 static __always_inline void local_address(struct ip *ip,
 					  const struct sock_common *skc)
 {

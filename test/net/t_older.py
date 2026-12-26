@@ -183,11 +183,11 @@ def tests_older():
         for proto, v in both:
             client("a service from before", 5210, proto, v, (py, server.pid))
         for unit, tunnel, port in (("main", 7001, 10000), ("proton", 7101, 10001)):
-            pid = int(sh(f"systemctl show -p MainPID --value shadowsocks-rust-server@{unit}"))
+            pid = int(sh(f"systemctl show -p MainPID --value {server_unit(unit)}"))
             for proto in ("tcp", "udp"):
                 at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel)
                 rows = come_in(st.read(1.5), port, proto)
-                check(f"ssserver@{unit} from before: the phone by {proto}", bool(rows) and {(e["proc"], e["pid"]) for e in rows} == {("ssserver", pid)}, (pid, rows[:2]))
+                check(f"ssserver@{unit} from before: the phone by {proto}", bool(rows) and {(e["proc"], e["pid"]) for e in rows} == {(SERVER, pid)}, (pid, rows[:2]))
         case("OLD-02")
         for v in (4, 6):
             client("a service from before that listens by MPTCP", 5211, "tcp", v, (py, multipath.pid))

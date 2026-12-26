@@ -40,7 +40,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	} else {
 		rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
 					       IPPROTO_UDP, info->process,
-					       &info->program));
+					       asking_program(info)));
 		nf.out = out_of(rule);
 	}
 	nf.noted.source = cookie;
@@ -229,7 +229,7 @@ int host_egress(struct __sk_buff *skb)
 			/* before the relay has the query itself */
 			asker.bits = identity_bits(info);
 			asker.who = info->process;
-			asker.program = &info->program;
+			asker.info = info;
 			return note_query(skb, &p, &p.key.daddr, &asker) ?
 				       SENT :
 				       LOST;

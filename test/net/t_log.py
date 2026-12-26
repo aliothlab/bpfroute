@@ -49,13 +49,16 @@ def begins():
 def config(outs):
     return [("info", "config: ipset cn: \\d+ lines from /var/lib/bpfroute/cn.ip"),
             ("info", "config: domain cn: 1 lines from /var/lib/bpfroute/cn.domain"),
+            *[("info", f"config: inbound {n}: shadowsocks, port {p}") for n, p in (("main", 10000), ("proton", 10001)) if OWN],
             *[("info", f"config: outbound {re.escape(o)}") for o in outs],
             ("info", rf"config: {CONF}: {len(outs)} outbounds, \d+ rules for connections, \d+ for DNS, \d+ prefixes, 7 domains")]
 
 
-OUTS = ["direct: direct, resolvers: 127.0.0.53:53", "main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53",
-        "hk: tproxy, port 34685, resolvers: 1.1.1.1:53, [2606:4700:4700::1111]:53",
+TYPE = "shadowsocks" if OWN else "tproxy"
+OUTS = ["direct: direct, resolvers: 127.0.0.53:53", f"main: {TYPE}, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53",
+        f"hk: {TYPE}, port 34685, resolvers: 1.1.1.1:53, [2606:4700:4700::1111]:53",
         "proton: tproxy, port 34686, resolvers: 10.2.0.1:53, [2a07:b944::2:1]:53"]
+WRITTEN = [("info", f"shadowsocks: /run/bpfroute/{f}.conf written") for f in ("server", "client") if OWN]
 PAGE = ("info", "monitor: listening on http://127.0.0.1:7799")
 
 
@@ -94,7 +97,7 @@ def tests_log():
           ("info", "load: loaded \\d+ programs"), taken(),
           ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None,
           ("info", "load: startup finished, accepting outgoing connections"),
-          ("info", f"load: attached {links} links, 0 reused"), ("info", "ready"), PAGE],
+          ("info", f"load: attached {links} links, 0 reused"), *WRITTEN, ("info", "ready"), PAGE],
          [routing("added") + attached()])
 
     case("LOG-03")
@@ -161,7 +164,7 @@ def tests_log():
     open(CONF, "w").write(kept); restart(); time.sleep(1); log.new()
 
     case("LOG-06")
-    sh("ip rule del priority 900; ip -6 route flush table 100"); time.sleep(0.7)
+    sh("ip rule del priority 900; ip -6 route del local default dev lo table 100"); time.sleep(0.7)
     said("a rule and a route that somebody removed", log.new(), [None],
          [[routing("was removed, restored", "notice")[0], routing("was removed, restored", "notice")[3]]])
     sh("ip link set lo down"); time.sleep(0.5); sh("ip link set lo up"); time.sleep(6)
@@ -207,9 +210,9 @@ def tests_log():
     number = open(path).read().splitlines().index("\t\ttype = x") + 1
     got = log.new()
     check("a mistake in the configuration: the last line is an error with its place",
-          not ok and got[-1] == ("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy"), got[-2:])
+          not ok and got[-1] == ("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks"), got[-2:])
     got = sh("bpfroute check 2>&1; echo $?")
-    check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy\n1", got)
+    check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks\n1", got)
     open(CONF, "w").write(kept)
     stop(); sh(f"mkdir -p {DROP}; printf '[Service]\\nLimitNOFILE=64\\n' > {DROP}/few.conf; systemctl daemon-reload")
     log.new(); ok = restart(); leave(); got = log.new()

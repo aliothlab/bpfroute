@@ -79,10 +79,11 @@ static __always_inline void flow_reverse(struct flow_key *to,
 	to->proto = from->proto;
 }
 
+/* info: of the socket it was sent from, NULL if that is a LAN host's */
 struct asker {
 	__u64 bits;
 	__u64 who;
-	const struct program *program;
+	const struct sock_info *info;
 };
 
 static __always_inline __u32 query_number(void)
@@ -112,8 +113,11 @@ static __noinline __maybe_unused bool note_query(struct __sk_buff *skb,
 	};
 	long err;
 
-	if (asker->program)
-		query.program = *asker->program;
+	if (asker->info) {
+		/* or the origin: they stand in the same place */
+		query.program = asker->info->program;
+		query.device = asker->info->device;
+	}
 	if (key.proto == IPPROTO_UDP) {
 		key.number = query_number();
 		skb->priority = key.number;
