@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,12 @@
 #include "load.h"
 #include "net.h"
 #include "sweep.h"
+
+/* Room of this size and more is a mapping of its own, which takes no memory where
+ * nothing was written yet. Unless it is set, glibc takes ever larger pieces from
+ * the heap instead once some were freed, and clears them.
+ */
+#define MAPPED_FROM (128 << 10)
 
 #define USAGE                                                             \
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
@@ -118,6 +125,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	struct utsname os;
 	time_t swept;
 
+	mallopt(M_MMAP_THRESHOLD, MAPPED_FROM);
 	uname(&os);
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);

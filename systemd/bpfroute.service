@@ -18,6 +18,7 @@ PrivateBPF=yes
 FileDescriptorStoreMax=1
 RuntimeDirectory=bpfroute
 RuntimeDirectoryPreserve=yes
+MemoryTHP=disable
 LogLevelMax=info
 
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
