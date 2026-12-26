@@ -40,15 +40,15 @@
 | --- | --- |
 | `id` | 编号 |
 | `ts` | 开始的时刻，Unix 秒 |
-| `dir` | 谁发起的：`out` 本机的进程，`in` 别处连进本机，`guest` LAN 主机经过本机 |
+| `dir` | 谁发起的：`out` 本机的进程，`in` 别处连进本机，`lan` LAN 主机经过本机 |
 | `proto` | `tcp`、`udp`、`icmp`…，没有名字的是 `ip/编号` |
 | `src` `sport` | 发起的一方。`out` 的 TCP 是 `null`：判定的时候内核还没选好 |
 | `dst` `dport` | 要去的地方，不是代理的地址；`in` 时是本机的地址。没有端口的协议是 `null` |
-| `proc` | 本机这一头的进程的可执行文件名：`out` 是发起的，`in` 是在听的。程序加载之前就在听的、本程序的转发器自己（`relay`）是 `null`；`guest` 总是 `null` |
+| `proc` | 本机这一头的进程的可执行文件名：`out` 是发起的，`in` 是在听的。程序加载之前就在听的、本程序的转发器自己（`relay`）是 `null`；`lan` 总是 `null` |
 | `pid` | 它的进程号 |
-| `if` | `guest` 从哪个接口进来 |
-| `mac` | `guest` 的网卡地址。一台设备不管用哪个地址都是它 |
-| `machine` | `guest` 是容器或虚拟机时，systemd-machined 登记的名字 |
+| `if` | `lan` 从哪个接口进来 |
+| `mac` | `lan` 的网卡地址。一台设备不管用哪个地址都是它 |
+| `machine` | `lan` 是容器或虚拟机时，systemd-machined 登记的名字 |
 | `out` | 出站的编号，在 `hello.outs` 里；`in` 是 `null` |
 | `rule` | 定下它的那条规则，配置文件里的原文 |
 | `name` | 转发器替它解析出 `dst` 的那个名字；本机的这个进程没问过时，是同一个程序最近一次问出这个地址的名字；都没有问过就是 `null`。和 `domain()` 判定用的是同一条记录 |
@@ -68,7 +68,7 @@
 | 字段 | 意思 |
 | --- | --- |
 | `ts` | 答的时刻 |
-| `dir` | 谁问的：`out` 本机的进程，`guest` LAN 主机 |
+| `dir` | 谁问的：`out` 本机的进程，`lan` LAN 主机 |
 | `src` `proc` `pid` `if` `mac` `machine` | 同 `begin` |
 | `name` `qtype` | 问的名字；类型的编号（1 是 A，28 是 AAAA） |
 | `rcode` | 0 是成功，其余见 IANA 的 DNS RCODE |

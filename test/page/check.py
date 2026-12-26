@@ -135,7 +135,7 @@ def expected(stream):
     here, over = f"{host} 本机", {e["id"] for e in stream if e["t"] == "end"}
     device, owner = {}, {}
     for e in stream:
-        if e.get("dir") == "guest":
+        if e.get("dir") == "lan":
             d = device.setdefault((e["if"], e["mac"]), {"machine": None, 4: None, 6: None})
             v = 6 if ":" in e["src"] else 4
             d["machine"], d[v] = e["machine"] or d["machine"], d[v] or e["src"]
@@ -144,7 +144,7 @@ def expected(stream):
     for e in stream:
         if e["t"] not in ("begin", "dns"):
             continue
-        card = (e["if"], e["mac"]) if e["dir"] == "guest" else owner.get(e["src"]) if e["dir"] == "in" else None
+        card = (e["if"], e["mac"]) if e["dir"] == "lan" else owner.get(e["src"]) if e["dir"] == "in" else None
         if card:
             source = (device[card]["machine"] or device[card][4] or device[card][6], card[0])
         else:
@@ -200,7 +200,7 @@ def main():
     check("what was recorded is in the form of doc/monitor.md", not book.wrong, book.wrong[:5])
     kinds = {(e["dir"], e["proto"]) for e in recorded if e["t"] == "begin"}
     check("and has everything in it: each direction over TCP and UDP, queries, what is open and what was refused",
-          kinds >= {(d, p) for d in ("out", "in", "guest") for p in ("tcp", "udp")} and any(e["t"] == "dns" for e in recorded), kinds)
+          kinds >= {(d, p) for d in ("out", "in", "lan") for p in ("tcp", "udp")} and any(e["t"] == "dns" for e in recorded), kinds)
     got, want = show(recorded, *whole), expected(recorded)
     for n, name in enumerate(("active", "closed")):
         check(f"{name}: every connection in one row, with its source, destination, rule and outbound: {sum(want[name].values())} in {len(want[name])}",
@@ -278,12 +278,12 @@ def main():
     case("PAGE-06")
     t = Told()
     t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=22, proc="shell", pid=4); early = list(t.list)
-    t.begin("guest", src="2001:db8::5", sport=1, **CARD); first = [t.list[0], t.list[-1]]
-    t.begin("guest", src="192.168.9.5", sport=1, dst="203.0.113.1", **CARD); second = [t.list[0], *t.list[2:]]
+    t.begin("lan", src="2001:db8::5", sport=1, **CARD); first = [t.list[0], t.list[-1]]
+    t.begin("lan", src="192.168.9.5", sport=1, dst="203.0.113.1", **CARD); second = [t.list[0], *t.list[2:]]
     joined = list(t.list)
-    t.begin("guest", src="2001:db8::5", sport=2, dst="203.0.113.2", machine="box", **CARD)
-    t.begin("guest", src="192.168.9.6", sport=1, **{**CARD, "mac": "02:00:00:00:00:02"})
-    t.begin("guest", src="192.168.9.7", sport=1, **{**CARD, "if": "wlan0"})
+    t.begin("lan", src="2001:db8::5", sport=2, dst="203.0.113.2", machine="box", **CARD)
+    t.begin("lan", src="192.168.9.6", sport=1, **{**CARD, "mac": "02:00:00:00:00:02"})
+    t.begin("lan", src="192.168.9.7", sport=1, **{**CARD, "if": "wlan0"})
     names = [[r["name"] for r in show(s, "rail")[0][1:]] for s in (first, second)]
     check("a device that has only been seen over IPv6 goes by that address, then by its IPv4 address", names == [["2001:db8::5"], ["192.168.9.5"]], names)
     before, after = show(early, "rail")[0], show(joined, "rail")[0]
@@ -299,9 +299,9 @@ def main():
     t = Told()
     t.dns("out", "a.example", proc="fox", pid=2); t.begin("out", dst="198.51.100.7", name="a.example", proc="fox", pid=2)
     t.dns("out", "kept.example", proc="fox", pid=2, cached=True, ips=["198.51.100.7", "198.51.100.8"])
-    t.dns("guest", "bad.example", src="192.168.9.5", rcode=3, ips=[], **CARD)
-    t.dns("guest", "no.example", src="192.168.9.5", rcode=5, ips=[], out=254, **CARD)
-    t.dns("guest", "odd.example", src="192.168.9.5", rcode=23, ips=[], **CARD)
+    t.dns("lan", "bad.example", src="192.168.9.5", rcode=3, ips=[], **CARD)
+    t.dns("lan", "no.example", src="192.168.9.5", rcode=5, ips=[], out=254, **CARD)
+    t.dns("lan", "odd.example", src="192.168.9.5", rcode=23, ips=[], **CARD)
     t.dns("out", "nobody.example", qtype=28, ips=[])
     t.dns("out", "nobody.example", qtype=65, ips=[])
     t.dns("out", "nobody.example", qtype=258, ips=[])
@@ -343,7 +343,7 @@ def main():
     evil = "<img src=x onerror=ran=1>\"'&"
     t = Told()
     t.begin("out", proc=evil, pid=1, name=evil, rule=evil); t.begin("in", proc=evil, pid=1, src="198.51.100.1", sport=1)
-    t.begin("guest", machine=evil, src="192.168.9.5", sport=1, dst_geo={"org": evil, "asn": evil, "cc": evil}, **{**CARD, "if": evil})
+    t.begin("lan", machine=evil, src="192.168.9.5", sport=1, dst_geo={"org": evil, "asn": evil, "cc": evil}, **{**CARD, "if": evil})
     t.dns("out", evil + "2", proc=evil, pid=1)
     rows, picked, rail, names, ran = show([{**t.list[0], "host": evil}] + t.list[1:], ("tab", "active"), ("press", "rule", evil), "rail", ("tab", "dns"), "ran")
     check("names that are HTML are text", {r["source"] for r in rows} == {evil, "198.51.100.1"} and any(r["target"] == evil and r["rule"] == evil for r in rows)

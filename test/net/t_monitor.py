@@ -177,7 +177,7 @@ def tests_monitor():
     macs = {}
     for v in (4, 6):
         row, rows = seen(f"c1 tcp {FOREIGN[v]}: a LAN host by its interface and its card", lambda: at(C1, tcp, FOREIGN[v], 80),
-                         {"t": "begin", "dir": "guest", "if": "vz-nspawn", "mac": bool, "src": bool, "sport": number, "dst": FOREIGN[v],
+                         {"t": "begin", "dir": "lan", "if": "vz-nspawn", "mac": bool, "src": bool, "sport": number, "dst": FOREIGN[v],
                           "dport": 80, "proto": "tcp", "proc": None, "out": ids.get("main"), "rule": "final -> main"})
         macs[v] = row and row["mac"]
         ends(f"c1 tcp {FOREIGN[v]}: it ends when the LAN host closes it", row, rows)
@@ -185,14 +185,14 @@ def tests_monitor():
     for how, word in ((b"c", "closes"), (b"r", "resets")):
         h = [None]
         row, rows = seen(f"c1 tcp held open: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4])),
-                         {"t": "begin", "dir": "guest", "dst": FOREIGN[4], "dport": 7})
+                         {"t": "begin", "dir": "lan", "dst": FOREIGN[4], "dport": 7})
         rows += st.read(2.5)
         check("c1 tcp held open: it stays", bool(row) and not ended(rows, row), row)
         h[0].end(how); rows = st.read(0.8)
         check(f"c1 tcp held open: it ends when the LAN host {word} it", ended(rows, row), rows[:3])
     h = [None]
     row, rows = seen("c1 tcp that only the other end has finished: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4], 80)),
-                     {"t": "begin", "dir": "guest", "dst": FOREIGN[4], "dport": 80})
+                     {"t": "begin", "dir": "lan", "dst": FOREIGN[4], "dport": 80})
     rows += st.read(2.5)
     check("c1 tcp that only the other end has finished: it stays", bool(row) and not ended(rows, row), row)
     h[0].end(); rows = st.read(0.8)
@@ -205,11 +205,11 @@ def tests_monitor():
     time.sleep(21)
     for v in (4, 6):
         seen(f"c1 tcp {FOREIGN[v]}: a registered container goes by its name", lambda: at(C1, tcp, FOREIGN[v], 80),
-             {"t": "begin", "dir": "guest", "machine": "c1box", "mac": macs[4], "dst": FOREIGN[v]})
+             {"t": "begin", "dir": "lan", "machine": "c1box", "mac": macs[4], "dst": FOREIGN[v]})
     sh("machinectl terminate c1box"); leader.kill(); leader.wait()
     seen("c2 tcp: the rule inside the block", lambda: at(C2, tcp, FOREIGN[4], 80),
-         {"t": "begin", "dir": "guest", "machine": None, "out": ids.get("proton"), "rule": lambda r: bool(r) and r.startswith("smac(")})
-    row, rows = seen("hotspot udp", lambda: at(G, udp, FOREIGN[4], 80), {"t": "begin", "dir": "guest", "if": "wlan0", "proto": "udp"})
+         {"t": "begin", "dir": "lan", "machine": None, "out": ids.get("proton"), "rule": lambda r: bool(r) and r.startswith("smac(")})
+    row, rows = seen("hotspot udp", lambda: at(G, udp, FOREIGN[4], 80), {"t": "begin", "dir": "lan", "if": "wlan0", "proto": "udp"})
 
     case("MON-04")
     qname = unique("example.com")
@@ -223,7 +223,7 @@ def tests_monitor():
     seen("the same query again: from the cache", lambda: at(HOST_DEFAULT, dns, "8.8.8.8", qname), {"t": "dns", "name": qname, "cached": True}, 1.5)
     qname = unique("example.com")
     row, rows = seen("c1 dns query", lambda: at(C1, dns, "8.8.8.8", qname),
-                     {"t": "dns", "dir": "guest", "if": "vz-nspawn", "mac": macs[4], "name": qname}, 1.5)
+                     {"t": "dns", "dir": "lan", "if": "vz-nspawn", "mac": macs[4], "name": qname}, 1.5)
     at(C1, dns, "8.8.8.8", unique("example.com"), 1, "tcp"); rows += st.read(1)
     check("a hijacked query is not also shown as a client of this program", not [e for e in rows if e.get("dir") == "in"],
           [e for e in rows if e.get("dir") == "in"][:2])
@@ -378,7 +378,7 @@ def tests_monitor():
          lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": None, "pid": None}, 1.5)
     at(C1, dns, "8.8.8.8", unique("example.com")); at(C1, dns, "8.8.8.8", unique("example.com"), 1, "tcp")
     rows = st.read(1.5)
-    check("loaded afresh: a hijacked query is shown as a query", any(e["t"] == "dns" and e["dir"] == "guest" for e in rows), rows[:2])
+    check("loaded afresh: a hijacked query is shown as a query", any(e["t"] == "dns" and e["dir"] == "lan" for e in rows), rows[:2])
     check("loaded afresh: and not as a client of this program", not [e for e in rows if e.get("dir") == "in"],
           [e for e in rows if e.get("dir") == "in"][:2])
     sh(f"systemctl restart {UNITS}"); time.sleep(2)
