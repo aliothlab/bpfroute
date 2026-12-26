@@ -25,6 +25,7 @@
 #include "entry.h"
 #include "publish.h"
 #include "records.h"
+#include "vcalloc.h"
 
 struct link {
 	struct link *prev, *next;
@@ -156,8 +157,8 @@ static __u64 hash_of(const void *data, size_t size, __u64 h)
 static void pool_init(struct pool *p, size_t object_size)
 {
 	*p = (struct pool){ .object_size = object_size };
-	p->objects = object_size ? calloc(DOMAINS_MAX, object_size) : NULL;
-	p->buckets = calloc(DOMAINS_MAX, sizeof(*p->buckets));
+	p->objects = object_size ? vcalloc(DOMAINS_MAX, object_size) : NULL;
+	p->buckets = vcalloc(DOMAINS_MAX, sizeof(*p->buckets));
 	if ((object_size && !p->objects) || !p->buckets)
 		die("out of memory");
 }
@@ -817,7 +818,7 @@ static void sweep_left(int fd, size_t key_size, size_t value_size,
 static void side_init(struct side *side)
 {
 	*side = (struct side){
-		.by_count = calloc(DOMAINS_MAX + 1, sizeof(struct link)),
+		.by_count = vcalloc(DOMAINS_MAX + 1, sizeof(struct link)),
 	};
 	if (!side->by_count)
 		die("out of memory");

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include "cache.h"
+#include "vcalloc.h"
 
 #define TYPE_SOA 6
 #define TYPE_OPT 41
@@ -40,12 +41,15 @@ struct ttls {
 	bool soa;
 };
 
+/* the entry of number 0 stands for none */
 static struct entry *entries;
 static int *slots;
 static unsigned int mask;
-static int newest = -1;
-static int oldest = -1;
-static int spare = -1;
+static int newest;
+static int oldest;
+static int spare;
+static int untouched;
+static int last;
 static __u32 seed;
 
 static __u32 hash_of(__u8 out, __u8 flags, const __u8 *key, size_t key_len)
@@ -64,11 +68,11 @@ static void unlist(int i)
 {
 	struct entry *e = &entries[i];
 
-	if (e->newer >= 0)
+	if (e->newer)
 		entries[e->newer].older = e->older;
 	else
 		newest = e->older;
-	if (e->older >= 0)
+	if (e->older)
 		entries[e->older].newer = e->newer;
 	else
 		oldest = e->newer;
@@ -78,9 +82,9 @@ static void list_first(int i)
 {
 	struct entry *e = &entries[i];
 
-	e->newer = -1;
+	e->newer = 0;
 	e->older = newest;
-	if (newest >= 0)
+	if (newest)
 		entries[newest].newer = i;
 	else
 		oldest = i;
@@ -108,37 +112,45 @@ static int find(__u8 out, __u8 flags, const __u8 *key, size_t key_len,
 	const struct entry *e;
 	int i;
 
-	for (i = slots[hash & mask]; i >= 0; i = e->chain) {
+	for (i = slots[hash & mask]; i; i = e->chain) {
 		e = &entries[i];
 		if (e->hash == hash && e->out == out && e->flags == flags &&
 		    e->key_len == key_len && !memcmp(e->data, key, key_len))
 			return i;
 	}
-	return -1;
+	return 0;
 }
 
 void cache_clear(void)
 {
-	while (entries && newest >= 0)
+	while (newest)
 		drop(newest);
 }
 
 void cache_init(unsigned int answers)
 {
-	unsigned int i;
-
 	for (mask = 15; mask < answers * 2; mask = mask * 2 + 1)
 		;
-	entries = calloc(answers, sizeof(*entries));
-	slots = malloc((mask + 1) * sizeof(*slots));
+	entries = vcalloc((size_t)answers + 1, sizeof(*entries));
+	slots = vcalloc((size_t)mask + 1, sizeof(*slots));
 	if (!entries || !slots || getrandom(&seed, sizeof(seed), 0) < 0)
 		abort();
-	for (i = 0; i <= mask; i++)
-		slots[i] = -1;
-	for (i = 0; i < answers; i++) {
-		entries[i].chain = spare;
-		spare = i;
-	}
+	untouched = 1;
+	last = (int)answers;
+}
+
+/* a number whose entry holds nothing, the lowest that was never used last */
+static int unused(void)
+{
+	int at;
+
+	if (!spare && untouched <= last)
+		return untouched++;
+	if (!spare)
+		drop(oldest);
+	at = spare;
+	spare = entries[at].chain;
+	return at;
 }
 
 static __u8 lower(__u8 c)
@@ -271,7 +283,7 @@ size_t cache_get(__u8 out, const __u8 *key, size_t key_len, __u8 flags,
 	if (!entries || key_len > CACHE_KEY)
 		return 0;
 	i = find(out, flags, key, key_len, hash_of(out, flags, key, key_len));
-	if (i < 0)
+	if (!i)
 		return 0;
 	e = &entries[i];
 	if (now < e->born || now >= e->dies) {
@@ -298,6 +310,7 @@ void cache_put(__u8 out, const __u8 *key, size_t key_len, __u8 flags,
 	unsigned int rcode;
 	struct entry *e;
 	struct ttls t;
+	__u8 *data;
 	__u32 hash;
 	size_t i;
 	int at;
@@ -322,18 +335,16 @@ void cache_put(__u8 out, const __u8 *key, size_t key_len, __u8 flags,
 
 	hash = hash_of(out, flags, key, key_len);
 	at = find(out, flags, key, key_len, hash);
-	if (at >= 0)
+	if (at)
 		drop(at);
-	if (spare < 0)
-		drop(oldest);
-	at = spare;
-	e = &entries[at];
-	e->data = malloc(key_len + n);
-	if (!e->data)
+	data = malloc(key_len + n);
+	if (!data)
 		return;
-	spare = e->chain;
-	memcpy(e->data, key, key_len);
-	memcpy(e->data + key_len, answer, n);
+	memcpy(data, key, key_len);
+	memcpy(data + key_len, answer, n);
+	at = unused();
+	e = &entries[at];
+	e->data = data;
 	e->hash = hash;
 	e->key_len = key_len;
 	e->len = n;

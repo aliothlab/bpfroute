@@ -18,9 +18,9 @@
 #include "net.h"
 #include "sweep.h"
 
-/* Room of this size and more is a mapping of its own, which takes no memory where
- * nothing was written yet. Unless it is set, glibc takes ever larger pieces from
- * the heap instead once some were freed, and clears them.
+/* Room of this size and more is a mapping of its own, which is gone once it is
+ * freed. Unless it is set, glibc takes ever larger pieces from the heap instead
+ * once some were freed.
  */
 #define MAPPED_FROM (128 << 10)
 

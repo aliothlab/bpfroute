@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <linux/capability.h>
 #include <linux/landlock.h>
+#include <malloc.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -39,6 +40,7 @@
 #include "publish.h"
 #include "records.h"
 #include "stats.h"
+#include "vcalloc.h"
 
 #define VERSION_OF_EVENTS 1
 
@@ -90,6 +92,7 @@ static const char *addr_str(const struct addr *a, char *buf)
 	return buf;
 }
 
+/* head and next count from 1, 0 is the end */
 struct tab {
 	unsigned int nb, cap, clock;
 	size_t ks, vs;
@@ -107,28 +110,19 @@ static void *tab_val(const struct tab *t, unsigned int i)
 	return t->vals + (size_t)i * t->vs;
 }
 
-static void tab_clear(struct tab *t)
-{
-	memset(t->used, 0, t->cap);
-	for (unsigned int i = 0; i < t->nb; i++)
-		t->head[i] = -1;
-	t->clock = 0;
-}
-
 static void tab_init(struct tab *t, unsigned int cap, size_t ks, size_t vs)
 {
 	t->nb = cap * 2;
 	t->cap = cap;
 	t->ks = ks;
 	t->vs = vs;
-	t->head = malloc(sizeof(int) * t->nb);
-	t->next = malloc(sizeof(int) * cap);
-	t->used = calloc(cap, 1);
-	t->keys = calloc(cap, ks);
-	t->vals = calloc(cap, vs ? vs : 1);
+	t->head = vcalloc(t->nb, sizeof(*t->head));
+	t->next = vcalloc(cap, sizeof(*t->next));
+	t->used = vcalloc(cap, 1);
+	t->keys = vcalloc(cap, ks);
+	t->vals = vcalloc(cap, vs ? vs : 1);
 	if (!t->head || !t->next || !t->used || !t->keys || !t->vals)
 		exit(1);
-	tab_clear(t);
 }
 
 static unsigned int tab_hash(const struct tab *t, const void *k)
@@ -143,9 +137,9 @@ static unsigned int tab_hash(const struct tab *t, const void *k)
 
 static int tab_find(const struct tab *t, const void *k)
 {
-	for (int i = t->head[tab_hash(t, k)]; i >= 0; i = t->next[i]) {
-		if (!memcmp(tab_key(t, (unsigned int)i), k, t->ks))
-			return i;
+	for (int i = t->head[tab_hash(t, k)]; i; i = t->next[i - 1]) {
+		if (!memcmp(tab_key(t, (unsigned int)i - 1), k, t->ks))
+			return i - 1;
 	}
 	return -1;
 }
@@ -154,9 +148,9 @@ static void tab_unlink(struct tab *t, int i)
 {
 	int *p = &t->head[tab_hash(t, tab_key(t, (unsigned int)i))];
 
-	while (*p >= 0 && *p != i)
-		p = &t->next[*p];
-	if (*p == i)
+	while (*p && *p != i + 1)
+		p = &t->next[*p - 1];
+	if (*p)
 		*p = t->next[i];
 	t->used[i] = 0;
 }
@@ -183,7 +177,7 @@ static void *tab_put(struct tab *t, const void *k)
 		h = tab_hash(t, k);
 		memcpy(tab_key(t, (unsigned int)i), k, t->ks);
 		t->next[i] = t->head[h];
-		t->head[h] = i;
+		t->head[h] = i + 1;
 		t->used[i] = 1;
 	}
 	memset(tab_val(t, (unsigned int)i), 0, t->vs);
@@ -1680,6 +1674,7 @@ static void serve(int seen, int parent, void (*release)(void))
 	seen = fcntl(seen, F_DUPFD, 5);
 	parent = fcntl(parent, F_DUPFD, 5);
 	release();
+	malloc_trim(0);
 	if (dup2(seen, 3) < 0 || dup2(parent, 4) < 0 ||
 	    syscall(SYS_close_range, 5, ~0U, 0))
 		die("%s", strerror(errno));
