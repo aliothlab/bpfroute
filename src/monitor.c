@@ -41,7 +41,7 @@
 #define VERSION_OF_EVENTS 1
 
 enum dir { DIR_OUT, DIR_IN, DIR_LAN };
-static const char *const dir_name[] = { "out", "in", "guest" };
+static const char *const dir_name[] = { "out", "in", "lan" };
 
 struct addr {
 	uint8_t fam, b[16];

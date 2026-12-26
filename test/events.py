@@ -6,11 +6,11 @@ GEO = {"org": (str, NULL), "asn": (str, NULL), "cc": (str, NULL)}
 WHO = {"src": (str, NULL), "proc": (str, NULL), "pid": (int, NULL), "if": (str, NULL), "mac": (str, NULL), "machine": (str, NULL)}
 FIELDS = {
     "hello": {"v": (int,), "host": (str,), "outs": (dict,)},
-    "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "guest"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
+    "begin": {"id": (int,), "ts": (float, int), "dir": ("out", "in", "lan"), "proto": (str,), "sport": (int, NULL), "dst": (str, NULL),
               "dport": (int, NULL), **WHO, "out": (int, NULL), "rule": (str, NULL), "name": (str, NULL), "proxy": (bool,), "relay": (bool,),
               "resolver": (bool,), "src_geo": GEO, "dst_geo": GEO},
     "end": {"id": (int,), "ts": (float, int)},
-    "dns": {"ts": (float, int), "dir": ("out", "guest"), **WHO, "name": (str,), "qtype": (int,), "rcode": (int,), "ips": (list,),
+    "dns": {"ts": (float, int), "dir": ("out", "lan"), **WHO, "name": (str,), "qtype": (int,), "rcode": (int,), "ips": (list,),
             "geo": GEO, "out": (int,), "cached": (bool,)},
     "lost": {"ts": (float, int), "n": (int,)},
 }
@@ -46,9 +46,9 @@ def wrong(e):
             out.append(f"{k}: {v!r}")
     if e["t"] == "begin" and not out:
         d = e["dir"]
-        if (d == "guest") != (e["mac"] is not None and e["if"] is not None) or (d != "guest" and (e["mac"] or e["machine"])):
+        if (d == "lan") != (e["mac"] is not None and e["if"] is not None) or (d != "lan" and (e["mac"] or e["machine"])):
             out.append("a LAN host has a mac and an interface, nobody else has")
-        if d == "guest" and (e["proc"] or e["pid"]):
+        if d == "lan" and (e["proc"] or e["pid"]):
             out.append("a LAN host has no process here")
         if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):
             out.append("what comes in was not routed")
