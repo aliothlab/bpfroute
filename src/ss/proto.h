@@ -52,8 +52,13 @@ struct packet {
 /* Why something was refused, for the log; NULL if it was not. */
 typedef const char *refusal;
 
-/* Remembers when the program started. */
-void fresh_init(void);
+/* How long to know a salt. Two seconds more than it can be in time: that is
+ * counted in whole ones, and a clock set back by less than one goes unnoticed.
+ */
+#define REMEMBER_MS ((2 * TS_MAX + 2) * 1000)
+
+/* record: a file that outlives a server and is not of another one, or -1 */
+void fresh_init(int record);
 
 /* Whether it can be asked for: without a dot at its end. */
 bool name_good(const char *s);

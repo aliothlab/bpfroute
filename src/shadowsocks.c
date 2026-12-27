@@ -26,6 +26,8 @@
 #include "daemon.h"
 #include "hosts.h"
 
+#define RECORD RUN_DIR "/newest-request"
+
 #define CAP(cap) (1u << (cap))
 /* only for these two: this process itself never needs them */
 #define CAPS_USER (CAP(CAP_SETUID) | CAP(CAP_SETGID))
@@ -38,7 +40,8 @@ struct role {
 	__u32 caps;
 	void (*put)(int fd);
 	int conf; /* in memory, there is no file with the keys together */
-	int news; /* the end that it reads of the pipe below, or -1 */
+	const char *option;
+	int given; /* the descriptor that it gets with this option, or -1 */
 	uid_t uid;
 	gid_t gid;
 	pid_t pid;
@@ -51,9 +54,9 @@ static void put_clients(int fd);
 
 static struct role roles[] = {
 	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
-	  .news = -1 },
+	  .option = "-r", .given = -1 },
 	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
-	  .news = -1 },
+	  .option = "-s", .given = -1 },
 };
 
 static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
@@ -140,7 +143,7 @@ static void tell_client(void)
 	if (write(addresses, ips, n) == (ssize_t)n)
 		return;
 	/* full, of what holds no more: nobody has read for long */
-	while (read(roles[1].news, old, n) > 0)
+	while (read(roles[1].given, old, n) > 0)
 		;
 	if (write(addresses, ips, n) != (ssize_t)n)
 		pr_warn("cannot tell the client: %s", strerror(errno));
@@ -232,7 +235,7 @@ static void watch_hosts(void)
 		return;
 	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
 		die("pipe: %s", strerror(errno));
-	roles[1].news = fds[0];
+	roles[1].given = fds[0];
 	addresses = fds[1];
 	hosts = (struct source){ on_hosts,
 				 inotify_init1(IN_CLOEXEC | IN_NONBLOCK) };
@@ -271,6 +274,19 @@ static void prepare(struct role *r, uid_t uid)
 	r->again = now();
 }
 
+/* How new the requests were that the servers have taken, src/ss/proto.c. It stays
+ * when this process ends, and goes with the machine. The user of the servers
+ * cannot open it, the server gets it open.
+ */
+static void open_record(void)
+{
+	int fd = open(RECORD, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd < 0 || ftruncate(fd, sizeof(__u64)))
+		die(RECORD ": %s", strerror(errno));
+	roles[0].given = fd;
+}
+
 void shadowsocks_init(void)
 {
 	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
@@ -279,8 +295,10 @@ void shadowsocks_init(void)
 	struct __user_cap_data_struct caps[2];
 	struct role *r;
 
-	if (conf.server_uid)
+	if (conf.server_uid) {
+		open_record();
 		prepare(&roles[0], conf.server_uid);
+	}
 	if (conf.client_uid) {
 		watch_hosts();
 		prepare(&roles[1], conf.client_uid);
@@ -298,8 +316,8 @@ void shadowsocks_init(void)
 }
 
 /* Nothing of this process goes along: no descriptor but its configuration, this
- * process to watch, news of the addresses, and where it logs to; no memory, no
- * environment. The program shuts itself in once it listens, see
+ * process to watch, news of the addresses or the record above, and where it logs
+ * to; no memory, no environment. The program shuts itself in once it listens, see
  * src/ss/confine.c.
  */
 static void __attribute__((noreturn)) become(const struct role *r, int self)
@@ -309,10 +327,11 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
 						    .permitted = r->caps,
 						    .inheritable = r->caps } };
-	char *argv[] = { r->title, "-c", "-", "-p", "3", "-s", "4", NULL };
+	char *argv[] = { r->title,	    "-c", "-", "-p", "3",
+			 (char *)r->option, "4",  NULL };
 	const char *stream = getenv("JOURNAL_STREAM");
 	struct rlimit files, none = {};
-	int news = -1, last = 3;
+	int given = -1, last = 3;
 	char env[64], *envp[] = { env, NULL };
 	sigset_t unblocked;
 	__u32 cap;
@@ -323,9 +342,9 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	if (lseek(r->conf, 0, SEEK_SET) || dup2(r->conf, STDIN_FILENO) < 0)
 		die("%s: its configuration: %s", r->name, strerror(errno));
 	self = fcntl(self, F_DUPFD, 5);
-	if (r->news >= 0) {
-		news = fcntl(r->news, F_DUPFD, 5);
-		last = dup2(news, 4);
+	if (r->given >= 0) {
+		given = fcntl(r->given, F_DUPFD, 5);
+		last = dup2(given, 4);
 	} else {
 		argv[5] = NULL;
 	}
@@ -370,7 +389,7 @@ void shadowsocks_run(void)
 		self = pidfd_open(getpid(), 0);
 		if (self < 0)
 			die("pidfd_open: %s", strerror(errno));
-		if (r->news >= 0)
+		if (r == &roles[1] && r->given >= 0)
 			tell_client();
 		r->since = now();
 		r->again = 0;

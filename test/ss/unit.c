@@ -2,6 +2,7 @@
 /* What can be tested without a network. The names are those of
  * doc/shadowsocks-test-plan.md, the output is KTAP.
  */
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <endian.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include "../../src/ss/blake3.h"
 #include "../../src/ss/dns.h"
@@ -342,32 +344,76 @@ static bool taken(time_t made)
 	return !why;
 }
 
+/* A process that starts, with what the one before has left. */
+static uint64_t *start(uint64_t left)
+{
+	int fd = memfd_create("record", MFD_CLOEXEC);
+	uint64_t *at;
+
+	if (fd < 0 || write(fd, &left, sizeof(left)) != sizeof(left))
+		exit(1);
+	at = mmap(NULL, sizeof(*at), PROT_READ, MAP_SHARED, fd, 0);
+	fresh_init(fd);
+	return at;
+}
+
 static void test_start(void)
 {
+	uint64_t *record;
+
 	real = 1800000000;
-	up = 100;
-	fresh_init();
-	ok("RP-06", taken(real) && !taken(real - 1),
-	   "none from before the start");
-	real += 20;
-	up += 20;
-	ok("RP-06", taken(real - 20) && !taken(real - 21),
-	   "nor 20 seconds later");
-	real += 41;
-	up += 41;
-	ok("RP-06", taken(real - 30) && !taken(real - 31),
-	   "after a minute any that is in time");
+	up = 5;
+	record = start(0);
+	ok("RP-06", !taken(real) && !taken(real + 25) && taken(real + 26),
+	   "the machine has just started: none that can be from before");
+	up += 40;
+	real += 40;
+	ok("RP-06", !taken(real - 15) && taken(real - 14),
+	   "nor 40 seconds later");
+	up += 60;
+	real += 60;
+	ok("RP-06", !taken(real - 31) && taken(real - 30) && taken(real + 30),
+	   "then any that is in time");
+	ok("RP-15",
+	   *record == (uint64_t)real + 30 && !taken(real + 31) &&
+		   *record == (uint64_t)real + 30,
+	   "the newest time that was taken is kept, no other");
+	start(*record);
+	ok("RP-15", !taken(real) && !taken(real + 30),
+	   "started again: none that can have been taken");
+	real++;
+	ok("RP-15", taken(real + 30), "a newer one is");
+	real += 60;
+	ok("RP-15", taken(real - 29), "after a minute any that is in time");
+
 	/* a machine without a clock of its own: the start was long ago */
 	real = 1000;
-	fresh_init();
+	start(0);
 	real = 1800000000;
-	up += 5;
-	ok("RP-13", taken(real) && taken(real - 5) && !taken(real - 6),
+	ok("RP-13", taken(real) && taken(real - 30),
 	   "the clock is set forward after the start: as if it had been right");
+	start(0);
 	real -= 7200;
-	up += 5;
-	ok("RP-13", taken(real) && !taken(real - 11),
-	   "set back: new ones are taken, old ones are not");
+	ok("RP-13", taken(real), "set back, and nothing was taken before");
+	real += 7200;
+	record = start(real - 100);
+	ok("RP-16", taken(real), "in time");
+	real -= 31;
+	ok("RP-16", !taken(real) && !taken(real + 30),
+	   "set back by 31 seconds: none that may have been forgotten");
+	real += 3;
+	ok("RP-16", taken(real + 30) && taken(real + 30),
+	   "newer ones are taken, any number in a second");
+	real -= 1;
+	ok("RP-16", taken(real + 30), "set back by a second: they still are");
+	real -= 3600;
+	ok("RP-16", !taken(real) && !taken(real + 30),
+	   "set back by an hour: what was taken an hour ago would be in time");
+	start(*record);
+	ok("RP-16", !taken(real) && !taken(real + 30), "nor started again");
+	real += 3600 + 61;
+	ok("RP-16", taken(real) && taken(real - 29),
+	   "set right: any that is in time");
 	up = 0;
 }
 

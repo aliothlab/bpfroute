@@ -54,9 +54,14 @@ def write(name, text):
 
 
 def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=(), servers=None):
-    """servers: the descriptor from which it learns where the servers of its clients are."""
-    more = () if servers is None else ("-s", str(servers))
-    return start(ns, BIN, "-c", write(log + ".conf", conf), *more, log=log, wait=ports, prefix=prefix, pass_fds=more and (servers,))
+    """servers: the descriptor from which it learns where the servers of its clients are. "ours" is started again and finds the record of the one before, another is new."""
+    record = os.open(f"{RUN}/{log}.record", os.O_RDWR | os.O_CREAT | (os.O_TRUNC if log != "ours" else 0), 0o600)
+    os.truncate(record, 8)
+    more = ("-r", str(record)) if servers is None else ("-r", str(record), "-s", str(servers))
+    try:
+        return start(ns, BIN, "-c", write(log + ".conf", conf), *more, log=log, wait=ports, prefix=prefix, pass_fds=map(int, more[1::2]))
+    finally:
+        os.close(record)
 
 
 def read_all(s, limit=1 << 30):
@@ -1647,9 +1652,19 @@ def life():
     ok("LF-03", good and ticks < 40 and Client((T4, 7), b"x", server=(HOME4, 10005)).want(1) == b"x",
        f"no descriptors left: no spinning ({ticks} ticks in 2s), open ones go on, later new ones too")
     stop(p)
-    # a start after which nothing from before is taken
+    # a start after which nothing is taken again, however far ahead the clock of the client was
+    ahead, _, _ = wire.request(KEY, (T4, 7), b"x", ts=2)
+    s = tcp("device", SERVER)
+    s.sendall(ahead)
+    taken = s.recv(100)
+    stop(ours)
+    ours = run_ours()
+    s = tcp("device", SERVER)
+    s.sendall(ahead)
+    ok("RP-15", taken and how_it_ends(s) == (b"", "reset"), "a request from a clock ahead of ours, again after a restart in the same second")
+    # until it is later than all that was taken before
+    time.sleep(max(0, int.from_bytes(open(f"{RUN}/ours.record", "rb").read(), sys.byteorder) + 1 - time.time()))
     data, _, _ = wire.request(KEY, (T4, 7), b"x")
-    again, _, _ = wire.request(KEY, (T4, 7), b"x", ts=-5)
     s = tcp("device", SERVER)
     s.sendall(data)
     s.recv(100)
@@ -1778,6 +1793,8 @@ if __name__ == "__main__":
     names.names.update({"both.test": [T4, T6], "inside.test": ["127.0.0.1"]})
     targets()
     far = rust_server(8443, FARKEY)
+    # sooner after the machine has started a server takes nothing, RP-06 in unit.c
+    time.sleep(max(0, 32 - time.clock_gettime(time.CLOCK_BOOTTIME)))
     ours = run_ours()
     for f in sections:
         if len(sys.argv) > 1 and f.__name__.strip("_") not in sys.argv[1:]:

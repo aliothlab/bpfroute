@@ -513,9 +513,10 @@ def link_exists(id):
 
 
 def attached():
-    """Everything there is of it in the kernel, by the numbers that a new one would not have."""
+    """Everything there is of it in the kernel, by the numbers that a new one would not have. What
+    a server of shadowsocks left for the next one, SSS-17, stays until the machine goes down."""
     return "\n".join([str(links()), sh("ip rule show prio 900; ip -6 rule show prio 900; ip route show table 100; ip -6 route show table 100;"
-                                       "ls /sys/fs/bpf | grep bpfroute; ls /run/bpfroute; cat /proc/sys/net/ipv4/conf/lo/accept_local")])
+                                       "ls /sys/fs/bpf | grep bpfroute; ls /run/bpfroute | grep -v ^newest-request; cat /proc/sys/net/ipv4/conf/lo/accept_local")])
 
 
 def tests_stop():

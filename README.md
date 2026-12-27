@@ -381,7 +381,7 @@ bpfroute check
 
 | | 启动时 | `systemctl stop` 时 |
 | --- | --- | --- |
-| `/run/bpfroute/` | 内核里的程序和表的入口（在服务自己的 bpffs 里，别的程序看不到），改过系统的什么 | 删掉 |
+| `/run/bpfroute/` | 内核里的程序和表的入口（在服务自己的 bpffs 里，别的程序看不到），改过系统的什么；shadowsocks 服务端收过的最新的请求的时间，8 个字节 | 删掉，只留下最后一样，重启以后防重放要用 |
 | 路由规则 `fwmark mark.tproxy lookup rule.table`，IPv4 和 IPv6 | 装上，被别的程序删掉就补回 | 删掉 |
 | 路由 `local default dev lo table rule.table`，IPv4 和 IPv6 | 同上 | 删掉 |
 | 每个写了 `oifname` 的出站：路由规则 `fwmark mark lookup table`；下一个优先级上，从接口的地址去 `lan` 的网段查 `main`，去别处查 `table`；`table` 里经这个接口的路由，和一条兜底的 `unreachable default` | 同上 | 删掉，先断开经它走的连接 |

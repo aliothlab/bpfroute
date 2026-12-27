@@ -44,11 +44,13 @@ static void moved(struct watch *w, uint32_t events)
 
 static void __attribute__((noreturn)) usage(void)
 {
-	fputs("usage: shadowsocks -c FILE [-t | -p FD [-s FD]]\n"
+	fputs("usage: shadowsocks -c FILE [-t | -p FD [-r FD] [-s FD]]\n"
 	      "       shadowsocks -V\n"
 	      "  -c FILE  configuration file, - for standard input\n"
 	      "  -t       check the configuration and exit\n"
 	      "  -p FD    exit when the process of this pidfd exits\n"
+	      "  -r FD    remember in this file, of 8 bytes, how new the requests were that\n"
+	      "           were taken: what is older is not taken after a restart\n"
 	      "  -s FD    read the addresses of the servers from this pipe: 16 bytes per\n"
 	      "           client, all zeros to have the client resolve its server's name\n"
 	      "  -V       print the version\n",
@@ -61,10 +63,10 @@ int main(int argc, char **argv)
 	static struct watch parent = { .fd = -1, .ready = starter_gone };
 	static struct watch servers = { .fd = -1, .ready = moved };
 	const char *path = NULL;
+	int c, record = -1;
 	bool check = false;
-	int c;
 
-	while ((c = getopt(argc, argv, "c:tp:s:V")) != -1) {
+	while ((c = getopt(argc, argv, "c:tp:r:s:V")) != -1) {
 		switch (c) {
 		case 'c':
 			path = optarg;
@@ -74,6 +76,9 @@ int main(int argc, char **argv)
 			break;
 		case 'p':
 			parent.fd = starter = atoi(optarg);
+			break;
+		case 'r':
+			record = atoi(optarg);
 			break;
 		case 's':
 			servers.fd = atoi(optarg);
@@ -97,7 +102,7 @@ int main(int argc, char **argv)
 	if (check)
 		return 0;
 	signal(SIGPIPE, SIG_IGN);
-	fresh_init();
+	fresh_init(record);
 	loop_init();
 	if (starter >= 0 && !watch_set(&parent, EPOLLIN))
 		die("-p: %s", strerror(errno));

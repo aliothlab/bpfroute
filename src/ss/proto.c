@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define pr_fmt(fmt) fmt
 #include <endian.h>
+#include <errno.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <arpa/inet.h>
+#include <sys/mman.h>
+#include "log.h"
 #include "proto.h"
 
 #define NS 1000000000ll
 
 enum { TO_SERVER, TO_CLIENT };
 
-static int64_t started;
+/* The newest time that a server has taken a request with, and what it was when
+ * the memory of salts and packets was last of no use: that begins with the process,
+ * while the first is kept for the next one.
+ */
+static uint64_t none, *newest = &none, before;
+/* when the machine started, by the wall clock */
+static int64_t booted;
 
 static uint64_t get16(const uint8_t *p)
 {
@@ -49,9 +60,19 @@ static uint64_t wall(void)
 	return clock_ns(CLOCK_REALTIME) / NS;
 }
 
-void fresh_init(void)
+void fresh_init(int record)
 {
-	started = clock_ns(CLOCK_BOOTTIME);
+	void *at;
+
+	if (record < 0)
+		return;
+	at = mmap(NULL, sizeof(*newest), PROT_READ | PROT_WRITE, MAP_SHARED,
+		  record, 0);
+	if (at == MAP_FAILED)
+		die("-r: %s", strerror(errno));
+	close(record);
+	newest = at;
+	before = *newest;
 }
 
 static bool fresh(uint64_t ts)
@@ -61,18 +82,25 @@ static bool fresh(uint64_t ts)
 	return (ts > now ? ts - now : now - ts) <= TS_MAX;
 }
 
-/* A server has forgotten what it saw before it started, so it takes nothing
- * from before that, as long as such a thing could still be in time. How long
- * it has run is not taken from the wall clock: that may be set right only after
- * the start.
+/* What was seen is known for as long as it could be in time, REMEMBER_MS, unless
+ * this process did not run yet or the clock has been set back since. Then the time
+ * itself has to tell: nothing is taken that is not newer than all before it, RFC
+ * 8446 8.2. If nothing was taken since the machine started, it is what may have
+ * been taken before that, with a time of at most TS_MAX later.
  */
 static bool fresh_request(uint64_t ts)
 {
-	int64_t ran = clock_ns(CLOCK_BOOTTIME) - started;
+	int64_t boot = clock_ns(CLOCK_REALTIME) - clock_ns(CLOCK_BOOTTIME);
 
-	return fresh(ts) &&
-	       (ran > 2 * TS_MAX * NS ||
-		(int64_t)ts >= (clock_ns(CLOCK_REALTIME) - ran) / NS);
+	if (boot < booted - NS)
+		before = *newest;
+	if (boot < booted - NS || boot > booted)
+		booted = boot;
+	if (!fresh(ts) || ts <= (before ?: (uint64_t)(boot / NS) + TS_MAX))
+		return false;
+	if (ts > *newest)
+		*newest = ts;
+	return true;
 }
 
 size_t addr_put(uint8_t *p, const struct target *t)

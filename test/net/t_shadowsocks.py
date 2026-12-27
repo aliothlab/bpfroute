@@ -1,7 +1,10 @@
 """The servers and the clients of shadowsocks that bpfroute runs itself; env.sh with OWN=1."""
-import base64, pwd
+import base64, pwd, sys
 
 from lib import *
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../ss"))
+import wire
 from t_monitor import Stream
 from t_socket import world_at
 
@@ -375,6 +378,29 @@ def foreign(text):
     return re.sub(r"type = shadowsocks\n\t\tserver = .*\n\t\tserver_port = .*\n\t\tkey = .*\n", "type = tproxy\n\t\towner = ss-local\n", text)
 
 
+def raw(dst, port, data):
+    s = socket.socket(fam(dst)); s.settimeout(T)
+    try:
+        s.connect((dst, port)); s.sendall(data); return "answered" if s.recv(300) else "closed"
+    except OSError as e:
+        return name(e)
+
+
+def replayed(ahead):
+    """What a device gets that sends one request before and after a restart; its clock is ahead by so many seconds."""
+    key = base64.b64decode(open(KEY).read())
+    first, _, _ = wire.request(key, (FOREIGN[4], 80), b"\n", ts=ahead)
+    before = at(("p", None), raw, HOST[4], 10000, first)
+    restart()
+    until(lambda: bool(pid_of(SERVER_USER)), True, 20)
+    after = at(("p", None), raw, HOST[4], 10000, first)
+    wait = time.time() + ahead + 1
+    while time.time() < wait:
+        time.sleep(0.1)
+    fresh, _, _ = wire.request(key, (FOREIGN[4], 80), b"\n")
+    return before, after, at(("p", None), raw, HOST[4], 10000, fresh)
+
+
 def tests_services():
     section("21  the processes of shadowsocks: what they may, when they start, end and stay")
     if not OWN:
@@ -399,6 +425,15 @@ def tests_services():
     [h.end() for h in (*held, direct)]
     for v in (4, 6):
         reach("host", HOST_DEFAULT, FOREIGN[v], 80, "main")
+
+    case("SSS-17")
+    mode = os.stat("/run/bpfroute/newest-request")
+    check("what is kept for the next server: only root opens it", (mode.st_uid, mode.st_mode & 0o777, mode.st_size) == (0, 0o600, 8), mode)
+    first, second, fresh = replayed(5)
+    check("a request from a clock ahead of this one: answered", first == "answered", first)
+    check("again after a restart: refused", second == "ECONNRESET", second)
+    check("one that is newer: answered", fresh == "answered", fresh)
+    ok, pids = settled()
 
     case("SSS-03")
     kept = reconfigured(lambda t: t.replace("server = 45.76.1.2\n", "server = 45.76.3.2\n"))

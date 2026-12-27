@@ -413,7 +413,7 @@
 | EXCH-06 | 新配置换了路由规则的优先级和表，停在同一时刻，被 SIGKILL，再来一次，最后走完 | 停住和被杀之后 UDP 照旧到得了代理；走完之后只剩新的规则和路由 | R7 W3 |
 | STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站；经自带的客户端的除外（SSS-02） | R7 R8；`systemd.service(5)` 的 `FileDescriptorStoreMax=`、`RestartKillSignal=`；`kernel/bpf/inode.c:bpf_free_inode` |
 | STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流，走自带的客户端的失败；命令说没有在运行，对不是 root 的也是；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
-| STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
+| STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值，`/run/bpfroute` 里只留下防重放的 `newest-request`（SSS-17）；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
 | STOP-04 | 刚起来就 `stop`，之后马上 `start` | 照常分流 | R8 |
 | STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop`；守护进程被杀、还没有重新启动时 `stop`，隔 0 到 0.3 秒各两次 | 前者原来的照常，后者本机不能发起连接；`stop` 之后没有一个程序还挂着，本机直连；再启动、停止一次之后规则、路由和 `accept_local` 也都还原 | R7 R8；`systemd.service(5)`：服务停了，描述符库就清空 |
 | STOP-06 | 看单元怎么写的 | 不随 `shutdown.target` 停 | R7 R8；`systemd.special(7)`：随关机停的单元才写 `Conflicts=shutdown.target` |
@@ -514,6 +514,7 @@
 | SSS-14 | `check`：域名不在 `/etc/hosts` 里，有 `server_resolver`；没有网络；`server` 是地址或者在 `/etc/hosts` 里，没有 `server_resolver`；域名不在那里，又没有它；它是没有的出站、不是 `direct` 的、`dns = none` 的、一个地址；域名的最后一段全是数字 | 通过，不发一个包；一样通过；通过；其余都报错，说明原因和是哪个出站 | 设计；RFC 3696 2 |
 | SSS-15 | 问不到：没有这个名字 | 走 main 的失败，绝不直连；一行警告 | R7 W9 |
 | SSS-16 | 客户端被杀 | 新的重新问，照常 | R8 |
+| SSS-17 | 时钟快 5 秒的设备发一个请求，`systemctl restart`，再发一次；5 秒后发新的；留给下一个服务端的那个文件 | 应答；复位；应答；文件只有 root 能打开 | R8；RFC 8446 8.2 |
 | SSS-08 | 照 [shadowsocks.md](shadowsocks.md) 从 shadowsocks-rust 换过来，再用那一条命令退回去 | 换过去、退回来，手机和本机都照常 | R7 |
 
 ### 看得到的
