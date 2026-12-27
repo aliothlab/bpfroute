@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* cache-check: what the relay's cache keeps, for how long, and what it gives
  * back; then random bytes, which must do no harm.
  */

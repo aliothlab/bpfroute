@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What went wrong, counted where it did. Nothing that happens to every packet
  * or connection is counted.
  */

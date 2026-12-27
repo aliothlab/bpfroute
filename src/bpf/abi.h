@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What the programs and user space both know: the layout of the tables. A
  * change to what is pinned by name needs another ABI.
  */

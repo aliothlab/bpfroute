@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Taking out of the kernel what was noted and is of no use any more. */
 #ifndef SWEEP_H
 #define SWEEP_H

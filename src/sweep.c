@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* Taking out of the kernel what was noted and is of no use any more: of flows
  * that are over or silent for too long, of queries nobody came for. The tables
  * are as large as what is in them, so what goes is given back.

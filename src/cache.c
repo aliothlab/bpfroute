@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The answers that the relay keeps: which may be kept, for how long, and how
  * one is given to another query. What they say is not looked at here.
  */

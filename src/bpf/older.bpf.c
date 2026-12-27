@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The sockets that were made before these programs were there: whose they are.
  * User space runs the first two programs one after the other when it loads.
  *

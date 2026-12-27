@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* records-check: who asked for what, against tables of this program's own in
  * place of the kernel's. It runs without privileges.
  */

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The configuration file: reading it, and refusing what does not hold together
  * with the line that is at fault. Nothing in the kernel is touched here.
  */

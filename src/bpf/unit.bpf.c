@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* unit(): the cgroups made after the programs were loaded. */
 #include "entry.h"
 

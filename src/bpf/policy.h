@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Conditions are bits of one word: a rule holds when every bit it needs is
  * set, and the first rule that holds decides.
  */

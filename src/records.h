@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Which domains count for an address, and to whom: see records.c. */
 #ifndef RECORDS_H
 #define RECORDS_H

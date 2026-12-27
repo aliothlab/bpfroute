@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What is noted of a flow, and for how long it counts. */
 #ifndef BPF_FLOW_H
 #define BPF_FLOW_H

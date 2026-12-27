@@ -16,7 +16,7 @@
 
 服务端解析公网上任何人发来的数据，所以不能和管着全机网络的守护进程在一个进程里，也不和客户端在一起：它被攻破时，拿到的只有几个 `inbound` 的密钥和一个什么特权都没有的用户，拿不到远端服务器的密钥，也冒充不了客户端。客户端和守护进程分开是同一个道理。各占约 1.5 MB 内存。
 
-后两个是同一个程序 `/usr/lib/bpfroute/shadowsocks`，只链接 libcrypto。它是 GPL-2.0-or-later：OpenSSL 的许可证是 Apache-2.0，和 bpfroute 其余部分的 GPL-2.0-only 不能合在一个程序里。
+后两个是同一个程序 `/usr/lib/bpfroute/shadowsocks`，只链接 libcrypto。
 
 ### 什么时候启动和停止
 

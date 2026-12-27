@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* prog: every program goes through the verifier, then BPF_PROG_TEST_RUN gives
  * the ones that judge a packet by itself one packet after another. Output is
  * KTAP; the names in brackets are those of doc/test-plan.md.

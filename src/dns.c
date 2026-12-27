@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The relay: takes the queries that the programs send to it, passes each to
  * the resolvers of the outbound that the rules choose, and records the
  * addresses in the answers for domain(). It resolves nothing itself.

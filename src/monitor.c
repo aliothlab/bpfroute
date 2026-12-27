@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The monitor: tells, on a loopback port, what the kernel programs decide, as
  * they decide it, in the form that doc/monitor.md lays down, and hands out the
  * page that shows it. It runs as a child of the daemon, keeps nothing of its

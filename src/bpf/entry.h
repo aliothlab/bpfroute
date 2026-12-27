@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What the programs note: of a flow, of a query, of the first fragment of a
  * packet. Any CPU may do so, and a program may be interrupted anywhere.
  *

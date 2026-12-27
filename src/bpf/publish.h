@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Reading what the daemon alone writes, and changes in place: the lock makes the
  * copy one piece. What it never changes is read where it stands.
  */

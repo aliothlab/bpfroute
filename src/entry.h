@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Reading a whole table from user space. */
 #ifndef ENTRY_H
 #define ENTRY_H

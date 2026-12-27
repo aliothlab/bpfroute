@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The datagrams of this host's sockets, and what every packet of theirs has to
  * pass on its way out. Its connections are decided in socket.bpf.c.
  */

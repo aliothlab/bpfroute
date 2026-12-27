@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What the kernel's tables do under programs that change them on every CPU at
  * once, by the functions that the programs under test have for it.
  */

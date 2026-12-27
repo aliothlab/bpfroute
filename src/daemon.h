@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What the files of the daemon offer each other. */
 #ifndef DAEMON_H
 #define DAEMON_H

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The proxies' sockets: finding them, and handing them what the rules send to
  * a proxy.
  */

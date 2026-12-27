@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The commands that ask what the kernel holds, beside the running daemon. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

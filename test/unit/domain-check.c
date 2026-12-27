@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* domain-check: random lists of domains, read as a configuration has them, and
  * what they say of random names compared with trying each domain in turn.
  */

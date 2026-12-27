@@ -543,3 +543,7 @@ make bpfroute && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/ru
 已建立的本机 TCP 连接，发出一个包约 150 条，收到一个包约 140 条。除了被接管的 DNS 查询，包和连接都不经过用户态。
 
 整个服务的内存，守护进程、监测子进程和内核里的表都在内，和 `systemctl status bpfroute` 里的 `Memory` 是一个数。两个 CPU 的机器上：刚启动 4.7 MB，启动时装入程序的那一刻最高 9.0 MB；记着 1 千条 LAN 主机的流时 5.2 MB，1 万条时 8.5 MB。CPU 多的机器上显示的会多一些，也会来回变：内核给每个 CPU 预记最多 256 KB，没用掉的也算在里面（`include/linux/memcontrol.h` 的 `MEMCG_CHARGE_BATCH`）。16 个 CPU 时刚启动 5.4 到 6.2 MB，其中真正用掉的，`memory.stat` 里的 `anon` 加 `kernel`，是 4.5 MB。域名的记录每条在守护进程和内核里一共约 0.4 KB，至多 32768 条；监测留着最近发生的事，至多 1 MB。表里有多少条就占多少，没用了就还给系统。重启不清空的表记在上一次启动的账上，所以 `restart` 之后显示的会再少几百 KB。
+
+## 许可证
+
+GPL-2.0-or-later，全文见 `LICENSE`。`/usr/lib/bpfroute/shadowsocks` 链接 OpenSSL，它的 Apache-2.0 只和 GPLv3 兼容，所以编译出来的这一个程序按 GPLv3 分发。内嵌的字体是 OFL 1.1，见 `FONT-LICENSES.txt`。

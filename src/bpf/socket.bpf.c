@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The sockets of this host: who made them, where connect() and sendmsg() go,
  * and what a process is told of the addresses that were changed.
  */

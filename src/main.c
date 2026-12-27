@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The daemon from start to stop: the order in which things are done, its
  * children, its signals. The commands that need no daemon are in show.c.
  */

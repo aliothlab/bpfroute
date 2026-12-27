@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What outlives the daemon: the programs and tables that it pins, and a file
  * that says what else it changed in the system.
  *

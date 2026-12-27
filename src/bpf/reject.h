@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What a LAN host is told of a packet that goes nowhere. The packet itself is
  * made into the answer and leaves by the interface it came in on.
  */

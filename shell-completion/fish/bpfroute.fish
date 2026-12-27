@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-or-later
 
 complete -c bpfroute -f
 complete -c bpfroute -n __fish_is_first_token -a run -d 'Route by the configuration'

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What outlives the daemon: see state.c. */
 #ifndef STATE_H
 #define STATE_H

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The packets of the hosts on the interfaces in lan: judged where they come in,
  * by the first of a flow. What goes back to them is not judged.
  */

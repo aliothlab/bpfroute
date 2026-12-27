@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What the monitor is told of. */
 #ifndef BPF_EVENTS_H
 #define BPF_EVENTS_H

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The tables that the daemon alone writes. A lookup finds a key that is there
  * whatever happens beside it, and an entry that was deleted goes to another key
  * only when no program can still be reading it: BPF_MAP_TYPE_RHASH in

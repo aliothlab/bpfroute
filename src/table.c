@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The address sets as the tables that the programs look them up in. */
 #define pr_fmt(fmt) "config: " fmt
 #include <arpa/inet.h>

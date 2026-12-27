@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The programs in the kernel, for the files that fill their tables. */
 #ifndef LOAD_H
 #define LOAD_H

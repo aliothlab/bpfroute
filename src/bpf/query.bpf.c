@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What the daemon and the commands ask of the kernel. These programs are only
  * ever run by hand, with the question in place of a packet.
  */

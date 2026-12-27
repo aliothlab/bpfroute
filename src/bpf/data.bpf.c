@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "maps.h"
 
 /* The configuration as the programs read it, written before any is attached. */

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* Which domains an address was answered for, and to whom. Every name is kept
  * with who asked for it, in tables that outlive the configuration and the
  * daemon. What the programs look up is worked out from them: the conditions of

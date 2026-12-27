@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* table-check SEED: random prefixes, the table built from them, and every
  * lookup compared with trying each prefix in turn.
  */

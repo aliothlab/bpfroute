@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The two hooks whose arguments no interface for programs promises. The ones of
  * the running kernel are compared with the ones the programs read, by its own
  * description of its types.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What this program keeps in the kernel: loading it, exchanging it for that of
  * another configuration under running traffic, and taking it away.
  */

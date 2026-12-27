@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* dns-check: how the relay reads what comes from the network, and what it
  * takes for an answer.
  */

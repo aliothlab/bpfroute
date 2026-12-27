@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The interfaces, the addresses, the routing rule and its routes, as rtnetlink
  * tells of them: programs are attached to what appears, and what is removed
  * by others is restored.

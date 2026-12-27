@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What this program says of itself goes to stderr, one line for each thing. In
  * the journal a line begins with its level, sd-daemon(3). It is the stream that
  * systemd opened and not the journal's own protocol, because the journal looks

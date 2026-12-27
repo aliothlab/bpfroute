@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* What the programs share. Every file that is linked into the object defines
  * the maps; the linker keeps one of each and refuses two that differ.
  *

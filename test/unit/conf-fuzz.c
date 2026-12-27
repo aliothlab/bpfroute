@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* conf-fuzz DIR ROUNDS: the texts of DIR, changed at random: each is taken, or
  * refused with the line that is wrong.
  */

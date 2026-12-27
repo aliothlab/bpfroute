@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* unit(): the cgroups that exist when the programs are loaded. Those made
  * later are found by the programs of bpf/unit.bpf.c.
  */

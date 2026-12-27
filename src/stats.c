@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* The counters of what went wrong. The programs keep theirs per CPU; the
  * daemon and the children it forks for the relay share a page of memory that
  * is a table in the kernel, so that both outlive a restart.

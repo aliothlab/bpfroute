@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* log-check: what reaches stderr, in the journal and elsewhere. */
 #include <time.h>
 #include <stdio.h>

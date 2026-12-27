@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* sweep-check: what is taken out of a table, how old it has to be, and who gives
  * way when there is no room, against a table of this program's own in place of
  * the kernel's. It runs without privileges.

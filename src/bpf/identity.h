@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Who a socket belongs to: user, group, program, cgroup. */
 #ifndef BPF_IDENTITY_H
 #define BPF_IDENTITY_H

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* What the servers and the clients of shadowsocks are told: each of the two is a
  * service of its own, and gets a configuration that has no more in it than it
  * needs. systemd hands them these files, which only root may read, when it starts
