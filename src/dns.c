@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -38,6 +39,10 @@
 #define MAX_CHILDREN 32
 #define LAN_CHILDREN (MAX_CHILDREN / 2)
 #define MAX_ANSWERS 64
+/* Queries of one question that wait for an answer at once: a forged answer that
+ * fits one of them is enough, RFC 5452 5.
+ */
+#define SAME_PENDING 4
 #define DNS_TIMEOUT 5
 #define TCP_DEADLINE 15
 #define REFUSED 5
@@ -56,7 +61,8 @@ struct pending {
 	char name[DNS_NAME];
 	__u8 type[4];
 	__u8 flags;
-	__u8 id[2];
+	__u8 id[2]; /* of who asks */
+	__u8 asked[2]; /* of what this process asks: RFC 5452 9.2 */
 	__u8 out;
 };
 
@@ -517,7 +523,8 @@ static bool answers_to(const struct pending *p, size_t n)
 	char name[DNS_NAME];
 	size_t end;
 
-	if (n < 12 || memcmp(msg, p->id, sizeof(p->id)) || !(msg[2] & 0x80))
+	if (n < 12 || memcmp(msg, p->asked, sizeof(p->asked)) ||
+	    !(msg[2] & 0x80))
 		return false;
 	if (!msg[4] && !msg[5])
 		return msg[3] & 0x0f;
@@ -537,12 +544,32 @@ static void on_reply(struct source *src)
 	}
 	if (n < 0 || !answers_to(p, n))
 		return;
+	memcpy(msg, p->id, sizeof(p->id));
 	record_message(&p->client, &p->query, p->out, n, false);
 	if (p->key_len)
 		cache_put(p->out, p->key, p->key_len, p->flags, msg, n,
 			  since_boot());
 	answer(&p->client, &p->local, n);
 	drop_pending(p);
+}
+
+/* A free place for this question; NULL if there are too many, of all or of it. */
+static struct pending *place_for(__u8 out, const char *name, const __u8 *type,
+				 bool lan)
+{
+	struct pending *p, *found = NULL;
+	int same = 0;
+
+	if (lan && nlan_pending == LAN_PENDING)
+		return NULL;
+	for (p = pendings; p < pendings + MAX_PENDING; p++) {
+		if (p->src.fd < 0)
+			found = p;
+		else if (p->out == out && !strcmp(p->name, name) &&
+			 !memcmp(p->type, type, sizeof(p->type)))
+			same++;
+	}
+	return same < SAME_PENDING ? found : NULL;
 }
 
 static void on_query(struct source *src)
@@ -560,14 +587,14 @@ static void on_query(struct source *src)
 	size_t end, key_len = 0, room = 0, kept;
 	struct dns_query_key asked = { .proto = IPPROTO_UDP };
 	struct in6_pktinfo info = {};
-	struct pending *p = NULL;
+	struct pending *p;
 	__u8 key[CACHE_KEY], flags = 0;
 	char name[DNS_NAME];
 	struct cmsghdr *cm;
 	struct dns_query_src query;
 	ssize_t n;
 	bool lan;
-	int i, fd;
+	int fd;
 	__u8 out;
 
 	n = recvmsg(src->fd, &mh, MSG_DONTWAIT);
@@ -607,16 +634,18 @@ static void on_query(struct source *src)
 		return;
 	}
 	lan = from_device(&query);
-	for (i = 0; i < MAX_PENDING && !p; i++)
-		if (pendings[i].src.fd < 0)
-			p = &pendings[i];
-	if (!p || (lan && nlan_pending == LAN_PENDING)) {
+	p = place_for(out, name, msg + end - sizeof(p->type), lan);
+	if (!p) {
 		stats_count(STAT_RELAY_BUSY);
 		return;
 	}
 	fd = upstream(out, SOCK_DGRAM | SOCK_NONBLOCK);
 	if (fd < 0)
 		return;
+	memcpy(p->id, msg, sizeof(p->id));
+	if (getrandom(p->asked, sizeof(p->asked), 0) != sizeof(p->asked))
+		die("getrandom: %s", strerror(errno));
+	memcpy(msg, p->asked, sizeof(p->asked));
 	if (send(fd, msg, n, 0) != n) {
 		not_connected(fd);
 		return;
@@ -630,7 +659,6 @@ static void on_query(struct source *src)
 	p->key_len = key_len;
 	p->flags = flags;
 	memcpy(p->key, key, key_len);
-	memcpy(p->id, msg, sizeof(p->id));
 	memcpy(p->name, name, sizeof(name));
 	memcpy(p->type, msg + end - sizeof(p->type), sizeof(p->type));
 	npending++;

@@ -201,6 +201,15 @@ def held_streams(server, count, w):
     os.write(w, b"-"); time.sleep(8)
 
 
+def ids(server, names):
+    """The IDs of the answers to these names, all asked with the same one."""
+    s = socket.socket(fam(server), socket.SOCK_DGRAM); s.settimeout(T); s.connect((server, 53))
+    got = []
+    for name in names:
+        s.send(asking(name)); got.append(struct.unpack("!H", s.recv(1500)[:2])[0])
+    return " ".join(map(str, got))
+
+
 def tests_hostile():
     section("hostile: resolvers that lie, clients that flood")
     pid = sh("systemctl show -p MainPID --value bpfroute")
@@ -211,14 +220,28 @@ def tests_hostile():
               got == f"rcode=0 {SITE[4]}", got)
         got = sh("bpfroute route 6.6.6.6")
         check(f"{who} nothing of a wrong answer is kept", "main" in got, got)
+    case("DNS-24")
+    for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
+        names = [unique("example.com") for _ in range(40)]
+        got = at(src, ids, server, names)
+        check(f"{who} asks with one ID: it is the one of every answer", got == " ".join(["7"] * 40), got)
+        time.sleep(0.3); seen = [e["id"] for e in rig.dnslog.new() if e["name"] in names]
+        check(f"{who} asks with one ID: a resolver is asked with others, which do not repeat", len(seen) == 40 and len(set(seen)) >= 39 and seen.count(7) <= 1, seen)
+    case("DNS-25")
+    name = unique("example.com")
+    at(C1, flood, FOREIGN[4], 60, lambda n: asking("silent." + "".join(c.upper() if n >> i & 1 else c for i, c in enumerate(name))))
+    seen = asked("silent." + name)
+    check("one question 60 times, each time spelled another way: a resolver is asked it four times at most at once", 1 <= len(seen) <= 4, len(seen))
+    got = at(C1, dns, FOREIGN[4], unique("example.com"))
+    check("another question at that time is answered", SITE[4] in got, got)
     case("DNS-21")
-    at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.f{n}.example.com")); asked = time.time()
+    at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.f{n}.example.com")); since = time.time()
     for proto in ("udp", "tcp"):
         got = at(HOST_DEFAULT, dns, "127.0.0.1", unique("example.com"), 1, proto)
         check(f"400 queries of a container wait for an answer: this host's over {proto} is answered", SITE[4] in got, got)
     got = at(C1, udp, FOREIGN[4], 80)
     check("and the container's other traffic goes on", via(got, "main", FOREIGN[4], 80), got)
-    time.sleep(max(0, asked + WAITS - time.time())); got = at(C1, dns, FOREIGN[4], unique("example.com"))
+    time.sleep(max(0, since + WAITS - time.time())); got = at(C1, dns, FOREIGN[4], unique("example.com"))
     check("the container's own queries are answered again once those have run out", SITE[4] in got, got)
     case("DNS-22")
     child = forked(C1, held_streams, FOREIGN[4], 40)

@@ -212,7 +212,7 @@ static void hints(void)
 
 static void accepted(void)
 {
-	struct pending p = { .id = { 0x12, 0x34 },
+	struct pending p = { .asked = { 0x12, 0x34 },
 			     .name = "www.example.com",
 			     .type = { 0, 1, 0, 1 } };
 	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
@@ -367,7 +367,7 @@ static void noise(void)
 				      0, 6, 0, 16, 1, 2, 3, 4, 5, 6, 7,
 				      8, 9, 1, 2,  3, 4, 5, 6, 7 };
 	static const __u8 v4[] = { 8, 8, 8, 8 };
-	struct pending p = { .id = { 0x12, 0x34 }, .type = { 0, 1, 0, 1 } };
+	struct pending p = { .asked = { 0x12, 0x34 }, .type = { 0, 1, 0, 1 } };
 	struct ip ips[MAX_ANSWERS];
 	char name[DNS_NAME];
 	__u8 *exact;

@@ -1,5 +1,5 @@
 """The resolvers of the outside world. Every query is logged with the resolver
-that received it and the address it came from; answers come from ZONE by suffix.
+that received it, the address it came from and its ID; answers come from ZONE by suffix.
 A name that begins with ttl2. is answered for two seconds; one under soa.invalid
 does not exist, by an SOA record whose minimum is two seconds. One that begins
 with silent. gets no answer; one with forged. gets two answers that are not its
@@ -36,7 +36,7 @@ def answer(q, here, peer, proto):
     name = ".".join(labels).lower()
     qtype = struct.unpack("!H", q[i + 1:i + 3])[0]
     question = q[12:i + 5]
-    log.write(json.dumps({"resolver": here, "src": peer, "name": name, "type": qtype, "proto": proto}) + "\n")
+    log.write(json.dumps({"resolver": here, "src": peer, "name": name, "type": qtype, "proto": proto, "id": q[0] << 8 | q[1]}) + "\n")
     rr = b""
     ttl = 2 if name.startswith("ttl2.") else 60
     own = own_zone().get(name)
