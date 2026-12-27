@@ -46,11 +46,11 @@ static void __attribute__((noreturn)) usage(void)
 {
 	fputs("usage: shadowsocks -c FILE [-t | -p FD [-s FD]]\n"
 	      "       shadowsocks -V\n"
-	      "  -c FILE  the configuration, - is the standard input\n"
-	      "  -t       only check it\n"
-	      "  -p FD    end when the process of this pidfd has ended\n"
-	      "  -s FD    where the servers of the clients are from now on: 16 bytes each,\n"
-	      "           zeros if a client is to ask for that\n"
+	      "  -c FILE  configuration file, - for standard input\n"
+	      "  -t       check the configuration and exit\n"
+	      "  -p FD    exit when the process of this pidfd exits\n"
+	      "  -s FD    read the addresses of the servers from this pipe: 16 bytes per\n"
+	      "           client, all zeros to have the client resolve its server's name\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);

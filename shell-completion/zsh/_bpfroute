@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 local -a commands=(
-	'run:route by the configuration'
+	'run:run the daemon'
 	'check:check the configuration'
-	'stat:show how often something went wrong'
-	'flush:flush the recorded addresses and answers'
-	'route:show which way an address, name or URL goes'
+	'stat:show the failure counters'
+	'flush:clear the recorded addresses and cached answers'
+	'route:show the outbound of an address, name or URL'
 )
 
 if (( CURRENT == 2 )); then

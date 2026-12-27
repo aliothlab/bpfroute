@@ -1,2 +1,2 @@
-u! bpfroute-server - "bpfroute, what serves shadowsocks"
-u! bpfroute-client - "bpfroute, what is a client of shadowsocks"
+u! bpfroute-server - "bpfroute Proxy Server"
+u! bpfroute-client - "bpfroute Proxy Client"
