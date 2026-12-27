@@ -229,6 +229,7 @@ def tests_oifname():
                 reach(f"{who}, another outbound", src, CN[v], 80, "direct")
 
         case("OIF-05")
+        rig.dnslog.mark()
         for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
             for proto in ("udp", "tcp"):
                 for _ in range(2):      # each of the two resolvers
