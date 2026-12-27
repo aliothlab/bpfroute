@@ -71,15 +71,23 @@ section{overflow-y:auto;flex:1}
 h1{font-size:28px;line-height:36px;font-weight:400;padding:60px 4px}
 /* a block is a machine; .s is a source and opens, .c is what it has open. The last column is for the arrow. */
 table,thead,tbody{display:block}
-tr{display:grid;grid-template-columns:var(--cols);gap:0 16px;align-items:center;padding:0 16px}
-table{--cols:minmax(0,34fr) minmax(156px,23fr) 124px minmax(0,16fr) minmax(0,18fr) 104px 100px 20px}
-table.dns{--cols:minmax(0,27fr) minmax(0,25fr) 124px minmax(156px,22fr) minmax(0,18fr) 104px 100px 20px}
+/* --name, --owner and so on are how wide what stands in that column is; fit() tells. What is short and bounded always has that.
+   The others have it where there is room. Where there is not they begin with a part of the width, and what is left goes to all
+   of them alike until each has enough, so that a short one never pays for a long one. What nobody needs goes between them all. */
+tr{display:grid;grid-template-columns:var(--cols);justify-content:space-between;gap:0 16px;align-items:center;padding:0 16px}
+table{--n:minmax(min(var(--name),29%),var(--name));--o:minmax(min(var(--owner),146px),var(--owner));--out-:minmax(min(var(--out),10%),var(--out));
+  --cols:var(--n) var(--o) var(--service) minmax(min(var(--rule),8%),var(--rule)) var(--out-) var(--dests) var(--conns) var(--time) 20px}
+table.dns{--cols:var(--n) minmax(min(var(--answer),14%),var(--answer)) var(--type) var(--o) var(--out-) var(--dests) var(--times) var(--time) 20px}
+.measure{position:absolute;visibility:hidden}
+.measure tr{--cols:repeat(9,max-content);justify-content:start}
 thead{padding:0 6px 8px}
 th{padding:0;text-align:left}
-th button{font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
+th button{position:relative;font-size:14px;line-height:28px;font-weight:500;color:var(--var);white-space:nowrap}
 th button:hover,th[aria-sort] button{color:var(--on)}
-th[aria-sort=descending] button::after{content:" ↓"}
-th[aria-sort=ascending] button::after{content:" ↑"}
+th button::after{position:absolute;left:100%;padding-left:1px;font-size:12px}
+th[aria-sort=descending] button::after{content:"↓"}
+th[aria-sort=ascending] button::after{content:"↑"}
+th.arrow button{display:block}
 tbody{background:var(--tile);border-radius:20px;padding:6px;margin-bottom:10px}
 tbody.more{background:none;padding:0}
 td{padding:0;font-size:15px;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -100,17 +108,19 @@ td.mono{font-size:13px}
 tr:not(.c)+.c{margin-top:2px;border-radius:14px 14px 0 0}
 .c:not(:has(+.c)){margin-bottom:6px;border-radius:0 0 14px 14px}
 tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
-.gap{grid-column:span 4}
 .new{animation:in 1.2s ease-out}
 @keyframes in{from{background:var(--sel)}}
 .r{text-align:right}
 .q,.time{font-size:14px;color:var(--third)}
 .second,.time{color:var(--second)}
 .outs{display:flex;flex-wrap:wrap;gap:4px 6px;padding:4px 0}
+.who{display:flex;align-items:baseline}
 .who:has(.kind){position:relative;padding-left:32px}
+.who .by{flex:none;margin-left:0;font-size:15px;color:var(--second)}
+.who .by::before{content:"·";margin:0 7px;color:var(--third)}
 .kind{position:absolute;left:0;top:calc(50% - 11px);width:22px;height:22px;fill:none;stroke:var(--on);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .arrow svg{display:block;width:20px;height:20px;fill:none;stroke:var(--var);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.open .arrow svg{transform:rotate(180deg)}
+.open .arrow svg,.arrow [aria-expanded=true] svg{transform:rotate(180deg)}
 .rule{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .rule:hover{text-decoration:underline}
 .tag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:9px;background:var(--plain-c);color:var(--plain-o);font:500 12px/18px var(--sans);vertical-align:1px}
@@ -127,31 +137,30 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 .r-p2{--c:var(--proton);--cc:var(--proton-c);--oc:var(--proton-o)}.r-p3{--c:var(--other);--cc:var(--other-c);--oc:var(--other-o)}.r-reject{--c:var(--reject);--cc:var(--reject-c);--oc:var(--reject-o)}
 .r-plain{--c:var(--plain);--cc:var(--plain-c);--oc:var(--plain-o)}
 
+@media (max-width:1500px){
+  table{--cols:var(--n) var(--o) var(--service) minmax(min(var(--rule),8%),var(--rule)) var(--out-) var(--conns) var(--time) 20px}
+  table.dns{--cols:var(--n) minmax(min(var(--answer),14%),var(--answer)) var(--type) var(--o) var(--out-) var(--times) var(--time) 20px}
+  table:not(.measure) .dests{display:none}
+  .m .p,.m .num{font-size:17px}
+}
+@media (max-width:1300px){
+  table{--cols:var(--n) var(--service) minmax(min(var(--rule),10%),var(--rule)) var(--out-) var(--conns) var(--time) 20px}
+  table.dns{--cols:var(--n) minmax(min(var(--answer),20%),var(--answer)) var(--type) var(--out-) var(--times) var(--time) 20px}
+  table:not(.measure) .owner{display:none}
+}
 @media (max-width:1200px){
   .bar{padding:14px 20px;gap:4px}.brand{gap:8px;margin-right:4px}.brand small{max-width:126px}.bar input{width:140px;min-width:64px}.tabs button{padding:0 12px}.text{padding:0 10px}
   .picked{padding:0 20px 8px}.page{padding:4px 20px 48px}tr{gap:0 12px}
-  table{--cols:minmax(0,36fr) 150px 104px minmax(0,14fr) minmax(0,20fr) 104px 92px 20px}
-  table.dns{--cols:minmax(0,30fr) minmax(0,23fr) 104px 150px minmax(0,20fr) 104px 92px 20px}
-  .m .p,.m .num{font-size:17px}
 }
-@media (max-width:1100px){
-  table{--cols:minmax(0,42fr) 104px minmax(0,20fr) minmax(0,24fr) 104px 92px 20px}
-  table.dns{--cols:minmax(0,34fr) minmax(0,28fr) 104px minmax(0,24fr) 104px 92px 20px}
-  .owner{display:none}.gap{grid-column:span 3}
-}
+/* Half a screen: how long is left out; where a source comes in stands below its address, and the filter below the tabs. Narrower than this it scrolls. */
 @media (max-width:899px){
-  main{height:100%;margin:0;border-radius:0}
-  .bar{flex-wrap:wrap;padding:14px 12px}.brand{flex-basis:100%;margin:0 0 4px 8px}.brand small{display:inline;margin-left:10px;font-size:13px}.tabs{flex-basis:100%;gap:0}.tabs button{padding:0 9px;font-size:14px}.bar input{flex:1;width:0;padding:0 14px}
-  .picked{padding:0 12px 8px}.page{padding:4px 12px 40px}
-  /* what it is, the outbound, the number; under the name what else there is room for */
-  table,table.dns{--cols:minmax(0,1fr) auto 56px 20px}
-  thead,.wide{display:none}
-  tr{gap:0 10px;padding:0 12px}
-  .c{padding:8px 12px}.c .name{order:-3}.c .outs{order:-2}.c .num{order:-1}.c .under{grid-column:1/-1}
-  .m .num{grid-column:3}.c small{display:none}.c .under small{display:inline}
-  .s .p{display:block}.s small{margin:0 8px 0 0}.s:has(small){padding:8px 12px}
-  .who:has(.kind){padding-left:28px}.kind{top:calc(50% - 10px);width:20px;height:20px}
-  .s .route{width:10px;height:10px;padding:0;font-size:0}.s .outs{flex-wrap:nowrap}
+  table{--n:minmax(min(var(--name),26%),var(--name));--out-:minmax(min(var(--out),84px),var(--out));
+    --cols:var(--n) var(--service) minmax(min(var(--rule),9%),var(--rule)) var(--out-) var(--conns) 20px}
+  table.dns{--cols:var(--n) minmax(min(var(--answer),20%),var(--answer)) var(--type) var(--out-) var(--times) 20px}
+  table:not(.measure) .time{display:none}
+  .who{flex-direction:column;align-items:flex-start}.who .by{line-height:18px}.who .by::before{display:none}.m:has(.by){min-height:60px}
+  .bar{flex-wrap:wrap;row-gap:10px}.bar input{flex:1 0 300px}
+  .page{min-width:716px}
 }
 @media (prefers-reduced-motion:reduce){.new{animation:none}}
 </style>
@@ -173,18 +182,18 @@ tr:not(.c)+.c:not(:has(+.c)){border-radius:14px}
 /* The same terms in each, those of the RFCs, of IANA's registries and of the kernel's documentation. */
 const T = {
   zh: {old: '程序已更新，请重新加载此页面', other: 'EN', active: '活动', closed: '已关闭', dns: 'DNS 查询',
-    name: '名称', owner: 'AS · 国家/地区', service: '协议/端口', rule: '规则', out: '出站', conns: '连接数', age: '持续时间', ended: '最近关闭', type: '查询类型', answer: '响应', times: '查询数', time: '最近查询',
+    name: '名称', owner: 'AS · 国家/地区', service: '协议/端口', rule: '规则', out: '出站', dests: '目标数', names: '域名数', conns: '连接数', age: '持续时间', ended: '最近关闭', type: '查询类型', answer: '响应', times: '查询数', time: '最近查询',
     filter: '过滤', internal: '内部流量', pause: '暂停', resume: '继续', more: '显示更多', unknownProc: '未知进程', direct: '直连', reject: '拒绝', cached: '缓存命中',
-    noActive: '无活动连接', noClosed: '无已关闭的连接', noDns: '无 DNS 查询', noMatch: '无匹配项',
+    noActive: '无活动连接', noClosed: '无已关闭的连接', noDns: '无 DNS 查询', noMatch: '无匹配项', openAll: '全部展开', shutAll: '全部收起',
     lost: n => `丢失 ${n} 个事件`, whyLost: 'BPF 环形缓冲区或 DNS 响应管道已满，事件未送达监测进程。参见 bpfroute stat 的 event_lost 和 answer_lost',
     isHere: '本机', isBox: '容器或虚拟机', isLan: '局域网设备', isVia: '代理客户端', isUp: '从上联进来', isNone: '网卡未知',
     lan: '局域网', multicast: '组播', broadcast: '广播', loopback: '环回',
     span: s => s < 60 ? Math.floor(s) + ' 秒' : s < 3600 ? Math.floor(s / 60) + ' 分钟' : s < 86400 ? Math.floor(s / 3600) + ' 小时' : Math.floor(s / 86400) + ' 天',
     ago: s => (s < 5 ? '< 5 秒' : T.zh.span(s)) + '前'},
   en: {old: 'The program has been updated. Reload this page', other: '中文', active: 'Active', closed: 'Closed', dns: 'DNS queries',
-    name: 'Name', owner: 'AS · Country/Region', service: 'Protocol/Port', rule: 'Rule', out: 'Outbound', conns: 'Connections', age: 'Duration', ended: 'Last closed', type: 'Query type', answer: 'Response', times: 'Queries', time: 'Last query',
+    name: 'Name', owner: 'AS · Country/Region', service: 'Protocol/Port', rule: 'Rule', out: 'Outbound', dests: 'Destinations', names: 'Names', conns: 'Connections', age: 'Duration', ended: 'Last closed', type: 'Query type', answer: 'Response', times: 'Queries', time: 'Last query',
     filter: 'Filter', internal: 'Internal traffic', pause: 'Pause', resume: 'Resume', more: 'Show more', unknownProc: 'Unknown process', direct: 'direct', reject: 'reject', cached: 'cache hit',
-    noActive: 'No active connections', noClosed: 'No closed connections', noDns: 'No DNS queries', noMatch: 'No matches',
+    noActive: 'No active connections', noClosed: 'No closed connections', noDns: 'No DNS queries', noMatch: 'No matches', openAll: 'Expand all', shutAll: 'Collapse all',
     lost: n => `${n} ${n === 1 ? 'event' : 'events'} lost`, whyLost: 'The BPF ring buffer or the pipe for DNS responses was full, and events did not reach the monitor process. See event_lost and answer_lost in bpfroute stat',
     isHere: 'This host', isBox: 'Container or VM', isLan: 'LAN device', isVia: 'Proxy client', isUp: 'In from an uplink', isNone: 'Interface unknown',
     lan: 'LAN', multicast: 'multicast', broadcast: 'broadcast', loopback: 'loopback',
@@ -209,11 +218,13 @@ const QTYPE = {1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: '
 let lang = localStorage.getItem('lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'), t = T[lang];
 let outs = {}, hostname = '', lost = 0, old = false;
 /* rows, queries: what is alike in every column is one; devices: by interface and card, or by inbound and device;
-   byAddr: whose address it is on that interface, or through an inbound; machines: the names of those that only connect to this host */
-let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), machines = new Map(), queries = new Map();
+   byAddr: whose address it is on that interface, or through an inbound; machines: the names of those that only connect to this host;
+   whose: the AS of the addresses that connections came from */
+let rows = new Map(), byId = new Map(), devices = new Map(), byAddr = new Map(), machines = new Map(), whose = new Map(), queries = new Map();
 let tab = 'active', fOut = null, fRule = null, words = [], showInternal = false, paused = false, painted = 0, dirty = true, lastHtml = '';
-/* Each tab has its own. turned: the sources that are not as they are by default, without and with a filter; asked: how often for more of what */
-const view = () => ({sort: null, turned: [new Set(), new Set()], asked: new Map()}), views = {active: view(), closed: view(), dns: view()};
+/* Each tab has its own. need: how wide what stood in each column was at most; seen, rows: what that is known of, the changes of each row and what
+   each source said; turned: the sources that are not as they are by default, without and with a filter; asked: how often for more of what */
+const view = () => ({sort: null, need: {}, seen: new WeakMap(), rows: new Set(), turned: [new Set(), new Set()], asked: new Map()}), views = {active: view(), closed: view(), dns: view()};
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -225,6 +236,7 @@ const order = new Intl.Collator('en', {numeric: true}).compare;
 const at = (by, addr) => (by || '') + ' ' + addr;
 function sourceOf(e) {
   if (e.dir === 'out') return {proc: e.proc};
+  if (e.src_geo) whose.set(e.src, e.src_geo);
   if (e.dir === 'in') {
     const key = at(e.if, e.src), d = byAddr.get(key);
     if (e.machine) machines.set(key, e.machine);
@@ -273,6 +285,8 @@ function forget() {
   }
   const came = new Set([...rows.values()].filter(r => r.toHere).map(r => at(r.from.by, r.from.addr)));
   for (const key of machines.keys()) if (!came.has(key)) machines.delete(key);
+  const addrs = new Set([...rows.values()].map(r => r.from.addr).concat([...devices.values()].flatMap(d => [...d.addrs])));
+  for (const addr of whose.keys()) if (!addrs.has(addr)) whose.delete(addr);
 }
 
 /* ---- names for it */
@@ -294,19 +308,23 @@ function scope(ip) {
   return h.startsWith('ff') ? 'multicast' : /^f[cd]|^fe[89ab]/.test(h) ? 'lan' : h === '::1' ? 'loopback' : '';
 }
 /* What connects to this host is the device that has used its address on that interface, or through an inbound.
-   If there is none, it is its address on that interface; what kind of address that is says nothing of where it came from. */
+   If there is none, it is its address on that interface; what kind of address that is says nothing of where it came from.
+   Whose the address is, is said of what comes from elsewhere: that of a LAN device is private, or this network's own. */
 function hostOf(x) {
   const f = x.from, there = f.addr && at(f.by, f.addr), d = f.addr ? f.by && (byAddr.get(there) || byAddr.get(at('', f.addr))) : devices.get(f.device);
   const by = d ? d.by : f.by || '', machine = d ? d.machine : machines.get(there), addrs = d ? [...d.addrs] : [];
   if (machine) return {id: at(by, machine), kind: 'box', icon: 'isBox', name: machine, sub: by, addrs: d ? addrs : [f.addr]};
-  if (d) return {id: d.id, kind: 'lan', icon: d.via ? 'isVia' : 'isLan', name: addrs.find(a => !a.includes(':')) || addrs[0] || d.id, sub: by, addrs};
-  if (f.addr) return {id: there, kind: f.lan ? 'lan' : 'net', icon: f.lan ? 'isLan' : by ? 'isUp' : 'isNone', name: f.addr, sub: by, addrs};
+  if (d) {
+    const name = addrs.find(a => !a.includes(':')) || addrs[0] || d.id;
+    return {id: d.id, kind: 'lan', icon: d.via ? 'isVia' : 'isLan', name, sub: by, addrs, geo: d.via && whose.get(name)};
+  }
+  if (f.addr) return {id: there, kind: f.lan ? 'lan' : 'net', icon: f.lan ? 'isLan' : by ? 'isUp' : 'isNone', name: f.addr, sub: by, addrs, geo: !f.lan && whose.get(f.addr)};
   return {id: '', kind: 'here', icon: 'isHere', name: hostname, sub: '', addrs};
 }
 /* The addresses of the connections in a row that are open, or under closed of those that are closed, the last one first, each with whose it is.
-   There is room to write one of them; the AS is of that one. */
+   There is room to write one of them; the AS is of that one. Of what connects to this host that is the source's, which says it itself. */
 const addrsOf = (r, which) => new Map((which === 'active' ? [...r.live.values()].map(c => [c.ip, c.geo]) : [...r.gone]).reverse());
-const geoOf = (x, which = tab) => x.live ? addrsOf(x, which).values().next().value : x.geo;
+const geoOf = (x, which = tab) => x.toHere ? null : x.live ? addrsOf(x, which).values().next().value : x.geo;
 const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
 const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
 /* what a row is called: whom it goes to, or what was asked for */
@@ -320,7 +338,7 @@ const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join
 /* ---- which of it is shown */
 
 function textOf(x, h, which) {
-  const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(geoOf(x, which))];
+  const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(geoOf(x, which)), geoAll(h.geo)];
   return (x.live ? [...who, nameOf(x), x.unit, ...addrsOf(x, which).keys(), service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
 function candidates(which) {
@@ -332,7 +350,7 @@ const sum = list => list.reduce((a, i) => a + i.n, 0);
 const timeOf = x => tab === 'active' ? x.live.values().next().value.ts : tab === 'closed' ? x.ended : x.last;
 const VALUE = {
   name: i => nameOf(i.x), owner: i => geoText(geoOf(i.x)), service: i => service(i.x), rule: i => ruleOf(i.x), type: i => typeOf(i.x), answer: i => answerOf(i.x),
-  out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
+  out: i => rlabel(i.x.out), dests: () => 0, conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
 };
 const compare = (a, b) => typeof a === 'number' ? a - b : order(a, b);
 /* until a column is pressed the newest is first */
@@ -344,7 +362,7 @@ const spanOf = list => (tab === 'active' ? Math.min : Math.max)(...list.map(i =>
 /* and of the sources the one with the most, so that they keep their places while things come and go */
 function ranked(groups) {
   const [by, dir] = views[tab].sort || ['conns', -1];
-  const key = g => by === 'name' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : VALUE[by](sorted(g.list)[0]);
+  const key = g => by === 'name' ? g.name : by === 'conns' || by === 'times' ? sum(g.list) : by === 'time' ? spanOf(g.list) : by === 'dests' ? most(g.list, VALUE.name).length : by === 'owner' ? geoText(g.geo) : VALUE[by](sorted(g.list)[0]);
   return groups.map(g => ({g, k: key(g)})).sort((a, b) => dir * compare(a.k, b.k) || order(a.g.name, b.g.name)).map(e => e.g);
 }
 
@@ -359,10 +377,11 @@ const few = (list, n, html = x => x) => list.slice(0, n).map(html).join(', ') + 
 const by = (list, key) => { const m = new Map(); for (const i of list) { const k = key(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return m; };
 const cell = (cls, html, title) => `<td class="${cls}"${title ? ` title="${esc(title)}"` : ''}>${html}</td>`;
 const when = ts => `<span title="${esc(new Date(ts * 1000).toLocaleString(lang))}">${tab === 'active' ? t.span(since(ts)) : t.ago(since(ts))}</span>`;
-const text = (cls, words, title = words) => cell('q ' + cls, esc(words) || NONE, title);
+const text = (cls, words, title = words) => cell(`q ${cls}`, esc(words) || NONE, title);
+const ownerHtml = (g, none = '') => cell('q owner', esc(geoText(g)) || none, g ? [g.asn, geoText(g)].filter(Boolean).join(' · ') : '');
 /* the columns by what they are sorted by, and what stands in each for a row */
-const FLOWS = ['name', 'owner', 'service', 'rule', 'out', 'conns', 'time'], COLS = {active: FLOWS, closed: FLOWS, dns: ['name', 'answer', 'type', 'owner', 'out', 'times', 'time']};
-const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
+const FLOWS = ['name', 'owner', 'service', 'rule', 'out', 'dests', 'conns', 'time'], COLS = {active: FLOWS, closed: FLOWS, dns: ['name', 'answer', 'type', 'owner', 'out', 'dests', 'times', 'time']};
+const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {dests: 'names'}};
 const CELL = {
   name({x}) {
     const ips = x.live ? [...addrsOf(x, tab).keys()] : [], where = x.live && !x.toHere && !x.name && scope(ips[0] || '');
@@ -370,28 +389,27 @@ const CELL = {
     return cell('name', `<span class="p">${word(nameOf(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small${x.toHere ? '' : ' class="mono"'}>${esc(more)}</small>` : ''}`,
       [nameOf(x), ...x.toHere ? [x.unit, hostname] : [ips.join(', ')]].filter(Boolean).join('\n'));
   },
-  owner: ({x}, geo = geoOf(x)) => text('owner wide', geoText(geo), geo ? [geo.asn, geoText(geo)].filter(Boolean).join(' · ') : ''),
-  service: ({x}) => text('under mono second', service(x)),
-  rule: ({x}) => cell('q wide mono', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(ruleOf(x))}</button>` : NONE, x.rule),
-  type: ({x}) => text('wide', typeOf(x)),
-  answer: ({x}) => cell('q under second answer', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans${x.ips.length ? ' mono' : ''}">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x)),
+  owner: ({x}) => x.toHere ? ownerHtml() : ownerHtml(geoOf(x), NONE),
+  service: ({x}) => text('mono second', service(x)),
+  rule: ({x}) => cell('q mono', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(ruleOf(x))}</button>` : NONE, x.rule),
+  type: ({x}) => text('', typeOf(x)),
+  answer: ({x}) => cell('q second answer', (x.rcode ? `<span class="bad">${answerOf(x)}</span>` : `<span class="ans${x.ips.length ? ' mono' : ''}">${esc(answerOf(x)) || NONE}</span>`) + (x.cached ? `<small>${t.cached}</small>` : ''), answerOf(x)),
   out: ({x}) => cell('outs', chip(x.out, `data-out="${x.out}"`)),
-  conns: ({n}) => cell('r num', n), times: ({n}) => cell('r num', n),
-  time: ({x}) => cell('r time wide', when(timeOf(x))),
+  dests: () => cell('r dests', ''), conns: ({n}) => cell('r num', n), times: ({n}) => cell('r num', n),
+  time: ({x}, ts = timeOf(x)) => cell('r time', when(ts)),
 };
-/* and for a source: what its rows say there, the most first */
+/* And for a source: what is so of itself, or of all its rows together. What stands in one row alone is not repeated here:
+   of what they go to it says how many there are, of the rules the one that most have, of the answers those that failed. */
 const most = (list, says) => [...by(list, says)].filter(([k]) => k).sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
-const alike = (list, says, cls = 'wide') => { const all = most(list, says); return text(cls, few(all, 2), all.join('\n')); };
+const alike = (list, says, n, cls = '') => { const all = most(list, says); return text(cls, few(all, n), all.join('\n')); };
 const WHOLE = {
-  owner: list => alike(list, ({x}, geo = geoOf(x)) => geo && (geo.org || geoText(geo)), 'owner wide'),
-  service: list => alike(list, VALUE.service, 'wide mono second'), rule: list => alike(list, VALUE.rule, 'wide mono'), type: list => alike(list, VALUE.type),
-  answer(list) {
-    const bad = most(list.filter(i => i.x.rcode), VALUE.answer);
-    return bad.length ? cell('q wide', `<span class="bad">${esc(few(bad, 2))}</span>`, bad.join('\n')) : alike(list, VALUE.answer, list.some(i => i.x.ips.length) ? 'wide mono second' : 'wide');
-  },
+  owner: (list, geo) => ownerHtml(geo),
+  service: list => alike(list, VALUE.service, 2, 'mono second'), rule: list => alike(list, VALUE.rule, 1, 'mono'), type: list => alike(list, VALUE.type, 2),
+  answer(list) { const bad = most(list.filter(i => i.x.rcode), VALUE.answer); return cell('q', bad.length ? `<span class="bad">${esc(few(bad, 2))}</span>` : '', bad.join('\n')); },
   out: list => cell('outs', [...new Set(list.map(i => i.x.out).filter(o => o != null))].sort((a, b) => a - b).map(o => chip(o, `data-out="${o}" title="${esc(rlabel(o))}"`)).join('') || NONE),
+  dests(list) { const all = most(list, VALUE.name); return cell('r dests', all.length, all.slice(0, 20).join('\n') + (all.length > 20 ? `\n+${all.length - 20}` : '')); },
   conns: list => cell('r num', sum(list)), times: list => cell('r num', sum(list)),
-  time: list => cell('r time wide', when(spanOf(list))),
+  time: list => cell('r time', when(spanOf(list))),
 };
 
 /* STEP of them, then four times as many each time more is asked for */
@@ -400,30 +418,50 @@ function some(what, list, html, wrap = x => x) {
   return list.slice(0, n).map(html).join('') + (list.length > n ? wrap(`<tr class="rest"><td><button class="text" data-more="${esc(what)}">${t.more} (${list.length - n})</button></td></tr>`) : '');
 }
 const fresh = list => list.some(i => i.x.last > painted) ? ' new' : '';
-const rowHtml = i => `<tr class="c${fresh([i])}">${COLS[tab].map(k => CELL[k](i)).join('')}<td class="wide"></td></tr>`;
+const rowHtml = i => `<tr class="c${fresh([i])}">${COLS[tab].map(k => CELL[k](i)).join('')}<td></td></tr>`;
 const filtered = () => +(words.length > 0 || fOut != null || fRule != null);
-/* a source is closed, and says where it goes; with a filter it is open, since what was looked for is in it */
-function sourceHtml({key, name, sub, addrs, kind, list}, cls) {
+/* a source is closed, and says the same as when it is open; with a filter it is open, since what was looked for is in it */
+function sourceHtml({key, name, sub, addrs, kind, geo, list}, cls) {
   const open = views[tab].turned[filtered()].has(key) !== !!filtered();
-  const to = open ? '' : few(most(list, VALUE.name), 3, word);
   return `<tr class="${cls}${open ? ' open' : fresh(list)}" data-open="${esc(key)}">`
-    + cell('who', `${kind ? icon(kind) : ''}<button class="p" data-open="${esc(key)}" aria-expanded="${open}">${word(name)}</button>${sub ? `<small>${esc(sub)}</small>` : ''}${to ? `<small class="to">${to}</small>` : ''}`,
+    + cell('who', `${kind ? icon(kind) : ''}<button class="p" data-open="${esc(key)}" aria-expanded="${open}">${word(name)}</button>${sub ? `<small class="by">${esc(sub)}</small>` : ''}`,
       [name, t[kind], sub, ...addrs || []].filter(Boolean).join('\n'))
-    + COLS[tab].slice(1).map(k => WHOLE[k](list)).join('') + cell('arrow', ARROW) + '</tr>' + (open ? some(key, sorted(list), rowHtml) : '');
+    + COLS[tab].slice(1).map(k => WHOLE[k](list, geo)).join('') + cell('arrow', ARROW) + '</tr>' + (open ? some(key, sorted(list), rowHtml) : '');
 }
 /* this host has its processes below its name, another machine is itself the source */
 function hostHtml({h, key, name, list}) {
-  if (h.kind !== 'here') return `<tbody>${sourceHtml({key, name, sub: h.sub, addrs: h.addrs, kind: h.icon, list}, 'm s')}</tbody>`;
+  if (h.kind !== 'here') return `<tbody>${sourceHtml({key, name, sub: h.sub, addrs: h.addrs, kind: h.icon, geo: h.geo, list}, 'm s')}</tbody>`;
   const procs = [...by(list, i => procOf(i.x, h))].map(([name, list]) => ({key: JSON.stringify([h.id, name]), name, list}));
-  return `<tbody><tr class="m">${cell('who', `${icon(h.icon)}<span class="p">${esc(name)}</span>`, name + '\n' + t[h.icon])}<td class="wide gap" colspan="4"></td>${cell('r num', sum(list))}<td class="wide" colspan="2"></td></tr>${some('procs', ranked(procs), p => sourceHtml(p, 's'))}</tbody>`;
+  return `<tbody><tr class="m">${cell('who', `${icon(h.icon)}<span class="p">${esc(name)}</span>`, name + '\n' + t[h.icon])}${COLS[tab].slice(1).map(k => k === 'dests' ? WHOLE.dests(list) : k === 'conns' || k === 'times' ? cell('r num', sum(list)) : cell(k === 'owner' ? 'owner' : '', '')).join('')}<td></td></tr>${some('procs', ranked(procs), p => sourceHtml(p, 's'))}</tbody>`;
 }
 function tableHtml(list) {
   if (!list.length) return `<div class="none">${filtered() ? t.noMatch : tab === 'active' ? t.noActive : tab === 'closed' ? t.noClosed : t.noDns}</div>`;
-  const [key, dir] = views[tab].sort || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, list}));
-  return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'conns' || k === 'times' || k === 'time' ? 'r' : k}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}</tr></thead>`
-    + KINDS.map(k => some(k, ranked(hosts.filter(g => g.h.kind === k)), hostHtml, x => `<tbody class="more">${x}</tbody>`)).join('') + '</table>';
+  const [key, dir] = views[tab].sort || [], hosts = [...by(list, i => i.h.id)].map(([id, list]) => ({h: list[0].h, key: JSON.stringify([id]), name: list[0].h.name, geo: list[0].h.geo, list}));
+  const body = KINDS.map(k => some(k, ranked(hosts.filter(g => g.h.kind === k)), hostHtml, x => `<tbody class="more">${x}</tbody>`)).join(''), open = body.includes(' open" data-open=');
+  return `<table class="${tab}"><thead><tr>${COLS[tab].map(k => `<th class="${k === 'dests' ? 'r dests' : k === 'time' ? 'r time' : k === 'conns' || k === 'times' ? 'r' : k}"${k === key ? ` aria-sort="${dir < 0 ? 'descending' : 'ascending'}"` : ''}><button data-sort="${k}">${t[HEAD[tab][k] || k]}</button></th>`).join('')}`
+    + `<th class="arrow"><button data-all aria-expanded="${open}" title="${t[open ? 'shutAll' : 'openAll']}" aria-label="${t[open ? 'shutAll' : 'openAll']}">${ARROW}</button></th></tr></thead>${body}</table>`;
 }
-
+/* How wide what stands in each column is, for the style sheet, measured beside the page. The rows of a source that is closed count too, so that
+   nothing moves when it is opened. What is measured is what has changed since the last time. It only grows: the columns keep their places while
+   things come and go. */
+const changes = x => x.live ? x.live.size + 2 * x.closed : 0;
+function fit(list) {
+  const table = document.querySelector('table'), v = views[tab], cols = COLS[tab], {need, seen} = v;
+  if (!table) return;
+  const texts = cols.map(k => new Set(k === 'time' && !need.time ? [CELL.time({x: null}, now() - 3599)] : []));
+  for (const i of list) if (seen.get(i.x) !== changes(i.x)) { seen.set(i.x, changes(i.x)); cols.forEach((k, n) => k !== 'time' && texts[n].add(CELL[k](i))); }
+  const rows = new Map([...table.querySelectorAll('tr:not(.c,.rest)')].map(row => [row.matches('.m') + cols.map((k, n) => k === 'time' || row.cells[n].textContent).join('\n'), row]));
+  const each = texts.map(s => [...s]), others = [...rows].filter(([says]) => !v.rows.has(says)).map(([, row]) => row.cloneNode(true)), aside = document.createElement('table');
+  v.rows = new Set(rows.keys());
+  aside.className = 'measure';
+  aside.innerHTML = Array.from({length: Math.max(...each.map(a => a.length))}, (_, n) => `<tr class="c">${each.map(a => a[n] || '<td></td>').join('')}</tr>`).join('');
+  aside.append(...others);
+  if (aside.rows.length) $('page').append(aside);
+  for (const row of aside.rows) cols.forEach((k, n) => { need[k] = Math.max(need[k] || 0, Math.ceil(row.cells[n].getBoundingClientRect().width)); });
+  aside.remove();
+  for (const k of cols) $('page').style.setProperty('--' + k, need[k] + 'px');
+}
+const unfit = () => { for (const v of Object.values(views)) Object.assign(v, {need: {}, seen: new WeakMap(), rows: new Set()}); };
 function put(id, html) { if ($(id).innerHTML !== html) $(id).innerHTML = html; }
 function chrome() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
@@ -439,6 +477,7 @@ function paint() {
   const html = tableHtml(here), held = document.activeElement.dataset.open;
   if (html !== lastHtml) {
     $('page').innerHTML = lastHtml = html;
+    fit(here);
     if (held) document.querySelector(`button[data-open="${CSS.escape(held)}"]`)?.focus({preventScroll: true});
   }
   painted = now();
@@ -447,11 +486,15 @@ function paint() {
 /* ---- what is pressed */
 
 function act(el) {
-  const d = el.dataset, first = ['conns', 'times', 'time'].includes(d.sort) ? -1 : 1, v = views[tab], s = v.sort;
+  const d = el.dataset, first = ['dests', 'conns', 'times', 'time'].includes(d.sort) ? -1 : 1, v = views[tab], s = v.sort;
   if (el.id === 'internal') { showInternal = !showInternal; el.classList.toggle('on', showInternal); }
   else if (el.id === 'pause') { paused = !paused; chrome(); }
-  else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); chrome(); }
+  else if (el.id === 'lang') { lang = lang === 'zh' ? 'en' : 'zh'; t = T[lang]; localStorage.setItem('lang', lang); unfit(); chrome(); }
   else if (d.more) v.asked.set(d.more, (v.asked.get(d.more) || 0) + 1);
+  else if (d.all != null) {
+    const all = [...document.querySelectorAll('tr.s')], open = all.some(r => r.classList.contains('open')), set = v.turned[filtered()];
+    for (const {dataset: {open: key}} of all.filter(r => r.classList.contains('open') === open)) if (!set.delete(key)) set.add(key);
+  }
   else if (d.open) { const set = v.turned[filtered()]; if (!set.delete(d.open)) set.add(d.open); }
   else if (d.sort) v.sort = !s || s[0] !== d.sort ? [d.sort, first] : s[1] === first ? [d.sort, -first] : null;
   else if (d.tab) { tab = d.tab; $('scroll').scrollTop = 0; }
@@ -464,7 +507,7 @@ function act(el) {
 }
 /* another filter: from the top, and all that it finds */
 function anew() { for (const v of Object.values(views)) { v.turned[1].clear(); v.asked.clear(); } $('scroll').scrollTop = 0; }
-const pressed = e => e.target.closest('[data-open],[data-out],[data-rule],[data-tab],[data-sort],[data-more],#internal,#pause,#lang');
+const pressed = e => e.target.closest('[data-open],[data-out],[data-rule],[data-tab],[data-sort],[data-more],[data-all],#internal,#pause,#lang');
 /* On the press, since the page may be drawn anew before the release. A finger may be about to scroll: when it is lifted, by where it is. */
 document.addEventListener('pointerdown', e => { const el = e.pointerType !== 'touch' && pressed(e); if (el && e.button === 0) { e.preventDefault(); act(el); } });
 document.addEventListener('pointerup', e => { const at = e.pointerType === 'touch' && document.elementFromPoint(e.clientX, e.clientY), el = at && pressed({target: at}); if (el) act(el); });
@@ -481,7 +524,8 @@ function onMessage(m) {
   if (e.t === 'hello') {
     old = e.v !== VERSION; outs = e.outs || {}; lost = 0; hostname = e.host;
     $('version').textContent = $('version').title = e.version || '';
-    for (const m of [rows, byId, devices, byAddr, machines, queries]) m.clear();
+    for (const m of [rows, byId, devices, byAddr, machines, whose, queries]) m.clear();
+    unfit();
   } else if (old) return;
   else if (e.t === 'begin') onBegin(e);
   else if (e.t === 'end') onEnd(e);
@@ -495,6 +539,10 @@ es.onerror = () => $('brand').classList.remove('on');
 es.onmessage = onMessage;
 let beat = 0;
 setInterval(() => { if (++beat % 240 === 0) forget(); if (paused || getSelection().toString()) return; if (dirty || beat % 4 === 0) paint(); }, 250);
+/* in another font the same is not as wide; and where the style sheet has other sizes for a source */
+const refit = () => { unfit(); fit(candidates(tab)); };
+document.fonts.addEventListener('loadingdone', refit);
+for (const px of [1500, 899]) matchMedia(`(max-width:${px}px)`).addEventListener('change', refit);
 chrome(); paint();
 </script>
 </body>

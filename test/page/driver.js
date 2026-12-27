@@ -8,14 +8,14 @@
   let last = 0, hellos = 0;
   es.addEventListener('message', m => { last = Date.now(); hellos += JSON.parse(m.data).t === 'hello'; });
 
-  const heads = () => all('th button').map(b => b.dataset.sort);
-  /* each source: its name, what stands beside it, whether it is a process of this host, the number, whether it is open, where it goes, and its columns */
+  const heads = () => all('th [data-sort]').map(b => b.dataset.sort);
+  /* each source: its name, what stands beside it, whether it is a process of this host, the number, whether it is open, and its columns */
   const beside = (name, small) => small ? name.slice(0, -small.length).trim() : name;
   function sources() {
     return all('tbody:not(.more)').flatMap(b => all('.m, .s', b).map(tr => {
       const who = tr.querySelector('.who'), cells = Object.fromEntries(heads().map((k, i) => [k, text(tr.cells[i])]));
-      return {...tr.classList.contains('s') && cells, name: text(who.querySelector('.p')), small: text(who.querySelector('small:not(.to)')), count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'), icon: who.querySelector('.kind')?.dataset.kind || '',
-        to: text(who.querySelector('.to')), out: all('.route', tr).map(text).join(' ') || cells.out};
+      return {...tr.classList.contains('s') && cells, name: text(who.querySelector('.p')), small: text(who.querySelector('small')), count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'), icon: who.querySelector('.kind')?.dataset.kind || '',
+        out: all('.route', tr).map(text).join(' ') || cells.out};
     }));
   }
   /* each row that is open, by the names of its columns, under the names of its machine and its source; what is small in a cell is under the name with _ */
@@ -24,7 +24,7 @@
     let machine, small, source;
     for (const tr of all('tbody tr:not(.rest)')) {
       const who = tr.querySelector('.who');
-      if (tr.classList.contains('m')) { small = text(who.querySelector('small:not(.to)')); machine = source = text(who.querySelector('.p')); }
+      if (tr.classList.contains('m')) { small = text(who.querySelector('small')); machine = source = text(who.querySelector('.p')); }
       if (tr.classList.contains('m') || tr.classList.contains('s')) { if (!tr.classList.contains('m')) source = text(who.querySelector('.p')); continue; }
       const row = {source, source_: source === machine && small ? small : machine};
       all('td', tr).slice(0, names.length).forEach((td, i) => {
@@ -72,10 +72,26 @@
     look: async words => { const q = document.getElementById('q'); q.value = words; q.dispatchEvent(new Event('input')); await wait(20); return table(); },
     filter: async words => { await does.look(words); return everything(); },
     forget: () => { forget(); paint(); },
-    /* how many devices, addresses and names of machines it holds */
-    held: () => [devices.size, byAddr.size, machines.size],
+    /* how many devices, addresses, names of machines and owners of addresses it holds */
+    held: () => [devices.size, byAddr.size, machines.size, whose.size],
     /* what each open row says to one who points at its name */
     hints: () => all('.c .name').map(td => td.title.split('\n')),
+    /* the same of each column of a source */
+    says: name => Object.fromEntries(heads().map((k, i) => [k, source(name).cells[i].title.split('\n')])),
+    /* the button that opens and closes all */
+    all: async () => { await press(document.querySelector('[data-all]')); return [sources().filter(r => r.open).map(r => r.name), document.querySelector('[data-all]').title]; },
+    /* what the monitor tells now */
+    tell: async (...events) => { for (const e of events) onMessage({data: JSON.stringify(e.t === 'begin' ? {...e, ts: now()} : e)}); paint(); await wait(20); },
+    /* the window is made as wide as that */
+    resize: async px => { frameElement.style.width = px + 'px'; await wait(200); },
+    /* the columns that there are, with how wide each is; whether every row has the same; those in which something is not written out; whether it scrolls sideways */
+    columns: () => {
+      const seen = el => el.getBoundingClientRect().width > 0, of = tr => getComputedStyle(tr).gridTemplateColumns, page = document.getElementById('scroll');
+      const short = all('td').filter(td => seen(td) && [td, ...all('.rule, .ans, .p, .route', td)].some(el => getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1));
+      return {wide: Object.fromEntries(all('th').filter(seen).map(th => [th.firstChild.dataset.sort || 'arrow', Math.round(th.getBoundingClientRect().width)])),
+        same: new Set(all('tr:not(.rest)').map(of).map(s => s.split(' ').map(x => Math.round(parseFloat(x))).join())).size === 1,
+        short: [...new Set(short.map(td => heads()[td.cellIndex]))].sort(), sideways: page.scrollWidth > page.clientWidth};
+    },
     /* what each icon says to one who cannot see it, and to one who points at its source */
     icons: () => all('.kind').map(k => [text(k.parentNode.querySelector('.p')), k.getAttribute('aria-label'), k.parentNode.title]),
     /* every text in the table and the bar: whether it is in mono, and its contrast to what is behind it (WCAG 2.2, 1.4.3) */
@@ -93,12 +109,19 @@
     },
     /* the terms of each language, and of what kind each is */
     terms: () => Object.fromEntries(Object.entries(T).map(([l, terms]) => [l, Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.trim() && 'text' : typeof v]))])),
-    /* what of the head, sorted by any of it, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; and the bar */
-    cut: () => all('th').map(th => th.setAttribute('aria-sort', 'descending')) && all('.bar, #version, th button, td .route, td.num, td.time').filter(el => {
-      if (el.matches('.bar, #version')) return el.scrollWidth > el.clientWidth;
-      const a = el.getBoundingClientRect(), b = (el.matches('td') ? el.parentNode : el).closest('th, td, tr').getBoundingClientRect();
-      return a.width && (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || a.left < b.left - 1 || a.right > b.right + 1 || a.top < b.top - 1 || a.bottom > b.bottom + 1);
-    }).map(text),
+    /* what of the head, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; the bar;
+       and of the head, sorted by any of it, what reaches into the next with its arrow */
+    cut: () => {
+      const seen = el => el.getBoundingClientRect().width > 0;
+      const out = all('.bar, #version, th button, td .route, td.num, td.time').filter(seen).filter(el => {
+        if (el.matches('.bar, #version')) return el.scrollWidth > el.clientWidth;
+        const a = el.getBoundingClientRect(), b = (el.matches('td') ? el.parentNode : el).closest('th, td, tr').getBoundingClientRect();
+        return el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline' || a.left < b.left - 1 || a.right > b.right + 1 || a.top < b.top - 1 || a.bottom > b.bottom + 1;
+      });
+      all('th').forEach(th => th.setAttribute('aria-sort', 'descending'));
+      const head = all('th button').filter(seen);
+      return [...out, ...head.slice(0, -1).filter((b, n) => b.getBoundingClientRect().left + b.scrollWidth > head[n + 1].getBoundingClientRect().left)].map(text);
+    },
     text: () => text(document.body),
     ran: () => window.ran || false,
   };
