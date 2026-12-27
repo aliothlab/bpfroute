@@ -12,13 +12,11 @@
 #include "daemon.h"
 #include "stats.h"
 
-#define RELAY_STATS (STAT_MAX - STAT_RELAY)
-
 static __u64 *relay;
 
 void stats_map(int fd)
 {
-	size_t size = RELAY_STATS * sizeof(*relay);
+	size_t size = STAT_SLOTS * sizeof(*relay);
 
 	relay = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	if (relay == MAP_FAILED)

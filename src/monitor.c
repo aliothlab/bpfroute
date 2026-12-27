@@ -43,6 +43,7 @@
 #include "records.h"
 #include "stats.h"
 #include "vcalloc.h"
+#include "bpf/event.h"
 
 #define VERSION_OF_EVENTS 1
 

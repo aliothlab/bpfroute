@@ -3,7 +3,7 @@
  * pass on its way out. Its connections are decided in socket.bpf.c.
  */
 #include "identity.h"
-#include "events.h"
+#include "report.h"
 #include "exit.h"
 
 /* What the kernel takes from a program that decides over what is sent. The last

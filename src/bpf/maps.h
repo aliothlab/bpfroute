@@ -10,7 +10,9 @@
 #define BPF_MAPS_H
 
 #include "kernel.h"
-#include "abi.h"
+#include "config.h"
+#include "event.h"
+#include "stats.h"
 
 extern struct config cfg;
 extern struct rule routes[RULE_MAX];
@@ -128,7 +130,7 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(map_flags, BPF_F_MMAPABLE);
-	__uint(max_entries, STAT_MAX - STAT_RELAY);
+	__uint(max_entries, STAT_SLOTS);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, __u64);

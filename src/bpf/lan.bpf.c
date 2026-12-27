@@ -2,7 +2,7 @@
 /* The packets of the hosts on the interfaces in lan: judged where they come in,
  * by the first of a flow. What goes back to them is not judged.
  */
-#include "events.h"
+#include "report.h"
 #include "exit.h"
 #include "reject.h"
 #include "takeover.h"

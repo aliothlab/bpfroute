@@ -2,7 +2,7 @@
 #ifndef NET_H
 #define NET_H
 
-#include "bpf/abi.h"
+#include "bpf/config.h"
 #include "state.h"
 
 /* seconds until what has failed is tried again */

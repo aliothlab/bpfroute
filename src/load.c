@@ -25,6 +25,7 @@
 #include "stats.h"
 #include "sweep.h"
 #include "table.h"
+#include "bpf/event.h"
 #include "not_ready.skel.h"
 
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"

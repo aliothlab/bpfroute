@@ -5,13 +5,15 @@ Every case of the plan is in a test and every case of a test is in the plan.
 With the source of the kernel at hand, every function the plan rests on is
 where the plan says.
 
+doc/stat.md explains every counter of src/bpf/stats.h, in the same order.
+
 doc/monitor.md has the fields that the tests hold every event against.
 
 doc/log.md and the source say the same: every line that the program can log
 and every reason that it can give has an example there, with its level, and
 every example has a place in the source.
 """
-import pathlib, re, sys
+import itertools, pathlib, re, sys
 
 import events
 
@@ -42,6 +44,9 @@ if len(sys.argv) > 1:
             wrong.append(f"{name}: has no {function}()")
 wrong += [f"doc/monitor.md: {kind}: {sorted(events.documented().get(kind, set()) ^ set(fields))}" for kind, fields in events.FIELDS.items()
           if events.documented().get(kind) != set(fields)]
+counters = re.findall(r'\bX\(\w+, "(\w+)",', (root / "src/bpf/stats.h").read_text())
+explained = re.findall(r"^\| `(\w+)` \|", (root / "doc/stat.md").read_text(), re.M)
+wrong += [f"doc/stat.md: {a} where src/bpf/stats.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
 
 

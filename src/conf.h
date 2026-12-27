@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <net/if.h>
 #include <linux/types.h>
-#include "bpf/abi.h"
+#include "bpf/config.h"
 
 #define CONF_DIR "/etc/bpfroute"
 #define CONF_PATH CONF_DIR "/bpfroute.conf"

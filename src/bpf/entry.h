@@ -17,7 +17,7 @@
 
 #include "kernel.h"
 #include "maps.h"
-#include "stats.h"
+#include "count.h"
 
 /* how often to try again what another CPU is changing */
 #define ENTRY_TRIES 3

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the monitor is told of. */
-#ifndef BPF_EVENTS_H
-#define BPF_EVENTS_H
+/* Tells the monitor, in the words of event.h. */
+#ifndef REPORT_H
+#define REPORT_H
 
 #include "policy.h"
 

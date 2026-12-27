@@ -3,6 +3,7 @@
 #define STATS_H
 
 #include <linux/types.h>
+#include "bpf/stats.h"
 
 /* where stats_count() counts, in this process and the ones it forks */
 void stats_map(int fd);

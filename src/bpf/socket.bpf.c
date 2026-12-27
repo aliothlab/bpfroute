@@ -3,7 +3,7 @@
  * and what a process is told of the addresses that were changed.
  */
 #include "identity.h"
-#include "events.h"
+#include "report.h"
 #include "exit.h"
 #include "takeover.h"
 

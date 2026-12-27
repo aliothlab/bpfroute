@@ -95,14 +95,17 @@ UDP 和 LAN 主机的 TCP 交给代理时，目的地还是远处的地址。要
 
 ```
 src/bpf/
-  abi.h        用户态和内核态共用的结构；ABI 号
+  abi.h        按名字钉住、跨越重启的表的结构；ABI 号
+  config.h     守护进程告诉内核里的程序的配置，和它问它们的；每次启动重建
+  event.h      内核里的程序告诉监测的
   origin.h     服务端声明一个套接字是哪台设备的
   kernel.h     按名字找的内核字段（CO-RE）
   maps.h       所有共用的表
   address.h    地址的运算，不碰表
   entry.h      读写内核里的程序写的哈希表
   publish.h    读守护进程写的哈希表
-  stats.h      失败计数，每一种见 stat.md
+  stats.h      失败计数的表：名字和说明，每一种见 stat.md
+  count.h      给它们加一
   policy.h     条件、规则、出站
   packet.h     把一个包拆开
   flow.h       流的记录
@@ -110,7 +113,7 @@ src/bpf/
   identity.h   套接字是谁的
   takeover.h   哪些 DNS 查询要接管
   reject.h     回给 LAN 主机的 RST 和 ICMP
-  events.h     告诉监测
+  report.h     告诉监测
   data.bpf.c   配置所在的全局变量
   socket.bpf.c host.bpf.c lan.bpf.c proxy.bpf.c older.bpf.c unix.bpf.c unit.bpf.c query.bpf.c
   not_ready.bpf.c   单独的一个对象：什么都没就绪时用
@@ -131,7 +134,7 @@ src/
   monitor.c 监测：把事件变成 monitor.md 写定的格式  monitor.html 网页，分类和排布都在这里
 ```
 
-每个 `.bpf.c` 单独编译，由 `bpftool gen object` 静态链接成一个对象。头文件只能往上依赖：`stats`、`maps` ← `entry`、`publish`；`address`、`entry`、`publish` ← `policy`、`packet` ← `flow` ← `exit` ← 各程序。表在 `maps.h` 里声明为 `__weak`，链接器合并时会检查两份声明完全一致，不一致就拒绝。只在配置用到时才装入的程序：`sock_release`（监测）、`unix_connect`（`unix()`）、`cgroup_mkdir`、`cgroup_rmdir`（`unit()`）。
+每个 `.bpf.c` 单独编译，由 `bpftool gen object` 静态链接成一个对象。头文件只能往上依赖：`count`、`maps` ← `entry`、`publish`；`address`、`entry`、`publish` ← `policy`、`packet` ← `flow` ← `exit` ← 各程序。表在 `maps.h` 里声明为 `__weak`，链接器合并时会检查两份声明完全一致，不一致就拒绝。只在配置用到时才装入的程序：`sock_release`（监测）、`unix_connect`（`unix()`）、`cgroup_mkdir`、`cgroup_rmdir`（`unit()`）。
 
 `not_ready` 是独立的对象，因为它必须在主体装不上时仍然装得上：没有表，没有全局变量，没有 CO-RE。
 

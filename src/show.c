@@ -52,46 +52,12 @@ void show_flush(void)
 		die("map flushes: %s", strerror(errno));
 }
 
-/* what each counts, in full, is in doc/stat.md */
 static const struct {
 	const char *name, *what;
 } stats[STAT_MAX] = {
-	[STAT_INSERT_FAILED] = { "insert_failed",
-				 "entries a full table did not take" },
-	[STAT_NO_STORAGE] = { "no_storage",
-			      "sockets left without storage of their own" },
-	[STAT_NO_FLOW] = { "no_flow", "packets of a connection not known" },
-	[STAT_RP_FILTER] = { "rp_filter",
-			     "packets from an address not routed that way" },
-	[STAT_MALFORMED] = { "malformed", "packets that cannot be parsed" },
-	[STAT_FRAG_NO_FIRST] = { "frag_no_first",
-				 "fragments without their first" },
-	[STAT_NO_PROXY] = { "no_proxy",
-			    "connections and datagrams without a proxy" },
-	[STAT_NO_RULE] = { "no_rule",
-			   "datagrams the routing rule did not bring back" },
-	[STAT_OIF_DOWN] = { "oif_down",
-			    "connections by an interface that is not up" },
-	[STAT_OIF_WRONG] = { "oif_wrong",
-			     "packets on their way to another interface" },
-	[STAT_QUERY_DROPPED] = { "query_dropped",
-				 "DNS queries that could not be redirected" },
-	[STAT_BIND_LOST] = { "bind_lost",
-			     "new listeners the daemon was not told of" },
-	[STAT_EVENT_LOST] = { "event_lost",
-			      "connection events the monitor did not get" },
-	[STAT_ANSWER_LOST] = { "answer_lost",
-			       "DNS answers the monitor did not get" },
-	[STAT_RELAY_UNKNOWN] = { "relay_unknown",
-				 "DNS queries from a client not known" },
-	[STAT_RELAY_BUSY] = { "relay_busy",
-			      "DNS queries over the limit of pending ones" },
-	[STAT_RELAY_FAILED] = { "relay_failed",
-				"DNS queries that did not reach a resolver" },
-	[STAT_RELAY_TIMEOUT] = { "relay_timeout",
-				 "DNS queries no resolver answered in time" },
-	[STAT_DOMAIN_CONFLICT] = { "domain_conflict",
-				   "answers with an address of another domain" },
+#define X(id, name, what) [STAT_##id] = { name, what },
+	KERNEL_STATS(X) RELAY_STATS(X)
+#undef X
 };
 
 void show_stat(void)
