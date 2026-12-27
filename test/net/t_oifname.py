@@ -203,6 +203,7 @@ def told(peer, port, n=1):
 
 def tests_oifname():
     section("30  oifname: every kind of sender leaves by that interface, from its address")
+    began = stat()
     with Vpn() as vpn:
         case("OIF-01")
         for v in (4, 6):
@@ -299,7 +300,7 @@ def tests_oifname():
             got = at(HOST_DEFAULT, udp_unconnected, [(IN_LAN[v], 80)]); check("a datagram that is not of a connected socket is refused", got.startswith("ERR"), got)
             now = vpn.passed("g"); check("none of it was sent into the LAN", now == lan, (lan, now))
         vpn.kept_in("addresses of a LAN")
-        got = {k: n for k, n in raised({k: 0 for k in stat()}).items() if k == "oif_down"}
+        got = {k: n for k, n in raised(began).items() if k == "oif_down"}
         check("the interface was never missed", not got, got)
 
         case("OIF-29")
