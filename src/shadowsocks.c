@@ -140,18 +140,30 @@ static void put_clients(int fd)
  * This process has both ends of the pipe, the client that runs reads from it.
  */
 static int addresses = -1;
+
+/* Of the outbounds of type shadowsocks, in the order of the configuration: the
+ * client has them by it. Where an outbound stands in conf.outs is another matter,
+ * see place.h.
+ */
+static struct server {
+	char name[OUT_NAME];
+	const char *host;
+	char resolver[OUT_NAME];
+	struct ip ip;
+	bool gone; /* that was said */
+} servers[OUT_MAX];
+static int nservers;
+
 static struct watch hosts = { .fd = -1 };
 
 static void tell_client(void)
 {
 	struct ip ips[OUT_MAX], old[OUT_MAX];
-	const struct conf_out *o;
-	size_t n = 0;
+	size_t n = nservers * sizeof(*ips);
+	int i;
 
-	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
-		if (o->shadowsocks)
-			ips[n++] = o->server.ip;
-	n *= sizeof(*ips);
+	for (i = 0; i < nservers; i++)
+		ips[i] = servers[i].ip;
 	if (write(addresses, ips, n) == (ssize_t)n)
 		return;
 	/* full, of what holds no more: nobody has read for long */
@@ -162,50 +174,47 @@ static void tell_client(void)
 			strerror(errno));
 }
 
-static void log_server(const struct conf_out *o, bool changed)
+static void log_server(const struct server *s, bool changed)
 {
-	if (is_zero(&o->server.ip))
-		outbound_log(LOG_INFO, o->name,
+	if (is_zero(&s->ip))
+		outbound_log(LOG_INFO, s->name,
 			     "server %s %s in " HOSTS_PATH
 			     ", client resolves it through %s",
-			     o->host, changed ? "no longer" : "not",
-			     o->resolver);
+			     s->host, changed ? "no longer" : "not",
+			     s->resolver);
 	else
-		outbound_log(LOG_INFO, o->name,
-			     "server %s %s to %s by " HOSTS_PATH, o->host,
-			     changed ? "changed" : "resolved",
-			     ip_str(&o->server.ip));
+		outbound_log(LOG_INFO, s->name,
+			     "server %s %s to %s by " HOSTS_PATH, s->host,
+			     changed ? "changed" : "resolved", ip_str(&s->ip));
 }
 
 /* A server whose name has gone stays where it is if nobody can be asked. */
 static void look_up(void)
 {
-	static bool gone[OUT_MAX];
 	bool changed = false;
-	struct conf_out *o;
+	struct server *s;
 
-	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
-		bool *lost = &gone[o - conf.outs];
+	for (s = servers; s < servers + nservers; s++) {
 		struct ip ip = {};
 
-		if (!o->host)
+		if (!s->host)
 			continue;
-		if (!hosts_find(HOSTS_PATH, o->host, &ip) && !o->resolver[0]) {
-			if (!*lost)
+		if (!hosts_find(HOSTS_PATH, s->host, &ip) && !s->resolver[0]) {
+			if (!s->gone)
 				outbound_log(
-					LOG_WARNING, o->name,
+					LOG_WARNING, s->name,
 					"server %s no longer in " HOSTS_PATH
 					", keeping %s",
-					o->host, ip_str(&o->server.ip));
-			*lost = true;
+					s->host, ip_str(&s->ip));
+			s->gone = true;
 			continue;
 		}
-		*lost = false;
-		if (!memcmp(&ip, &o->server.ip, sizeof(ip)))
+		s->gone = false;
+		if (!memcmp(&ip, &s->ip, sizeof(ip)))
 			continue;
-		o->server.ip = ip;
+		s->ip = ip;
 		changed = true;
-		log_server(o, true);
+		log_server(s, true);
 	}
 	if (changed)
 		tell_client();
@@ -247,17 +256,33 @@ static void on_hosts(struct watch *w, uint32_t events)
 		timer_set(&underway, &look_again);
 }
 
+static void note_servers(void)
+{
+	const struct conf_out *o;
+	struct server *s;
+
+	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
+		if (!o->shadowsocks)
+			continue;
+		s = &servers[nservers++];
+		s->host = o->host;
+		s->ip = o->server.ip;
+		memcpy(s->name, o->name, sizeof(s->name));
+		memcpy(s->resolver, o->resolver, sizeof(s->resolver));
+	}
+}
+
 /* An editor puts another file in the place of the old one, so it is the
  * directory that is watched. Without names nothing is.
  */
 static void watch_hosts(void)
 {
-	const struct conf_out *o;
+	const struct server *s;
 	int fds[2];
 
-	for (o = conf.outs; o < conf.outs + conf.nouts && !o->host; o++)
+	for (s = servers; s < servers + nservers && !s->host; s++)
 		;
-	if (o == conf.outs + conf.nouts)
+	if (s == servers + nservers)
 		return;
 	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
 		die("pipe: %s", strerror(errno));
@@ -271,9 +296,9 @@ static void watch_hosts(void)
 	    !watch_set(&hosts, EPOLLIN))
 		die("inotify: " HOSTS_DIR ": %s", strerror(errno));
 	timers_add(&underway);
-	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
-		if (o->host)
-			log_server(o, false);
+	for (s = servers; s < servers + nservers; s++)
+		if (s->host)
+			log_server(s, false);
 	/* it may have changed since the configuration was read */
 	look_up();
 }
@@ -326,6 +351,7 @@ void shadowsocks_init(void)
 		prepare(&roles[0], conf.server_uid);
 	}
 	if (conf.client_uid) {
+		note_servers();
 		watch_hosts();
 		prepare(&roles[1], conf.client_uid);
 	}

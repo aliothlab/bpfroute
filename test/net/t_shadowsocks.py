@@ -651,6 +651,18 @@ def named(kept):
         held = Held(HOST_DEFAULT, FOREIGN[4]); got = until(lambda: leads("t"), {VPS[6]}, 10); held.end()
         check("the next one goes to where the server is now, not to where it was at first", got == {VPS[6]}, got)
         many_changes(pid_of(CLIENT_USER), daemon(), lines, in_place, leads)
+        case("SSS-18")
+        text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
+        block = lambda out: re.search(r"^\t%s \{\n.*?^\t\}\n" % out, text[text.index("\noutbound {"):], re.M | re.S).group(0)
+        main, hk = block("main"), block("hk")
+        renamed(lines(VPS[4])); reconfigured(text.replace(main, "\0").replace(hk, main).replace("\0", hk))
+        check("the outbounds are listed in another order: both are there", *settled())
+        for how, v in (("started", 4), ("the file changed", 6)):
+            log = Journal(); renamed(lines(VPS[v]))
+            if v == 6:
+                log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[v]} by {HOSTS}") in log.proxies)
+            for who, src, out in ("host", HOST_DEFAULT, "main"), ("hk-group", HOST_HK, "hk"), ("proton-group", HOST_PROTON, "proton"):
+                reach(f"{how}: {who}", src, FOREIGN[4], 80, out)
         for f, _ in flows.values():
             f.close()
     finally:
