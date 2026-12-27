@@ -14,7 +14,6 @@
 #define LOOPBACK_IFINDEX 1
 
 #define OUT_MAX 32
-#define OUT_NAME 32
 #define OUT_REJECT 0xfe
 #define OUT_LOCAL 0xff
 

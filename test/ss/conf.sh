@@ -52,6 +52,49 @@ client a {
 	key    = $key
 }
 END
+try "a client that asks where its server is" "" << END
+client a {
+	port     = 34684
+	server   = [::]:8443
+	name     = vps.example.com
+	resolver = 127.0.0.53:53
+	resolver = 9.9.9.9:53
+	resolver = [2620:fe::fe]:53
+	resolver = 192.0.2.1:5353
+	outbound = direct
+	key      = $key
+}
+END
+# client WHAT EXPECTED LINES: a client, with these besides
+client() {
+	try "$1" "$2" <<< "client a {
+port = 34684
+key = $key
+$3
+}"
+}
+client "a name, resolvers, and an address" "" "server = 192.0.2.1:8443
+name = a
+resolver = 192.0.2.2:53"
+client "a name and nobody to ask" "c:6: client 'a' needs both name and resolver" "server = [::]:8443
+name = a.example"
+client "resolvers for nothing" "c:6: client 'a' needs both name and resolver" "server = 192.0.2.1:8443
+resolver = 192.0.2.2:53"
+client "no address and no name" "c:5: client 'a' needs the address" "server = [::]:8443"
+client "a fifth resolver" "c:8: more than 4 resolvers" "$(printf 'resolver = 192.0.2.2:53\n%.0s' 1 2 3 4 5)
+server = [::]:8443"
+client "a resolver by name" "c:4: not an address" "resolver = dns.example:53"
+client "two names" "c:5: 'name' is there twice" "name = a.example
+name = a.example"
+client "a name that cannot be asked for" "c:4: not a name" "name = a..example"
+client "a label of 64" "c:4: not a name" "name = $(printf '%064d' 0).example"
+client "a name of 254" "c:4: not a name" "name = $(printf 'a.%.0s' $(seq 126))bb"
+client "a name of 253" "" "server = [::]:8443
+resolver = 192.0.2.2:53
+name = $(printf 'a.%.0s' $(seq 126))b"
+client "two outbounds" "c:5: 'outbound' is there twice" "outbound = a
+outbound = b"
+client "an outbound too long" "c:4: the name is too long" "outbound = $(printf '%032d' 0)"
 try "nothing" "neither server nor client" <<< ""
 try "unknown at the top" "c:1: unknown 'x'" <<< "x = 1"
 try "no value" "c:1: 'origin' has no value" <<< "origin ="

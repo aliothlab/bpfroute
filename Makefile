@@ -92,7 +92,7 @@ $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
 		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
 
-SS_PARTS = $(filter-out $(addprefix src/ss/,confine.c main.c net.c tcp.c udp.c), \
+SS_PARTS = $(filter-out $(addprefix src/ss/,confine.c main.c net.c tcp.c udp.c where.c), \
 	   $(SS_SOURCES))
 SS_SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	 -fno-sanitize-recover=undefined

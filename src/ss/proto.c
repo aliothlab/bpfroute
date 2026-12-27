@@ -106,10 +106,27 @@ static void set_v4(struct in6_addr *a, const void *v4)
 	memcpy(a->s6_addr + 12, v4, 4);
 }
 
-/* A name as it can be asked for. One that is an address is an address. */
+bool name_good(const char *s)
+{
+	size_t label = 0;
+
+	if (strlen(s) > NAME_MAX_LEN)
+		return false;
+	for (; *s; s++) {
+		if (*s == '.') {
+			if (!label)
+				return false;
+			label = 0;
+		} else if (*s <= ' ' || *s >= 0x7f || ++label > 63) {
+			return false;
+		}
+	}
+	return label;
+}
+
+/* One that is an address is an address. */
 static bool name_get(const uint8_t *p, size_t n, struct target *t)
 {
-	size_t i, label = 0;
 	struct in_addr v4;
 
 	if (n && p[n - 1] == '.')
@@ -121,20 +138,9 @@ static bool name_get(const uint8_t *p, size_t n, struct target *t)
 	if (inet_pton(AF_INET, t->name, &v4) == 1)
 		set_v4(&t->addr.sin6_addr, &v4);
 	else if (inet_pton(AF_INET6, t->name, &t->addr.sin6_addr) != 1)
-		goto name;
+		return strlen(t->name) == n && name_good(t->name);
 	memset(t->name, 0, sizeof(t->name));
 	return true;
-name:
-	for (i = 0; i < n; i++) {
-		if (p[i] == '.') {
-			if (!label)
-				return false;
-			label = 0;
-		} else if (p[i] <= ' ' || p[i] >= 0x7f || ++label > 63) {
-			return false;
-		}
-	}
-	return label > 0;
 }
 
 size_t addr_get(const uint8_t *p, size_t n, struct target *t)

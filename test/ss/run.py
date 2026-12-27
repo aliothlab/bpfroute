@@ -753,6 +753,47 @@ def client_udp():
     ok("TC-08", len(got) == before, "udp for itself goes nowhere")
 
 
+def leads(proto, port, state=""):
+    """From which port of the client to which address, for each of its sockets."""
+    lines = sh(f"ip netns exec home ss -H{proto}n {state} dport = {port}").splitlines()
+    return {(l.split()[-2].rsplit(":", 1)[1], l.split()[-1].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:")) for l in lines}
+
+
+def until(what, most=5):
+    end = time.time() + most
+    while not what() and time.time() < end:
+        time.sleep(0.02)
+    return bool(what())
+
+
+def source(s):
+    """Whom the target sees."""
+    seen.clear()
+    s.sendto(b"who", (T4, 9))
+    until(lambda: seen["udp"])
+    return seen["udp"][-1][1] if seen["udp"] else None
+
+
+def echo_udp(s, p):
+    s.sendto(p, (T4, 7))
+    try:
+        return s.recvfrom(2000) == (p, (T4, 7))
+    except TimeoutError:
+        return False
+
+
+def tell(pipe, *addresses):
+    os.write(pipe, b"".join(socket.inet_pton(socket.AF_INET6, a if ":" in a else "::ffff:" + a) for a in addresses))
+
+
+def tell_to_ask(theirs, mine, address=ELSEWHERE):
+    """It is told an address, and then to ask. Of two that wait in the pipe only the last one counts, so it has to have read the
+    first, and to sleep again, before there is another."""
+    tell(mine, address, FAKE)
+    until(lambda: struct.unpack("i", fcntl.ioctl(theirs, termios.FIONREAD, bytes(4)))[0] == 0 and open(f"/proc/{ours.pid}/stat").read().rsplit(")", 1)[1].split()[0] == "S")
+    tell(mine, "::", FAKE)
+
+
 @section
 def moving():
     """The far server has two addresses. One that hears both through one socket knows a
@@ -765,32 +806,8 @@ def moving():
     theirs, mine = os.pipe2(os.O_NONBLOCK)
 
     def at(far, fake=FAKE):
-        os.write(mine, b"".join(socket.inet_pton(socket.AF_INET6, a if ":" in a else "::ffff:" + a) for a in (far, fake)))
+        tell(mine, far, fake)
 
-    def leads(proto, port, state=""):
-        """From which port of the client to which address, for each of its sockets."""
-        lines = sh(f"ip netns exec home ss -H{proto}n {state} dport = {port}").splitlines()
-        return {(l.split()[-2].rsplit(":", 1)[1], l.split()[-1].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:")) for l in lines}
-
-    def until(what):
-        end = time.time() + 5
-        while not what() and time.time() < end:
-            time.sleep(0.02)
-        return bool(what())
-
-    def source(s):
-        """Whom the target sees."""
-        seen.clear()
-        s.sendto(b"who", (T4, 9))
-        until(lambda: seen["udp"])
-        return seen["udp"][-1][1] if seen["udp"] else None
-
-    def echo(s, p):
-        s.sendto(p, (T4, 7))
-        try:
-            return s.recvfrom(2000) == (p, (T4, 7))
-        except TimeoutError:
-            return False
     def heard():
         """It has read all that it was told."""
         return until(lambda: fcntl.ioctl(theirs, termios.FIONREAD, bytes(4)) == bytes(4))
@@ -802,12 +819,12 @@ def moving():
     s.sendall(b"x")
     ok("MV-01", exactly(s, 1) == b"x" and leads("t", 8443) and {a for _, a in leads("t", 8443)} == {FAR}, "it starts with what it was told last, not with its configuration")
     u = udp("lan", timeout=3)
-    good, was, port = echo(u, b"1"), source(u), leads("u", 8443)
+    good, was, port = echo_udp(u, b"1"), source(u), leads("u", 8443)
     ok("MV-02", good and was and {a for _, a in port} == {FAR}, f"udp there, the target sees {was}")
     for name, to in ("MV-02", FAR6), ("MV-03", FAR):
         at(to)
         moved = until(lambda: {a for _, a in leads("u", 8443)} == {to})
-        good, now = echo(u, b"2"), source(u)
+        good, now = echo_udp(u, b"2"), source(u)
         ok(name, moved and good and now == was, f"the server is at {to}: the same socket of the program goes on, the target sees {now}")
         s.sendall(b"y")
         ok(name, exactly(s, 1) == b"y", "so does the connection of before")
@@ -817,15 +834,15 @@ def moving():
         t.close()
     before = leads("u", 8443)
     at(FAR, "203.0.113.2")
-    ok("MV-04", heard() and echo(u, b"3") and before and leads("u", 8443) == before, "the server of another client moves: nothing happens here")
+    ok("MV-04", heard() and echo_udp(u, b"3") and before and leads("u", 8443) == before, "the server of another client moves: nothing happens here")
     others = [udp("lan", timeout=3) for _ in range(50)]
-    good, open_, used = all(echo(o, b"4") for o in others), fds(), memory(ours)
+    good, open_, used = all(echo_udp(o, b"4") for o in others), fds(), memory(ours)
     for i in range(400):
         at(FAR6 if i % 2 else FAR)
         time.sleep(0.005)
     good &= heard() and until(lambda: {a for _, a in leads("u", 8443)} == {FAR6})
     now = memory(ours)
-    ok("MV-05", good and all(echo(o, b"5") for o in others) and fds() == open_ and (SAN or now - used < 64), f"400 times to and fro with 51 sessions: all go on, as many descriptors, {used} KB before, {now} KB after")
+    ok("MV-05", good and all(echo_udp(o, b"5") for o in others) and fds() == open_ and (SAN or now - used < 64), f"400 times to and fro with 51 sessions: all go on, as many descriptors, {used} KB before, {now} KB after")
     at("fe80::1")
     until(lambda: not leads("u", 8443) and open_ - fds() == 51)
     text = open(ours.log).read()
@@ -834,7 +851,7 @@ def moving():
        f"no way to where it is now: {gone} of 51 sessions are closed, the log says why")
     ok("MV-06", fails(lambda: exactly(tcp("lan", (T4, 7), timeout=3), 1)) and ours.poll() is None, "a new connection is reset")
     at(FAR)
-    ok("MV-06", until(lambda: echo(u, b"6")) and Client((T4, 7), b"x").want(1) == b"x", "it is back: all is well")
+    ok("MV-06", until(lambda: echo_udp(u, b"6")) and Client((T4, 7), b"x").want(1) == b"x", "it is back: all is well")
     s.sendall(b"w")
     ok("MV-06", exactly(s, 1) == b"w", "the first connection is still there")
     for x in (s, u, *others):
@@ -842,16 +859,382 @@ def moving():
     stop(there)
     far = rust_server(8443, FARKEY)
     u = udp("lan", timeout=3)
-    first, before = echo(u, b"7"), source(u)
+    first, before = echo_udp(u, b"7"), source(u)
     at(FAR6)
     moved = until(lambda: {a for _, a in leads("u", 8443)} == {FAR6})
-    good, now = echo(u, b"9"), source(u)
+    good, now = echo_udp(u, b"9"), source(u)
     ok("MV-07", first and moved and good and before and now and now[0] == before[0] and now != before,
        f"shadowsocks-rust on two addresses: it goes on, the target sees {before}, then {now}")
     u.close()
     stop(ours)
     os.close(theirs)
     os.close(mine)
+    ours = run_ours()
+
+
+HERE = "[::]"      # nobody has told the client where its server is
+
+
+def asks(name="vps.test", at=HERE, resolvers=(DNS,), conf=CONF):
+    """The configuration, with a name for the far server."""
+    return conf.replace(f"server = {FAR}:8443", f"server = {at}:8443\n\tname   = {name}\n" + "".join(f"\tresolver = {f'[{r}]' if ':' in r else r}:53\n" for r in resolvers))
+
+
+def through(timeout=10, to=(T4, 7), ns="lan"):
+    """What becomes of a new connection by way of the far server."""
+    try:
+        with tcp(ns, to, timeout=timeout) as s:
+            s.sendall(b"x")
+            return "ok" if s.recv(1) == b"x" else "closed"
+    except ConnectionResetError:
+        return "reset"
+    except TimeoutError:
+        return "open"
+
+
+def knock():
+    try:
+        tcp("lan", (T4, 7)).close()
+    except ConnectionResetError:        # sooner than connect() has returned
+        pass
+
+
+def goes_to(proto="t"):
+    return {a for _, a in leads(proto, 8443, "state established" if proto == "t" else "")}
+
+
+def held_to():
+    """Where a new connection goes, while it is there. None: nowhere."""
+    before = leads("t", 8443, "state established")
+    try:
+        with tcp("lan", (T4, 7)) as s:
+            s.sendall(b"x")
+            if s.recv(1) != b"x":
+                return None
+            new = leads("t", 8443, "state established") - before
+            return new.pop()[1] if len(new) == 1 else new
+    except ConnectionResetError:
+        return None
+
+
+def in_steps(times, wanted, late=1.0):
+    """Each so long after the one before, and not more than late more. What was sent late is sooner followed by the next."""
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    return len(gaps) >= len(wanted) and all(w - 0.2 <= g <= w + late for g, w in zip(gaps, wanted)), [round(g, 1) for g in gaps]
+
+
+SLOW = {"ttl40.test": ([FAR], 40, [40] * 6), "ttl1.test": ([FAR], 1, [30] * 8), "ttlday.test": ([FAR], 86400, [300]), "ttlsign.test": ([FAR], 1 << 31 | 86400, [30] * 8),
+        "absent.test": (None, 60, [1, 2, 4, 8, 16, 30, 30]), "failure.test": ("failure", 60, [1, 2, 4, 8, 16, 30, 30]),
+        "mute.test": ("silent", 60, [2, 2, 3, 2, 2, 4, 2, 2, 6, 2, 2, 10, 2, 2, 18, 2, 2, 32, 2, 2, 32])}
+
+
+@section
+def whereabouts():
+    """The far server has a name, and the client asks for its addresses itself."""
+    global far, ours
+    n, more = names, [Names("out", (a, 53)) for a in MORE_DNS]
+    stop(ours)
+    stop(far)
+    there = run_ours(f"server far {{\nlisten = 8443\nkey = {wire.b64(FARKEY)}\n}}\n", log="where-far", ports=[8443], ns="out")
+    ask_udp("home", (DNS, 53), b"\1\2\1\0\0\1\0\0\0\0\0\0\3way\4test\0\0\1\0\1")      # the way there is known: what comes first is not late
+    # nobody uses these, they only ask: for five minutes, beside the others
+    for name, (what, ttl, _) in SLOW.items():
+        n.names[name], n.ttls[name] = what, ttl
+    slow = run_ours("".join(f"client {name.split('.')[0]} {{\nport = {34700 + i}\nserver = [::]:8443\nname = {name}\nresolver = {DNS}:53\nkey = {wire.b64(FARKEY)}\n}}\n"
+                            for i, name in enumerate(SLOW)), log="where-slow", ports=[34700 + i for i in range(len(SLOW))])
+    warned = {}
+
+    def watch():
+        """When it warns of each."""
+        while slow.poll() is None:
+            for l in open(slow.log):
+                if "no address" in l:
+                    warned.setdefault(l.split("client ")[1].split(":")[0], time.time())
+            time.sleep(0.1)
+    threading.Thread(target=watch, daemon=True).start()
+
+    def begin(conf, log, **more):
+        global ours
+        if ours.poll() is None:
+            stop(ours)
+        ours = run_ours(conf, log=log, **more)
+
+    def says(text):
+        return until(lambda: text in open(ours.log).read())
+
+    n.names["vps.test"] = [FAR, FAR6]
+    begin(asks(), "where")
+    good = until(lambda: n.times("vps.test") and n.times("vps.test", 28))
+    ok("WH-01", good and says(f"client far: server vps.test is {FAR6} and {FAR}, by DNS"), "nobody has told it where its server is: it asks, and says so")
+    u = udp("lan")
+    ok("WH-01", held_to() == FAR6 and echo_udp(u, b"1") and goes_to("u") == {FAR6}, "to IPv6, tcp and udp")
+    ok("WH-01", len(n.times("vps.test")) == len(n.times("vps.test", 28)) == 1, "one question for each kind")
+    u.close()
+
+    # nobody answers, then somebody does
+    n.names["vps4.test"] = "silent"
+    begin(asks("vps4.test"), "where-4")
+    until(lambda: n.times("vps4.test"))
+    t = time.time()
+    got = through(12)
+    ok("WH-04", got == "reset" and time.time() - t < 8, f"nobody answers: a connection is {got} after {time.time() - t:.1f}s")
+    n.names["vps4.test"] = [FAR]
+    time.sleep(1.1)
+    t = time.time()
+    got = through(12)
+    ok("WH-04", got == "ok" and time.time() - t < 3, f"somebody does: the next connection is {got} after {time.time() - t:.1f}s")
+
+    begin(asks("no.test"), "where-6")
+    until(lambda: n.times("no.test"))
+    end, tried = time.time() + 6, 0
+    while time.time() < end:
+        knock()
+        tried += 1
+        time.sleep(0.02)
+    gaps = [b - a for a, b in zip(n.times("no.test"), n.times("no.test")[1:])]
+    ok("WH-06", 4 <= len(gaps) <= 6 and min(gaps) >= 0.95, f"{tried} connections in 6 s, no address: asked every {min(gaps):.2f}s at the most, {len(gaps) + 1} times")
+    begun = n.times("no.test")[0]
+    while "no address of no.test" not in open(ours.log).read() and time.time() < begun + 60:
+        knock()
+        time.sleep(0.1)
+    took, gaps = time.time() - begun, [b - a for a, b in zip(n.times("no.test"), n.times("no.test")[1:])]
+    ok("WH-06", 30 <= took <= 32 and min(gaps) >= 0.95, f"it goes on like that: the warning comes after {took:.1f}s all the same")
+
+    begin(asks("no2.test"), "where-7")
+    until(lambda: n.times("no2.test"))
+    begun = n.times("no2.test")[0]
+    while time.time() < begun + 6:
+        knock()
+        time.sleep(0.02)
+    while "no address of no2.test" not in open(ours.log).read() and time.time() < begun + 60:
+        time.sleep(0.1)
+    took = time.time() - begun
+    ok("WH-06", 30 <= took <= 33, f"nobody comes any more after 6 s: the warning comes after {took:.1f}s all the same")
+
+    # the first three of four are silent
+    first = [n, *more]
+    for r, what in zip(first, ("silent", "silent", "silent", [FAR])):
+        r.names["vps8.test"] = what
+    theirs, mine = os.pipe2(os.O_NONBLOCK)
+    tell(mine, "::", FAKE)
+    begin(asks("vps8.test", resolvers=(DNS, *MORE_DNS)), "where-8", servers=theirs)
+    got = through(12)
+    times = [r.times("vps8.test") for r in first]
+    good, gaps = in_steps(sorted(sum(times, [])), [2, 2, 2])
+    ok("WH-08", got == "ok" and good and [len(t) for t in times] == [1, 1, 1, 1], f"three of four are silent: {got}, asked one after the other, {gaps}")
+    tell_to_ask(theirs, mine)
+    good = until(lambda: len(first[3].times("vps8.test")) == 2)
+    ok("WH-08", good and [len(r.times("vps8.test")) for r in first] == [1, 1, 1, 2], "the next time the one that answered is asked first")
+    for r, what in zip(first, ("failure", [FAR])):
+        r.names["vps9.test"] = what
+    begin(asks("vps9.test", resolvers=(DNS, MORE_DNS[0])), "where-9", servers=theirs)
+    good = until(lambda: more[0].times("vps9.test"))
+    good, gaps = in_steps(n.times("vps9.test") + more[0].times("vps9.test"), [1])
+    ok("WH-08", good and len(n.times("vps9.test")) == 1 and through() == "ok", f"the first one fails: a second later the next is asked, {gaps}")
+    ports = {w[1] for (a, k), w in zip(n.asked, n.sources) if a == "vps4.test"}
+    ok("WH-08", len(ports) >= 3, f"each try from a port of its own: {len(ports)}")
+
+    # is there a way for IPv6
+    route = "ip -n home -6 route {} default via 2001:db8:1::1"
+    n.names["vps.test"] = [FAR, FAR6]
+    sh(route.format("del"))
+    try:
+        before = len(n.times("vps.test"))
+        begin(asks(), "where-way")
+        u = udp("lan")
+        ok("WH-09", held_to() == FAR and echo_udp(u, b"1") and goes_to("u") == {FAR}, "no way for IPv6: IPv4, tcp and udp")
+        sh(route.format("add"))
+        ok("WH-09", held_to() == FAR6 and echo_udp(u, b"2"), "there is one: a new connection takes it")
+        u.close()
+        u = udp("lan")
+        ok("WH-09", echo_udp(u, b"3") and FAR6 in goes_to("u"), "so does a new session")
+        was = source(u)
+        sh(route.format("del"))
+        good = echo_udp(u, b"4")
+        ok("WH-09", good and FAR6 not in goes_to("u") and source(u) == was, "it is gone: the session goes on by IPv4, and the packet that found out is not lost")
+        ok("WH-09", held_to() == FAR, "so does a new connection")
+        ok("WH-09", len(n.times("vps.test")) == before + 1, "it was asked for once in all this")
+        u.close()
+    finally:
+        sh(route.format("replace"))
+
+    # answers that are none
+    n.names["vps11.test"] = ("forged", [FAR])
+    begin(asks("vps11.test"), "where-11")
+    ok("WH-11", held_to() == FAR and "203.0.113.2" not in open(ours.log).read(), "forged answers are passed over")
+    for bad in ["127.0.0.1", "169.254.1.1", "224.0.0.1", "0.0.0.0"], ["::1", "fe80::1", "ff02::1", "::"], ["::ffff:127.0.0.1"]:
+        n.names["vps11.test"] = bad
+        begin(asks("vps11.test"), "where-11")
+        ok("WH-11", through() == "reset" and "by DNS" not in open(ours.log).read(), f"nothing but {', '.join(bad)}: that is no address")
+    n.names["vps11.test"] = ["127.0.0.1", "fe80::1", "0.0.0.0", FAR_INSIDE]
+    begin(asks("vps11.test"), "where-11")
+    ok("WH-11", held_to() == FAR_INSIDE, "one of an inside network is good, those beside it are not")
+
+    # someone else's machine, on the way to the far server
+    how = [lambda s, p: s.sendall(os.urandom(300)), lambda s, p: s.sendall(p), lambda s, p: s.sendall(b"HTTP/1.1 200 OK\r\n\r\n" + bytes(200))]
+    other = serve("isp", (ELSEWHERE, 8443), lambda s: how[0](s, s.recv(65536)))
+    serve_udp("isp", (ELSEWHERE, 8443), lambda s, p, w: s.sendto(p, w))
+    n.names["vps12.test"] = [ELSEWHERE]
+    begin(asks("vps12.test"), "where-12", servers=theirs)
+    for what in "noise", "the request itself", "a page of the web":
+        s = tcp("lan", (T4, 7))
+        s.sendall(b"secret")
+        got = how_it_ends(s, 5)
+        ok("WH-12", got == (b"", "reset"), f"the address is someone else's, who answers with {what}: {got}")
+        how.append(how.pop(0))
+    u = udp("lan", timeout=1)
+    ok("WH-12", not echo_udp(u, b"1"), "udp: nothing comes back")
+    u.close()
+    n.names["vps12.test"] = [FAR]
+    tell_to_ask(theirs, mine)
+    ok("WH-12", until(lambda: goes_to("u") <= {FAR} and "is " + FAR + "," in open(ours.log).read()) and through() == "ok", "the right one again: all is well")
+    other.close()
+
+    # told, and not told
+    n.names["vps13.test"] = [FARS[0]]
+    stop(ours)      # it would read what is meant for the next one
+    tell(mine, FAR, FAKE)
+    begin(asks("vps13.test", at="203.0.113.251"), "where-13", servers=theirs)
+    u = udp("lan")
+    ok("WH-13", held_to() == FAR and echo_udp(u, b"1") and not n.times("vps13.test"), "it is told where: nobody is asked")
+    s = tcp("lan", (T4, 7))
+    n.names["vps13.test"] = "silent"
+    tell(mine, "::", FAKE)
+    good = until(lambda: n.times("vps13.test"))
+    ok("WH-13", good and held_to() == FAR and echo_udp(u, b"2") and goes_to("u") == {FAR}, "it is to ask: until it knows, everything stays where it was")
+    n.names["vps13.test"] = [FARS[0]]
+    good = until(lambda: goes_to("u") == {FARS[0]})
+    s.sendall(b"y")
+    ok("WH-13", good and held_to() == FARS[0] and echo_udp(u, b"3") and exactly(s, 1) == b"y", "then it goes there, and what was open goes on")
+    tell(mine, FAR, FAKE)
+    until(lambda: goes_to("u") == {FAR})
+    n.names["vps13.test"] = f"late 1.5 {FARS[0]}"
+    before = len(n.times("vps13.test"))
+    tell(mine, "::", FAKE)
+    until(lambda: len(n.times("vps13.test")) > before)
+    tell(mine, FARS[1], FAKE)
+    time.sleep(2)
+    ok("WH-13", held_to() == FARS[1] and echo_udp(u, b"4") and goes_to("u") == {FARS[1]}, "it is told while it asks: the answer that comes later counts for nothing")
+    n.names["vps13.test"] = [FARS[1]]
+    others = [udp("lan", timeout=3) for _ in range(20)]
+    good, open_, used = all(echo_udp(o, b"5") for o in others), len(os.listdir(f"/proc/{ours.pid}/fd")), memory(ours)
+    for i in range(400):
+        tell(mine, "::" if i % 2 else FARS[1], FAKE)
+        time.sleep(0.01)
+    tell(mine, FARS[1], FAKE)
+    good &= until(lambda: len(os.listdir(f"/proc/{ours.pid}/fd")) == open_)
+    now, fds = memory(ours), len(os.listdir(f"/proc/{ours.pid}/fd"))
+    ok("WH-15", good and all(echo_udp(o, b"6") for o in others) and (SAN or now - used < 64), f"400 times to and fro: {open_} descriptors before, {fds} after; {used} KB before, {now} KB after")
+    for x in (s, u, *others):
+        x.close()
+
+    # many wait for one answer
+    n.names["vps14.test"] = "silent"
+    begin(asks("vps14.test"), "where-14")
+    waiting = []
+    for i in range(200):
+        s = tcp("lan", (T4, 7))
+        s.sendall(b"x")
+        waiting.append(s)
+    for s in waiting[1::4]:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()
+    rest = [s for i, s in enumerate(waiting) if i % 4 != 1]
+    n.names["vps14.test"] = [FAR]
+    good = 0
+    for s in rest:
+        try:
+            good += s.recv(1) == b"x"
+        except OSError:
+            pass
+    gaps = [round(b - a, 1) for a, b in zip(n.times("vps14.test"), n.times("vps14.test")[1:])]
+    ok("WH-14", good == len(rest) and 1 <= len(gaps) <= 2 and min(gaps) >= 1.9, f"200 wait, a quarter gives up, then there is an answer: {good} of {len(rest)} go through, asked one after the other, {gaps}")
+    for s in rest:
+        s.close()
+
+    # one kind is never answered
+    n.names["vps16.test"] = ("silent 28", [FAR])
+    begin(asks("vps16.test"), "where-16")
+    t = time.time()
+    got = through()
+    ok("WH-16", got == "ok" and time.time() - t < 3.5, f"nothing about IPv6: after two seconds IPv4 it is, {time.time() - t:.1f}s")
+
+    # another client has another name
+    n.names["vps17.test"] = [FAR]
+    both = asks("vps17.test").replace(f"server = [{FAKE}]:8444", f"server = [::]:8444\n\tname = no17.test\n\tresolver = {DNS}:53")
+    begin(both, "where-17")
+    ok("WH-17", through() == "ok" and through(to=("203.0.113.2", 77)) == "reset" and through() == "ok", "one name is found, that of another client is not")
+
+    # what it knows gets old; the shortest time between two questions is 30 seconds
+    name = "vps3.test"
+    n.names[name], n.ttls[name] = [FAR, FAR6], 1
+    begin(asks(name), "where-3")
+    s, u = tcp("lan", (T4, 7)), udp("lan")
+    s.sendall(b"a")
+    good = exactly(s, 1) == b"a" and echo_udp(u, b"1") and goes_to("u") == {FAR6}
+    was = source(u)
+
+    def next_answer(what):
+        """It has been asked for once more, and what came of it has happened."""
+        n.names[name] = what
+        before = len(n.times(name))
+        end = time.time() + 40
+        while len(n.times(name)) == before and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        return len(n.times(name)) == before + 1
+
+    def goes_on(what):
+        s.sendall(b"b")
+        ok(what[0], exactly(s, 1) == b"b" and echo_udp(u, b"2") and source(u) == was, f"{what[1]}: the connection and the session of before go on")
+    good &= next_answer([FARS[0], FARS6[0]])
+    ok("WH-03", good and held_to() == FARS6[0] and goes_to("u") == {FARS6[0]}, "both addresses are others: udp and what is new goes there")
+    goes_on(("WH-03", "both addresses are others"))
+    before = leads("u", 8443)
+    good = next_answer([FARS[1], FARS6[0]])
+    ok("WH-03", good and says(f"is {FARS6[0]} and {FARS[1]}, by DNS") and leads("u", 8443) == before and held_to() == FARS6[0], "only the one that is not used is another: nothing happens")
+    good = next_answer([FARS[1], FARS6[1], FAR6, FARS6[0]])
+    ok("WH-10", good and leads("u", 8443) == before and held_to() == FARS6[0], "it is one of three now, and not the first: it stays")
+    good = next_answer([FARS[1], FAR6, FARS6[1]])
+    ok("WH-10", good and goes_to("u") == {FAR6} and held_to() == FAR6, "it is none of them: the first one")
+    goes_on(("WH-10", "another one of its kind"))
+    good = next_answer(("silent 28", [FARS[0]]))
+    time.sleep(2.2)
+    ok("WH-16", good and held_to() == FAR6 and goes_to("u") == {FAR6}, "no answer about IPv6: what was known of it holds")
+    for what, text in (None, "there is no such name"), ("nothing", "the name has no address"), ("failure", "the resolver fails"):
+        good = next_answer(what)
+        ok("WH-07", good and held_to() == FAR6 and echo_udp(u, b"7"), f"{text}: it stays where it was")
+        # after a failure it does not wait for so long
+        n.names[name] = [FARS[0], FAR6]
+        time.sleep(1.5)
+    n.names[name] = "silent"
+    time.sleep(37)
+    ok("WH-07", held_to() == FAR6 and echo_udp(u, b"8"), "nobody answers any more: it stays where it was")
+    s.close()
+    u.close()
+
+    end = slow.born + 312
+    while time.time() < end:
+        time.sleep(0.5)
+    for name, (_, _, wanted) in SLOW.items():
+        good, gaps = in_steps(n.times(name), wanted)
+        ok("WH-02" if name.startswith("ttl") else "WH-05", good, f"{name}: asked again after {gaps} s")
+    for name, why in ("absent", "there is no such name"), ("failure", "the resolver has failed"), ("mute", "no answer"):
+        lines = [l for l in open(slow.log) if f"client {name}: no address" in l]
+        after = warned.get(name, 0) - n.times(name + ".test")[0]
+        ok("WH-05", len(lines) == 1 and why in lines[0] and 30 <= after < 55, f"{name}: one warning after {after:.0f}s: {''.join(lines).strip()}")
+    for name in "absent.test", "failure.test", "mute.test":
+        n.names[name] = [FAR]
+    ok("WH-05", until(lambda: open(slow.log).read().count(f".test is {FAR}, by DNS") == 7, 45), "they are found: the log says so")
+    stop(slow)
+    stop(there)
+    os.close(theirs)
+    os.close(mine)
+    if ours.poll() is None:
+        stop(ours)
+    for r in more:
+        r.s.close()
+    far = rust_server(8443, FARKEY)
     ours = run_ours()
 
 

@@ -14,7 +14,11 @@ import os, socket, subprocess, threading, time, struct, contextlib, signal, atex
 NAMES = "home", "device", "lan", "isp", "out"
 HOME4, HOME6, DEV4, DEV6 = "10.9.0.2", "fd09::2", "10.9.0.1", "fd09::1"
 T4, T6, FAR, FAR6 = "203.0.113.1", "2001:db8:2::1", "198.51.100.1", "2001:db8:2::3"
+# where the far server can be besides
+ELSEWHERE = "203.0.113.9"
+FARS, FARS6, FAR_INSIDE = ("198.51.100.2", "198.51.100.3"), ("2001:db8:2::4", "2001:db8:2::5"), "10.77.0.1"
 DNS = "203.0.113.53"
+MORE_DNS = "203.0.113.54", "203.0.113.55", "2001:db8:2::53"
 RUN = "/run/ss-test"
 _ns = {}
 
@@ -50,8 +54,9 @@ def up():
     wire("lan", "10.8.0.1", "fd08::1", "home", "10.8.0.2", "fd08::2")
     sh(f"""set -e
     ip -n device addr add 10.9.0.3/24 dev home
-    for a in {T4} 203.0.113.2 {DNS} {FAR}; do ip -n out addr add $a/32 dev lo; done
-    for a in {T6} 2001:db8:2::2 {FAR6}; do ip -n out addr add $a/128 dev lo; done
+    for a in {T4} 203.0.113.2 {DNS} {FAR} {" ".join(FARS)} {FAR_INSIDE} {" ".join(MORE_DNS[:2])}; do ip -n out addr add $a/32 dev lo; done
+    for a in {T6} 2001:db8:2::2 {FAR6} {" ".join(FARS6)} {MORE_DNS[2]}; do ip -n out addr add $a/128 dev lo; done
+    ip -n isp addr add {ELSEWHERE}/32 dev lo
     ip -n home route add default via 192.0.2.1; ip -n home -6 route add default via 2001:db8:1::1
     ip -n lan route add default via 10.8.0.2; ip -n lan -6 route add default via fd08::2
     ip -n isp route add default via 100.64.0.1; ip -n isp -6 route add default via 2001:db8:3::1
@@ -165,16 +170,20 @@ def serve(ns, addr, on_conn, backlog=512):
     return l
 
 
-def serve_udp(ns, addr, on_packet):
+def serve_udp(ns, addr, on_packet, stamped=False):
+    """stamped: on_packet is told when the packet came too. The kernel knows that, not
+    a thread that has to wait for its turn."""
     with inside(ns):
         s = socket.socket(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET, socket.SOCK_DGRAM)
+    if stamped:
+        s.setsockopt(socket.SOL_SOCKET, 35, 1)      # SO_TIMESTAMPNS
     s.bind(addr)
 
     def loop():
         while True:
             try:
-                p, who = s.recvfrom(70000)
-                on_packet(s, p, who)
+                p, more, _, who = s.recvmsg(70000, 64)
+                on_packet(s, p, who, *(sec + ns / 1e9 for sec, ns in [struct.unpack("ll", d) for _, _, d in more]))
             except ConnectionError:
                 pass
             except OSError as e:
@@ -186,51 +195,58 @@ def serve_udp(ns, addr, on_packet):
 
 class Names:
     """A DNS server. names: name -> list of addresses, or a word that says how
-    it misbehaves."""
+    it misbehaves, or both. ttls: what is not 60 seconds."""
     def __init__(self, ns, addr):
-        self.names, self.asked, self.sources = {}, [], []
-        self.s = serve_udp(ns, addr, self.one)
+        self.names, self.ttls, self.asked, self.sources, self.when = {}, {}, [], [], []
+        self.s = serve_udp(ns, addr, self.one, stamped=True)
 
-    def one(self, s, q, who):
+    def times(self, name, kind=1):
+        """When it was asked for that."""
+        return [t for t, a in zip(self.when, self.asked) if a == (name, kind)]
+
+    def one(self, s, q, who, when):
         at, labels = 12, []
         while q[at]:
             labels.append(q[at + 1:at + 1 + q[at]].decode())
             at += 1 + q[at]
         name, kind = ".".join(labels).lower(), struct.unpack(">H", q[at + 1:at + 3])[0]
         question = q[12:at + 5]
-        self.asked.append((name, kind))
+        self.when.append(when)
         self.sources.append(who)
-        got = self.names.get(name)
+        self.asked.append((name, kind))
+        got, truth = self.names.get(name), [T4, T6]
+        if isinstance(got, tuple):
+            got, truth = got
         if got == "silent" or got == f"silent {kind}":
             return
         if isinstance(got, str) and got.startswith("late "):
-            _, after, a = got.split()
-            time.sleep(float(after))
-            got = [a]
+            _, after, *got = got.split()
+            threading.Timer(float(after), lambda: s.sendto(self.reply(q, question, got, kind, 60), who)).start()
+            return
         if got == "forged":
             # another id, another question, not an answer, noise, then the truth
-            good = [T4]
-            bad = self.reply(q, question, ["203.0.113.2"] if kind == 1 else [], kind)
+            good = [a for a in truth if ":" not in a]
+            bad = self.reply(q, question, ["203.0.113.2"] if kind == 1 else [], kind, 60)
             s.sendto(bytes([bad[0] ^ 1]) + bad[1:], who)
             s.sendto(bad[:12] + bytes([bad[12]]) + b"\x01" + bad[14:], who)
             s.sendto(bad[:2] + bytes([bad[2] & 0x7f]) + bad[3:], who)
             s.sendto(os.urandom(40), who)
             s.sendto(b"", who)
             got = good
-        if got is None or got == "nothing":
-            s.sendto(q[:2] + (b"\x81\x83" if got is None else b"\x81\x80") + q[4:6] + b"\0\0\0\0\0\0" + question, who)
+        if got in (None, "nothing", "failure"):
+            s.sendto(q[:2] + {None: b"\x81\x83", "nothing": b"\x81\x80", "failure": b"\x81\x82"}[got] + q[4:6] + b"\0\0\0\0\0\0" + question, who)
             return
         if isinstance(got, str) and got.startswith("silent"):
-            got = [T4, T6]
-        s.sendto(self.reply(q, question, got, kind), who)
+            got = truth
+        s.sendto(self.reply(q, question, got, kind, self.ttls.get(name, 60)), who)
 
     @staticmethod
-    def reply(q, question, addrs, kind):
+    def reply(q, question, addrs, kind, ttl):
         out, n = b"", 0
         for a in addrs:
             v6 = ":" in a
             if (kind == 28) == v6:
                 r = socket.inet_pton(socket.AF_INET6 if v6 else socket.AF_INET, a)
-                out += b"\xc0\x0c" + struct.pack(">HHIH", kind, 1, 60, len(r)) + r
+                out += b"\xc0\x0c" + struct.pack(">HHIH", kind, 1, ttl, len(r)) + r
                 n += 1
         return q[:2] + b"\x81\x80" + q[4:6] + struct.pack(">H", n) + b"\0\0\0\0" + question + out

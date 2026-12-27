@@ -55,6 +55,9 @@ typedef const char *refusal;
 /* Remembers when the program started. */
 void fresh_init(void);
 
+/* Whether it can be asked for: without a dot at its end. */
+bool name_good(const char *s);
+
 size_t addr_put(uint8_t *p, const struct target *t);
 /* How long the address is; 0 if it is none. */
 size_t addr_get(const uint8_t *p, size_t n, struct target *t);

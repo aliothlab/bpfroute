@@ -18,6 +18,7 @@
 #include "net.h"
 #include "origin.h"
 #include "proto.h"
+#include "where.h"
 
 /* SIP022 wants 60 seconds, RFC 4787 REQ-5 120 */
 #define IDLE_MS 120000
@@ -69,6 +70,7 @@ struct session {
 	const struct listener *from;
 	struct sockaddr_in6 peer; /* the client, or the program */
 	struct in6_pktinfo here; /* server: where the client sent it */
+	struct in6_addr server; /* client: where it is connected to */
 	uint64_t id, sent; /* of what this end sends */
 	struct aead aead;
 	struct sender in[2]; /* now and before; a server has only one */
@@ -111,18 +113,37 @@ static struct {
 	struct sockaddr_in6 to[BATCH];
 	union control control[BATCH];
 	int fd, n;
+	struct session *to_server; /* of a client, if that is where it goes */
 } out;
+
+static bool reconnect(struct session *s);
+
+/* The network is another one, and there is no way from the old address or to the
+ * one of the server that was taken.
+ */
+static bool stranded(int err)
+{
+	return err == ENETUNREACH || err == EHOSTUNREACH || err == EINVAL ||
+	       err == EADDRNOTAVAIL || err == EDESTADDRREQ;
+}
 
 static void out_flush(void)
 {
+	bool tried = !out.to_server;
 	int at = 0, r;
 
 	while (at < out.n) {
 		r = sendmmsg(out.fd, out.m + at, out.n - at, MSG_DONTWAIT);
+		if (r < 0 && !tried && stranded(errno)) {
+			tried = true;
+			if (reconnect(out.to_server))
+				continue;
+		}
 		/* one that cannot go is lost, as packets are */
 		at += r > 0 ? r : 1;
 	}
 	out.n = 0;
+	out.to_server = NULL;
 }
 
 /* to is NULL if the socket is connected, here if the kernel is to choose where it
@@ -359,18 +380,18 @@ static void names_free(struct session *s)
 	}
 }
 
-static void name_known(void *of, const struct in6_addr *addrs, int count)
+static void name_known(void *of, const struct found *found)
 {
 	struct name *n = of;
 	int i;
 
 	n->lookup = NULL;
-	if (count) {
-		n->addr = addrs[0];
+	if (found->n) {
+		n->addr = found->addrs[0];
 		n->known = true;
 	}
 	for (i = 0; i < n->n; i++) {
-		if (count)
+		if (found->n)
 			to_world(n->session, &n->addr, n->queue[i].port,
 				 n->queue[i].p, n->queue[i].len);
 	}
@@ -431,7 +452,7 @@ static void to_name(struct session *s, const struct packet *k)
 		n->queue[n->n++].port = k->target.addr.sin6_port;
 	}
 	if (!n->lookup)
-		n->lookup = dns_ask(n->name, &s->origin, name_known, n);
+		n->lookup = dns_ask(n->name, &s->origin, NULL, name_known, n);
 }
 
 static void from_world(struct watch *w, uint32_t events)
@@ -679,7 +700,7 @@ static bool to_server(struct session *s)
 {
 	const struct client *c = s->from->client;
 
-	if (!connect(s->w.fd, (const void *)&c->server, sizeof(c->server)))
+	if (where_connect(c, s->w.fd, &s->server))
 		return true;
 	pr_warn_ratelimited("client %s: cannot reach %s: %s", c->name,
 			    show(&c->server), strerror(errno));
@@ -689,20 +710,24 @@ static bool to_server(struct session *s)
 /* The server knows a session by its number, wherever that comes from, SIP022
  * 3.2.4, so it goes on. One that hears each address by itself takes it for new.
  */
-void udp_moved(const struct client *c)
+static bool reconnect(struct session *s)
 {
 	const struct sockaddr_in6 nowhere = { .sin6_family = AF_UNSPEC };
+
+	return !connect(s->w.fd, (const void *)&nowhere, sizeof(nowhere)) &&
+	       to_server(s);
+}
+
+void udp_moved(const struct client *c)
+{
 	struct session *s, *next;
 	int i;
 
 	for (i = 0; i < SLOTS; i++) {
 		for (s = slots[i]; s; s = next) {
 			next = s->chain;
-			if (s->from->client != c)
-				continue;
-			if (connect(s->w.fd, (const void *)&nowhere,
-				    sizeof(nowhere)) ||
-			    !to_server(s))
+			if (s->from->client == c &&
+			    !where_holds(c, &s->server) && !reconnect(s))
 				session_free(s);
 		}
 	}
@@ -722,6 +747,10 @@ static void client_take(struct listener *l, int i)
 	for (s = *at; s; s = s->chain)
 		if (s->from == l && same_addr(&s->peer, from))
 			break;
+	if (!s && !where_known(c)) {
+		where_ask(c, NULL);
+		return;
+	}
 	if (!s) {
 		s = session_new(l, &c->key, at, from_server);
 		if (!s)
@@ -736,6 +765,7 @@ static void client_take(struct listener *l, int i)
 	p = packet_make(&c->key, &s->aead, false, s->id, s->sent++, 0, &t,
 			in[i] + PACKET_HEAD_MAX, &len);
 	out_add(s->w.fd, NULL, NULL, p, len);
+	out.to_server = s;
 }
 
 static void client_ready(struct watch *w, uint32_t events)

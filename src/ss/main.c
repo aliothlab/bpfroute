@@ -14,6 +14,7 @@
 #include "loop.h"
 #include "neigh.h"
 #include "net.h"
+#include "where.h"
 
 static void starter_gone(struct watch *w, uint32_t events)
 {
@@ -22,9 +23,7 @@ static void starter_gone(struct watch *w, uint32_t events)
 	exit(0);
 }
 
-/* The addresses of all servers, the last ones hold. What is connected stays as
- * it is; the sockets of UDP go on to where the server is now.
- */
+/* The addresses of all servers, the last ones hold. */
 static void moved(struct watch *w, uint32_t events)
 {
 	size_t n = conf.nclients * sizeof(struct in6_addr);
@@ -38,14 +37,8 @@ static void moved(struct watch *w, uint32_t events)
 		die("-s: no memory");
 	while (read(w->fd, at, n) == (ssize_t)n)
 		news = true;
-	for (i = 0; news && i < conf.nclients; i++) {
-		struct client *c = &conf.clients[i];
-
-		if (IN6_ARE_ADDR_EQUAL(&at[i], &c->server.sin6_addr))
-			continue;
-		c->server.sin6_addr = at[i];
-		udp_moved(c);
-	}
+	for (i = 0; news && i < conf.nclients; i++)
+		where_told(&conf.clients[i], &at[i]);
 	free(at);
 }
 
@@ -56,7 +49,8 @@ static void __attribute__((noreturn)) usage(void)
 	      "  -c FILE  the configuration, - is the standard input\n"
 	      "  -t       only check it\n"
 	      "  -p FD    end when the process of this pidfd has ended\n"
-	      "  -s FD    where the servers of the clients are from now on: 16 bytes each\n"
+	      "  -s FD    where the servers of the clients are from now on: 16 bytes each,\n"
+	      "           zeros if a client is to ask for that\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);
@@ -107,12 +101,13 @@ int main(int argc, char **argv)
 	loop_init();
 	if (starter >= 0 && !watch_set(&parent, EPOLLIN))
 		die("-p: %s", strerror(errno));
+	dns_init("/etc/resolv.conf");
+	where_init();
 	if (servers.fd >= 0) {
 		moved(&servers, EPOLLIN);
 		if (!watch_set(&servers, EPOLLIN))
 			die("-s: %s", strerror(errno));
 	}
-	dns_init("/etc/resolv.conf");
 	if (conf.origin)
 		neigh_init();
 	if (conf.nclients)

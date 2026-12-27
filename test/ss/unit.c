@@ -247,9 +247,9 @@ static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
 static void test_dns(void)
 {
 	static const uint8_t records[] = {
-		0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'b', 0xc0, 16,
+		0xc0, 12, 0, 5, 0, 1, 0, 1, 0, 9, 0, 4, 1, 'b', 0xc0, 16,
 		/* the name written out, another kind, too short, too long */
-		1, 'b', 2, 't', 't', 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 192, 0, 2,
+		1, 'b', 2, 't', 't', 0, 0, 1, 0, 1, 0, 1, 0, 8, 0, 4, 192, 0, 2,
 		1, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 9, 0, 3, 2, 'h', 'i', 0xc0,
 		12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 3, 1, 2, 3, 0xc0, 12, 0, 1, 0, 1,
 		0, 0, 0, 9, 0, 4, 192, 0, 2, 2
@@ -259,34 +259,48 @@ static void test_dns(void)
 	size_t qlen, n, i;
 	bool good = true;
 	int r, last = -1;
+	uint32_t ttl;
 
 	qlen = dns_question(q, 0x1234, "a.tt", 1);
 	n = answer(p, q, qlen, records, sizeof(records), 5);
 	ok("DN-01",
-	   dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 2 &&
+	   dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 &&
 		   a[0].s6_addr[15] == 1 && a[1].s6_addr[15] == 2 &&
 		   IN6_IS_ADDR_V4MAPPED(&a[0]),
 	   "behind an alias, between other records");
-	ok("DN-01", dns_answer(p, n, q, qlen, a, 1) == 1, "no more than asked");
+	ok("DN-01", dns_answer(p, n, q, qlen, a, 1, &ttl) == 1,
+	   "no more than asked");
+	/* the last record has 9 s, the one before it 65544 s, the alias 65545 s */
+	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 9;
+	good &= dns_answer(p, n, q, qlen, a, 1, &ttl) == 1 && ttl == 65544;
+	p[n - 10] = 0x7f;
+	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 9;
+	ok("WH-02", good, "it is good for as long as the shortest time");
+	p[n - 10] = 0x80;
+	ok("WH-02",
+	   dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 0,
+	   "a time with the highest bit is none");
+	p[n - 10] = 0;
+	good = true;
 	for (i = 0; i <= n; i++) {
 		/* on the heap, where reading too far is noticed */
 		exact = malloc(i ? i : 1);
 		if (!exact)
 			die("no memory");
 		memcpy(exact, p, i);
-		r = dns_answer(exact, i, q, qlen, a, DNS_ADDRS);
+		r = dns_answer(exact, i, q, qlen, a, DNS_ADDRS, &ttl);
 		free(exact);
 		good &= r >= last && (i >= qlen - 11 || r == -1);
 		last = r;
 	}
 	ok("DN-06", good, "cut anywhere: what is whole counts");
 	p[12 + 1] = 'A';
-	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 2;
+	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2;
 	p[12 + 1] = 'c';
-	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS) == -1;
+	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == -1;
 	p[12 + 1] = 'a';
 	p[3] = 0x83;
-	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS) == 0;
+	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 0;
 	ok("DN-06", good, "case, another name, an error");
 }
 

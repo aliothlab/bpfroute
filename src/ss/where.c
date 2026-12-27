@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#define pr_fmt(fmt) fmt
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/socket.h>
+#include "dns.h"
+#include "log.h"
+#include "loop.h"
+#include "net.h"
+#include "where.h"
+
+/* An address is asked for again when its time is over, RFC 1035 3.2.1, but not
+ * more often than an old one may be given instead, RFC 8767 5, and so often that
+ * a forged one does not stay for long.
+ */
+#define FRESH_MIN 30
+#define FRESH_MAX 300
+/* After a failure: twice as long each time, RFC 9520 3.2 and RFC 8767 5. */
+#define AGAIN_MIN 1000
+#define AGAIN_MAX 30000
+/* The network may just not be there yet. */
+#define QUIET_MS 30000
+
+enum { V6, V4, KINDS };
+
+struct place {
+	struct client *client;
+	struct in6_addr known[KINDS]; /* zeros: none */
+	bool asks;
+	struct lookup *lookup;
+	struct timers clock; /* for this one alone, as no other waits as long */
+	struct timer timer;
+	int64_t due; /* by the clock that goes on while the machine sleeps */
+	int64_t failing, failed; /* since when, and when the last time */
+	int64_t next,
+		pause; /* when it asks again by itself, and how long after that */
+	bool warned;
+	struct waiter *waiting;
+};
+
+static int64_t since_boot(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_BOOTTIME, &ts);
+	return ts.tv_sec * 1000ll + ts.tv_nsec / 1000000;
+}
+
+static const char *text(const struct in6_addr *a, char s[INET6_ADDRSTRLEN])
+{
+	if (IN6_IS_ADDR_V4MAPPED(a))
+		return inet_ntop(AF_INET, a->s6_addr + 12, s, INET6_ADDRSTRLEN);
+	return inet_ntop(AF_INET6, a, s, INET6_ADDRSTRLEN);
+}
+
+static bool there(const struct in6_addr *a)
+{
+	return !IN6_IS_ADDR_UNSPECIFIED(a);
+}
+
+static void ask_in(struct place *p, int64_t ms)
+{
+	p->clock.ms = ms;
+	p->due = since_boot() + ms;
+	timer_set(&p->clock, &p->timer);
+}
+
+static void wake(struct place *p)
+{
+	struct waiter *w;
+
+	while ((w = p->waiting)) {
+		p->waiting = w->next;
+		w->ready(w);
+	}
+}
+
+/* What is connected stays as it is; the sockets of UDP go on to where the server
+ * is now.
+ */
+static bool now_at(struct place *p, const struct in6_addr now[KINDS])
+{
+	if (!memcmp(p->known, now, sizeof(p->known)))
+		return false;
+	memcpy(p->known, now, sizeof(p->known));
+	udp_moved(p->client);
+	return true;
+}
+
+static void failed(struct place *p, const char *why)
+{
+	const struct client *c = p->client;
+	char s[INET6_ADDRSTRLEN];
+
+	p->failed = loop_now();
+	if (!p->warned && p->failed - p->failing >= QUIET_MS) {
+		p->warned = true;
+		if (where_known(c))
+			pr_warn("client %s: no address of %s: %s, its server stays %s",
+				c->name, c->host, why,
+				text(&c->server.sin6_addr, s));
+		else
+			pr_warn("client %s: no address of %s: %s", c->name,
+				c->host, why);
+	}
+	/* one that was hurried does not put off the next one */
+	if (p->next <= p->failed) {
+		p->next = p->failed + p->pause;
+		p->pause *= 2;
+		if (p->pause > AGAIN_MAX)
+			p->pause = AGAIN_MAX;
+	} else if (p->next < p->failed + AGAIN_MIN) {
+		p->next = p->failed + AGAIN_MIN;
+	}
+	ask_in(p, p->next - p->failed);
+	wake(p);
+}
+
+/* The one of now stays if it is still there: a server may have several, in
+ * another order each time.
+ */
+static bool choose(const struct found *f, int kind, struct in6_addr *a)
+{
+	const struct in6_addr *first = NULL;
+	int i;
+
+	for (i = 0; i < f->n; i++) {
+		if (!IN6_IS_ADDR_V4MAPPED(&f->addrs[i]) != (kind == V6) ||
+		    net_inside(&f->addrs[i]))
+			continue;
+		if (IN6_ARE_ADDR_EQUAL(&f->addrs[i], a))
+			return true;
+		if (!first)
+			first = &f->addrs[i];
+	}
+	*a = first ? *first : in6addr_any;
+	return first;
+}
+
+static void answered(void *of, const struct found *f)
+{
+	struct place *p = of;
+	const struct client *c = p->client;
+	char a[INET6_ADDRSTRLEN], b[INET6_ADDRSTRLEN];
+	struct in6_addr now[KINDS];
+	bool any = false, moved;
+	uint32_t left = f->ttl;
+	int i;
+
+	p->lookup = NULL;
+	memcpy(now, p->known, sizeof(now));
+	for (i = 0; i < KINDS; i++)
+		if (f->got[i])
+			any |= choose(f, i, &now[i]);
+	if (!any) {
+		failed(p, f->n ? "none that it has can be one" : f->why);
+		return;
+	}
+	moved = now_at(p, now);
+	if (moved || p->warned)
+		pr_info("client %s: server %s is %s%s%s, by DNS", c->name,
+			c->host, text(there(&now[V6]) ? &now[V6] : &now[V4], a),
+			there(&now[V6]) && there(&now[V4]) ? " and " : "",
+			there(&now[V6]) && there(&now[V4]) ? text(&now[V4], b) :
+							     "");
+	p->warned = false;
+	p->pause = AGAIN_MIN;
+	p->failing = p->failed = p->next = 0;
+	if (left < FRESH_MIN)
+		left = FRESH_MIN;
+	if (left > FRESH_MAX)
+		left = FRESH_MAX;
+	ask_in(p, left * 1000);
+	wake(p);
+}
+
+static void ask(struct timer *t)
+{
+	struct place *p = container_of(t, struct place, timer);
+
+	if (!p->failing)
+		p->failing = loop_now();
+	p->lookup = dns_ask(p->client->host, NULL, &p->client->resolvers,
+			    answered, p);
+	if (!p->lookup)
+		failed(p, "no resolver can be reached");
+}
+
+/* Now, but at least a moment after the last time that it was in vain. */
+static void ask_soon(struct place *p)
+{
+	int64_t wait = p->failed ? p->failed + AGAIN_MIN - loop_now() : 0;
+
+	if (p->asks && !p->lookup)
+		ask_in(p, wait > 0 ? wait : 0);
+}
+
+bool where_known(const struct client *c)
+{
+	return there(&c->place->known[V6]) || there(&c->place->known[V4]);
+}
+
+bool where_holds(const struct client *c, const struct in6_addr *addr)
+{
+	return IN6_ARE_ADDR_EQUAL(addr, &c->place->known[V6]) ||
+	       IN6_ARE_ADDR_EQUAL(addr, &c->place->known[V4]);
+}
+
+void where_ask(const struct client *c, struct waiter *w)
+{
+	struct place *p = c->place;
+
+	if (w) {
+		w->next = p->waiting;
+		p->waiting = w;
+	}
+	ask_soon(p);
+}
+
+bool where_connect(const struct client *c, int fd, struct in6_addr *to)
+{
+	struct place *p = c->place;
+	struct sockaddr_in6 *at = &p->client->server;
+	int i;
+
+	/* the timer stood still while the machine slept */
+	if (p->timer.at && since_boot() > p->due)
+		ask_soon(p);
+	errno = EDESTADDRREQ;
+	for (i = 0; i < KINDS; i++) {
+		if (!there(&p->known[i]))
+			continue;
+		at->sin6_addr = p->known[i];
+		if (!connect(fd, (const void *)at, sizeof(*at)) ||
+		    errno == EINPROGRESS) {
+			if (to)
+				*to = p->known[i];
+			return true;
+		}
+	}
+	return false;
+}
+
+void where_told(struct client *c, const struct in6_addr *addr)
+{
+	struct place *p = c->place;
+	struct in6_addr now[KINDS] = {};
+
+	if (there(addr)) {
+		now[IN6_IS_ADDR_V4MAPPED(addr) ? V4 : V6] = *addr;
+		p->asks = false;
+		if (p->lookup)
+			dns_cancel(p->lookup);
+		p->lookup = NULL;
+		timer_stop(&p->clock, &p->timer);
+		now_at(p, now);
+		wake(p);
+	} else if (!p->asks && c->resolvers.n) {
+		p->asks = true;
+		p->warned = false;
+		p->pause = AGAIN_MIN;
+		p->failing = p->failed = p->next = 0;
+		ask_soon(p);
+	}
+}
+
+void where_init(void)
+{
+	struct place *p;
+	int i;
+
+	for (i = 0; i < conf.nclients; i++) {
+		/* it stays */
+		p = calloc(1, sizeof(*p));
+		if (!p)
+			die("no memory");
+		p->client = &conf.clients[i];
+		p->client->place = p;
+		p->clock.fire = ask;
+		timers_add(&p->clock);
+		where_told(p->client, &p->client->server.sin6_addr);
+	}
+}

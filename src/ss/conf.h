@@ -2,6 +2,7 @@
 #ifndef CONF_H
 #define CONF_H
 
+#include "dns.h"
 #include "proto.h"
 
 #define NAME 32
@@ -13,10 +14,16 @@ struct server {
 	struct key key;
 };
 
+/* host: the name that its server has in the DNS, or empty. server: where it was
+ * last connected to.
+ */
 struct client {
 	char name[NAME];
 	in_port_t port; /* host byte order */
 	struct sockaddr_in6 server;
+	char host[NAME_MAX_LEN + 1];
+	struct resolvers resolvers;
+	struct place *place;
 	bool has_key;
 	struct key key;
 };

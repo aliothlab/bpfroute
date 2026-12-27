@@ -17,21 +17,27 @@
 #include "loop.h"
 #include "proto.h"
 
-#define RESOLVERS 3
+/* as resolv.conf(5) has it */
+#define SYSTEM_MAX 3
 #define TRIES 3
 #define TRY_MS 2000
 
-enum { A = 1, CNAME = 5, AAAA = 28 };
+enum { A = 1, AAAA = 28 };
+enum { NXDOMAIN = 3 };
 
 struct lookup {
 	struct watch w;
 	struct timer timer;
 	struct garbage garbage;
 	int try;
+	struct resolvers *from;
+	bool declares;
 	struct origin origin;
 	uint8_t q[2][DNS_QUESTION_MAX]; /* AAAA, A */
 	size_t qlen;
 	bool got[2];
+	uint8_t rcode[2];
+	uint32_t ttl[2];
 	struct in6_addr addrs[2][DNS_ADDRS / 2];
 	int n[2];
 	dns_done done;
@@ -39,15 +45,14 @@ struct lookup {
 };
 
 static const char *resolv_conf;
-static struct sockaddr_in6 resolvers[RESOLVERS];
-static int nresolvers;
+static struct resolvers of_system;
 
 static void again(struct timer *t);
 static struct timers waiting = { .ms = TRY_MS, .fire = again };
 
 static bool resolver_add(const char *s)
 {
-	struct sockaddr_in6 *a = &resolvers[nresolvers];
+	struct sockaddr_in6 *a = &of_system.at[of_system.n];
 	struct in_addr v4;
 
 	*a = (struct sockaddr_in6){ .sin6_family = AF_INET6,
@@ -58,7 +63,7 @@ static bool resolver_add(const char *s)
 	} else if (inet_pton(AF_INET6, s, &a->sin6_addr) != 1) {
 		return false;
 	}
-	nresolvers++;
+	of_system.n++;
 	return true;
 }
 
@@ -81,8 +86,8 @@ static void resolvers_read(void)
 	if (!f)
 		goto out;
 	had = st;
-	nresolvers = 0;
-	while (nresolvers < RESOLVERS && fgets(line, sizeof(line), f))
+	of_system.n = 0;
+	while (of_system.n < SYSTEM_MAX && fgets(line, sizeof(line), f))
 		if (sscanf(line, "nameserver %63s", addr) == 1 &&
 		    !resolver_add(addr))
 			pr_warn("%s: '%s' is not an address", resolv_conf,
@@ -90,7 +95,7 @@ static void resolvers_read(void)
 	fclose(f);
 out:
 	/* what resolv.conf(5) says of a file without any */
-	if (!nresolvers)
+	if (!of_system.n)
 		resolver_add("127.0.0.1");
 }
 
@@ -154,14 +159,26 @@ static bool same_question(const uint8_t *p, const uint8_t *q, size_t n)
 	return true;
 }
 
+/* In seconds. With the highest bit it is none, RFC 2181 8. */
+static uint32_t ttl_of(const uint8_t *p)
+{
+	uint32_t ttl;
+
+	memcpy(&ttl, p, sizeof(ttl));
+	ttl = ntohl(ttl);
+	return ttl > INT32_MAX ? 0 : ttl;
+}
+
 int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
-	       struct in6_addr *addrs, int max)
+	       struct in6_addr *addrs, int max, uint32_t *ttl)
 {
 	const uint8_t *at, *end = p + n;
 	size_t question = qlen - 12 - 11;
 	int found = 0, records;
 	unsigned int type, len;
+	uint32_t left;
 
+	*ttl = UINT32_MAX;
 	if (n < 12 + question || memcmp(p, q, 2) || !(p[2] & 0x80) || p[4] ||
 	    p[5] != 1 || !same_question(p + 12, q + 12, question))
 		return -1;
@@ -174,6 +191,7 @@ int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 		if (!at || end - at < 10)
 			break;
 		type = at[0] << 8 | at[1];
+		left = ttl_of(at + 4);
 		len = at[8] << 8 | at[9];
 		at += 10;
 		if ((size_t)(end - at) < len)
@@ -185,6 +203,8 @@ int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 		} else if (type == AAAA && len == 16) {
 			memcpy(&addrs[found++], at, 16);
 		}
+		if (left < *ttl)
+			*ttl = left;
 		at += len;
 	}
 	return found;
@@ -204,22 +224,52 @@ static bool reachable(const struct in6_addr *a)
 	return ok;
 }
 
+static bool failed(const struct lookup *l, int i)
+{
+	return l->got[i] && l->rcode[i] && l->rcode[i] != NXDOMAIN;
+}
+
+/* The next lookup begins with the one that has answered, or behind one that has
+ * not. What resolv.conf has is asked in its order each time.
+ */
+static void remember(const struct lookup *l, bool answered)
+{
+	if (l->from != &of_system)
+		l->from->first =
+			(l->from->first + l->try + !answered) % l->from->n;
+}
+
 static void finish(struct lookup *l)
 {
-	struct in6_addr all[DNS_ADDRS];
-	int first = 0, n = 0, i;
+	struct found f = { .ttl = UINT32_MAX };
+	int first = 0, i;
+
+	for (i = 0; i < 2; i++) {
+		f.got[i] = l->got[i] && !failed(l, i);
+		if (l->n[i] && l->ttl[i] < f.ttl)
+			f.ttl = l->ttl[i];
+	}
+	if (failed(l, 0) || failed(l, 1))
+		f.why = "the resolver has failed";
+	else if (!l->got[0] || !l->got[1])
+		f.why = "no answer";
+	else if (l->rcode[0] || l->rcode[1])
+		f.why = "there is no such name";
+	else
+		f.why = "the name has none";
+	remember(l, f.got[0] || f.got[1]);
 
 	/* IPv6 first if there is any, then in turn */
 	if (!l->n[0] || (l->n[1] && !reachable(&l->addrs[0][0])))
 		first = 1;
 	for (i = 0; i < DNS_ADDRS / 2; i++) {
 		if (i < l->n[first])
-			all[n++] = l->addrs[first][i];
+			f.addrs[f.n++] = l->addrs[first][i];
 		if (i < l->n[!first])
-			all[n++] = l->addrs[!first][i];
+			f.addrs[f.n++] = l->addrs[!first][i];
 	}
 	dns_cancel(l);
-	l->done(l->of, all, n);
+	l->done(l->of, &f);
 }
 
 static void ready(struct watch *w, uint32_t events)
@@ -238,10 +288,11 @@ static void ready(struct watch *w, uint32_t events)
 		if (l->got[i])
 			continue;
 		found = dns_answer(p, n, l->q[i], l->qlen, l->addrs[i],
-				   DNS_ADDRS / 2);
+				   DNS_ADDRS / 2, &l->ttl[i]);
 		if (found < 0)
 			continue;
 		l->got[i] = true;
+		l->rcode[i] = p[3] & 0xf;
 		l->n[i] = found;
 	}
 	if (l->got[0] && l->got[1])
@@ -251,7 +302,8 @@ static void ready(struct watch *w, uint32_t events)
 /* A socket of its own for each try, so that its port is a new one too. */
 static bool ask(struct lookup *l)
 {
-	const struct sockaddr_in6 *to = &resolvers[l->try % nresolvers];
+	const struct resolvers *r = l->from;
+	const struct sockaddr_in6 *to = &r->at[(r->first + l->try) % r->n];
 	int i;
 
 	watch_close(&l->w);
@@ -261,7 +313,8 @@ static bool ask(struct lookup *l)
 		pr_warn_ratelimited("socket: %s", strerror(errno));
 		return false;
 	}
-	if (!origin_declare(l->w.fd, &l->origin) ||
+	if ((l->declares && !origin_declare(l->w.fd, &l->origin)) ||
+	    (*r->outbound && !outbound_declare(l->w.fd, r->outbound)) ||
 	    connect(l->w.fd, (void *)to, sizeof(*to)) ||
 	    !watch_set(&l->w, EPOLLIN))
 		return false;
@@ -272,34 +325,57 @@ static bool ask(struct lookup *l)
 	return true;
 }
 
+/* Each at least once. There may be no way to one. */
+static bool ask_next(struct lookup *l)
+{
+	int tries = l->from->n > TRIES ? l->from->n : TRIES;
+
+	for (; l->try < tries; l->try++)
+		if (ask(l))
+			return true;
+	return false;
+}
+
 static void again(struct timer *t)
 {
 	struct lookup *l = container_of(t, struct lookup, timer);
 
 	/* one family without an answer does not hold up the other for long */
-	if (l->n[0] || l->n[1] || ++l->try == TRIES || !ask(l))
+	if (l->n[0] || l->n[1]) {
 		finish(l);
+		return;
+	}
+	l->try++;
+	if (!ask_next(l)) {
+		l->try--;
+		finish(l);
+	}
 }
 
-struct lookup *dns_ask(const char *name, const struct origin *o, dns_done done,
-		       void *of)
+struct lookup *dns_ask(const char *name, const struct origin *o,
+		       struct resolvers *given, dns_done done, void *of)
 {
 	struct lookup *l = calloc(1, sizeof(*l));
 	uint16_t id[2];
 
 	if (!l)
 		return NULL;
-	resolvers_read();
+	if (!given)
+		resolvers_read();
 	random_bytes(id, sizeof(id));
 	if (id[0] == id[1])
 		id[1]++;
 	l->w = (struct watch){ .fd = -1, .ready = ready };
-	l->origin = *o;
+	l->from = given ? given : &of_system;
+	if (o) {
+		l->declares = true;
+		l->origin = *o;
+	}
 	l->done = done;
 	l->of = of;
 	l->qlen = dns_question(l->q[0], id[0], name, AAAA);
 	dns_question(l->q[1], id[1], name, A);
-	if (ask(l))
+	if (ask_next(l))
 		return l;
 	dns_cancel(l);
 	return NULL;

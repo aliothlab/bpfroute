@@ -7,8 +7,13 @@
  * client NAME {
  *	port   = PORT
  *	server = ADDRESS:PORT
+ *	name   = NAME
+ *	resolver = ADDRESS:PORT
+ *	outbound = NAME
  *	key    = BASE64
  * }
+ * With a name there are one to four resolvers, and an address of zeros is one
+ * that is to be asked for. outbound: what they are asked through.
  */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -119,13 +124,30 @@ static void client_line(struct client *c, const char *key, char *value)
 		if (c->server.sin6_port)
 			bad("'server' is there twice");
 		address_get(value, &c->server);
+	} else if (!strcmp(key, "name")) {
+		if (*c->host)
+			bad("'name' is there twice");
+		if (!name_good(value))
+			bad("not a name");
+		strcpy(c->host, value);
+	} else if (!strcmp(key, "outbound")) {
+		if (*c->resolvers.outbound)
+			bad("'outbound' is there twice");
+		if (strlen(value) >= OUT_NAME)
+			bad("the name is too long");
+		strcpy(c->resolvers.outbound, value);
+	} else if (!strcmp(key, "resolver")) {
+		if (c->resolvers.n == RESOLVERS_MAX)
+			bad("more than %d resolvers", RESOLVERS_MAX);
+		address_get(value, &c->resolvers.at[c->resolvers.n++]);
 	} else if (!strcmp(key, "key")) {
 		if (c->has_key)
 			bad("'key' is there twice");
 		key_get(&c->key, value);
 		c->has_key = true;
 	} else {
-		bad("unknown '%s', expected port, server, key", key);
+		bad("unknown '%s', expected port, server, name, resolver, outbound, key",
+		    key);
 	}
 }
 
@@ -146,6 +168,12 @@ static void client_end(const struct client *c)
 
 	if (!c->port || !c->server.sin6_port || !c->has_key)
 		bad("client '%s' needs port, server and key", c->name);
+	if (!*c->host != !c->resolvers.n)
+		bad("client '%s' needs both name and resolver, or neither",
+		    c->name);
+	if (!*c->host && IN6_IS_ADDR_UNSPECIFIED(&c->server.sin6_addr))
+		bad("client '%s' needs the address of its server, or its name",
+		    c->name);
 	for (i = 0; i < conf.nclients - 1; i++)
 		if (!strcmp(conf.clients[i].name, c->name))
 			bad("there is a client '%s' already", c->name);

@@ -24,6 +24,7 @@
 #include "net.h"
 #include "origin.h"
 #include "proto.h"
+#include "where.h"
 
 #define SEGS 4
 #define STRIDE (CHUNK_HEAD + CHUNK_MAX + TAG)
@@ -50,7 +51,7 @@ struct flow {
 enum stage {
 	FIRST, /* server: up to the header of known length */
 	SECOND, /* server: the rest of the header */
-	RESOLVE, /* server */
+	RESOLVE,
 	CONNECT,
 	RELAY,
 };
@@ -68,7 +69,8 @@ struct conn {
 	struct request request;
 	struct target target;
 	struct origin origin;
-	struct lookup *lookup;
+	struct lookup *lookup; /* server */
+	struct waiter waiter; /* client */
 	struct in6_addr addrs[DNS_ADDRS];
 	int naddrs, tried;
 };
@@ -501,7 +503,9 @@ static bool dial(struct conn *c, const struct sockaddr_in6 *to)
 		return false;
 	}
 	setup(w->fd);
-	if (c->server && !origin_declare(w->fd, &c->origin))
+	if (c->client)
+		return where_connect(c->client, w->fd, NULL);
+	if (!origin_declare(w->fd, &c->origin))
 		return false;
 	return !connect(w->fd, (const void *)to, sizeof(*to)) ||
 	       errno == EINPROGRESS;
@@ -528,18 +532,17 @@ static void try_next(struct conn *c)
 		watch_close(&c->plain);
 	}
 	pr_debug("server %s: cannot reach %s", c->server->name,
-		 c->target.name[0] ? c->target.name :
-				      show(&c->target.addr));
+		 c->target.name[0] ? c->target.name : show(&c->target.addr));
 	reset(c);
 }
 
-static void resolved(void *of, const struct in6_addr *addrs, int n)
+static void resolved(void *of, const struct found *found)
 {
 	struct conn *c = of;
 
 	c->lookup = NULL;
-	memcpy(c->addrs, addrs, n * sizeof(*addrs));
-	c->naddrs = n;
+	memcpy(c->addrs, found->addrs, sizeof(c->addrs));
+	c->naddrs = found->n;
 	try_next(c);
 }
 
@@ -554,7 +557,7 @@ static void go(struct conn *c)
 	}
 	c->stage = RESOLVE;
 	wait_for(c, NULL);
-	c->lookup = dns_ask(c->target.name, &c->origin, resolved, c);
+	c->lookup = dns_ask(c->target.name, &c->origin, NULL, resolved, c);
 	settle(c, c->lookup);
 }
 
@@ -751,6 +754,27 @@ static void resume(struct timer *t)
 		timer_set(&full, t);
 }
 
+static void to_server(struct conn *c)
+{
+	if (!dial(c, NULL)) {
+		no_server(c, errno);
+		return;
+	}
+	c->stage = CONNECT;
+	wait_for(c, &last_try);
+	settle(c, true);
+}
+
+static void asked(struct waiter *w)
+{
+	struct conn *c = container_of(w, struct conn, waiter);
+
+	if (where_known(c->client))
+		to_server(c);
+	else
+		reset(c);
+}
+
 static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
 {
 	struct conn *c = calloc(1, sizeof(*c));
@@ -783,12 +807,14 @@ static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
 		reset(c);
 		return;
 	}
-	if (!dial(c, &c->client->server)) {
-		no_server(c, errno);
+	if (where_known(c->client)) {
+		to_server(c);
 		return;
 	}
-	c->stage = CONNECT;
-	wait_for(c, &last_try);
+	/* nothing is read, and nothing ends it, until there is an answer */
+	c->stage = RESOLVE;
+	c->waiter.ready = asked;
+	where_ask(c->client, &c->waiter);
 	settle(c, true);
 }
 

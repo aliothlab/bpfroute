@@ -20,11 +20,20 @@ struct origin origin_of(const struct sockaddr_in6 *peer, const char *inbound)
 	return o;
 }
 
-bool origin_declare(int fd, const struct origin *o)
+static bool declare(int fd, int option, const void *value, socklen_t n)
 {
-	if (!conf.origin ||
-	    !setsockopt(fd, SOL_BPFROUTE, BPFROUTE_ORIGIN, o, sizeof(*o)))
+	if (!setsockopt(fd, SOL_BPFROUTE, option, value, n))
 		return true;
 	pr_warn_ratelimited("not taken: %s", strerror(errno));
 	return false;
+}
+
+bool origin_declare(int fd, const struct origin *o)
+{
+	return !conf.origin || declare(fd, BPFROUTE_ORIGIN, o, sizeof(*o));
+}
+
+bool outbound_declare(int fd, const char name[OUT_NAME])
+{
+	return declare(fd, BPFROUTE_OUTBOUND, name, OUT_NAME);
 }
