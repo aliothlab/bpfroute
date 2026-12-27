@@ -552,6 +552,8 @@ def tests_stop():
         for command in ("stat", "flush", f"route {FOREIGN[4]}", "route example.com"):
             got = sh(f"bpfroute {command} 2>&1; echo $?")
             check(f"meanwhile bpfroute {command} says that none runs", got == "bpfroute: bpfroute is not running\n1", got)
+        got = sh(f"{NOT_ROOT} bpfroute stat 2>&1; echo $?")
+        check("and so it does to somebody who is not root", got == "bpfroute: bpfroute is not running\n1", got)
         for who, src, v, proto, fn in everyone[:4]:
             got = at(src, fn, FOREIGN[v], 80)
             check(f"meanwhile {who} {proto} {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)

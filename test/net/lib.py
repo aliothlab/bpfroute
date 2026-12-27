@@ -850,6 +850,7 @@ def named_by(src_name, src, suffix, resolvers, out, answer):
 
 # ---- the sources
 
+NOT_ROOT = "setpriv --reuid=b --regid=b --clear-groups"
 HOST_DEFAULT = (None, None)
 HOST_DIRECT = (None, "tproxy-direct")
 HOST_HK = (None, "tproxy-hk")

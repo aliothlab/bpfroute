@@ -332,7 +332,7 @@
 | EXCH-05 | 新配置里没有了 `main`，停在同一时刻；在那里被 SIGKILL | 旧程序照旧把新的、开着的连接交给 `main` 的代理 | R2 R7 |
 | EXCH-06 | 新配置换了路由规则的优先级和表，停在同一时刻，被 SIGKILL，再来一次，最后走完 | 停住和被杀之后 UDP 照旧到得了代理；走完之后只剩新的规则和路由 | R7 W3 |
 | STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站 | R7 R8；`systemd.service(5)` 的 `FileDescriptorStoreMax=`、`RestartKillSignal=`；`kernel/bpf/inode.c:bpf_free_inode` |
-| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；命令说没有在运行；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
+| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；命令说没有在运行，对不是 root 的也是；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
 | STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
 | STOP-04 | `stop` 之后马上 `start` | 照常分流 | R8 |
 | STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop`；守护进程被杀、还没有重新启动时 `stop`，隔 0 到 0.3 秒各两次 | 前者原来的照常，后者本机不能发起连接；`stop` 之后没有一个程序还挂着，本机直连；再启动、停止一次之后规则、路由和 `accept_local` 也都还原 | R7 R8；`systemd.service(5)`：服务停了，描述符库就清空 |
@@ -432,6 +432,7 @@
 | SHOW-04 | `bpfroute route 地址`，本机两个单元里的同一个程序和容器先后问过甲、乙：都没有 `must`；甲有；都有 | 列出起作用的名字和问的是谁：只有最后问的那个；甲标着 `must`，乙是最后问的也列；两个都标着。一个名字一行，问的人都在这一行，同一个程序只写一次 | R9 W5 |
 | SHOW-05 | 清空后查一个地址；`bpfroute route 名字`，名字解析到它；同一个终端里再查这个地址 | 两次一样：按没有问过名字的程序算，问的人里没有这条命令自己。它问的什么都不记，轮流问共用地址的两个名字，`domain_conflict` 也不涨 | W5 |
 | SHOW-06 | 配置文件改了，还没有重启：`bpfroute route 地址`、`bpfroute route 名字`、`bpfroute stat`；改回去 | 地址问的是内核里正在用的那一份，照常；名字要按配置文本里的条件算，两份已经不同，所以说配置变了、要先重启，退出码 1，不去猜；`stat` 照常；改回去之后都照常 | W9 |
+| SHOW-07 | 服务在运行，不是 root 的用户运行 `bpfroute stat`、`flush`、`route 地址`、`route 名字` | 说没有权限、要 root，退出码 1；不说没在运行 | W9；`proc_pid_fd(5)`：跟着 `/run/bpfroute/bpf` 走到守护进程的描述符要有 ptrace 的权限，没有时是 `EACCES` |
 | STAT-03 | `bpfroute stat`；本机、容器、热点的正常连接和查询，被规则拒绝的 | 每个计数一行，名字和顺序同[计数](stat.md)；什么都不涨 | W9 |
 | STAT-04 | 代理停着：本机和容器的 TCP、UDP，经 TCP 的查询；代理回来 | 只有 `no_proxy` 涨，查询另加 `relay_failed`；回来之后不涨 | W9 |
 | STAT-05 | 上游不回答；容器一次问 400 个；重启服务 | 每问一次 `relay_timeout` 加一；128 个等到超时，272 个 `relay_busy`；重启后接着数 | W9 |

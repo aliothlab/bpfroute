@@ -28,8 +28,12 @@ int pin_open(const char *name)
 	char path[64];
 	int fd;
 
-	if (access(PIN_DIR, F_OK))
-		die("bpfroute is not running");
+	if (access(PIN_DIR, F_OK)) {
+		if (errno == ENOENT)
+			die("bpfroute is not running");
+		die(PIN_DIR ": %s%s", strerror(errno),
+		    geteuid() ? " (you must be root)" : "");
+	}
 	snprintf(path, sizeof(path), PIN_DIR "/%s", name);
 	fd = bpf_obj_get(path);
 	if (fd < 0)

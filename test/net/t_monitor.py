@@ -151,6 +151,10 @@ def tests_listing():
         open(path, "w").write(kept)
     got = sh(f"{rig.daemon} route reddit.com").splitlines()[:1]
     check("as it was: route answers again", got == ["reddit.com -> proton"], got)
+    case("SHOW-07")
+    for command in ("stat", "flush", f"route {FOREIGN[4]}", "route reddit.com"):
+        got = sh(f"{NOT_ROOT} {rig.daemon} {command} 2>&1; echo $?")
+        check(f"{command} by somebody who is not root: that is what it says", got == "bpfroute: /run/bpfroute/bpf: Permission denied (you must be root)\n1", got)
 
 UNITS = " ".join([*map(local_unit, ("main", "hk", "proton")), *map(server_unit, ("main", "proton"))])
 

@@ -16,7 +16,7 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 - 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
 - 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行。
 - 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`、`messages suppressed`。
-- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。
+- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`stat`、`route`、`flush` 要 root；不是 root 时说的是没有权限，只有真的没在运行才说 `bpfroute is not running`。
 
 | 级别 | 意思 |
 | --- | --- |
