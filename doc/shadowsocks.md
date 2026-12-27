@@ -73,7 +73,7 @@ DNS 被劫持时，对方能让代理断线，也看得见有人在连哪个域�
 
 和各用一个 systemd 单元相比，不一样的地方：
 
-- 守护进程多四项特权，只为启动它们：`CAP_SETUID`、`CAP_SETGID` 换用户，`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` 交给它们。不带着它们时，启动后马上丢掉；只有服务端时丢掉 `CAP_NET_RAW`。守护进程本来就有 `CAP_BPF` 和 `CAP_NET_ADMIN`，能改写全机的网络，多出来的主要是能换成别的用户。公网来的数据，它只读转发出去的 UDP 查询的应答；服务器的域名由客户端问；读网页请求的监测进程、读 TCP 查询的进程照旧一项都没有。
+- 守护进程多四项特权，只为启动它们：`CAP_SETUID`、`CAP_SETGID` 换用户（启动监测也要），`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` 交给它们。不带着它们时，启动后马上丢掉；只有服务端时丢掉 `CAP_NET_RAW`。守护进程本来就有 `CAP_BPF` 和 `CAP_NET_ADMIN`，能改写全机的网络，多出来的主要是能换成别的用户。公网来的数据，它只读转发出去的 UDP 查询的应答；服务器的域名由客户端问；读网页请求的监测进程、读 TCP 查询的进程照旧一项都没有。
 - 沙箱里最严的那一层是程序自己加的，不是 systemd 在它运行之前加的。从启动到加上之间，它只读过守护进程给的配置。
 - `/proc` 的内核参数和 `/proc` 里不是进程的部分（`ProtectKernelTunables=`、`ProcSubset=pid`）在它的文件系统里看得到，由 Landlock 和 seccomp 挡住。
 - `/tmp`、IPC 命名空间、cgroup 和守护进程是同一个。前两样用不到，打不开；cgroup 合在一起，`systemctl status` 里的内存和 CPU 是几个进程的和。

@@ -341,6 +341,20 @@ def main_caps():
     return status(sh(f"systemctl show -P MainPID {rig.daemon}"))[1]["CapPrm"]
 
 
+def remembers(pid, *secrets):
+    """Where in the memory of a process one of these is."""
+    found = []
+    with open(f"/proc/{pid}/mem", "rb", 0) as mem:
+        for line in open(f"/proc/{pid}/maps"):
+            first, last = (int(a, 16) for a in line.split()[0].split("-"))
+            if line.split()[1].startswith("rw"):
+                try:
+                    found += [line.split()[-1] for s in secrets if s in os.pread(mem.fileno(), last - first, first)]
+                except OSError:
+                    pass
+    return found
+
+
 def shut_in(key):
     """Each process as /proc shows it: what a unit of its own would have to say of it, and more."""
     for user in USERS:
@@ -366,6 +380,11 @@ def shut_in(key):
     got = {(who, f): at((None, None), read_as, pwd.getpwnam(who).pw_uid, f) for who in ("nobody", *USERS) for f in (KEY, "/sys/fs/bpf")}
     check("the key cannot be read by any of them", all(got[who, KEY] == "EACCES" for who in ("nobody", *USERS)), got)
     check("no file that bpfroute writes has a key", not sh(f"grep -laF '{key}' /run/bpfroute/*"), sh("ls -l /run/bpfroute"))
+    others = {p: open(f"/proc/{p}/comm").read().strip() for p in sh("cat /sys/fs/cgroup/system.slice/bpfroute.service/cgroup.procs").split()
+              if not re.match("bpfroute-", open(f"/proc/{p}/cmdline").read())}
+    check("a server remembers the key: it is found where it is", remembers(pid_of(SERVER_USER), base64.b64decode(key)), "")
+    found = {p: remembers(p, key.encode(), base64.b64decode(key)) for p in others}
+    check("nor has the memory of the daemon, of the monitor", len(others) == 2 and not any(found.values()), (others, found))
     check("the journal has no key", key not in sh("journalctl -o cat -u bpfroute"), "")
     got = main_caps()
     check("bpfroute has the four capabilities for them, and its own three", got == set(CAPS), got)
@@ -470,7 +489,10 @@ def tests_services():
     reconfigured(foreign(without))
     ok, pids = settled([]); got = main_caps()
     check("neither: no process", ok, pids)
-    check("and bpfroute has no more than it needs itself", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
+    check("and bpfroute has what it needs itself, and to start the monitor", got == {"BPF", "PERFMON", "NET_ADMIN", "SETUID", "SETGID"}, got)
+    reconfigured(re.sub(r"\tmonitor \{.*?\n\t\}\n", "", foreign(without), flags=re.S))
+    got = until(main_caps, {"BPF", "PERFMON", "NET_ADMIN"}, 20)
+    check("no monitor either: no more than it needs itself", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
     reconfigured(kept)
     ok, pids = settled()
     check("as it was: both", ok, pids)

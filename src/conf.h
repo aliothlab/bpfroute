@@ -12,7 +12,8 @@
 #define CONF_DIR "/etc/bpfroute"
 #define CONF_PATH CONF_DIR "/bpfroute.conf"
 #define DATA_DIR "/var/lib/bpfroute"
-/* of the programs of shadowsocks: see systemd/bpfroute.sysusers */
+/* of the children: see systemd/bpfroute.sysusers */
+#define MONITOR_USER "bpfroute-monitor"
 #define SERVER_USER "bpfroute-server"
 #define CLIENT_USER "bpfroute-client"
 /* 32 bytes in base64 */
@@ -126,6 +127,7 @@ struct conf {
 	__u32 rule_table;
 	__u32 dns_cache;
 	struct endpoint monitor;
+	__u32 monitor_uid;
 	char geoip[256];
 	/* these, and the names of ifs, may end in a * */
 	char (*lans)[IF_NAMESIZE];

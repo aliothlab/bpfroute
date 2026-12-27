@@ -1,2 +1,3 @@
+u! bpfroute-monitor - "bpfroute Monitor"
 u! bpfroute-server - "bpfroute Proxy Server"
 u! bpfroute-client - "bpfroute Proxy Client"

@@ -670,6 +670,11 @@ def tests_monitor():
         check("of the kernel programs the child holds the event stream and nine tables to read",
               bpf == ["anon_inode:bpf-map"] * 10, bpf)
         check("the child holds no file", not [f for f in fds if f.startswith("/") and not f.startswith("/dev/null")], fds)
+        uid, gid = field("Uid"), field("Gid")
+        got = sh(f"setpriv --reuid {uid} --regid {gid} --clear-groups --bounding-set=-all --inh-caps=-all --no-new-privs "
+                 "systemd-run --no-ask-password --wait touch /run/bpfroute-test-owned 2>&1; test -e /run/bpfroute-test-owned && echo done; rm -f /run/bpfroute-test-owned")
+        check("whoever is the user of the child, without capabilities, gets nothing run by systemd", "Access denied" in got and "done" not in got, (uid, got))
+        check("the child is a user of its own, in no other group", uid == sh("id -u bpfroute-monitor 2>&1") and not re.search(r"^Groups:\s*\d", status, re.M), status)
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",
                                   "-e", "trace=landlock_create_ruleset,landlock_add_rule,landlock_restrict_self,capset,prctl"])

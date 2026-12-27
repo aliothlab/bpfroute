@@ -584,6 +584,7 @@ static void parse_monitor(void)
 	}
 	if ((seen & 3) != 3)
 		fail("missing address or port in monitor");
+	conf->monitor_uid = user_id(MONITOR_USER);
 	close_block();
 }
 

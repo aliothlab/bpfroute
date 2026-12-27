@@ -13,12 +13,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <linux/capability.h>
 #include <linux/landlock.h>
 #include <malloc.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -1803,6 +1805,24 @@ static void allow(int ruleset, const char *path, __u64 access)
 	close(rule.parent_fd);
 }
 
+/* The message bus does whatever root asks it to, starting services included, and
+ * asks for no capability.
+ */
+static void become_user(void)
+{
+	const struct passwd *pw = getpwuid(conf.monitor_uid);
+
+	if (!pw)
+		die("no user %u", conf.monitor_uid);
+	if (setgroups(0, NULL) ||
+	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
+	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid))
+		die("cannot become " MONITOR_USER ": %s", strerror(errno));
+	endpwent();
+	/* another user means that it is asked for anew */
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+}
+
 /* From here on: no capability, no new socket to the network, and of the file
  * system only the message bus, which names the containers, the names of the
  * cgroups, and the directory of the address database to read.
@@ -1854,7 +1874,6 @@ static void serve(int seen, int parent, void (*release)(void))
 
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
-	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	seen = fcntl(seen, F_DUPFD, 5);
 	parent = fcntl(parent, F_DUPFD, 5);
 	release();
@@ -1884,6 +1903,7 @@ static void serve(int seen, int parent, void (*release)(void))
 	ls = http_listen();
 	if (!ring || ls < 0)
 		die("%s", strerror(errno));
+	become_user();
 	if (conf.geoip[0]) {
 		mm_open(&geo, conf.geoip);
 		if (!geo.p)

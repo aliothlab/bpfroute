@@ -7,17 +7,18 @@
 #include "../../src/conf.h"
 #include "../../src/hosts.h"
 
-/* In place of the one of libc: the users of the servers and the clients may not
- * be there where this is built.
+/* In place of the one of libc: the users of the children may not be there
+ * where this is built.
  */
 struct passwd *getpwnam(const char *name)
 {
 	static struct passwd pw;
 
-	pw.pw_uid = !strcmp(name, SERVER_USER) ? 901 :
-		    !strcmp(name, CLIENT_USER) ? 902 :
-		    !strcmp(name, "nobody")    ? 65534 :
-						 0;
+	pw.pw_uid = !strcmp(name, SERVER_USER)	? 901 :
+		    !strcmp(name, CLIENT_USER)	? 902 :
+		    !strcmp(name, MONITOR_USER) ? 903 :
+		    !strcmp(name, "nobody")	? 65534 :
+						  0;
 	return pw.pw_uid || !strcmp(name, "root") ? &pw : NULL;
 }
 

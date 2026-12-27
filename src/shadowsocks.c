@@ -303,6 +303,9 @@ void shadowsocks_init(void)
 		watch_hosts();
 		prepare(&roles[1], conf.client_uid);
 	}
+	/* the monitor has a user of its own too */
+	if (conf.monitor.port)
+		unused &= ~CAPS_USER;
 	for (r = roles; r < end; r++)
 		if (r->uid)
 			unused &= ~(CAPS_USER | r->caps);
