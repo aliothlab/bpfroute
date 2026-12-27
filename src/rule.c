@@ -24,6 +24,7 @@ struct set {
 	char name[SET_NAME];
 	bool domain;
 	bool used;
+	int line; /* where it is declared */
 	__u64 bits;
 	struct net *nets;
 	size_t nnets;
@@ -141,6 +142,7 @@ void read_sets(void)
 		memset(set, 0, sizeof(*set));
 		strcpy(set->name, lex.word);
 		set->domain = domain;
+		set->line = lex.line;
 		next();
 		expect(T_OPEN, "{");
 		for (;;) {
@@ -776,9 +778,11 @@ void rules_finish(void)
 	size_t i;
 
 	for (set = sets; set < sets + nsets; set++) {
-		if (!set->used)
+		if (!set->used) {
+			lex.line = set->line;
 			fail("%s %s is not used",
 			     set->domain ? "domain" : "ipset", set->name);
+		}
 		for (i = 0; i < set->nnets; i++) {
 			net = push(into->nets, into->nnets);
 			net->net = set->nets[i];

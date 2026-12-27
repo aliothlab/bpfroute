@@ -28,7 +28,7 @@
 
 static struct conf *into;
 /* where these stand, for what is wrong only with all of the file */
-static int cache_line, numbers_line;
+static int cache_line, numbers_line, out_lines[OUT_MAX];
 
 /* What keys of more than one block have. */
 
@@ -753,6 +753,7 @@ static void read_outbounds(void)
 						"final" };
 	struct conf_out *o;
 	unsigned int i;
+	int line;
 
 	while (!closed()) {
 		check_name("outbound", OUT_NAME);
@@ -764,13 +765,18 @@ static void read_outbounds(void)
 		if (into->nouts == OUT_MAX)
 			fail("more than %d outbounds", OUT_MAX);
 		o = &into->outs[into->nouts];
+		out_lines[into->nouts] = lex.line;
 		strcpy(o->name, lex.word);
 		next();
 		read_outbound(o);
 		into->nouts++;
 	}
-	for (o = into->outs; o < into->outs + into->nouts; o++)
-		find_resolver(o);
+	line = lex.line;
+	for (i = 0; i < (unsigned int)into->nouts; i++) {
+		lex.line = out_lines[i];
+		find_resolver(&into->outs[i]);
+	}
+	lex.line = line;
 }
 
 /* all of the file */
@@ -930,8 +936,10 @@ static void finish(unsigned int seen)
 		fail("dns-cache keeps the answers of hijacked queries: no rule of dns hijacks");
 	}
 	for (o = 0; o < into->nouts; o++) {
-		if (!into->outs[o].used)
+		if (!into->outs[o].used) {
+			lex.line = out_lines[o];
 			fail("outbound %s is not used", into->outs[o].name);
+		}
 		alone |= into->outs[o].oifname[0];
 	}
 	if (into->rule_priority && !into->rule_table && !alone) {
