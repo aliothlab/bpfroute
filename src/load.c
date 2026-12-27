@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include "exits.h"
 #include "load.h"
 #include "net.h"
 #include "records.h"
@@ -213,11 +214,37 @@ static void drop_unwanted_links(void)
 		free(wanted[--nwanted]);
 }
 
+static struct exit_routing exit_routing(const struct conf_out *o)
+{
+	struct exit_routing e = {};
+
+	if (!o->mark)
+		return e;
+	memcpy(e.name, o->name, sizeof(e.name));
+	strcpy(e.oifname, o->oifname);
+	e.priority = conf.rule_priority;
+	e.mark = o->mark;
+	e.table = o->table;
+	return e;
+}
+
+/* The interface and the table of an outbound are nothing that its programs know. */
+static bool same_exit(const struct conf_out *o)
+{
+	const struct exit_routing is = exit_routing(o);
+	__u32 i;
+
+	for (i = 0; i < OUT_MAX; i++)
+		if (exits_same(&state.exits[i], &is))
+			return true;
+	return !o->mark;
+}
+
 /* An outbound keeps its place in the list for as long as it has the same name,
- * port and owner, wherever the configuration has it: what the kernel knows of
- * the flows names outbounds by their place. A place that goes to another
- * outbound gets another gen, and what was noted with the one before means
- * nothing from then on, whichever program wrote it.
+ * port, owner and interface, wherever the configuration has it: what the kernel
+ * knows of the flows names outbounds by their place. A place that goes to
+ * another outbound gets another gen, and what was noted with the one before
+ * means nothing from then on, whichever program wrote it.
  */
 static void place_outbounds(void)
 {
@@ -245,7 +272,8 @@ static void place_outbounds(void)
 			if (!strncmp(was_names[j], o->name, OUT_NAME) &&
 			    was[j].port == o->port &&
 			    was[j].owned == o->owned &&
-			    was[j].owner == o->owner)
+			    was[j].owner == o->owner &&
+			    was[j].mark == o->mark && same_exit(o))
 				break;
 		to[i] = j;
 		if (j < OUT_MAX)
@@ -270,6 +298,7 @@ static void place_outbounds(void)
 			.owned = placed[i].owned,
 			.owner = placed[i].owner,
 			.gen = was[i].gen + new_place[i],
+			.mark = placed[i].mark,
 		};
 	}
 	for (i = 0; i < (__u32)conf.nroutes; i++)
@@ -341,10 +370,33 @@ static void note_routing(void)
 	state.now = routing;
 }
 
+/* the same for those of the outbounds */
+static void note_exits(void)
+{
+	struct exit_routing was[OUT_MAX];
+	bool any = false;
+	__u32 i;
+
+	memcpy(was, state.exits, sizeof(was));
+	for (i = 0; i < OUT_MAX; i++) {
+		any |= state.exits_before[i].mark;
+		state.exits[i] = exit_routing(&conf.outs[i]);
+		if (state.exits[i].mark)
+			state.exits[i].gen = outs[i].gen;
+	}
+	if (!any)
+		memcpy(state.exits_before, was, sizeof(was));
+	exits_set(state.exits, state.exits_before);
+	if (any)
+		exits_forget(was);
+}
+
 static void drop_routing_before(void)
 {
 	net_remove_routing(&state.before);
+	exits_replaced();
 	state.before = (struct routing){};
+	memset(state.exits_before, 0, sizeof(state.exits_before));
 	state_write(&state);
 }
 
@@ -435,7 +487,7 @@ static void fill(void)
 	struct table *t = calloc(1, sizeof(*t));
 	__u64 *ports = calloc(1 << 16, sizeof(*ports));
 	struct bpf_program *prog;
-	__u32 i, p, nports = 0;
+	__u32 i, p, nports = 0, nexits = 0;
 	int nprogs = 0;
 	struct lpm4 k4;
 	struct lpm6 k6;
@@ -453,6 +505,8 @@ static void fill(void)
 			ports[p] |= conf.ports[i].bits;
 	for (p = 0; p < 1 << 16; p++)
 		nports += ports[p] != 0;
+	for (i = 0; i < (__u32)conf.nouts; i++)
+		nexits += conf.outs[i].mark != 0;
 
 	bpf_map__set_max_entries(skel->maps.flow_events, conf.monitor.port ?
 								 EVENT_RING :
@@ -480,6 +534,11 @@ static void fill(void)
 				 at_least_one(conf.nins));
 	bpf_map__set_max_entries(skel->maps.server_ports,
 				 at_least_one(conf.nins));
+	bpf_map__set_max_entries(skel->maps.exits, nexits ? OUT_MAX : 1);
+	bpf_map__set_max_entries(skel->maps.exit_marks, at_least_one(nexits));
+	bpf_map__set_max_entries(skel->maps.exit_links, at_least_one(nexits));
+	bpf_map__set_max_entries(skel->maps.exit_addrs,
+				 at_least_one(nexits * ADDRS_OF_EXIT));
 	bpf_map__set_max_entries(skel->maps.by_port, at_least_one(nports));
 	bpf_map__set_max_entries(skel->maps.lpm4_pages, t->nlpm4_pages);
 	bpf_map__set_max_entries(skel->maps.lpm4, at_least_one(t->nlpm4));
@@ -610,6 +669,10 @@ void prog_load(const char *config)
 		out = i;
 		if (port)
 			map_set(skel->maps.proxy_ports, &port, &out);
+		if (outs[i].mark) {
+			map_set(skel->maps.exit_marks, &outs[i].mark, &out);
+			cfg->exits = 1;
+		}
 	}
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf.hijacks) {
@@ -627,6 +690,7 @@ void prog_load(const char *config)
 	if (conf.mark_tproxy)
 		state.accept_local = accept_local();
 	note_routing();
+	note_exits();
 	state.abi = ABI;
 	state.relay_port = cfg->relay_port;
 	state.digest = conf.digest;
@@ -775,6 +839,8 @@ void prog_unload(void)
 	char path[300];
 	unsigned int i, n = 0;
 
+	/* while the programs still hold back what has no other way */
+	exits_remove();
 	while (dir && (e = readdir(dir))) {
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
 		if (e->d_type != DT_REG)

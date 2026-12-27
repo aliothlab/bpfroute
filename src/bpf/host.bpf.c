@@ -4,7 +4,7 @@
  */
 #include "identity.h"
 #include "events.h"
-#include "flow.h"
+#include "exit.h"
 
 /* What the kernel takes from a program that decides over what is sent. The last
  * is a packet that is lost on the way, not one that may not go: who sent it is
@@ -17,14 +17,45 @@ enum { REFUSED, SENT, LOST };
  */
 #define OUT_LOST 0xfd
 
+/* What connect() or sendmsg() decided for this datagram, if that or what the rules
+ * say now leaves by an interface of its own: it has the source for the one or the
+ * other already.
+ */
+static __noinline void as_asked(const struct sock_info *info __arg_nonnull,
+				const struct pkt *p __arg_nonnull,
+				struct flow *nf __arg_nonnull)
+{
+	struct held held = info->held;
+	struct endpoint to = {
+		.ip = p->key.daddr,
+		.port = p->key.dport,
+	};
+	struct flow_key any;
+	struct flow *asked;
+
+	from_any(&any, &p->key);
+	asked = flow_lookup(&host_flows, &any);
+	if (asked && asked->kind == FLOW_ASKED &&
+	    asked->noted.source == nf->noted.source) {
+		held.out = asked->out;
+		held.rule = asked->rule;
+	} else if (!held.there || !same_addr(&held.to, &to) ||
+		   !flow_valid(held.out, held.gen)) {
+		return;
+	}
+	if (!exit_of(held.out) && !exit_of(nf->out))
+		return;
+	nf->out = held.out;
+	nf->rule = held.rule;
+}
+
 static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 					 struct sock_info *info,
 					 const struct pkt *p,
 					 struct flow *entry, __u32 now)
 {
 	__u64 cookie = bpf_get_socket_cookie(skb), bits;
-	struct flow nf = {};
-	__u32 rule = RULE_MAX;
+	struct flow nf = { .rule = RULE_MAX };
 	struct flow_event *event;
 	int noted;
 
@@ -38,12 +69,14 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	if (info->forced) {
 		nf.out = info->forced - 1;
 	} else {
-		rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
-					       IPPROTO_UDP, info->process,
-					       asking_program(info)));
-		nf.out = out_of(rule);
+		nf.rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
+						  IPPROTO_UDP, info->process,
+						  asking_program(info)));
+		nf.out = out_of(nf.rule);
 	}
 	nf.noted.source = cookie;
+	if (cfg.exits)
+		as_asked(info, p, &nf);
 	nf.gen = gen_of(nf.out);
 	noted = flow_write(&host_flows, &p->key, &nf, now, entry);
 	if (noted == FLOW_LOST)
@@ -53,7 +86,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 		event_set_sock(event, info, bits);
 		event->cookie = cookie;
 		event->key = p->key;
-		event->rule = rule;
+		event->rule = nf.rule;
 		event->out = nf.out;
 		event_submit(event);
 	}
@@ -205,6 +238,10 @@ int host_egress(struct __sk_buff *skb)
 		count(STAT_RP_FILTER);
 		return REFUSED;
 	}
+	if (tcp && !inside && info && info->held.there &&
+	    (!flow_valid(info->held.out, info->held.gen) ||
+	     !leaves_by_exit(info->held.out, ifindex)))
+		return REFUSED;
 	if (tcp && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
 	/* a connection begun while nothing decided connections stays in */
@@ -255,6 +292,8 @@ int host_egress(struct __sk_buff *skb)
 	out = datagram_out(skb, info, &p, entry, now);
 	if (out == OUT_LOST)
 		return LOST;
+	if (exit_of(out))
+		return leaves_by_exit(out, ifindex) ? SENT : REFUSED;
 	if (!proxy(out))
 		return out == OUT_REJECT ? REFUSED : SENT;
 	if (!bpf_map_lookup_elem(&uplinks, &ifindex)) {
@@ -263,6 +302,36 @@ int host_egress(struct __sk_buff *skb)
 	}
 	skb->mark = cfg.mark_tproxy;
 	return SENT;
+}
+
+/* sendmsg() does not know yet which address it answers from. If the peer came by
+ * the interface of an outbound, that is not the one the table main would take.
+ */
+static __noinline void note_peer(struct __sk_buff *skb,
+				 const struct flow_key *key __arg_nonnull,
+				 __u32 now)
+{
+	__u32 ifindex = skb->ifindex;
+	__u8 *out = bpf_map_lookup_elem(&exit_links, &ifindex);
+	struct flow nf = { .kind = FLOW_INBOUND, .out = OUT_LOCAL }, *there;
+	struct flow_key any;
+
+	if (out && bpf_map_lookup_elem(&local_addrs, &key->saddr)) {
+		nf.to.ip = key->saddr;
+		nf.out = *out;
+	}
+	nf.gen = gen_of(nf.out);
+	nf.noted.source = bpf_get_socket_cookie(skb);
+	from_any(&any, key);
+	there = flow_find(&host_flows, &any);
+	if (there && !flow_idle(there, now) &&
+	    flow_valid(there->out, there->gen) &&
+	    (there->kind != FLOW_INBOUND ||
+	     same_ip(&there->to.ip, &nf.to.ip))) {
+		noted_change(&there->noted, now, 0);
+		return;
+	}
+	flow_write(&host_flows, &any, &nf, now, there);
 }
 
 /* What somebody else started must be answered the way it came in. A flow this
@@ -318,8 +387,62 @@ int host_ingress(struct __sk_buff *skb)
 			event_set_interface(event, skb->ifindex);
 			event_submit(event);
 		}
+	} else {
+		return 1;
 	}
+	if (cfg.exits)
+		note_peer(skb, &key, now);
 	return 1;
+}
+
+/* The outbound whose interface has the source of a packet of this host. */
+static __always_inline __u8 *exit_of_source(struct __sk_buff *skb)
+{
+	struct ip from;
+	__be32 v4;
+
+	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+		if (bpf_skb_load_bytes_relative(
+			    skb, offsetof(struct iphdr, saddr), &v4, sizeof(v4),
+			    BPF_HDR_START_NET))
+			return NULL;
+		map4(&from, v4);
+	} else if (skb->protocol != bpf_htons(ETH_P_IPV6) ||
+		   bpf_skb_load_bytes_relative(
+			   skb, offsetof(struct ipv6hdr, saddr), &from,
+			   sizeof(from), BPF_HDR_START_NET)) {
+		return NULL;
+	}
+	return bpf_map_lookup_elem(&exit_addrs, &from);
+}
+
+/* Whether an interface that outbounds have for themselves lets the packet go
+ * here. What a tunnel has put a LAN host's into comes from nowhere. This host's
+ * own were held against it in host_egress, but what the kernel says by itself
+ * belongs to no socket: that a connection is no more. To a LAN that may come
+ * from any address.
+ *
+ * The first interface that a packet leaves by is that of its route. A bridge, a
+ * bond or a VLAN passes it on to the one below, which is not asked again:
+ * tc_index stays with the packet until a tunnel makes another one of it.
+ */
+static __noinline bool may_leave(struct __sk_buff *skb)
+{
+	__u32 ifindex = skb->ifindex, mark = skb->mark;
+	bool own = !skb->ingress_ifindex;
+	__u8 *out;
+
+	if (skb->tc_index == LEAVES_RIGHT)
+		return true;
+	out = own ? exit_of_source(skb) :
+		    bpf_map_lookup_elem(&exit_marks, &mark);
+	if (!out)
+		return true;
+	if (!(own && bpf_map_lookup_elem(&by_iif, &ifindex)) &&
+	    !leaves_by_exit(*out, ifindex))
+		return false;
+	skb->tc_index = LEAVES_RIGHT;
+	return true;
 }
 
 /* What is meant for a proxy turns back into this host, where the routing rule
@@ -331,6 +454,8 @@ int uplink_egress(struct __sk_buff *skb)
 	__u32 ifindex = skb->ifindex, *framing;
 	struct ethhdr eth = {};
 
+	if (cfg.exits && !may_leave(skb))
+		return TCX_DROP;
 	if (!cfg.mark_tproxy || skb->mark != cfg.mark_tproxy)
 		return TCX_NEXT;
 	/* a LAN host's packet with this mark and on its way out: the routing

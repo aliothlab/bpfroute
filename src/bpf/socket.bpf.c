@@ -4,6 +4,7 @@
  */
 #include "identity.h"
 #include "events.h"
+#include "exit.h"
 #include "takeover.h"
 
 SEC("cgroup/sock_create")
@@ -204,8 +205,162 @@ static __always_inline bool to_proxy_port(const struct endpoint *dst)
 	       bpf_map_lookup_elem(&proxy_ports, &port);
 }
 
+/* The source of a datagram, or zero if anything will do; alone: it may have no
+ * other. undecided: datagrams() has to be asked, matched is what it needs.
+ */
+struct source {
+	__u64 matched;
+	struct ip ip;
+	bool alone;
+	bool undecided;
+};
+
+static __always_inline int unreachable(void)
+{
+	return cannot(ENETUNREACH);
+}
+
+/* The mark of an outbound takes the place of what the socket has of its own, which
+ * it gets back with 0.
+ */
+static __noinline bool set_mark(struct bpf_sock_addr *ctx,
+				struct sock_info *info __arg_nonnull,
+				__u32 mark)
+{
+	struct bpf_sock *sk = ctx->sk;
+	__u32 is, own;
+
+	if (!sk)
+		return false;
+	is = sk->mark;
+	own = info->marked && info->marked == is ? info->mark_was : is;
+	info->mark_was = own;
+	info->marked = mark;
+	if (!mark)
+		mark = own;
+	return mark == is ||
+	       !bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+}
+
+/* The socket goes some other way than by the interface of an outbound. */
+static __always_inline bool give_back(struct bpf_sock_addr *ctx,
+				      struct sock_info *info)
+{
+	info->held.there = 0;
+	return !info->marked || set_mark(ctx, info, 0);
+}
+
+/* sendmsg() took the mark from the socket before it asked: what does not go with
+ * that is refused. If nothing else needs the mark, the next one will go.
+ */
+static __always_inline int other_mark(struct bpf_sock_addr *ctx,
+				      struct sock_info *info, bool connected)
+{
+	if (!connected)
+		set_mark(ctx, info, 0);
+	return refuse();
+}
+
+static __noinline int by_exit(struct bpf_sock_addr *ctx,
+			      struct sock_info *info __arg_nonnull, __u8 out,
+			      __u32 mark, bool v4, bool connecting,
+			      struct source *from __arg_nonnull)
+{
+	struct bpf_sock *sk = ctx->sk;
+	__u32 i = out;
+	struct exit now;
+	struct ip at;
+
+	if (!sk || !published(&exits, &i, &now))
+		return refuse();
+	from->ip = v4 ? now.v4 : now.v6;
+	if (!now.ifindex || is_zero(&from->ip)) {
+		count(STAT_OIF_DOWN);
+		return unreachable();
+	}
+	if (sk->bound_dev_if && sk->bound_dev_if != now.ifindex)
+		return unreachable();
+	if (!connecting) {
+		if (info->marked && info->marked != mark)
+			return other_mark(ctx, info,
+					  sk->state == BPF_TCP_ESTABLISHED);
+		from->alone = true;
+		return 1;
+	}
+	sock_address(sk, &at);
+	if (!is_zero(&at) && !(is_v4(&at) && !at.a[3]) &&
+	    !same_ip(&at, &from->ip))
+		return unreachable();
+	return set_mark(ctx, info, mark) ? 1 : refuse();
+}
+
+/* Datagrams are decided where they leave, once they have a source. If some
+ * outbound leaves by an interface of its own, the source depends on what is
+ * decided, so that is done here, and host_egress goes by it.
+ */
+static __noinline int datagrams(struct bpf_sock_addr *ctx,
+				const struct endpoint *dst __arg_nonnull,
+				bool connecting,
+				struct source *from __arg_nonnull)
+{
+	struct flow_key any = {
+		.daddr = dst->ip,
+		.dport = dst->port,
+		.proto = IPPROTO_UDP,
+	};
+	struct bpf_sock *sk = ctx->sk;
+	struct flow nf = { .kind = FLOW_ASKED }, *there;
+	__u32 now = seconds();
+	struct sock_info *info;
+	struct outbound *o;
+	bool connected;
+
+	info = sk ? bpf_sk_storage_get(&sock_info, sk, NULL, 0) : NULL;
+	if (!info)
+		return refuse();
+	connected = sk->state == BPF_TCP_ESTABLISHED;
+	any.sport = bpf_htons(sk->src_port);
+	nf.noted.source = bpf_get_socket_cookie(ctx);
+	there = any.sport ? flow_find(&host_flows, &any) : NULL;
+	if (there && !flow_idle(there, now) &&
+	    flow_valid(there->out, there->gen) &&
+	    (there->kind == FLOW_INBOUND ||
+	     there->noted.source == nf.noted.source)) {
+		noted_change(&there->noted, now, 0);
+		copy_aligned(&nf, there, sizeof(nf), 8);
+	} else {
+		nf.rule = info->forced ? RULE_MAX : rule_of(from->matched);
+		nf.out = info->forced ? info->forced - 1 : out_of(nf.rule);
+		nf.gen = gen_of(nf.out);
+		if (!connecting &&
+		    flow_write(&host_flows, &any, &nf, now, there) == FLOW_LOST)
+			return refuse();
+	}
+	o = exit_of(nf.out);
+	/* the kernel would leave the socket the source that it has */
+	if (connecting && connected && info->marked != (o ? o->mark : 0))
+		return refuse();
+	if (connecting && nf.kind == FLOW_ASKED) {
+		info->held.to = *dst;
+		info->held.gen = nf.gen;
+		info->held.rule = nf.rule;
+		info->held.out = nf.out;
+		info->held.there = 1;
+	}
+	if (o && (connecting || nf.kind == FLOW_ASKED))
+		return by_exit(ctx, info, nf.out, o->mark, is_v4(&dst->ip),
+			       connecting, from);
+	from->ip = nf.to.ip;
+	if (!info->marked)
+		return 1;
+	if (!connecting)
+		return other_mark(ctx, info, connected);
+	return set_mark(ctx, info, 0) ? 1 : refuse();
+}
+
 static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
-			       bool connecting)
+			       bool connecting,
+			       struct source *from __arg_nonnull)
 {
 	bool tcp = ctx->protocol == IPPROTO_TCP;
 	struct bpf_sock *sk = ctx->sk;
@@ -265,6 +420,8 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	here = addr_is_local(&dst->ip);
 	if (here && to_proxy_port(dst))
 		return refuse();
+	if (here && connecting && !give_back(ctx, info))
+		return refuse();
 	via = *dst;
 	matched = info->bits | dst_bits(&dst->ip, dst->port, ctx->protocol,
 					info->process, asking_program(info));
@@ -273,6 +430,8 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 			count(STAT_QUERY_DROPPED);
 			return refuse();
 		}
+		if (connecting && !give_back(ctx, info))
+			return refuse();
 		info->asked = *dst;
 		info->relay = via;
 		info->hijacked = 1;
@@ -285,8 +444,13 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	}
 	if (tcp)
 		info->hijacked = 0;
-	if (here || !tcp)
+	if (here || (!tcp && !cfg.exits))
 		return 1;
+	if (!tcp) {
+		from->matched = matched;
+		from->undecided = true;
+		return 1;
+	}
 
 	rule = info->forced ? RULE_MAX : rule_of(matched);
 	out = info->forced ? info->forced - 1 : out_of(rule);
@@ -303,6 +467,16 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		event->out = out;
 		event_submit(event);
 	}
+	o = exit_of(out);
+	if (o) {
+		info->held.gen = o->gen;
+		info->held.out = out;
+		info->held.there = 1;
+		return by_exit(ctx, info, out, o->mark, is_v4(&dst->ip), true,
+			       from);
+	}
+	if (!give_back(ctx, info))
+		return refuse();
 	o = proxy(out);
 	if (!o)
 		return out < OUT_MAX ? 1 : refuse();
@@ -374,23 +548,27 @@ static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
 	return bpf_map_lookup_elem(&local_addrs, from);
 }
 
-static __always_inline int outgoing4(struct bpf_sock_addr *ctx, bool connecting)
+static __always_inline int outgoing4(struct bpf_sock_addr *ctx, bool connecting,
+				     struct source *from)
 {
 	struct endpoint dst;
 
 	get4(ctx, &dst);
-	if (!outgoing(ctx, &dst, connecting))
+	if (!outgoing(ctx, &dst, connecting, from) ||
+	    (from->undecided && !datagrams(ctx, &dst, connecting, from)))
 		return 0;
 	put4(ctx, &dst);
 	return 1;
 }
 
-static __always_inline int outgoing6(struct bpf_sock_addr *ctx, bool connecting)
+static __always_inline int outgoing6(struct bpf_sock_addr *ctx, bool connecting,
+				     struct source *from)
 {
 	struct endpoint dst;
 
 	get6(ctx, &dst);
-	if (!outgoing(ctx, &dst, connecting))
+	if (!outgoing(ctx, &dst, connecting, from) ||
+	    (from->undecided && !datagrams(ctx, &dst, connecting, from)))
 		return 0;
 	put6(ctx, &dst);
 	return 1;
@@ -399,13 +577,17 @@ static __always_inline int outgoing6(struct bpf_sock_addr *ctx, bool connecting)
 SEC("cgroup/connect4")
 int connect4(struct bpf_sock_addr *ctx)
 {
-	return outgoing4(ctx, true);
+	struct source from = {};
+
+	return outgoing4(ctx, true, &from);
 }
 
 SEC("cgroup/connect6")
 int connect6(struct bpf_sock_addr *ctx)
 {
-	return outgoing6(ctx, true);
+	struct source from = {};
+
+	return outgoing6(ctx, true, &from);
 }
 
 /* connect() took the loopback address as the source of a socket whose queries
@@ -425,16 +607,23 @@ static __always_inline bool stuck_on_loopback(struct bpf_sock_addr *ctx,
 SEC("cgroup/sendmsg4")
 int sendmsg4(struct bpf_sock_addr *ctx)
 {
+	struct source chosen = {};
 	struct endpoint to;
 	struct ip from;
 
-	if (!outgoing4(ctx, false))
+	if (!outgoing4(ctx, false, &chosen))
 		return 0;
 	get4(ctx, &to);
 	if (ctx->msg_src_ip4) {
 		map4(&from, ctx->msg_src_ip4);
+		if (chosen.alone && !same_ip(&from, &chosen.ip))
+			return unreachable();
 		if (stuck_on_loopback(ctx, &from, &to))
 			ctx->msg_src_ip4 = 0;
+		return 1;
+	}
+	if (!is_zero(&chosen.ip)) {
+		ctx->msg_src_ip4 = chosen.ip.a[3];
 		return 1;
 	}
 	if (answers_from(ctx, &to, &from) && is_v4(&from))
@@ -445,10 +634,11 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 SEC("cgroup/sendmsg6")
 int sendmsg6(struct bpf_sock_addr *ctx)
 {
+	struct source chosen = {};
 	struct endpoint to;
 	struct ip from;
 
-	if (!outgoing6(ctx, false))
+	if (!outgoing6(ctx, false, &chosen))
 		return 0;
 	get6(ctx, &to);
 	from.a[0] = ctx->msg_src_ip6[0];
@@ -456,9 +646,13 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 	from.a[2] = ctx->msg_src_ip6[2];
 	from.a[3] = ctx->msg_src_ip6[3];
 	if (!is_zero(&from)) {
+		if (chosen.alone && !same_ip(&from, &chosen.ip))
+			return unreachable();
 		if (!stuck_on_loopback(ctx, &from, &to))
 			return 1;
 		__builtin_memset(&from, 0, sizeof(from));
+	} else if (!is_zero(&chosen.ip)) {
+		from = chosen.ip;
 	} else {
 		if (!answers_from(ctx, &to, &from) || is_v4(&from))
 			return 1;

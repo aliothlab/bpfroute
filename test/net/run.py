@@ -9,7 +9,7 @@ import argparse, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
 from lib import RUN, Log, find_relay, gateways, rig
-import t_dns, t_ipv6, t_leak, t_log, t_monitor, t_older, t_robust, t_route, t_shadowsocks, t_socket, t_stat, t_unit
+import t_dns, t_ipv6, t_leak, t_log, t_monitor, t_oifname, t_older, t_robust, t_route, t_shadowsocks, t_socket, t_stat, t_unit
 
 SECTIONS = {
     "destination": t_route.tests_destination,
@@ -55,6 +55,14 @@ SECTIONS = {
     "inbound": t_shadowsocks.tests_inbound,
     "listen": t_shadowsocks.tests_listen,
     "services": t_shadowsocks.tests_services,
+    "oifname": t_oifname.tests_oifname,
+    "oif-eth": t_oifname.tests_oif_eth,
+    "oif-stacked": t_oifname.tests_oif_stacked,
+    "oif-link": t_oifname.tests_oif_link,
+    "oif-networkd": t_oifname.tests_oif_networkd,
+    "oif-churn": t_oifname.tests_oif_churn,
+    "oif-leak": t_oifname.tests_oif_leak,
+    "oif-change": t_oifname.tests_oif_change,
     "leak": t_leak.tests_leak,
 }
 

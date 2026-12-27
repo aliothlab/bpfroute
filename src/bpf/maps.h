@@ -274,6 +274,43 @@ struct {
 	__type(value, struct outbound);
 } outbounds __weak SEC(".maps");
 
+/* the interfaces that outbounds leave by, by their places; none if none does */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, PUBLISHED(struct exit));
+} exits __weak SEC(".maps");
+
+/* the outbound that a mark stands for */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u8);
+} exit_marks __weak SEC(".maps");
+
+/* the first outbound that leaves by an interface */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u8);
+} exit_links __weak SEC(".maps");
+
+/* the outbound that leaves by the interface with an address, if no other
+ * interface of one has it as well
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_RHASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 1);
+	__type(key, struct ip);
+	__type(value, __u8);
+} exit_addrs __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);

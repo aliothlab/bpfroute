@@ -36,6 +36,10 @@ struct conf_out {
 	bool used;
 	__u16 port;
 	__u32 owner;
+	/* the interface it leaves by, and what makes the kernel choose that */
+	char oifname[IF_NAMESIZE];
+	__u32 mark;
+	__u32 table;
 	struct endpoint server;
 	char *host;
 	char resolver[OUT_NAME];

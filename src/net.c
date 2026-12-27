@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* The interfaces, the addresses, the routing rule and its routes, as rtnetlink
- * tells of them: programs are attached to what appears, and what is removed
- * by others is restored.
+ * tells of them: programs are attached to what appears, and what is removed by
+ * others is restored. The rules and routes of an outbound are in exits.c.
  */
 #define pr_fmt(fmt) "net: " fmt
 #include <errno.h>
@@ -18,6 +18,7 @@
 #include <linux/rtnetlink.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include "exits.h"
 #include "load.h"
 #include "net.h"
 
@@ -54,17 +55,17 @@ static time_t retry;
 static bool routing_lost;
 static bool routing_failed;
 
-static int nl_open(__u32 groups)
+int nl_open(int protocol, __u32 groups)
 {
 	struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = groups };
-	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol);
 
 	if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)))
 		die("netlink: %s", strerror(errno));
 	return fd;
 }
 
-static void put(struct nlmsghdr *h, int type, const void *data, size_t len)
+void nl_put(struct nlmsghdr *h, int type, const void *data, size_t len)
 {
 	struct rtattr *a = (void *)((char *)h + NLMSG_ALIGN(h->nlmsg_len));
 
@@ -74,12 +75,11 @@ static void put(struct nlmsghdr *h, int type, const void *data, size_t len)
 	h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
 }
 
-/* 0 or what the kernel had against it */
-static int nl_request(struct nlmsghdr *h)
+int nl_request(int protocol, struct nlmsghdr *h)
 {
 	struct nlmsghdr *reply;
 	char buf[4096];
-	int fd = nl_open(0), err = EIO;
+	int fd = nl_open(protocol, 0), err = EIO;
 	ssize_t n;
 
 	h->nlmsg_flags |= NLM_F_REQUEST | NLM_F_ACK;
@@ -114,10 +114,10 @@ void net_ask(const struct neighbour *who)
 	};
 
 	if (is_v4(&who->ip))
-		put(&req.h, NDA_DST, &who->ip.a[3], 4);
+		nl_put(&req.h, NDA_DST, &who->ip.a[3], 4);
 	else
-		put(&req.h, NDA_DST, &who->ip, sizeof(who->ip));
-	nl_request(&req.h);
+		nl_put(&req.h, NDA_DST, &who->ip, sizeof(who->ip));
+	nl_request(NETLINK_ROUTE, &req.h);
 }
 
 /* The rule and the routes that hand a marked packet to this host, where
@@ -140,11 +140,11 @@ static int rule(int type, int family, const struct routing *a)
 	};
 	__u8 protocol = RTPROT_KERNEL;
 
-	put(&req.h, FRA_PRIORITY, &a->priority, sizeof(__u32));
-	put(&req.h, FRA_FWMARK, &a->mark, sizeof(__u32));
-	put(&req.h, FRA_TABLE, &a->table, sizeof(__u32));
-	put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
-	return nl_request(&req.h);
+	nl_put(&req.h, FRA_PRIORITY, &a->priority, sizeof(__u32));
+	nl_put(&req.h, FRA_FWMARK, &a->mark, sizeof(__u32));
+	nl_put(&req.h, FRA_TABLE, &a->table, sizeof(__u32));
+	nl_put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
+	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
 static int local_route(int type, int family, const struct routing *a)
@@ -165,12 +165,12 @@ static int local_route(int type, int family, const struct routing *a)
 		       .rtm_type = RTN_LOCAL },
 	};
 
-	put(&req.h, RTA_TABLE, &a->table, sizeof(__u32));
-	put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
-	return nl_request(&req.h);
+	nl_put(&req.h, RTA_TABLE, &a->table, sizeof(__u32));
+	nl_put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
+	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
-static bool absent(int err, int family)
+bool nl_absent(int err, int family)
 {
 	return err == ENOENT || err == ESRCH || err == EEXIST ||
 	       (family == AF_INET6 &&
@@ -194,7 +194,7 @@ static bool request(int type, int family, const struct routing *a)
 	else
 		snprintf(what, sizeof(what),
 			 "route local default dev lo table %u", a->table);
-	if (absent(err, family)) {
+	if (nl_absent(err, family)) {
 		pr_debug("%s %s: %s", ip, what, strerror(err));
 		return true;
 	}
@@ -362,7 +362,7 @@ static __u8 framing(unsigned short type)
 	return 0;
 }
 
-static bool in_lan(const char *name)
+bool net_in_lan(const char *name)
 {
 	size_t i;
 
@@ -410,7 +410,7 @@ static void on_link(struct nlmsghdr *h)
 	}
 	if (h->nlmsg_type == RTM_DELLINK || ifc || !name)
 		return;
-	if (how != UPLINK_ETHER && in_lan(name) &&
+	if (how != UPLINK_ETHER && net_in_lan(name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
 		pr_warn("%s (%d): non-Ethernet device in lan=, not routing its traffic",
 			name, m->ifi_index);
@@ -434,7 +434,7 @@ static void on_link(struct nlmsghdr *h)
 	for (i = 0; i < conf.nifs; i++)
 		if (!strcmp(conf.ifs[i].name, name))
 			ifc->bits = conf.ifs[i].bits;
-	ifc->lan = how == UPLINK_ETHER && in_lan(name);
+	ifc->lan = how == UPLINK_ETHER && net_in_lan(name);
 	nl_dump(RTM_GETADDR);
 	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)
@@ -596,6 +596,8 @@ static void on_addr(struct nlmsghdr *h)
 
 static void on_netlink(struct nlmsghdr *h)
 {
+	if (!(h->nlmsg_flags & NLM_F_MULTI))
+		exits_noted(h);
 	switch (h->nlmsg_type) {
 	case RTM_NEWLINK:
 	case RTM_DELLINK:
@@ -631,6 +633,7 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 		resync_addrs();
 		resync_links();
 		routing_lost = true;
+		exits_lost();
 		return true;
 	}
 	if (n < 0 && (errno == EAGAIN || errno == EINTR))
@@ -665,7 +668,7 @@ static void nl_dump(int type)
 	int fd, tries = 0;
 
 	do {
-		fd = nl_open(0);
+		fd = nl_open(NETLINK_ROUTE, 0);
 		interrupted = false;
 		if (send(fd, &req, sizeof(req), 0) < 0)
 			die("netlink: %s", strerror(errno));
@@ -684,26 +687,35 @@ static void on_netlink_ready(struct source *src)
 
 static int nl_watch(void)
 {
-	int fd =
-		nl_open(RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
-			(routing.table ? RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE |
-						 RTMGRP_IPV4_RULE :
-					 0));
+	bool routes = routing.table || exits_any();
+	int fd = nl_open(NETLINK_ROUTE,
+			 RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR |
+				 (routes ? RTMGRP_IPV4_ROUTE |
+						   RTMGRP_IPV6_ROUTE |
+						   RTMGRP_IPV4_RULE :
+					   0));
 	int group = RTNLGRP_IPV6_RULE;
 
-	if (routing.table && setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP,
-					&group, sizeof(group)))
+	if (routes && setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP,
+				 &group, sizeof(group)))
 		die("netlink: %s", strerror(errno));
 	return fd;
 }
 
 static struct source changes = { on_netlink_ready, -1 };
 
+static void update_exits(void)
+{
+	if (!exits_update())
+		retry = now() + RETRY;
+}
+
 void net_watch(void)
 {
 	changes.fd = nl_watch();
 	loop_add(&changes);
 	ensure_routing();
+	update_exits();
 }
 
 void net_addrs(void)
@@ -720,11 +732,18 @@ void net_links(void)
 		if (!if_nametoindex(conf.lans[i]))
 			pr_info("%s: no such interface, waiting for it",
 				conf.lans[i]);
+	for (i = 0; i < OUT_MAX; i++)
+		if (conf.outs[i].oifname[0] &&
+		    !if_nametoindex(conf.outs[i].oifname))
+			pr_info("%s: no such interface, waiting for it",
+				conf.outs[i].oifname);
 }
 
 /* What was not to be had at once is tried again; true while there is some. */
 bool net_repair(void)
 {
+	bool waiting;
+
 	if (routing_lost) {
 		routing_lost = false;
 		ensure_routing();
@@ -733,6 +752,10 @@ bool net_repair(void)
 		retry = 0;
 		resync_links();
 		ensure_routing();
+		exits_lost();
 	}
-	return retry;
+	waiting = exits_changed();
+	if (waiting)
+		update_exits();
+	return retry || waiting;
 }

@@ -58,14 +58,16 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 写了 `address`，每个地址都列出 |
 | `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |
 | `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出站 |
+| `info` | `config: outbound proton: direct, oifname wg0, mark 0x8, table 101, resolvers: 10.2.0.1:53` | 写了 `oifname` 的 |
 | `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |
 | `notice` | `load: couldn't reuse pinned maps: layout mismatch, flushing flows and addresses` | 升级后表的结构变了 |
-| `info` | `load: outbound hk changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者变了 |
+| `info` | `load: outbound hk changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者、接口、标记、表变了 |
 | `info` | `load: loaded 28 programs` | 全部通过校验器 |
 | `info` | `dns: listening on port 42306 (UDP and TCP), cache size 4096` | 配置接管 DNS 查询 |
 | `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 原来不是 1 |
 | `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 原来没有这条规则。路由同样；换了编号时旧的写 `removed` |
 | `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 原来就有，没有动它 |
+| `debug` | `net: IPv4 route any/0 router none metric 0 table 101: added` | `oifname` 的表里的每条路由，和按来源地址的规则 |
 | `info` | `units: found 2 cgroups of 3 units` | 配置用了 `unit()` |
 | `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 其中的每一个 |
 | `debug` | `load: /run/bpfroute/bpf/links/connect4: attached` | 每个挂载点，第一次挂上 |
@@ -93,13 +95,18 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `net: eth0 (2): attached` | 启动时已经有的，或者新出现的 |
 | `info` | `net: wlan0 (6): attached (lan)` | 它在 `lan` 里 |
 | `info` | `net: wg0 (10): attached (layer 3)` | WireGuard、ipip 这一类 |
-| `info` | `net: wlan0: no such interface, waiting for it` | 启动时 `lan` 里的接口还没有 |
+| `info` | `net: wlan0: no such interface, waiting for it` | 启动时 `lan` 或 `oifname` 里的接口还没有 |
 | `info` | `net: eth77 (8): renamed from eth7` | 改名。之后按新名字重新挂 |
 | `info` | `net: eth7 (8): removed` | 接口没了 |
 | `info` | `net: vcan0 (9): unsupported interface type 280, ignoring` | 不认识的链路类型，每个接口一次 |
 | `warning` | `net: wg0 (10): non-Ethernet device in lan=, not routing its traffic` | 每个接口一次 |
 | `warning` | `net: eth9 (300): too many interfaces, only first 256 are used` | 每个接口一次 |
 | `warning` | `net: eth9 (12): failed to attach: Numerical result out of range, retrying every 5s` | 内核不让挂。第一次是 `warning`，之后的重试是 `debug` |
+| `info` | `net: outbound proton: using wg0 (10), 10.2.0.2, 2a07:b944::2:2` | `oifname` 的接口可以用了，或者地址变了。没有的那一族写 `no IPv6 address` |
+| `warning` | `net: outbound proton: wg0 is down, rejecting its connections` | 用着的接口停了、没了、改名了，或者启动时就停着。只写一次，直到恢复 |
+| `warning` | `net: outbound proton: no IPv4 default route by eth1` | 以太网接口，`main` 表里过了 2 秒还没有经它的默认路由。只写一次，直到有了 |
+| `warning` | `net: outbound proton: rp_filter of wg0 is 1, answers to LAN hosts will be dropped` | 有 `lan`，而那个接口的反向路径检查是严格的 |
+| `info` | `net: outbound proton: closed 2 connections` | 换配置或者停止时，断开了经它走的套接字 |
 
 ### 运行中
 
@@ -111,6 +118,10 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `notice` | `sweep: table lan_flows full, dropped 32768 oldest entries` | 一张表到了 65536 条，占得最多的让出了最旧的 |
 | `warning` | `sweep: lan_flows: Operation not permitted` | 内核不让看或者不让删这张表里的记录，60 秒后再试 |
 | `warning` | `net: too many addresses, only first 4096 are known` | 本机的地址太多，后面的不认作本机的 |
+| `warning` | `net: too many networks in lan, only first 64 are known` | 从后面这些网段访问 `oifname` 接口的地址，得不到答复 |
+| `warning` | `net: too many rules, only first 512 are known` | 路由规则太多，或者 `oifname` 接口的地址太多 |
+| `warning` | `net: too many routes of an outbound, only first 256 are used` | `main` 表里经那个以太网接口的路由太多 |
+| `warning` | `net: outbound proton: failed to list its sockets: Cannot allocate memory` | 经它走的套接字没有断开；它们的包仍然出不去 |
 | `warning` | `load: map uplinks: Cannot allocate memory` | 内核没有内存 |
 | `warning` | `load: socket iterator: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
 | `warning` | `dns: failed to record address: Cannot allocate memory` | `domain()` 对这个地址不成立 |

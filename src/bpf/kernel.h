@@ -23,12 +23,15 @@
 #define AF_INET6 10
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define SOL_SOCKET 1
+#define SO_MARK 36
 #define TCP_LISTEN 10
 #define EPERM 1
 #define E2BIG 7
 #define EEXIST 17
 #define EINVAL 22
 #define ENOPROTOOPT 92
+#define ENETUNREACH 101
 #define ECONNREFUSED 111
 
 /* The kernel fields read here, found by name when the program is loaded. */

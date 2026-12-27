@@ -22,6 +22,7 @@ for f in "$D"/*.conf; do
 		[ $rc = 1 ] && grep -qF -- "$want" <<<"$out" && grep -qE '^bpfroute: config: /[^ ]*:[0-9]+: ' <<<"$out" && ok=1 || ok=0 ;;
 	esac
 	case $n in
+	*-oifname*) id="[CONF-14]" ;;
 	*-listen.conf) id="[CONF-09]" ;;
 	bad-inbound-port-* | bad-inbound-address-* | bad-inbound-no-port.conf) id="[CONF-08]" ;;
 	*-monitor*) id="[CONF-10]" ;;
@@ -41,7 +42,7 @@ out=$("$@" "$T/many.conf" 2>&1)
 rc=$? id="[CONF-01]"
 if [ $rc = 1 ] && grep -q "more than 64" <<<"$out"; then passed[$id]=$((passed[$id] + 1)); else failed[$id]=$((failed[$id] + 1)); echo "# FAIL 65 conditions: $out"; fi
 bad=0
-for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]"; do
+for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]"; do
 	[ "${passed[$id]:-0}" -gt 0 ] && [ -z "${failed[$id]}" ] && ok=ok || ok="not ok"
 	echo "$ok $id ${passed[$id]:-0} passed, ${failed[$id]:-0} failed"
 	[ "$ok" = ok ] || bad=$((bad + 1))

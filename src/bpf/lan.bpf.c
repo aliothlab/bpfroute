@@ -3,7 +3,7 @@
  * by the first of a flow. What goes back to them is not judged.
  */
 #include "events.h"
-#include "flow.h"
+#include "exit.h"
 #include "reject.h"
 #include "takeover.h"
 
@@ -287,6 +287,7 @@ __noinline bool take_over(struct __sk_buff *skb,
 static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
 {
 	struct pkt about = {};
+	struct outbound *o;
 	struct flow_key key;
 	struct flow *f;
 
@@ -297,7 +298,20 @@ static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
 	f = flow_find(&lan_flows, &key);
 	if (!f)
 		return drop(STAT_NO_FLOW);
-	return f->out < OUT_MAX && !proxy(f->out) ? TCX_NEXT : TCX_DROP;
+	if (f->out >= OUT_MAX || proxy(f->out))
+		return TCX_DROP;
+	o = exit_of(f->out);
+	if (o)
+		skb->mark = o->mark;
+	return TCX_NEXT;
+}
+
+/* what the routing rules and the firewall know the outbound by */
+static __always_inline __u32 mark_of(__u8 out)
+{
+	struct outbound *o = exit_of(out);
+
+	return o ? o->mark : proxy(out) ? cfg.mark_tproxy : cfg.mark_direct;
 }
 
 SEC("tcx/ingress")
@@ -318,6 +332,9 @@ int lan_ingress(struct __sk_buff *skb)
 	/* this host's own to a group, given back to it without a MAC header */
 	if (skb->pkt_type == PACKET_LOOPBACK)
 		return TCX_NEXT;
+	/* see may_leave(); a container may have put anything there */
+	if (cfg.exits)
+		skb->tc_index = 0;
 	/* a tag with a number belongs to an interface of its own; one behind
 	 * another would be taken off after this
 	 */
@@ -373,6 +390,10 @@ int lan_ingress(struct __sk_buff *skb)
 		noted = flow_write(&lan_flows, &p.key, &f, now, entry);
 		if (noted == FLOW_LOST)
 			return TCX_DROP;
+		/* the table of the outbound says that it cannot be reached */
+		if (noted == FLOW_BEGUN && exit_of(f.out) &&
+		    !exit_ifindex(f.out))
+			count(STAT_OIF_DOWN);
 		event = noted == FLOW_BEGUN && f.kind != FLOW_NAT ?
 				event_reserve(EVENT_LAN) :
 				NULL;
@@ -395,7 +416,7 @@ int lan_ingress(struct __sk_buff *skb)
 	} else if (f.out >= OUT_MAX) {
 		verdict.refused = 1;
 	} else {
-		verdict.mark = proxy(f.out) ? cfg.mark_tproxy : cfg.mark_direct;
+		verdict.mark = mark_of(f.out);
 	}
 	note_verdict(&p, kind, &mac, &verdict);
 	/* a flow that is refused is told so once a second at most */

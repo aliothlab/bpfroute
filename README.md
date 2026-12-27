@@ -84,7 +84,7 @@ global {
 | `mark.tproxy` | 交给代理的包带的标记 | 有 `tproxy`、`shadowsocks` 出站时必须写 |
 | `mark.direct` | LAN 主机的直连包带的标记 | 不打标记 |
 | `mark.hijack` | LAN 主机被接管的 DNS 查询带的标记 | 不打标记 |
-| `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 同上 |
+| `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由。出站写了 `oifname` 时也要写 `priority`；没有代理出站时不用写 `table` | 同上 |
 | `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出站、是哪条规则定的。`address` 和 `port` 是它监听的地址和端口，都要写，地址只写一个，而且只能是回环地址；`geoip` 是 GeoIP 数据库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
 
 标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack` 和 `mark.tproxy`，否则 LAN 主机的 DNS 查询到不了本程序，交给代理的包到不了代理。用 `fib daddr type unicast` 放行后者不够：上联没有 IPv6 的时候，去 IPv6 地址的包不符合它。例子，LAN 主机只有程序判为直连的才转发，没经程序判过的一律出不去：
@@ -162,9 +162,9 @@ outbound {
 
 | | 含义 |
 | --- | --- |
-| `type = direct` | 不经代理 |
+| `type = direct` | 不经代理。可以写明从哪个接口出去，见下面的 `oifname` |
 | `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
-| `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server` 的 `server_port` 端口，`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个 `direct` 出站，不用写规则 |
+| `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server` 的 `server_port` 端口，`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个没有写 `oifname` 的 `direct` 出站，不用写规则 |
 | `server` | 地址或者名字，见下面 |
 | `server_resolver` | `server` 是名字、`/etc/hosts` 里又没有时，用哪个出站的 `dns` 去问它的地址，查询也从那个出站走。写出站的名字，只能是 `type = direct` 的，它的 `dns` 不能是 `none`；写在前面还是后面都一样。`server` 是地址或者在 `/etc/hosts` 里时可以不写 |
 | `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答，或者没有路可走，换下一个；会用到只有 IPv6 的网络时，里面要有 IPv6 地址）；`none` 表示这个出站的查询一律被拒绝 |
@@ -188,6 +188,52 @@ outbound {
 存盘就生效，不用重启。名字或者整个文件被删掉：有 `server_resolver` 就改问 DNS；没有就接着用原来的地址，日志里写一行警告，`bpfroute check` 报错。`server` 写的都是地址时，不读也不监视 `/etc/hosts`。
 
 不管怎样换：已经连着的 TCP 不断，新的走新地址；UDP 立刻换过去，程序的套接字接着用。连不上时不会自己换另一个。
+
+从指定的接口出去，比如 WireGuard：
+
+```
+	proton {
+		type    = direct
+		oifname = wg0
+		mark    = 8
+		table   = 101
+		dns     = 10.2.0.1, 2a07:b944::2:1
+	}
+```
+
+| | 含义 |
+| --- | --- |
+| `oifname` | 接口名，和 nftables 的 `oifname` 一样。走这个出站的 TCP、UDP 和 DNS 查询只从它出去。不能是 `lo`，不能是 `lan` 里的 |
+| `mark` | 这个出站的包带的标记，不能和别的标记相同 |
+| `table` | 程序放这个接口的路由的表，不能和别的表相同，也不要让别的程序往里面写 |
+
+三个要一起写，还要有 `global` 里的 `rule { priority }`：程序用这个优先级和它的下一个。
+
+- 接口不在、停了，或者没有这一族的地址，走这个出站的连接立刻失败（`ENETUNREACH`），不会改走别的接口；好了自动恢复，不用重启。启动时接口还没有不算错误，日志里写一行在等它。对端不通时接口看不出来，连接会超时，一样不改走别处。
+- WireGuard 这一类没有二层头的接口，不用给它配路由。以太网接口照用 `main` 表里经它的路由，包括默认路由；默认路由变了跟着变。
+- 接口在系统里不要设成默认路由，否则别的直连也从它出去。用 systemd-networkd 时，`.netdev` 里不写 `RouteTable=`，`.network` 里只写 `Address=`。
+- LAN 主机的包从接口出去时，来源还是它自己的地址。要防火墙放行它们的标记，再把来源换成接口的（masquerade）：
+
+```
+table inet filter {
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        iifname { "wlan0", "vz-nspawn" } meta mark { 2, 8 } accept
+    }
+}
+table inet nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat;
+        oifname "wg0" masquerade
+    }
+}
+```
+
+- 接口的 `rp_filter` 不能是 1（Arch 的默认是 2）；防火墙里按反向路径丢包的规则（`fib saddr . iif oif missing drop`）要先放行这个接口，否则答复进不来。
+- 自己绑定了别的接口或者别的接口的地址的套接字，走这个出站时失败。已经连着的 UDP 套接字，不断开就改连到另一个出站的，也失败：内核会留着原来的来源地址。
+- `dns` 不能写本机的回环地址：查询会由本机的解析器从别的接口发出去。
+- 换配置时去掉或者改动了它，它开着的连接断开；别的出站的不受影响。
 
 ### set
 
@@ -338,6 +384,7 @@ bpfroute check
 | `/run/bpfroute/` | 内核里的程序和表的入口（在服务自己的 bpffs 里，别的程序看不到），改过系统的什么 | 删掉 |
 | 路由规则 `fwmark mark.tproxy lookup rule.table`，IPv4 和 IPv6 | 装上，被别的程序删掉就补回 | 删掉 |
 | 路由 `local default dev lo table rule.table`，IPv4 和 IPv6 | 同上 | 删掉 |
+| 每个写了 `oifname` 的出站：路由规则 `fwmark mark lookup table`；下一个优先级上，从接口的地址去 `lan` 的网段查 `main`，去别处查 `table`；`table` 里经这个接口的路由，和一条兜底的 `unreachable default` | 同上 | 删掉，先断开经它走的连接 |
 | `net.ipv4.conf.lo.accept_local` | 设为 1 | 改回原值 |
 
 规则和路由的 protocol 是 `kernel`，systemd-networkd 不会清掉这一类。规则万一不在，带标记的包被丢弃，不会直接出去。
@@ -378,9 +425,9 @@ bpfroute check && systemctl restart bpfroute
 sudo systemctl restart bpfroute
 ```
 
-重启期间内核里的程序和状态不动，已有的连接不断（经自带的 Shadowsocks 服务端、客户端的除外，它们跟着重启），没有流量绕过。守护进程停着时分流照常，有四件事等它回来：被接管的 DNS 查询没人回答；sslocal 重启后 UDP 出站的登记；新出现的网卡和本机新拿到的地址；被删掉的路由规则。
+重启期间内核里的程序和状态不动，已有的连接不断（经自带的 Shadowsocks 服务端、客户端的除外，它们跟着重启），没有流量绕过。守护进程停着时分流照常，有四件事等它回来：被接管的 DNS 查询没人回答；sslocal 重启后 UDP 出站的登记；新出现的网卡和本机新拿到的地址（`oifname` 的接口重建之后，走它的一直失败，到它回来）；被删掉的路由规则。
 
-一个出站的名字、端口或 `owner` 变了，内核里经它走的流就作废：LAN 主机的 TCP 连接断开重连，本机的不受影响。别的出站、出站的顺序都不影响。记下的是名字，所以换了配置之后，已经查过的名字立刻按新的 `domain()` 条件算，不用再查一次。
+一个出站的名字、端口、`owner` 或 `oifname`、`mark`、`table` 变了，内核里经它走的流就作废：LAN 主机的 TCP 连接断开重连，本机的不受影响（写了 `oifname` 的，本机的也断开）。别的出站、出站的顺序都不影响。记下的是名字，所以换了配置之后，已经查过的名字立刻按新的 `domain()` 条件算，不用再查一次。
 
 忘掉记下的地址，清空 `dns-cache`：
 

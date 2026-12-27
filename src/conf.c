@@ -15,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <linux/rtnetlink.h>
 #include "conf.h"
 #include "hosts.h"
 #include "log.h"
@@ -24,6 +25,8 @@
 #define RULE_TEXT 120
 #define VALUES_MAX 1024
 #define DOMAIN_STEP 16
+/* where the kernel has its rule for the table main */
+#define RULE_MAIN 32766
 
 enum token {
 	T_WORD,
@@ -111,7 +114,7 @@ static __u64 domain_matches;
 static struct inline_name *inline_names;
 static size_t ninline_names;
 static bool final_seen;
-static int cache_line;
+static int cache_line, rule_line;
 
 static void fail(const char *fmt, ...)
 {
@@ -469,6 +472,15 @@ static void parse_marks(void)
 	close_block();
 }
 
+static __u32 table_value(void)
+{
+	__u32 table = number_value("table");
+
+	if (!table || (table >= RT_TABLE_DEFAULT && table <= RT_TABLE_LOCAL))
+		fail("table %u is reserved by the kernel", table);
+	return table;
+}
+
 static void parse_rule_numbers(void)
 {
 	unsigned int seen = 0;
@@ -484,24 +496,27 @@ static void parse_rule_numbers(void)
 				     conf->rule_priority);
 		} else if (is("table")) {
 			once(&seen, 1, "table");
-			conf->rule_table = number_value("table");
-			if (!conf->rule_table || (conf->rule_table >= 253 &&
-						  conf->rule_table <= 255))
-				fail("table %u is reserved by the kernel",
-				     conf->rule_table);
+			conf->rule_table = table_value();
 		} else {
 			fail("unknown key '%s' in rule, expected priority, table",
 			     token());
 		}
 	}
-	if (seen != 3)
-		fail("missing priority or table in rule");
+	if (!(seen & 1))
+		fail("missing priority in rule");
 	close_block();
 }
 
 static bool is_v4(const struct ip *ip)
 {
 	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
+}
+
+static bool is_loopback(const struct ip *ip)
+{
+	if (is_v4(ip))
+		return ntohl(ip->a[3]) >> 24 == 127;
+	return !ip->a[0] && !ip->a[1] && !ip->a[2] && ip->a[3] == htonl(1);
 }
 
 static struct ip address_value(void)
@@ -533,7 +548,6 @@ static void parse_monitor(void)
 {
 	unsigned int seen = 0;
 	char text[WORD_MAX];
-	const __u32 *a;
 
 	next();
 	open_block();
@@ -543,10 +557,7 @@ static void parse_monitor(void)
 			one_value("address");
 			strcpy(text, word);
 			conf->monitor.ip = address_value();
-			a = conf->monitor.ip.a;
-			if (is_v4(&conf->monitor.ip) ?
-				    (ntohl(a[3]) >> 24) != 127 :
-				    a[0] || a[1] || a[2] || a[3] != htonl(1))
+			if (!is_loopback(&conf->monitor.ip))
 				fail("%s: the monitor listens on a loopback address",
 				     text);
 			end_line();
@@ -664,6 +675,7 @@ static void parse_global(void)
 			parse_marks();
 		} else if (is("rule")) {
 			once(&seen, 2, "rule");
+			rule_line = line;
 			parse_rule_numbers();
 		} else if (is("monitor")) {
 			once(&seen, 3, "monitor");
@@ -674,7 +686,7 @@ static void parse_global(void)
 		}
 	}
 	if (!conf->mark_tproxy != !conf->rule_table)
-		fail("mark { tproxy } and rule { priority, table } must be specified together");
+		fail("mark { tproxy } and rule { table } must be specified together");
 	close_block();
 }
 
@@ -793,8 +805,7 @@ static bool everywhere(const struct ip *ip)
 /* Whether who listens on a hears what is sent to b. */
 static bool covers(const struct ip *a, const struct ip *b)
 {
-	return everywhere(a) ? is_v4(a) == is_v4(b) :
-			       !memcmp(a, b, sizeof(*a));
+	return everywhere(a) ? is_v4(a) == is_v4(b) : !memcmp(a, b, sizeof(*a));
 }
 
 static bool collide(const struct conf_in *a, const struct conf_in *b)
@@ -813,9 +824,9 @@ static bool collide(const struct conf_in *a, const struct conf_in *b)
 
 static const char *ip_text(char text[INET6_ADDRSTRLEN], const struct ip *ip)
 {
-	return is_v4(ip) ? inet_ntop(AF_INET, &ip->a[3], text,
-				     INET6_ADDRSTRLEN) :
-			   inet_ntop(AF_INET6, ip->a, text, INET6_ADDRSTRLEN);
+	return is_v4(ip) ?
+		       inet_ntop(AF_INET, &ip->a[3], text, INET6_ADDRSTRLEN) :
+		       inet_ntop(AF_INET6, ip->a, text, INET6_ADDRSTRLEN);
 }
 
 static void parse_listen_addresses(struct conf_in *in)
@@ -975,9 +986,73 @@ static void find_resolver(struct conf_out *o)
 		conf->resolves = true;
 }
 
+static void parse_oifname(struct conf_out *o)
+{
+	one_value("oifname");
+	if (!interface_name(word))
+		fail("%s: not an interface name", word);
+	if (!strcmp(word, "lo") || in_lan(word))
+		fail("%s cannot be specified in oifname%s", word,
+		     strcmp(word, "lo") ? ", it is in lan" : "");
+	strcpy(o->oifname, word);
+	next();
+	end_line();
+}
+
+/* What is sent by one interface alone has a mark and a table of its own. */
+static void check_oifname(const struct conf_out *o)
+{
+	const struct conf_out *other;
+	int i;
+
+	if (!o->oifname[0] && !o->mark && !o->table)
+		return;
+	if (o->tproxy || o->shadowsocks)
+		fail("outbound %s: type %s takes no oifname, mark or table",
+		     o->name, o->tproxy ? "tproxy" : "shadowsocks");
+	if (!o->oifname[0] || !o->mark || !o->table)
+		fail("outbound %s: oifname, mark and table must be specified together",
+		     o->name);
+	/* the next one is taken as well */
+	if (!conf->rule_priority)
+		fail("outbound %s: oifname needs rule { priority } in global",
+		     o->name);
+	if (conf->rule_priority >= RULE_MAIN - 1)
+		fail("outbound %s: oifname needs a priority below %u, not %u",
+		     o->name, RULE_MAIN - 1, conf->rule_priority);
+	if (o->mark == conf->mark_tproxy || o->mark == conf->mark_direct ||
+	    o->mark == conf->mark_hijack)
+		fail("outbound %s: mark %u is one of global", o->name, o->mark);
+	if (o->table == conf->rule_table)
+		fail("outbound %s: table %u is that of rule in global", o->name,
+		     o->table);
+	for (other = conf->outs; other < o; other++)
+		if (other->mark == o->mark || other->table == o->table)
+			fail("outbound %s: %s %u is taken by outbound %s",
+			     o->name, other->mark == o->mark ? "mark" : "table",
+			     other->mark == o->mark ? o->mark : o->table,
+			     other->name);
+	for (i = 0; i < o->ndns; i++)
+		if (is_loopback(&o->dns[i].ip))
+			fail("outbound %s: a resolver of this host asks others by any interface, not by %s",
+			     o->name, o->oifname);
+}
+
 static void parse_outbound(struct conf_out *o)
 {
-	enum { TYPE, PORT, DNS, OWNER, SERVER, SERVER_PORT, RESOLVER, KEY };
+	enum {
+		TYPE,
+		PORT,
+		DNS,
+		OWNER,
+		SERVER,
+		SERVER_PORT,
+		RESOLVER,
+		KEY,
+		OIFNAME,
+		MARK,
+		TABLE
+	};
 	const unsigned int remote = 1u << SERVER | 1u << SERVER_PORT |
 				    1u << KEY;
 	unsigned int seen = 0;
@@ -1038,8 +1113,19 @@ static void parse_outbound(struct conf_out *o)
 		} else if (is("key")) {
 			once(&seen, KEY, "key");
 			o->key = key_value();
+		} else if (is("oifname")) {
+			once(&seen, OIFNAME, "oifname");
+			parse_oifname(o);
+		} else if (is("mark")) {
+			once(&seen, MARK, "mark");
+			o->mark = number_value("mark");
+			if (!o->mark)
+				fail("mark cannot be 0");
+		} else if (is("table")) {
+			once(&seen, TABLE, "table");
+			o->table = table_value();
 		} else {
-			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, server_port, server_resolver, key",
+			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, server_port, server_resolver, key, oifname, mark, table",
 			     token());
 		}
 	}
@@ -1071,6 +1157,7 @@ static void parse_outbound(struct conf_out *o)
 		o->owned = true;
 		o->owner = conf->client_uid = user_id(CLIENT_USER);
 	}
+	check_oifname(o);
 	close_block();
 }
 
@@ -1572,10 +1659,12 @@ static void add_client_rule(void)
 	char *text;
 	int out;
 
-	for (out = 0; out < conf->nouts && conf->outs[out].port; out++)
+	for (out = 0; out < conf->nouts &&
+		      (conf->outs[out].port || conf->outs[out].oifname[0]);
+	     out++)
 		;
 	if (out == conf->nouts)
-		fail("an outbound of type shadowsocks needs one of type direct besides");
+		fail("an outbound of type shadowsocks needs one of type direct, without oifname, besides");
 	conf->outs[out].used = true;
 	bit = match_bit(copy("skuid(" CLIENT_USER ")"), &known);
 	add_id(&conf->uids, &conf->nuids, conf->client_uid, bit);
@@ -1941,6 +2030,7 @@ static void finish(unsigned int seen)
 {
 	struct net_bits *net;
 	struct set *set;
+	bool alone = false;
 	size_t i;
 	int o;
 
@@ -1952,9 +2042,15 @@ static void finish(unsigned int seen)
 		line = cache_line;
 		fail("dns-cache keeps the answers of hijacked queries: no rule of dns hijacks");
 	}
-	for (o = 0; o < conf->nouts; o++)
+	for (o = 0; o < conf->nouts; o++) {
 		if (!conf->outs[o].used)
 			fail("outbound %s is not used", conf->outs[o].name);
+		alone |= conf->outs[o].oifname[0];
+	}
+	if (conf->rule_priority && !conf->rule_table && !alone) {
+		line = rule_line;
+		fail("missing table in rule");
+	}
 	for (set = sets; set < sets + nsets; set++) {
 		if (!set->used)
 			fail("%s %s is not used",
@@ -2048,7 +2144,8 @@ static void log_summary(void)
 	for (o = conf->outs; o < conf->outs + conf->nouts; o++) {
 		resolvers[0] = '\0';
 		for (i = 0, n = 0; i < o->ndns; i++) {
-			address_text(text, &o->dns[i].ip, ntohs(o->dns[i].port));
+			address_text(text, &o->dns[i].ip,
+				     ntohs(o->dns[i].port));
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,
 				      "%s%s", i ? ", " : "", text);
 		}
@@ -2056,6 +2153,10 @@ static void log_summary(void)
 			pr_info("outbound %s: %s, port %u, resolvers: %s",
 				o->name, o->tproxy ? "tproxy" : "shadowsocks",
 				o->port, n ? resolvers : "none");
+		else if (o->oifname[0])
+			pr_info("outbound %s: direct, oifname %s, mark %#x, table %u, resolvers: %s",
+				o->name, o->oifname, o->mark, o->table,
+				n ? resolvers : "none");
 		else
 			pr_info("outbound %s: direct, resolvers: %s", o->name,
 				n ? resolvers : "none");

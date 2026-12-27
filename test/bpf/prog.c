@@ -48,6 +48,7 @@
 #define MARK_TPROXY 1
 #define MARK_DIRECT 2
 #define MARK_HIJACK 4
+#define MARK_EXIT 8
 #define RELAY 5300
 #define CGROUP "/sys/fs/cgroup"
 #define REDIRECT TCX_REDIRECT
@@ -616,6 +617,7 @@ static void write_policy(void)
 	bpf_map__set_max_entries(skel->maps.by_port, 16);
 	bpf_map__set_max_entries(skel->maps.by_mac, 16);
 	bpf_map__set_max_entries(skel->maps.flow_events, EVENT_RING);
+	bpf_map__set_max_entries(skel->maps.exits, OUT_MAX);
 	if (bpfroute_bpf__load(skel))
 		die("load: %s", strerror(errno));
 	memcpy(skel->bss->lpm4_top, t->lpm4_top, sizeof(t->lpm4_top));
@@ -1695,6 +1697,147 @@ static void uplinks(void)
 	skel->bss->cfg.mark_tproxy = MARK_TPROXY;
 }
 
+/* DIRECT has an interface for itself, as the daemon says it: this one, or none */
+static void leaves_by(__u32 ifindex)
+{
+	struct outbound o = { .gen = 1, .mark = MARK_EXIT };
+	struct exit now = {};
+
+	if (ifindex)
+		now = (struct exit){ ifindex, ip("10.2.0.2"),
+				     ip("2a07:b944::2:2") };
+	put(skel->maps.outbounds, &(__u32){ DIRECT }, &o);
+	put_data(skel->maps.exits, &(__u32){ DIRECT }, &now);
+	put(skel->maps.exit_marks, &(__u32){ MARK_EXIT }, &(__u8){ DIRECT });
+	skel->bss->cfg.exits = 1;
+}
+
+static void leaves_by_any(void)
+{
+	skel->bss->cfg.exits = 0;
+	set_gen(DIRECT, 0, 1);
+}
+
+static void exits(void)
+{
+	struct result r;
+	__u8 f[4096];
+	size_t n;
+
+	SIDES(s)
+	{
+		struct pkt p = { s->src,       s->cn,
+				 17,	       7100,
+				 443,	       .size = 16,
+				 .more = true, .fragment = true,
+				 .id = 7100 };
+		struct pkt syn = { s->src, s->cn, 6, 7101, 443, TH_SYN };
+
+		begin(s == sides ?
+			      "[OIB-01] v4: what a LAN host sends to an outbound with an interface has the mark of that outbound" :
+			      "[OIB-01] v6: what a LAN host sends to an outbound with an interface has the mark of that outbound");
+		for (int up = 1; up >= 0; up--) {
+			forget_flows();
+			leaves_by(up ? uplink : 0);
+			p.frag = 0;
+			p.more = true;
+			r = from_lan(&p);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_EXIT,
+			      "up %d, first fragment: %d %u", up, r.verdict,
+			      r.mark);
+			p.frag = 3;
+			p.more = false;
+			r = from_lan(&p);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_EXIT,
+			      "up %d, last fragment: %d %u", up, r.verdict,
+			      r.mark);
+			for (int i = 0; i < 2; i++) {
+				r = from_lan(&syn);
+				check(r.verdict == TCX_NEXT &&
+					      r.mark == MARK_EXIT,
+				      "up %d, tcp %d: %d %u", up, i, r.verdict,
+				      r.mark);
+				syn.flags = TH_ACK;
+			}
+			syn.flags = TH_SYN;
+		}
+		leaves_by_any();
+		forget_flows();
+		r = from_lan(&syn);
+		check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT,
+		      "without an interface: %d %u", r.verdict, r.mark);
+
+		begin(s == sides ?
+			      "[OIB-02] v4: a LAN host's packet with that mark leaves by that interface alone" :
+			      "[OIB-02] v6: a LAN host's packet with that mark leaves by that interface alone");
+		put(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
+		n = build(f, &syn);
+		for (int i = 0; i < 3; i++) {
+			const __u32 by[] = { uplink, uplink + 1, 0 };
+
+			leaves_by(by[i]);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      MARK_EXIT, lan, 0);
+			check(r.verdict == (i ? TCX_DROP : TCX_NEXT) &&
+				      r.n == n && !memcmp(r.f, f, n),
+			      "it leaves by %u: %d", by[i], r.verdict);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      0, lan, 0);
+			check(r.verdict == TCX_NEXT, "without the mark: %d",
+			      r.verdict);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      MARK_EXIT, 0, 0);
+			check(r.verdict == TCX_NEXT,
+			      "what a tunnel has put it into: %d", r.verdict);
+		}
+		leaves_by_any();
+		r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+			      MARK_EXIT, lan, 0);
+		check(r.verdict == TCX_NEXT,
+		      "the number means nothing any more: %d", r.verdict);
+
+		begin(s == sides ?
+			      "[OIB-03] v4: what this host sends from the address of that interface leaves by it alone" :
+			      "[OIB-03] v6: what this host sends from the address of that interface leaves by it alone");
+		const char *addr = s == sides ? "10.2.0.2" : "2a07:b944::2:2";
+		const struct ip from = ip(addr);
+		const struct pkt rst = { addr, s->cn, 6, 7102, 443, TH_RST };
+
+		put(skel->maps.exit_addrs, &from, &(__u8){ DIRECT });
+		for (int i = 0; i < 3; i++) {
+			const __u32 by[] = { uplink, uplink + 1, 0 };
+
+			leaves_by(by[i]);
+			n = build(f, &rst);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      0, 0, 0);
+			check(r.verdict == (i ? TCX_DROP : TCX_NEXT) &&
+				      r.n == n && !memcmp(r.f, f, n),
+			      "it leaves by %u: %d", by[i], r.verdict);
+			r = run_frame(skel->progs.uplink_egress, f, n, lan, 0,
+				      0, 0);
+			check(r.verdict == TCX_NEXT, "to a LAN: %d", r.verdict);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      0, lan, 0);
+			check(r.verdict == TCX_NEXT, "from a LAN: %d",
+			      r.verdict);
+			n = build(f, &syn);
+			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
+				      0, 0, 0);
+			check(r.verdict == TCX_NEXT, "another address: %d",
+			      r.verdict);
+		}
+		leaves_by_any();
+		n = build(f, &rst);
+		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+		check(r.verdict == TCX_NEXT,
+		      "the address means nothing any more: %d", r.verdict);
+		bpf_map__delete_elem(skel->maps.exit_addrs, &from, sizeof(from),
+				     0);
+	}
+	forget_flows();
+}
+
 static void kept_blocked(void)
 {
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
@@ -2268,6 +2411,18 @@ static void counted(void)
 	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
 	      "delivered without a proxy");
 	raised("no proxy is there", STAT_NO_PROXY, 1);
+	udp.dst = "220.181.38.148";
+	udp.dport = 443;
+	udp.sport = 8103;
+	leaves_by(0);
+	from_lan(&udp);
+	from_lan(&udp);
+	raised("a flow by an interface that is down", STAT_OIF_DOWN, 1);
+	leaves_by(uplink + 1);
+	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_EXIT, lan, 0);
+	raised("a packet on its way to another one", STAT_OIF_WRONG, 1);
+	leaves_by_any();
+	udp.dst = "8.8.8.8";
 	full_table();
 
 	begin("[STAT-02] what does not fit into the ring is counted: told and lost are what happened");
@@ -2834,6 +2989,7 @@ int main(void)
 	headers();
 	closing();
 	uplinks();
+	exits();
 	kept_blocked();
 	delivered();
 	random_frames();

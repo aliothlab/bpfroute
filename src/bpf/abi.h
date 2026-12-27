@@ -9,11 +9,12 @@
 #include <linux/bpf.h>
 #include "origin.h"
 
-#define ABI 22
+#define ABI 23
 
 #define LOOPBACK_IFINDEX 1
 
 #define OUT_MAX 32
+#define ADDRS_OF_EXIT 16
 #define OUT_REJECT 0xfe
 #define OUT_LOCAL 0xff
 
@@ -34,7 +35,10 @@
 /* how a marked packet leaves an interface: behind an Ethernet header or not */
 enum { UPLINK_ETHER = 1, UPLINK_IP };
 enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
-enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND };
+/* FLOW_ASKED: decided for what a socket sends to somewhere, before the kernel has
+ * chosen the source; it is noted with none.
+ */
+enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND, FLOW_ASKED };
 /* A TCP flow of a LAN host: who has finished sending, a reset is both; whether
  * the LAN host has sent more than its SYN; whether it counts as over until the
  * LAN host sends again. Any entry: it is being deleted.
@@ -114,6 +118,17 @@ struct program {
 #define PROCESS_PID(id) ((__u32)((id) >> 42))
 #define PROCESS_BEGAN(id) ((id) & ((1ull << 42) - 1))
 
+/* What connect() decided, and for where: a connected socket stays with that. Of a
+ * TCP socket only if it leaves by an interface of its own.
+ */
+struct held {
+	struct endpoint to;
+	__u32 gen;
+	__u16 rule;
+	__u8 out;
+	__u8 there;
+};
+
 /* What is known of a socket. connect() and sendmsg() write it with the socket
  * locked; a packet on its way out reads it without the lock, so nothing a
  * later call may change decides over a packet of an earlier one. That goes for
@@ -127,6 +142,7 @@ struct program {
  * remote: it speaks from an address that is not this host's, as a proxy does.
  * device: the socket is a server's and carries the traffic of one, of origin and
  * not of the server's program; process is the number of that device.
+ * marked: the mark that it got for its outbound; mark_was: what it had before.
  */
 struct sock_info {
 	__u64 bits;
@@ -152,10 +168,15 @@ struct sock_info {
 	struct endpoint peer;
 	struct endpoint asked;
 	struct endpoint relay;
+	struct held held;
+	__u32 marked;
+	__u32 mark_was;
+	__u32 pad2;
 };
 
 /* gen changes when the place in the list is given to another outbound: what
- * was noted with another gen means the one before.
+ * was noted with another gen means the one before. mark: of one that leaves by an
+ * interface of its own, or 0.
  */
 struct outbound {
 	__u16 port;
@@ -163,6 +184,16 @@ struct outbound {
 	__u8 pad;
 	__u32 owner;
 	__u32 gen;
+	__u32 mark;
+};
+
+/* That interface as it is now, all zeros if it is not there or down. An address
+ * is zero if it has none.
+ */
+struct exit {
+	__u32 ifindex;
+	struct ip v4;
+	struct ip v6;
 };
 
 /* A value that the daemon alone writes begins with this: see publish.h. */
@@ -299,7 +330,8 @@ struct flow {
 	__u32 gen;
 	__u8 out;
 	__u8 kind;
-	__u8 pad[6];
+	__u16 rule;
+	__u8 pad[4];
 };
 
 /* proto: as the IP header or the fragment header has it, before any other
@@ -374,6 +406,8 @@ enum {
 	STAT_FRAG_NO_FIRST,
 	STAT_NO_PROXY,
 	STAT_NO_RULE,
+	STAT_OIF_DOWN,
+	STAT_OIF_WRONG,
 	STAT_QUERY_DROPPED,
 	STAT_BIND_LOST,
 	STAT_EVENT_LOST,
@@ -495,6 +529,8 @@ struct config {
 	__u16 nroutes;
 	__u16 ndns;
 	__u16 monitor;
+	__u32 exits;
+	__u32 pad;
 };
 
 enum {
