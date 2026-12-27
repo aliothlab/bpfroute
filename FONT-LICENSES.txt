@@ -1,6 +1,7 @@
-monitor.html embeds Google Sans Flex, under the SIL Open Font License 1.1:
+monitor.html embeds Google Sans Flex and Google Sans Code, under the SIL Open Font License 1.1:
 
 Copyright 2025 The Google Sans Flex Project Authors (https://github.com/googlefonts/googlesans-flex)
+Copyright 2025 The Google Sans Code Project Authors (https://github.com/googlefonts/googlesans-code)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

@@ -14,7 +14,7 @@
   function sources() {
     return all('tbody:not(.more)').flatMap(b => all('.m, .s', b).map(tr => {
       const who = tr.querySelector('.who'), cells = Object.fromEntries(heads().map((k, i) => [k, text(tr.cells[i])]));
-      return {...tr.classList.contains('s') && cells, name: text(who.querySelector('.p')), small: text(who.querySelector('small:not(.to)')), count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'),
+      return {...tr.classList.contains('s') && cells, name: text(who.querySelector('.p')), small: text(who.querySelector('small:not(.to)')), count: +text(tr.querySelector('.num')), proc: !tr.classList.contains('m'), open: tr.classList.contains('open'), icon: who.querySelector('.kind')?.dataset.kind || '',
         to: text(who.querySelector('.to')), out: all('.route', tr).map(text).join(' ') || cells.out};
     }));
   }
@@ -72,6 +72,23 @@
     look: async words => { const q = document.getElementById('q'); q.value = words; q.dispatchEvent(new Event('input')); await wait(20); return table(); },
     filter: async words => { await does.look(words); return everything(); },
     forget: () => { forget(); paint(); },
+    /* how many devices, addresses and names of machines it holds */
+    held: () => [devices.size, byAddr.size, machines.size],
+    /* what each icon says to one who cannot see it, and to one who points at its source */
+    icons: () => all('.kind').map(k => [text(k.parentNode.querySelector('.p')), k.getAttribute('aria-label'), k.parentNode.title]),
+    /* every text in the table and the bar: whether it is in mono, and its contrast to what is behind it (WCAG 2.2, 1.4.3) */
+    texts: () => {
+      const light = c => c.slice(0, 3).map(x => x / 255).map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0);
+      const color = s => s.match(/[\d.]+/g).map(Number), behind = el => { const c = color(getComputedStyle(el).backgroundColor); return c.length === 3 ? c : behind(el.parentNode); };
+      const got = [], walk = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
+      for (let n; n = walk.nextNode();) {
+        const el = n.parentNode, r = el.getBoundingClientRect(), s = getComputedStyle(el);
+        if (!n.data.trim() || !r.width) continue;
+        const [a, b] = [light(color(s.color)), light(behind(el))].sort((x, y) => y - x);
+        got.push({text: n.data.trim(), mono: s.fontFamily.startsWith('GSC') || s.fontFamily.startsWith('"GSC"'), contrast: (a + 0.05) / (b + 0.05), of: el.closest('td, .bar, .picked, th')?.className || el.tagName});
+      }
+      return {got, loaded: document.fonts.check('14px GSC') && [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replaceAll('"', '')).sort()};
+    },
     /* the terms of each language, and of what kind each is */
     terms: () => Object.fromEntries(Object.entries(T).map(([l, terms]) => [l, Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.trim() && 'text' : typeof v]))])),
     /* what of the head, sorted by any of it, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; and the bar */

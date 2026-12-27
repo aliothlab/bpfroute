@@ -64,7 +64,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.server.result.put(json.loads(self.rfile.read(int(self.headers["Content-Length"])))); self.reply("text/plain", b"")
 
 
-def show(streams, *steps, path=""):
+def show(streams, *steps, path="", dark=False):
     """What the driver reads after each of the steps, in a browser that is told these streams one after the other."""
     streams = [streams] if isinstance(streams[0], dict) else streams
     later = time.time() - max(e["ts"] for s in streams for e in s if "ts" in e)
@@ -73,7 +73,7 @@ def show(streams, *steps, path=""):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         p = subprocess.Popen([browser, "--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server", "--lang=zh-CN",
-                              "--accept-lang=zh-CN", "--window-size=1400,1000", f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/{path}"],
+                              "--accept-lang=zh-CN", f"--blink-settings=preferredColorScheme={int(not dark)}", "--window-size=1400,1000", f"--user-data-dir={home}", f"http://127.0.0.1:{server.server_port}/{path}"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             got = server.result.get(timeout=120)
@@ -109,7 +109,7 @@ class Told:
     def begin(self, dir, **over):
         self.ids += 1
         e = {"t": "begin", "id": self.ids, "ts": self.now, "dir": dir, "proto": "tcp", "src": None, "sport": None, "dst": "203.0.113.9", "dport": 443,
-             "proc": None, "pid": None, "unit": None, "if": None, "inbound": None, "mac": None, "device": None, "machine": None, "out": None if dir == "in" else 1,
+             "proc": None, "pid": None, "unit": None, "if": "eth0" if dir == "in" else None, "inbound": None, "mac": None, "device": None, "machine": None, "out": None if dir == "in" else 1,
              "rule": None if dir == "in" else "final -> main", "name": None, "proxy": False, "relay": False, "resolver": False,
              "src_geo": None, "dst_geo": None}
         return self.add(numbered({**e, **over}))
@@ -139,22 +139,25 @@ def expected(stream):
     """The tables that doc/monitor.md describes, worked out a second time: {tab: {row: connections}}."""
     host = stream[0]["host"]
     here, over = host, {e["id"] for e in stream if e["t"] == "end"}
-    device, owner = {}, {}
+    device, owner, machine = {}, {}, {}
     for e in stream:
         if e.get("dir") == "lan":
             d = device.setdefault((e["if"] or e["inbound"], e["device"]), {"machine": None, 4: None, 6: None})
             v = 6 if ":" in e["src"] else 4
             d["machine"], d[v] = e["machine"] or d["machine"], d[v] or e["src"]
-            owner[e["src"]] = (e["if"] or e["inbound"], e["device"])
+            owner[e["if"], e["src"]] = (e["if"] or e["inbound"], e["device"])
+        elif e.get("dir") == "in" and e["machine"]:
+            machine[e["if"], e["src"]] = e["machine"]
     out = {"active": collections.Counter(), "closed": collections.Counter(), "dns": collections.Counter()}
     for e in stream:
         if e["t"] not in ("begin", "dns"):
             continue
-        card = (e["if"] or e["inbound"], e["device"]) if e["dir"] == "lan" else owner.get(e["src"]) if e["dir"] == "in" else None
+        there = e["if"], e["src"]
+        card = (e["if"] or e["inbound"], e["device"]) if e["dir"] == "lan" else e["if"] and (owner.get(there) or owner.get((None, e["src"])))
         if card:
             source = (device[card]["machine"] or device[card][4] or device[card][6], card[0])
         else:
-            source = (e["src"], None) if e["dir"] == "in" else (e["proc"] or UNKNOWN, here)
+            source = (machine.get(there, e["src"]), e["if"] or e["src"]) if e["dir"] == "in" else (e["proc"] or UNKNOWN, here)
         if e["t"] == "dns":
             answer = RCODES[e["rcode"]] if e["rcode"] else ", ".join(e["ips"]) or ("NODATA" if e["qtype"] in (1, 28) else "—")
             out["dns"][(*source, e["name"], QTYPES[e["qtype"]], answer, label(stream, e["out"]))] += 1
@@ -166,12 +169,11 @@ def expected(stream):
     return out
 
 
-def flows(rows, host="here"):
-    """What the table says, in the form of expected(); what an outside machine has below its name is left out."""
+def flows(rows):
+    """What the table says, in the form of expected()."""
     got = collections.Counter()
     for r in rows:
-        below = r["source_"] if r["source_"] in (host, "vz-nspawn", "wlan0", "br0") else None
-        got[(r["source"], below, plain(r["name"]), r["service"], r["rule"], r["out"])] += int(r["conns"])
+        got[(r["source"], r["source_"], plain(r["name"]), r["service"], r["rule"], r["out"])] += int(r["conns"])
     return got
 
 
@@ -213,7 +215,7 @@ def main():
     got, want = show(recorded, *whole), expected(recorded)
     for n, name in enumerate(("active", "closed")):
         check(f"{name}: every connection in one row, with its source, destination, rule and outbound: {sum(want[name].values())} in {len(want[name])}",
-              flows(got[n], recorded[0]["host"]) == want[name], differ(flows(got[n], recorded[0]["host"]), want[name]))
+              flows(got[n]) == want[name], differ(flows(got[n]), want[name]))
     check(f"dns: every query in one row, with who asked, the answer and the outbound: {sum(want['dns'].values())} in {len(want['dns'])}",
           queries(got[2]) == want["dns"] and len(got[2]) == len(want["dns"]), differ(queries(got[2]), want["dns"]))
     check("the numbers on the tabs are those of what is under them", got[3] == {k: sum(v.values()) for k, v in want.items()}, got[3])
@@ -300,7 +302,7 @@ def main():
 
     case("PAGE-06")
     t = Told()
-    t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=22, proc="shell", pid=4); early = list(t.list)
+    t.begin("in", src="192.168.9.5", sport=1, dst="192.168.9.1", dport=22, proc="shell", pid=4, **{"if": "br0", "if_lan": True}); early = list(t.list)
     t.begin("lan", src="2001:db8::5", sport=1, **CARD); first = [t.list[0], t.list[-1]]
     t.begin("lan", src="192.168.9.5", sport=1, dst="203.0.113.1", **CARD); second = [t.list[0], *t.list[2:]]
     joined = list(t.list)
@@ -311,7 +313,7 @@ def main():
     check("a device that has only been seen over IPv6 goes by that address, then by its IPv4 address", names == [["2001:db8::5"], ["192.168.9.5"]], names)
     before, after = show(early, "sources")[0], show(joined, "sources")[0]
     check("where it connects to this host it is the same device, also when that came first",
-          [(r["name"], r["small"], r["count"]) for r in before] == [("192.168.9.5", "局域网", 1)] and
+          [(r["name"], r["small"], r["count"]) for r in before] == [("192.168.9.5", "br0", 1)] and
           [(r["name"], r["small"], r["count"]) for r in after] == [("192.168.9.5", "br0", 3)], (before, after))
     sources, rows = show(t.list, "sources", ("open", "box"))
     check("then by the name it is registered under; another card or interface is another device",
@@ -474,7 +476,7 @@ def main():
           (named(got[0], "fox")["to"], named(got[0], "fox")["out"]) == ("n1.example, n2.example, n0.example +2", "直连 main"), got[:2])
     fox, client = named(got[0], "fox"), named(got[0], "198.51.100.1")
     check("and in every column what its rows say, two of it and how many more", (fox["owner"], fox["service"], fox["rule"], fox["conns"]) == ("Net A, Net B +1", "tcp/443, udp/443", "final, domain(@x) +1", "8"), fox)
-    check("the owner of an outside machine stands where owners do; what is not there is a dash", (client["small"], client["owner"], client["rule"], client["out"]) == ("", "Net Z", "—", "—"), client)
+    check("the owner of an outside machine stands where owners do; what is not there is a dash", (client["small"], client["owner"], client["rule"], client["out"]) == ("eth0", "Net Z", "—", "—"), client)
     check("open, it says the same but where it goes", {**named(got[3], "fox"), "to": fox["to"], "open": False, "time": ""} == {**fox, "time": ""}, got[3])
     open_ = lambda sources: [r["name"] for r in sources if r["open"]]
     check("pressed, it shows what it has and nothing else does", len(got[2]) == 5 and {(r["source"], r["source_"]) for r in got[2]} == {("fox", "here")} and open_(got[3]) == ["fox"], got[2:4])
@@ -489,19 +491,70 @@ def main():
     check("a finger that scrolls opens nothing, one that is lifted does", open_(scrolled) == [] and open_(lifted) == ["fox"], (scrolled, lifted))
     check("the keyboard opens it and stays on it", focus == "hen" and {r["source"] for r in by_key} == {"fox", "hen"}, (focus, by_key))
 
+    case("PAGE-20")
+    t = Told(); lan = lambda name, **over: {"if": name, "if_lan": True, "sport": 1, "dst": "192.0.2.1", "proc": "served", "pid": 3, **over}
+    inside = {"if": "vz-nspawn", "mac": "02:00:00:00:00:09"}
+    t.begin("out", proc="fox", pid=1)
+    t.begin("lan", src="10.0.5.2", sport=1, machine="box", **inside)
+    t.begin("in", src="10.0.5.3", **lan("vz-nspawn", machine="store")); t.begin("in", src="fd00::3", **lan("vz-nspawn", machine="store"))
+    t.begin("in", src="10.0.5.4", **lan("vz-nspawn"))
+    t.begin("lan", src="192.168.9.5", sport=1, **{**CARD, "if": "wlan0"}); t.begin("in", src="192.168.9.5", **lan("wlan0"))
+    t.begin("lan", src="198.51.100.4", sport=4, inbound="main", device="198.51.100.4")
+    t.begin("in", src="198.51.100.1", sport=1); t.begin("in", src="192.168.1.7", sport=1); t.begin("in", src="192.168.9.5", sport=1)
+    t.begin("in", src="100.64.0.9", sport=1, **{"if": None}); t.begin("in", src="10.0.5.2", sport=1, **{"if": None})
+    sources, icons, _, english = show(t.list, "sources", "icons", "lang", "icons")
+    got = {(r["name"], r["small"]): (r["icon"], r["count"]) for r in sources if not r["proc"]}
+    check("each kind of source has its icon, by what is known of it: the interface, whether it is one of lan, the name it is registered under, the inbound", got == {
+        ("here", ""): ("isHere", 1), ("box", "vz-nspawn"): ("isBox", 1), ("store", "vz-nspawn"): ("isBox", 2), ("10.0.5.4", "vz-nspawn"): ("isLan", 1),
+        ("192.168.9.5", "wlan0"): ("isLan", 2), ("198.51.100.4", "main"): ("isVia", 1), ("198.51.100.1", "eth0"): ("isUp", 1), ("192.168.1.7", "eth0"): ("isUp", 1),
+        ("192.168.9.5", "eth0"): ("isUp", 1), ("100.64.0.9", ""): ("isNone", 1), ("10.0.5.2", ""): ("isNone", 1)}, got)
+    check("a process of this host has none, the kinds keep their order", all(not r["icon"] for r in sources if r["proc"]) and
+          [{"isVia": "isLan", "isNone": "isUp"}.get(r["icon"], r["icon"]) for r in sources if not r["proc"]] == ["isHere", *["isBox"] * 2, *["isLan"] * 3, *["isUp"] * 5], sources)
+    said = lambda icons: {label for _, label, title in icons if label in title.split("\n")}
+    check("in words too, for one who cannot see it or points at it, in both languages", said(icons) == {"本机", "容器或虚拟机", "局域网设备", "代理客户端", "从上联进来", "网卡未知"} and
+          said(english) == {"This host", "Container or VM", "LAN device", "Proxy client", "In from an uplink", "Interface unknown"}, (icons, english))
+    t = Told()
+    t.begin("lan", src="10.0.5.2", sport=1, **inside); plain_ = list(t.list); t.begin("in", src="10.0.5.2", **lan("vz-nspawn", machine="late"))
+    got = [[(r["name"], r["icon"], r["count"]) for r in show(s, "sources")[0]] for s in (plain_, t.list)]
+    check("a device that turns out to be a machine when it connects to this host: all it has is under that name", got == [[("10.0.5.2", "isLan", 1)], [("late", "isBox", 2)]], got)
+
+    case("PAGE-21")
+    t = Told()
+    t.begin("out", proc="fox", pid=1, name="a.example", rule="domain(@x) -> main"); t.begin("out", proc="fox", pid=1, dst="2001:db8::9", rule="domain(@x) -> main")
+    t.begin("out", proc="fox", pid=1, proto="icmp", dst="224.0.0.1", dport=None, out=0, dst_geo={"org": "Net 1.2", "asn": None, "cc": "JP"})
+    t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", proc="served", pid=3, unit="web.service")
+    t.begin("lan", src="10.0.5.2", sport=1, machine="box:1", out=254, rule="dport(443) -> reject", **inside); t.begin("lan", src="2001:db8::5", sport=1, out=2, **CARD)
+    t.dns("out", "b.example", proc="fox", pid=1, ips=["198.51.100.7", "2001:db8::7"], cached=True); t.dns("out", "c.example", proc="fox", pid=1, rcode=3, ips=[])
+    t.add({"t": "lost", "ts": t.now, "n": 3})
+    address = re.compile(r"[\d.]+\.[\d.]+|[\da-f:]*:[\da-f:]*:[\da-f:]*")
+    for dark in (False, True):
+        shut, _, active, _, asked, _, picked = show(t.list, "texts", ("tab", "active"), "texts", ("tab", "dns"), "texts", ("filter", "b.example"), "texts", dark=dark)
+        texts = [x for part in (shut, active, asked, picked) for x in part["got"]]
+        faint = sorted({(round(x["contrast"], 2), x["text"]) for x in texts if x["contrast"] < 4.5})
+        check(f"{'dark' if dark else 'light'}: every text can be read against what is behind it, 4.5 to 1", len(texts) > 100 and not faint, faint)
+        three = [next(x["contrast"] for x in active["got"] if x["text"] == said) for said in ("a.example", "icmp", "eth0")]
+        check("the name stands out, then the service, then what explains it", three[0] > 1.5 * three[1] and three[1] > 1.1 * three[2], three)
+        check("both fonts come with the page", asked["loaded"] == ["GSC", "GSF"], asked["loaded"])
+        mono = {x["text"] for x in texts if x["mono"]}; other = {x["text"] for x in texts if not x["mono"]}
+        want = {"2001:db8::9", "224.0.0.1", "203.0.113.9", "198.51.100.1", "2001:db8::5", "tcp/443", "icmp", "domain(@x)", "dport(443)", "final", "198.51.100.7, 2001:db8::7"}
+        check("addresses, ports and rules are in mono", want <= mono and not [x for x in other if all(address.fullmatch(w) for w in x.split(", "))], (want - mono, other))
+        check("names are not", {"fox", "a.example", "b.example", "box:1", "here", "served", "web · here", "Net 1.2 · 日本", "NXDOMAIN", "eth0", "main", "拒绝", "—"} <= other, mono)
     case("PAGE-12")
     t = Told()
     for n in range(6500):
-        t.end(t.begin("in", src=f"10.{n // 65536}.{n // 256 % 256}.{n % 256}", sport=1, dst="192.0.2.1", proc="served", pid=2))
+        src = f"10.{n // 65536}.{n // 256 % 256}.{n % 256}"
+        t.end(t.begin("lan", src=src, **CARD) if n == 1 else
+              t.begin("in", src=src, sport=1, dst="192.0.2.1", proc="served", pid=2, **{"if": "br0", "if_lan": True, "machine": "box"} if n == 0 else {}))
         t.dns("out", f"n{n}.example", proc="fox", pid=1)
     t.begin("in", src="198.51.100.1", sport=1, dst="192.0.2.1", proc="served", pid=2)
     t.list.insert(1, t.list.pop())
     for _ in range(3):
         t.dns("out", "n7.example", proc="fox", pid=1)
-    got = show(t.list, "tabs", "forget", "tabs", ("filter", "10.0.0.0"), "tabs", ("filter", "10.0.25.99"), "tabs",
+    before, *got = show(t.list, "held", "tabs", "forget", "tabs", ("filter", "10.0.0.0"), "tabs", ("filter", "10.0.25.99"), "tabs",
                ("filter", "n1500.example"), "tabs", ("filter", "n1501.example"), "tabs", ("filter", "n7.example"), "tabs")
     check("a page left open keeps the last 5000 that are over, the last 5000 different queries, and what is open",
           got[0] == {"active": 1, "closed": 6500, "dns": 6503} and got[2] == {"active": 1, "closed": 5000, "dns": 5003}, (got[0], got[2]))
+    check("and nothing of a device or a machine when the last of it goes", (before, show(t.list, "forget", "held")[1]) == ([1, 1, 1], [0, 0, 0]), before)
     check("the oldest go first", got[4]["closed"] == 0 and got[6]["closed"] == 1, (got[4], got[6]))
     check("of the queries those that were not asked again for the longest", [got[n]["dns"] for n in (8, 10, 12)] == [0, 1, 4], got[7:])
 
