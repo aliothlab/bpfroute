@@ -329,7 +329,7 @@ def tests_must():
             refused_or(f"{who}, the daemon killed and with it the client of hk:", src, LEARNED[v], 80, "hk")
     got = wait_for(lambda: "ERR" * (sh(f"systemctl is-active {rig.daemon}") != "active") or "active", 60)
     check("it is started again", got == "active" and sh(f"systemctl show -P MainPID {rig.daemon}") != pid, got)
-    start(); rig.relay = find_relay()
+    start()
     for who, src in both:
         goes(f"{who}, the next daemon", src, "hk")
         ask(src, plain)

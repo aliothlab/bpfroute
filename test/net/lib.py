@@ -664,26 +664,27 @@ class Journal:
     """What the daemon and its children say from now on, (level, text) each; the servers and clients of shadowsocks
     apart, they start beside it. It is read on from the last entry that was read, never from a time."""
     def __init__(self):
-        self.lines, self.proxies = [], []
+        self.lines, self.proxies, self.when = [], [], {}
         self.cursor = json.loads(sh("journalctl --sync; journalctl -n 1 -o json"))["__CURSOR"]
 
     def read(self):
         for line in sh(f"journalctl --sync; journalctl -t bpfroute -u bpfroute -o json --after-cursor='{self.cursor}'").splitlines():
             e = json.loads(line); self.cursor = e["__CURSOR"]
-            (self.proxies if e["MESSAGE"].startswith("shadowsocks: ") else self.lines).append((LEVEL[e["PRIORITY"]], e["MESSAGE"]))
+            said = LEVEL[e["PRIORITY"]], e["MESSAGE"]; self.when[said] = int(e["__REALTIME_TIMESTAMP"]) / 1e6
+            (self.proxies if e["MESSAGE"].startswith("shadowsocks: ") else self.lines).append(said)
         return self.lines
 
     def until(self, enough, seconds=30):
-        """Reads until that is so; whether it is."""
-        end = time.time() + seconds
-        while not (ok := enough(self.read())) and time.time() < end:
-            time.sleep(0.2)
-        return ok
+        """Reads until that is so; whether it is. That it is not is a failure."""
+        return until(lambda: bool(enough(self.read())), True, seconds)
+
+    def both(self):
+        """all since the last time: what the daemon said, what those of shadowsocks said"""
+        got = self.read(), self.proxies; self.lines, self.proxies = [], []
+        return got
 
     def new(self):
-        """all since the last time"""
-        got = self.read(); self.lines = []
-        return got
+        return self.both()[0]
 
 
 class rig:
@@ -722,6 +723,7 @@ class Held:
         self.port = int(self.got.split()[0])
 
     def end(self, how=b"c"):
+        self.ended = time.time()
         os.write(self.down, how); os.waitpid(self.pid, 0); os.close(self.down); os.close(self.up)
         time.sleep(0.6)
 
@@ -884,6 +886,7 @@ def start(how="start"):
     ports = re.findall(r"^\s*monitor\s*\{[^}]*?listen\s*=\s*\S*?(\d+)$", text, re.M)
     both = [p for block in re.findall(r"\{([^{}]*type\s*=\s*shadowsocks\b[^{}]*)\}", text) for p in re.findall(r"^\s*(?:listen|port)\s*=\s*\S*?(\d+)$", block, re.M)]
     until(lambda: {("tcp", p) for p in ports + both} | {("udp", p) for p in both} <= heard_in(), True, 30)
+    rig.relay = find_relay()
     return True
 
 
@@ -909,8 +912,8 @@ def known():
 
 
 def served(dev):
-    """The daemon has seen this interface and attached its programs."""
-    until(lambda: "tcx/" in sh(f"bpftool net show dev {dev}"), True, 10)
+    """Whether the daemon has seen this interface and attached its programs."""
+    return "tcx/" in sh(f"bpftool net show dev {dev}")
 
 
 def stop():
@@ -934,7 +937,7 @@ def reconfigured(change):
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     kept = open(path).read()
     open(path, "w").write(change(kept) if callable(change) else change)
-    restart(); rig.relay = find_relay()
+    restart()
     return kept
 
 
@@ -1020,11 +1023,54 @@ def wait_for(fn, seconds=20):
 
 
 def until(fn, want, seconds):
-    """What fn returns once it is that, or after this long."""
+    """What fn returns once it is that, or after this long; that is a failure, whatever becomes of what it returns."""
     end = time.time() + seconds
     while (got := fn()) != want and time.time() < end:
-        time.sleep(0.2)
+        time.sleep(0.05)
+    if got != want:
+        by = sys._getframe(1)
+        while by.f_back and by.f_code.co_filename == __file__:
+            by = by.f_back
+        check(f"waited {seconds} s for nothing, {os.path.basename(by.f_code.co_filename)}:{by.f_lineno}", False, got)
     return got
+
+
+# As for the tests of the kernel: on a machine that says that it is slow everything is done, but nothing is too late.
+SLOW = os.environ.get("KSFT_MACHINE_SLOW") == "yes"
+
+
+def in_time(what, took, most, least=0):
+    late = took > most
+    if late and SLOW:
+        print(f"#   late, on a slow machine: {what}", flush=True)
+    check(what, took >= least and (SLOW or not late), f"{took:.2f} s, {most} s at the most")
+
+
+# For so long the relay waits for a resolver: five seconds, by a clock of whole ones, looked at every second.
+WAITS = 5 + 1 + 1
+
+
+def within(what, most, fn, want, since=None):
+    """It becomes so, and no look at it that begins later than this, from now or since then, finds it otherwise."""
+    since, wrong = since or time.time(), 0
+    while (at_ := time.time()) and (got := fn()) != want and wrong < most + 15:
+        wrong = at_ - since; time.sleep(0.05)
+    if got == want:
+        in_time(what, wrong, most)
+    else:
+        check(what, False, got)
+
+
+def longest_without(fn, want, seconds):
+    """The longest time on end, of the seconds to come, in which fn did not return that; None if it does not at last."""
+    end, gone, longest = time.time() + seconds, None, 0
+    while (at_ := time.time()) < end:
+        if (got := fn()) == want:
+            gone = None
+        else:
+            gone = gone or at_; longest = max(longest, at_ - gone)
+        time.sleep(0.02)
+    return longest if got == want else None
 
 
 def noted(table, port=7):

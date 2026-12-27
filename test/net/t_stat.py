@@ -46,9 +46,11 @@ def tests_stat():
     check("the proxy is back: nothing goes up", not raised(was), raised(was))
 
     case("STAT-05")
-    was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], "silent." + unique("example.com")); until(lambda: bool(raised(was)), True, 15); time.sleep(1); got = raised(was)
+    was = stat(); asked = time.time(); at(HOST_DEFAULT, dns, FOREIGN[4], "silent." + unique("example.com"))
+    within("a resolver that does not answer: given up in time", WAITS, lambda: bool(raised(was)), True, asked); time.sleep(1); got = raised(was)
     check("a resolver that does not answer: one timeout for each time it was asked", set(got) == {"relay_timeout"}, got)
-    was = stat(); at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.s{n}.example.com")); until(lambda: raised(was).get("relay_timeout", 0) >= 128, True, 20); got = raised(was)
+    was = stat(); at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.s{n}.example.com"))
+    within("400 queries of a container at once: given up in time", WAITS, lambda: raised(was).get("relay_timeout", 0), 128); got = raised(was)
     check("400 queries of a container at once: 128 wait, the others are over the limit",
           got == {"relay_timeout": 128, "relay_busy": 272}, got)
     before = stat(); restart(); now = stat()

@@ -42,22 +42,25 @@ OUTS = ["direct: direct, resolvers: 127.0.0.53:53", f"main: {TYPE}, port 34684, 
         "proton: tproxy, port 34686, resolvers: 10.2.0.1:53, [2a07:b944::2:1]:53"]
 READY = ("info", "ready")
 PAGE = ("info", "monitor: listening on http://127.0.0.1:7799")
+BESIDE = [("info", f"shadowsocks: ready, servers: {n}, clients: {2 - n}") for n in (0, 2) if OWN]
 
 
 def taken():
     return ("info", "dns: listening on port \\d+ \\(UDP and TCP\\), cache size 4096")
 
 
-def said(what, log, want, exact=(), quiet=0.5):
+def said(what, log, want, exact=(), quiet=0.5, beside=()):
     """What the log has since the last time is want, line for line, and nothing more follows for a moment. want is made
-    of patterns, exact of plain text put in where want has None."""
+    of patterns, exact of plain text put in where want has None. beside: what those of shadowsocks say meanwhile."""
     plain = iter(exact)
     want = [w for part in want for w in ([(l, re.escape(m)) for l, m in next(plain)] if part is None else [part])]
-    log.until(lambda got: len(got) >= len(want)); time.sleep(quiet); got = log.new()
+    log.until(lambda got: len(got) >= len(want) and len(log.proxies) >= len(beside)); time.sleep(quiet); got, others = log.both()
     bad = next((f"line {n}: {g}, not {w}" for n, (g, w) in enumerate(zip(got, want), 1)
                 if g[0] != w[0] or not re.fullmatch(w[1], g[1])), None)
     if not bad and len(got) != len(want):
         bad = f"{len(got)} lines, not {len(want)}: {(got[len(want):] or want[len(got):])[0]}"
+    if not bad and sorted(others) != sorted(beside):
+        bad = f"of shadowsocks: {others}"
     check(what, not bad, bad or f"{len(got)} lines")
 
 
@@ -73,7 +76,10 @@ def tests_log():
 
     def afresh():
         """Started again; what it says of that is not looked at."""
-        restart(); log.until(lambda got: PAGE in got); log.new()
+        restart(); log.until(all_there); log.new()
+
+    def all_there(got):
+        return PAGE in got and len(log.proxies) >= len(BESIDE)
 
     case("LOG-02")
     stop(); log.new()
@@ -85,9 +91,7 @@ def tests_log():
           ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None,
           ("info", "load: startup finished, accepting outgoing connections"),
           ("info", f"load: attached {links} links, 0 reused"), ("info", "ready"), PAGE],
-         [routing("added") + attached()])
-    log.until(lambda _: len(log.proxies) == 2 * OWN)
-    check("the servers and the clients of shadowsocks", sorted(log.proxies) == [("info", f"shadowsocks: ready, servers: {n}, clients: {2 - n}") for n in (0, 2) if OWN], log.proxies)
+         [routing("added") + attached()], beside=BESIDE)
 
     case("LOG-03")
     # the link of an LSM program takes no other program: that one is attached anew
@@ -96,7 +100,7 @@ def tests_log():
          [("info", ENDS), begins(), ("info", "load: recovered links from previous run, programs still attached"),
           *config(OUTS), ("info", "load: loaded \\d+ programs"), taken(), None,
           ("info", f"load: attached {links} links, {links - 1} reused"), ("info", "ready"), PAGE],
-         [attached()])
+         [attached()], beside=BESIDE)
 
     case("LOG-13")
     stop()
@@ -139,7 +143,7 @@ def tests_log():
          [[("info", f"net: late8 ({late}): renamed from late7"), ("info", f"net: late8 ({late}): attached")]])
     sh("ip link del late8; ip link del wg7")
     said("and go", log, [None], [[("info", f"net: late8 ({late}): removed"), ("info", f"net: wg7 ({wg}): removed")]])
-    changed(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late7, wg7")); log.until(lambda got: PAGE in got); log.new()
+    changed(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late7, wg7")); log.until(all_there); log.new()
     sh("ip link add late7 type dummy; ip link add wg7 type wireguard; ip link add vcan7 type vcan")
     wg, late, can = index("wg7"), index("late7"), index("vcan7")
     said("in lan: one it can serve and one it cannot; and one of a type it does not know", log, [None],
@@ -185,10 +189,12 @@ def tests_log():
     got = [g for g in log.new() if "full0" in g[1]]
     failing = f"net: full0 ({full}): failed to attach: Numerical result out of range, retrying every 5s"
     check("one that is full: a warning, once, through two more tries", got == [("warning", failing)], got)
+    began = time.time()
     for fd in held:
         os.close(fd)
     log.until(lambda got: first in got); got = [g for g in log.new() if "full0" in g[1]]
     check("room again: attached", got == [first], got)
+    in_time("at the next of its tries", log.when.get(first, 0) - began, 6)
     sh("ip link del full0"); log.until(lambda got: any(m.endswith("removed") for _, m in got)); log.new()
 
     case("LOG-08")
@@ -205,22 +211,24 @@ def tests_log():
     log.new(); ok = restart(); leave(); got = log.new()
     check("the kernel refuses the programs: the last line is an error",
           not ok and got[-1][0] == "err" and got[-1][1].startswith("load: BPF program load failed: "), got[-3:])
-    sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); log.until(lambda got: READY in got); got = log.new()
+    sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); log.until(all_there); got = log.new()
     check("started after that: this host still starts nothing, until it is ready",
           got[1] == ("info", "load: still rejecting outgoing connections until startup is finished") and
           ("info", "load: startup finished, accepting outgoing connections") in got, got[:3])
 
     case("LOG-09")
-    time.sleep(10)
+    time.sleep(10); began = time.time()
     sh(f"kill -9 {monitors()[0]}")
     said("the monitor is killed", log, [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5s"), PAGE]])
+    in_time("and the page is there again after five seconds", log.when.get(PAGE, 0) - began, 7, least=4)
     sh(f"kill -9 {monitors()[0]}")
     said("and again, soon after", log, [None], [[("err", "monitor: terminated by signal SIGKILL, not restarting")]], quiet=7)
     afresh()
 
     case("LOG-10")
     sh(f"mkdir -p {DROP}; printf '[Service]\\nLogLevelMax=debug\\n' > {DROP}/debug.conf; systemctl daemon-reload")
-    restart(); log.until(lambda got: PAGE in got); got = log.new()
+    restart(); log.until(all_there); got, others = log.both()
+    check("LogLevelMax=debug: those of shadowsocks say no more than without", sorted(others) == BESIDE, others)
     check("LogLevelMax=debug: every place it attaches to",
           len([g for g in got if g[0] == "debug" and g[1].startswith(f"load: {LINKS}/")]) == len(os.listdir(LINKS)), got)
     check("and what was there already", [g for g in got if "File exists" in g[1]] == routing("File exists", "debug"), got)

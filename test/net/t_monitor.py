@@ -7,6 +7,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import events
 
 
+class Row(dict):
+    """an event, and when it came"""
+    came = 0
+
+
 class Stream:
     """the monitor's event stream; every event on it is held against doc/monitor.md"""
     wrong, count = [], 0
@@ -18,20 +23,26 @@ class Stream:
         self.buf = b""
         self.head = None
         self.book = events.Book()
+        self.mine = set()
 
     def read(self, seconds=0.7, until=lambda rows: True):
         """What comes in this time, and what has been recorded by its end, however long the monitor takes: until it has
-        told of a connection that is made for that. If it is not enough then, what comes until it is. Fifteen seconds
-        more at the most."""
+        told of a connection that is made for that. If it is not enough then, what comes until it is, unless nothing
+        comes for fifteen seconds."""
         rows = self.take(seconds); end = time.time() + 15
         mark = next(self.marks); burst(CN[4], mark, 1)
-        marked = lambda e: e["t"] == "begin" and e["dport"] == mark
-        while not (any(map(marked, rows)) and until(rows)) and time.time() < end:
-            rows += self.take(0.1)
-        return [e for e in rows if not marked(e)]
+        marked = lambda: {e["id"] for e in rows if e["t"] == "begin" and e["dport"] == mark}
+        while not (marked() and until(rows)) and time.time() < end:
+            more = self.take(0.1); rows += more
+            if more:
+                end = time.time() + 15
+        self.mine |= marked()
+        if not marked():
+            check("the monitor tells of a connection, and is not silent for fifteen seconds before that", False, len(rows))
+        return [e for e in rows if e.get("id") not in self.mine]
 
     def take(self, seconds):
-        end = time.time() + seconds
+        end = time.time() + seconds; out = []
         self.s.settimeout(0.1)
         while time.time() < end:
             try:
@@ -40,15 +51,14 @@ class Stream:
                 continue
             if not d:
                 break
-            self.buf += d
-        if self.head is None and b"\r\n\r\n" in self.buf:
-            self.head, self.buf = self.buf.split(b"\r\n\r\n", 1)
-        out = []
-        *lines, self.buf = self.buf.split(b"\n\n")
-        for line in lines:
-            if line.startswith(b"data: "):
-                out.append(json.loads(line[6:]))
-                self.book.add(out[-1])
+            came = time.time(); self.buf += d
+            if self.head is None and b"\r\n\r\n" in self.buf:
+                self.head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+            *lines, self.buf = self.buf.split(b"\n\n")
+            for line in lines:
+                if line.startswith(b"data: "):
+                    out.append(Row(json.loads(line[6:]))); out[-1].came = came
+                    self.book.add(out[-1])
         Stream.wrong += self.book.wrong; Stream.count += len(out)
         self.book.wrong = []
         return out
@@ -104,19 +114,19 @@ def tests_listing():
         h = Held(HOST_HK, FOREIGN[v])
         got = listed(FOREIGN[v], h)
         check(f"hk-group tcp {FOREIGN[v]}: listed while it is open", len(got) == 1 and "tcp" in got[0] and got[0].split()[-1] == "hk", (h.got, got))
-        h.end(); got = until(lambda: listed(FOREIGN[v], h), [], 5)
+        h.end(); got = listed(FOREIGN[v], h)
         check(f"hk-group tcp {FOREIGN[v]}: gone once it is closed", not got, got)
         for src, name, dst, out in ((C1, "c1", FOREIGN[v], "main"), (C1, "c1", CN[v], "direct"), (G, "hotspot", FOREIGN[v], rig.hotspot)):
             for how, word in ((b"c", "closed"), (b"r", "reset")):
                 h = Held(src, dst)
                 got = listed(dst, h)
                 check(f"{name} tcp {dst}: listed while it is open, with its interface", len(got) == 1 and out in got[0] and " host " not in got[0], (h.got, got))
-                h.end(how); got = until(lambda: listed(dst, h), [], 5)
+                h.end(how); got = listed(dst, h)
                 check(f"{name} tcp {dst}: gone once it is {word}", not got, got)
         h = Held(C1, FOREIGN[v], 80)
         time.sleep(0.6); got = listed(FOREIGN[v], h)
         check(f"c1 tcp {FOREIGN[v]}: still listed after only the other end has finished", len(got) == 1, (h.got, got))
-        h.end(); got = until(lambda: listed(FOREIGN[v], h), [], 5)
+        h.end(); got = listed(FOREIGN[v], h)
         check(f"c1 tcp {FOREIGN[v]}: gone once both ends have", not got, got)
     case("SHOW-02")
     at(C1, udp, FOREIGN[4], 80); at(HOST_DEFAULT, udp, FOREIGN[4], 80)
@@ -302,21 +312,26 @@ def tests_monitor():
     said = re.findall(r"^bpfroute (\S+) running on Linux", sh("journalctl --sync; journalctl -u bpfroute -o cat --no-pager"), re.M)
     check("and with the version of the program that runs, as the log has it", said and hello.get("version") == said[-1], (hello.get("version"), said[-1:]))
 
-    def seen(what, act, want, wait=1.0):
+    acted = [0]
+
+    def seen(what, act, want, wait=1.0, most=1):
         fits = lambda rows: [e for e in rows if all(e.get(k) == v or (callable(v) and v(e.get(k))) for k, v in want.items())]
-        act(); rows = st.read(wait, fits); hit = fits(rows)
+        act(); acted[0] = time.time(); rows = st.read(wait, fits); hit = fits(rows)
         check(what, bool(hit), [e for e in rows if e.get("t") == want.get("t")][:3])
+        if hit:
+            in_time(f"{what}: in time", hit[0].came - acted[0], most)
         return hit[0] if hit else None, rows
 
     def begun(port, n):
         return lambda rows: sum(e["t"] == "begin" and e.get("dport") == port for e in rows) >= n
 
-    def ended(rows, row):
-        """The rows have the end of this one, or those that still come."""
-        return bool(row) and (over(rows, row) or over(st.read(0, lambda more: over(more, row)), row))
-
-    def ends(what, row, rows):
-        check(what, ended(rows, row), row)
+    def ends(what, row, rows, since=None):
+        """The rows have the end of this one, or those that still come; in time since it was closed."""
+        if row and not over(rows, row):
+            rows = st.read(0, lambda more: over(more, row))
+        check(what, over(rows, row), row)
+        if over(rows, row):
+            in_time(f"{what}: in time", next(e.came for e in rows if e["t"] == "end" and e["id"] == row["id"]) - (since or acted[0]), 1)
 
     case("MON-02")
     py = lambda w: bool(w) and w.startswith(("python", "probe"))
@@ -337,7 +352,7 @@ def tests_monitor():
          {"t": "begin", "dir": "out", "dst": CN[4], "out": ids.get("direct"), "rule": lambda r: bool(r) and r.startswith("daddr(")})
     row, rows = seen("host tcp to a rejected port: shown as rejected", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 3478),
                      {"t": "begin", "dir": "out", "dport": 3478, "out": ids.get("reject")})
-    check("and over at once", over(rows, row), rows[:3])
+    check("and over at once: the next line is its end", bool(row) and over(rows[rows.index(row) + 1:][:1], row), rows[:3])
     seen("what the proxy itself sends is marked as the proxy's", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80),
          {"t": "begin", "dir": "out", "proxy": True})
     case("MON-03")
@@ -356,20 +371,21 @@ def tests_monitor():
         rows += st.read(2.5)
         check("c1 tcp held open: it stays", bool(row) and not over(rows, row), row)
         h[0].end(how); rows = st.read(0.8)
-        check(f"c1 tcp held open: it ends when the LAN host {word} it", ended(rows, row), rows[:3])
+        ends(f"c1 tcp held open: it ends when the LAN host {word} it", row, rows, h[0].ended)
     h = [None]
     row, rows = seen("c1 tcp that only the other end has finished: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4], 80)),
                      {"t": "begin", "dir": "lan", "dst": FOREIGN[4], "dport": 80})
     rows += st.read(2.5)
     check("c1 tcp that only the other end has finished: it stays", bool(row) and not over(rows, row), row)
     h[0].end(); rows = st.read(0.8)
-    check("c1 tcp that only the other end has finished: it ends when the LAN host finishes too", ended(rows, row), rows[:3])
+    ends("c1 tcp that only the other end has finished: it ends when the LAN host finishes too", row, rows, h[0].ended)
     leader = subprocess.Popen(["systemd-run", "--scope", "--quiet", "--unit=bpfroute-test-c1box",
                                "ip", "netns", "exec", "c1", "sleep", "300"])
     until(lambda: sh("systemctl is-active bpfroute-test-c1box.scope"), "active", 20)
+    time.sleep(20); at(C1, tcp, FOREIGN[4], 80); st.read()      # what it knows is never older: it has just asked, in vain
     sh(f"busctl call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager RegisterMachine "
        f"sayssus c1box 0 bpfroute-test container {leader.pid} /")
-    time.sleep(25)      # it looks every 20 seconds
+    time.sleep(5)       # so old may be what it knows of those that it does not know
     for v in (4, 6):
         seen(f"c1 tcp {FOREIGN[v]}: a registered container goes by its name", lambda: at(C1, tcp, FOREIGN[v], 80),
              {"t": "begin", "dir": "lan", "machine": "c1box", "mac": macs[4], "dst": FOREIGN[v]})
@@ -465,8 +481,11 @@ def tests_monitor():
         at(PHONE, udp_clients, HOST[4], 5203, 50)
         rows = [e for e in st.read(2, begun(5203, 50)) if e["t"] == "begin" and e.get("dport") == 5203]
         check("some of them speak again from the same ports: each begins anew", len(rows) == 50, len(rows))
-    gone = {e["id"] for e in st.read(1.5, lambda more: {e["id"] for e in rows} <= {e["id"] for e in more if e["t"] == "end"}) if e["t"] == "end"}
-    check("the service has gone: so have its clients", len(rows) == 50 and {e["id"] for e in rows} <= gone, (len(rows), len(gone)))
+    began, left = time.time(), {e["id"] for e in rows}
+    while left and time.time() < began + 15:
+        left -= {e["id"] for e in st.take(0.1) if e["t"] == "end"}
+    check("the service has gone: so have its clients", len(rows) == 50 and not left, (len(rows), len(left)))
+    in_time("and at once", time.time() - began, 1.5)
 
     case("MON-15")
     for unit, tunnel, port in (("main", 7001, 10000), ("proton", 7101, 10001)):
@@ -501,7 +520,7 @@ def tests_monitor():
         open(f"{bottom}{'/deep' * 60}/cgroup.procs", "w").write("0"); serve(5202)
     until(lambda: ("tcp", "5202") in heard_in(), True, 60)
     seen("the server is 60 cgroups down, next to 10000 others: its client is told all the same, without a service",
-         lambda: at(PHONE, tcp, HOST[4], 5202), {"t": "begin", "dir": "in", "dport": 5202, "proc": py, "unit": None}, 3)
+         lambda: at(PHONE, tcp, HOST[4], 5202), {"t": "begin", "dir": "in", "dport": 5202, "proc": py, "unit": None}, 3, 3)
     os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); time.sleep(0.3)
     sh(f"find {bottom} -depth -type d -exec rmdir {{}} +")
 

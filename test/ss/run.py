@@ -353,6 +353,12 @@ def replay():
     for ts, good in (-29, True), (29, True), (-32, False), (32, False), (-3600, False), (1 << 40, False):
         c = Client((T4, 7), b"x", ts=ts)
         ok("RP-03", (c.want(1) == b"x") if good else how_it_ends(c.s) == (b"", "reset"), f"clock off by {ts} s: {'taken' if good else 'refused'}")
+    early, s, salt = wire.request(KEY, (T4, 7), b"x", ts=29)
+    a, taken = tcp("device", SERVER), time.time()
+    a.sendall(early)
+    r = wire.Response(KEY, salt)
+    r.feed(a.recv(4096))
+    first = r.data
     salt = os.urandom(32)
     ends = [how_it_ends(Client((T4, 7), b"x", salt=salt, ts=99).s), Client((T4, 7), b"x", salt=salt).want(1)]
     ok("RP-04", ends == [(b"", "reset"), b"x"], "the salt of a refused request is not remembered")
@@ -384,6 +390,10 @@ def replay():
     s = tcp("device", SERVER)
     s.sendall(raw)
     ok("RP-12", how_it_ends(s) == (b"", "reset"), "its own answer sent back to it")
+    time.sleep(max(0, taken + 57 - time.time()))
+    b, late = tcp("device", SERVER), time.time() - taken
+    b.sendall(early)
+    ok("RP-05", first == b"x" and how_it_ends(b) == (b"", "reset") and late < 59, f"a request with the time of 29 s later, again {late:.1f} s after it")
 
 
 # ---- server, UDP ----

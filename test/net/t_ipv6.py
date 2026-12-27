@@ -256,8 +256,7 @@ def advertised(kept):
     case("IP6-01")
     got = until(lambda: len(own(FIRST)) >= 2 and ROUTER in sh("ip -6 route show default"), True, 30)
     check("a stable and a temporary address, and the router is a link-local one", got, (own(FIRST), sh("ip -6 route show default")))
-    got = until(lambda: set(own(FIRST)) <= known(), True, 10)
-    check("the programs know every one of them", got, (own(FIRST), known()))
+    within("the programs know every one of them", 1, lambda: set(own(FIRST)) <= known(), True)
     temporary = own(FIRST, "temporary")
     near("host", HOST_DEFAULT, CN[6], 80, FIRST, wanted=temporary)
     near("host by group", HOST_DIRECT, FOREIGN[6], 80, FIRST, wanted=temporary)
@@ -479,8 +478,7 @@ def changes():
     advertise([(FIRST, 40, 0), (SECOND, 60, 40)])
     got = until(lambda: len(own(SECOND)) >= 2 and not own(FIRST, "-deprecated"), True, 30)
     check("the network renumbers: new addresses, the old ones are deprecated", got, sh("ip -6 -o addr show dev eth0 scope global"))
-    got = until(lambda: set(own()) <= known(), True, 10)
-    check("the programs know old and new", got, (own(), known()))
+    within("the programs know old and new", 1, lambda: set(own()) <= known(), True)
     for what, (f, _) in flows.items():
         got = out_of(f.again())
         check(f"open: {what}: goes on from where it was", got == begun[what], (begun[what], got))
@@ -494,8 +492,8 @@ def changes():
     direct = lambda f: l3(f)[1] in (6, 17) and socket.inet_pton(socket.AF_INET6, FOREIGN[6]) in l3(f)[2:4]
     leaked = heard("w", "eth0", direct, lambda: None)
     got = until(lambda: not own(FIRST), True, 60)
-    check("the old addresses are gone", got, own()); got = until(lambda: not known() & set(old), True, 10)
-    check("and the programs have forgotten them", got, known())
+    within("and the programs have forgotten them", 1, lambda: not known() & set(old), True)
+    check("the old addresses are gone", got, own())
     leaked += heard("w", "eth0", direct, lambda: [f.again() for f, dst in flows.values() if dst == FOREIGN[6]])
     check("what was open through a proxy: nothing of it is seen on the uplink", not leaked, leaked)
     for f, _ in flows.values():

@@ -191,8 +191,10 @@ def tests_paths():
         got = os.read(r, 9).decode(); os.close(r); os.waitpid(pid, 0)
         check(f"host udp to {dst}: on the link, as it was sent", int(got) >= 1, got)
     case("ADDR-01")
+    began = time.time()
     sh("ip addr add 192.168.177.1/24 dev vz-nspawn; ip addr add 10.99.0.77/24 dev eth0; ip -6 addr add fd99::77/64 dev eth0 nodad")
-    until(lambda: {"::ffff:192.168.177.1", "::ffff:10.99.0.77", "fd99::77"} <= known(), True, 10)
+    added = {"::ffff:192.168.177.1", "::ffff:10.99.0.77", "fd99::77"}
+    within("three addresses more: the programs know them", 1, lambda: added <= known(), True, began)
     try:
         for proto in ("udp", "tcp"):
             resolved_by("c1", C1, "192.168.177.1", "example.com", PUBLIC_DNS, "main", proto, SITE[4])
@@ -200,7 +202,9 @@ def tests_paths():
             refused("c1", C1, own, 34684, prompt=False)
             refused("host", HOST_DEFAULT, own, 34684)
     finally:
+        began = time.time()
         sh("ip addr del 192.168.177.1/24 dev vz-nspawn; ip addr del 10.99.0.77/24 dev eth0; ip -6 addr del fd99::77/64 dev eth0")
+    within("the addresses gone again: the programs have forgotten them", 1, lambda: not added & known(), True, began)
     got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("and with the addresses gone again: host tcp -> main", via(got, "main", FOREIGN[4], 80), got)
 
@@ -287,7 +291,7 @@ def tests_ports():
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
         check(f"nor while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
     was = rig.relay
-    back(); rig.relay = find_relay()
+    back()
     check("the relay comes back to its port", rig.relay == was, (was, rig.relay))
     case("PORT-02")
     server = world_at(34685)
@@ -387,7 +391,7 @@ def tests_uplinks():
             bits = 24 if v == 4 else 64
             sh(f"ip addr add {back[v]}/{bits} dev up9 {'nodad' if v == 6 else ''}; ip -n w addr add {there[v]}/{bits} dev up9 {'nodad' if v == 6 else ''};"
                f"ip -{v} route add {foreign[v]} dev up9 src {back[v]}; ip -{v} route add {cn[v]} dev up9 src {back[v]}")
-        served("up9")
+        until(lambda: served("up9"), True, 10)
         for v in versions:
             for proto, fn in (("tcp", tcp), ("udp", udp)):
                 rig.world.mark()
