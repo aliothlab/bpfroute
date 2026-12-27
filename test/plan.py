@@ -9,6 +9,10 @@ doc/stat.md explains every counter of src/bpf/stats.h, in the same order.
 
 doc/monitor.md has the fields that the tests hold every event against.
 
+doc/architecture.md has every file of the daemon in a layer, and every
+#include is one that the layers allow. README.md has every key of the
+configuration.
+
 doc/log.md and the source say the same: every line that the program can log
 and every reason that it can give has an example there, with its level, and
 every example has a place in the source.
@@ -47,6 +51,52 @@ wrong += [f"doc/monitor.md: {kind}: {sorted(events.documented().get(kind, set())
 counters = re.findall(r'\bX\(\w+, "(\w+)",', (root / "src/bpf/stats.h").read_text())
 explained = re.findall(r"^\| `(\w+)` \|", (root / "doc/stat.md").read_text(), re.M)
 wrong += [f"doc/stat.md: {a} where src/bpf/stats.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
+
+
+def ticked(text):
+    return re.findall(r"`([^`]+)`", text)
+
+
+def layering():
+    """What the table of the layers does not allow, and what it has that is not so."""
+    text = (root / "doc/architecture.md").read_text()
+    rows = [(int(n), ticked(files), same) for n, files, same in re.findall(r"^\| (\d) \| ([^|]+) \|[^|]+\|([^|]*)\|$", text, re.M)]
+    layer = {name: n for n, files, _ in rows for name in files}
+    allowed = {(a, b) for _, files, same in rows for a in files for b in files if "互相" in same}
+    named = {(ticked(a)[0], b) for _, _, same in rows for a, _, to in (part.partition("→") for part in same.split("；")) if to for b in ticked(to)}
+    used, found, out = set(), set(), []
+    for path in sorted((root / "src").rglob("*.[ch]")):
+        if path.name.endswith(".skel.h"):
+            continue
+        of = path.parent.name
+        module = path.name.split(".")[0] if of == "src" else "lib/" if of == "lib" else None
+        found |= {module} - {None}
+        for include in re.findall(r'^#include "([^"]+)"', path.read_text(), re.M):
+            if include.endswith(".skel.h"):
+                continue
+            at = path.parent / include
+            to = (at if at.exists() else root / "src" / include).resolve().relative_to(root / "src")
+            other = "lib/" if to.parent.name == "lib" else to.stem
+            if of == "ss":
+                fine = to.parent.name in ("ss", "lib") or str(to) == "bpf/origin.h"
+            elif of in ("bpf", "lib"):
+                fine = to.parent.name == of
+            elif to.parent.name == "bpf":
+                fine = to.name in ("abi.h", "config.h", "event.h", "stats.h")
+            else:
+                used.add((module, other))
+                fine = module == other or layer.get(other, 9) < layer.get(module, 0) or (module, other) in allowed | named
+            if not fine:
+                out.append(f"{path.relative_to(root)}: {include}: not allowed by the layers of doc/architecture.md")
+    out += [f"doc/architecture.md: {a} → {b}: not used" for a, b in sorted(named - used)]
+    out += [f"doc/architecture.md: {name}: in the layers or in src, not in both" for name in sorted(found ^ set(layer))]
+    return out
+
+
+wrong += layering()
+readme = (root / "README.md").read_text()
+keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/conf.c").read_text(), re.M)
+wrong += [f"README.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", readme, re.M)]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
 
 

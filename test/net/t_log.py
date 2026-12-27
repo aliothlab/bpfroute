@@ -313,6 +313,15 @@ def tests_log():
     afresh()
     rig.relay = find_relay()
 
+    case("LOG-19")
+    began = json.loads(sh("journalctl --sync; journalctl -n 1 -o json"))["__CURSOR"]
+    sh(f"systemd-run --wait --collect --expand-environment=no --unit=last-words sh -c 'for i in $(seq 200); do echo \"wrong$i = 1\" | {PROGRAM} -c -; done'; journalctl --sync")
+    got = [json.loads(line) for line in sh(f"journalctl -t last-words -t bpfroute -t shadowsocks -t sh -u last-words -o json --after-cursor='{began}'").splitlines()]
+    lines = [e["MESSAGE"] for e in got if e["PRIORITY"] == "3"]
+    check("200 times the last line before the end: each is there, in order",
+          len(got) == len(lines) == 200 and all(re.search(rf"\bwrong{i}\b", l) for i, l in enumerate(lines, 1)), (len(got), lines[:2]))
+    check("and says which process it was", len({e["_PID"] for e in got}) == 200, len({e["_PID"] for e in got}))
+
 
 def fill_egress(ifindex):
     """Programs that do nothing on the way out of an interface, until it takes no more; their links."""
