@@ -33,16 +33,27 @@ class Devices:
         self.there = set()
 
     def add(self, n, name):
-        """The interface name of this host, and device n behind it; the device, as a source."""
+        """The interface name of this host, and device n behind it; the device, as a source. Without an address of its
+        own udev would give it one a moment later, and the device would go on sending to the one before."""
         ns = f"d{n}"
         if n not in self.there:
             sh(f"ip netns add {ns}; ip -n {ns} link set lo up"); self.there.add(n)
-        sh(f"""ip link add '{name}' type veth peer name host0 netns {ns}
+        sh(f"""ip link add '{name}' address 02:77:00:00:00:0{n} type veth peer name host0 netns {ns}
             sysctl -qw 'net/ipv4/conf/{name}/forwarding=1' 'net/ipv6/conf/{name}/forwarding=1'
             ip addr add 10.77.{n}.1/24 dev '{name}'; ip addr add fd77:{n}::1/64 dev '{name}' nodad; ip link set '{name}' up
             ip -n {ns} addr add 10.77.{n}.2/24 dev host0; ip -n {ns} addr add fd77:{n}::2/64 dev host0 nodad; ip -n {ns} link set host0 up
             ip -n {ns} route add default via 10.77.{n}.1; ip -n {ns} -6 route add default via fd77:{n}::1""")
         return ns, None
+
+    def configured(self, change):
+        """The configuration of before with other changes."""
+        reconfigured(change(self.kept))
+        assert sh(f"systemctl is-active {rig.daemon}") == "active"
+
+    @staticmethod
+    def rename(old, new):
+        """An interface with another name; since when."""
+        since = time.time(); sh(f"ip link set '{old}' name '{new}'"); return since
 
     @staticmethod
     def strays():
@@ -64,6 +75,15 @@ def lan_programs(dev):
 
 
 BOTH = "lan_egress lan_ingress"
+
+
+def index(name):
+    return int(open(f"/sys/class/net/{name}/ifindex").read())
+
+
+def lan_table():
+    """The interfaces, by their numbers, that the programs take for those of a LAN."""
+    return {int.from_bytes(bytes(int(b, 16) for b in e["key"]), "little") for e in json.loads(sh("bpftool -j map dump name by_iif") or "[]")}
 
 
 def keeps_sending(dst, seconds):
@@ -119,7 +139,7 @@ def tests_rename():
 
         def back_and_forth():
             for old, new in (("late7", "late8"), ("late8", "late7")) * 20:
-                sh(f"ip link set {old} name {new}"); time.sleep(0.1)
+                devices.rename(old, new); time.sleep(0.1)
 
         before = devices.strays()
         got = meanwhile([(d, f, FOREIGN[v], 14 if SLOW else 8) for f in (keeps_sending, transfer) for v in (4, 6)], back_and_forth)
@@ -128,12 +148,12 @@ def tests_rename():
         strays = devices.strays() - before
         check("not one packet got out by itself", strays == 0, strays)
 
-        since = time.time(); sh("ip link set late7 name late8")
+        since = devices.rename("late7", "late8")
         within("late8 now: what is new goes by the rules for that name", 1, lambda: via(at(d, tcp, FOREIGN[4], 80), "main", FOREIGN[4], 80), True, since)
         for v in (4, 6):
             reach("behind late8", d, FOREIGN[v], 80, "main")
 
-        since = time.time(); sh("ip link set late8 name other7")
+        since = devices.rename("late8", "other7")
         within("a name that is not in lan: nothing for LAN hosts is on it", 1, lambda: lan_programs("other7"), "", since)
         check("still an uplink", served("other7"), "")
         before = devices.strays()
@@ -141,7 +161,185 @@ def tests_rename():
             reach("behind other7", d, FOREIGN[v], 80, "direct")
         strays = devices.strays() - before
         check("what it sends now goes out by itself, and is seen there", strays > 0, strays)
-        since = time.time(); sh("ip link set other7 name late7")
+        since = devices.rename("other7", "late7")
         within("late7 again: it is served", 1, lambda: lan_programs("late7"), BOTH, since)
         for v in (4, 6):
             reach("behind late7 again", d, FOREIGN[v], 80, "hk")
+
+
+def lan_is(names, rules="", queries=""):
+    """The configuration with these names in lan, and these lines ahead of the others in route and in dns."""
+    def change(text):
+        text = re.sub(r"(\n\tlan\s*=) .*", lambda m: f"{m[1]} wlan0, vz-nspawn{names and ', ' + names}", text, count=1)
+        return text.replace("\nroute {\n", f"\nroute {{\n{rules}", 1).replace("\ndns {\n", f"\ndns {{\n{queries}", 1)
+    return change
+
+
+def tests_wildcard():
+    section("38  lan: names that end in *")
+    with Devices(lan_is("ve-*", "\tiifname(ve-*) && dport(80) -> hk\n")) as devices:
+        case("LAN-05")
+        devs = {}
+        for n, name in ((1, "ve-a"), (2, "ve-b")):
+            since = time.time(); devs[name] = devices.add(n, name)
+            within(f"{name} appears: it is served", 1, lambda: lan_programs(name), BOTH, since)
+            for who, d in devs.items():
+                for v in (4, 6):
+                    reach(f"behind {who}, by the rule for ve-*", d, FOREIGN[v], 80, "hk")
+                    reach(f"behind {who}, by the last rule", d, FOREIGN[v], 443, "main")
+                resolved_by(f"behind {who}", d, FOREIGN[4], "example.com", PUBLIC_DNS, "main", "udp", SITE[4])
+        restart()
+        for who, d in devs.items():
+            check(f"after a restart: {who} is served", lan_programs(who) == BOTH, lan_programs(who))
+            for v in (4, 6):
+                reach(f"behind {who}, after a restart", d, FOREIGN[v], 80, "hk")
+
+        case("LAN-06")
+        flows = [Flow(devs["ve-b"], proto, FOREIGN[v]) for proto in ("tcp", "udp") for v in (4, 6)]
+        begun = [f.read() for f in flows]
+        check("behind ve-b: connections that stay open", all("src=" in g for g in begun), begun)
+        for again in range(3):
+            old = index("ve-a"); sh("ip link del ve-a")
+            within("ve-a goes: nothing is left of it", 1, lambda: old in lan_table(), False)
+            since = time.time(); devices.add(1, "ve-a")
+            within("ve-a is back, with another number: it is served", 1, lambda: index("ve-a") != old and lan_programs("ve-a"), BOTH, since)
+            for v in (4, 6):
+                reach("behind ve-a, back", devs["ve-a"], FOREIGN[v], 80, "hk")
+        was, many = lan_table(), [f"ve-many{n}" for n in range(20)]
+        since = time.time(); sh("; ".join(f"ip link add {m} type dummy" for m in many))
+        within("20 at once: every one is served", 1, lambda: {index(m) for m in many} <= lan_table() and {lan_programs(m) for m in many}, {BOTH}, since)
+        since = time.time(); sh("; ".join(f"ip link del {m}" for m in many))
+        within("and gone at once: nothing is left of any", 1, lan_table, was, since)
+        got = [f.again() for f in flows]
+        check("behind ve-b: the connections did not notice", all("src=" in g for g in got), got)
+        for f in flows:
+            f.close()
+
+        case("LAN-07")
+        out, in_ = ("ve", "vex-a", "veth1", "Ve-a", "a-ve-b", "xve-"), ("ve-", "ve-*", "ve-456789012345")
+        for name in out + in_:
+            sh(f"ip link add '{name}' type dummy; ip link set '{name}' up")
+        sh("ip link add other8 type dummy; ip link property add dev other8 altname ve-other")
+        for name in out + ("other8",):
+            within(f"{name}{' with the altname ve-other' if name == 'other8' else ''} is seen", 1, lambda: served(name), True)
+            got = lan_programs(name); check(f"{name} is not in lan", not got and index(name) not in lan_table(), got)
+        for name in in_:
+            within(f"{name} is in lan", 1, lambda: lan_programs(f"'{name}'"), BOTH)
+        sh("; ".join(f"ip link del '{name}'" for name in out + in_ + ("other8",)))
+
+        case("LAN-08")
+        since = devices.rename("ve-a", "other7")
+        within("ve-a is other7 now: nothing for LAN hosts is on it", 1, lambda: (lan_programs("other7"), index("other7") in lan_table()), ("", False), since)
+        before = devices.strays()
+        reach("behind other7", devs["ve-a"], FOREIGN[4], 80, "direct")
+        check("what it sends goes out by itself, and is seen there", devices.strays() > before, "")
+        since = devices.rename("other7", "ve-c")
+        within("other7 is ve-c now: it is served", 1, lambda: lan_programs("ve-c"), BOTH, since)
+        for v in (4, 6):
+            reach("behind ve-c", devs["ve-a"], FOREIGN[v], 80, "hk")
+
+        def back_and_forth():
+            for old, new in (("ve-c", "ve-d"), ("ve-d", "ve-c")) * 10:
+                devices.rename(old, new); time.sleep(0.1)
+
+        before = devices.strays()
+        got = meanwhile([(devs["ve-a"], f, FOREIGN[v], 8 if SLOW else 5) for f in (keeps_sending, transfer) for v in (4, 6)], back_and_forth)
+        check("20 times between two names of ve-* while it sends: all of what TCP carries arrives", all("MATCH" in g for g in got[2:]), got)
+        strays = devices.strays() - before
+        check("not one packet got out by itself", strays == 0, strays)
+        since = devices.rename("ve-c", "ve-a")
+        within("ve-a again: it is served", 1, lambda: lan_programs("ve-a"), BOTH, since)
+
+        case("LAN-09")
+        one, all_ = "\tiifname(ve-a) && dport(80) -> hk\n", "\tiifname(ve-*) && dport(80) -> direct\n"
+        ask, leave_it = "\tiifname(ve-a) && dport(53) -> hijack\n", "\tiifname(ve-*) && dport(53) -> pass\n"
+        for what, rules, queries, port, asked in (("ve-a before ve-*", one + all_, ask + leave_it, "hk", PUBLIC_DNS),
+                                                  ("ve-* before ve-a", all_ + one, leave_it + ask, "direct", (FOREIGN[4],))):
+            devices.configured(lan_is("ve-*", rules, queries))
+            for v in (4, 6):
+                reach(f"{what}: behind ve-a", devs["ve-a"], FOREIGN[v], 80, port)
+                reach(f"{what}: behind ve-b", devs["ve-b"], FOREIGN[v], 80, "direct")
+                reach(f"{what}: behind ve-a, by neither", devs["ve-a"], FOREIGN[v], 443, "main")
+            resolved_by(f"{what}: behind ve-a", devs["ve-a"], FOREIGN[4], "example.com", asked, "main", "udp", SITE[4])
+            resolved_by(f"{what}: behind ve-b", devs["ve-b"], FOREIGN[4], "example.com", (FOREIGN[4],), "main", "udp", SITE[4])
+
+        case("LAN-10")
+        devices.configured(lan_is("ve-*"))
+        flow = Flow(devs["ve-a"], "tcp", FOREIGN[4]); got = flow.read()
+        check("behind ve-a: a connection that stays open", "src=" in got, got)
+        for names, a, b in (("ve-a", BOTH, ""), ("ve-a*, ve-b*", BOTH, BOTH), ("ve-a", BOTH, ""), ("ve-*", BOTH, BOTH)):
+            devices.configured(lan_is(names))
+            for name, want in (("ve-a", a), ("ve-b", b)):
+                got = lan_programs(name), index(name) in lan_table()
+                check(f"lan has {names}: {name} is {'served' if want else 'left alone'}", got == (want, bool(want)), got)
+            for v in (4, 6):
+                reach(f"lan has {names}: behind ve-a", devs["ve-a"], FOREIGN[v], 80, "main")
+            got = flow.again(); check(f"lan has {names}: the connection goes on", "src=" in got, got)
+        flow.close()
+        reconfigured(devices.kept)
+        for name in ("ve-a", "ve-b"):
+            got = lan_programs(name); check(f"lan has neither: {name} is left alone", not got and index(name) not in lan_table(), got)
+
+        case("LAN-11")
+        devices.configured(lan_is("eth*"))
+        got = lan_programs("eth0"); check("the uplink is in lan, by eth*: it is served as any other", got == BOTH, got)
+        for v in (4, 6):
+            for who, src in (("host", HOST_DEFAULT), ("c1", C1), ("hotspot", G)):
+                reach(who, src, FOREIGN[v], 443, rig.hotspot if src == G else "main")
+                reach(who, src, CN[v], 80, "direct")
+        reconfigured(devices.kept)
+
+
+class Machine:
+    """A container of systemd-nspawn with a network of its own. networkd of this host serves it with the file that
+    systemd brings; in it nothing runs, so its address is given here."""
+
+    def __init__(self, name):
+        self.name, before = name, set(os.listdir("/sys/class/net"))
+        sh(f"systemd-run --collect --unit=nspawn-{name} systemd-nspawn --quiet --keep-unit --machine={name} --network-veth "
+           "--volatile=yes --directory=/ --link-journal=no --as-pid2 sleep infinity")
+        until(lambda: any(i.startswith("ve-") for i in set(os.listdir("/sys/class/net")) - before), True, 30); self.since = time.time()
+        self.dev = min(i for i in set(os.listdir("/sys/class/net")) - before if i.startswith("ve-"))
+
+    def connect(self):
+        """Up, with an address in the network that networkd chose for it; as a source."""
+        until(lambda: sh(f"machinectl show {self.name} -P Leader").isdigit(), True, 30)
+        sh(f"ip netns attach {self.name} $(machinectl show {self.name} -P Leader); ip -n {self.name} link set host0 up")
+        until(lambda: "/28" in self.addresses(), True, 30)
+        gw = re.search(r"([0-9.]+)/28", self.addresses())[1]; net, host = gw.rsplit(".", 1)
+        sh(f"ip -n {self.name} addr add {net}.{int(host) + 1}/28 dev host0; ip -n {self.name} route add default via {gw}")
+        return self.name, None
+
+    def addresses(self):
+        return sh(f"ip -4 -br addr show dev {self.dev}")
+
+    def stop(self):
+        sh(f"ip netns del {self.name}; machinectl terminate {self.name}")
+        until(lambda: os.path.exists(f"/sys/class/net/{self.dev}"), False, 30)
+
+
+def tests_nspawn():
+    section("39  lan: containers of systemd-nspawn, each behind an interface of its own")
+    case("LAN-12")
+    kept = reconfigured(lan_is("ve-*", "\tiifname(ve-*) && dport(80) -> hk\n"))
+    sh("""nft insert rule inet KILLSWITCH input iifname '"ve-*"' meta mark '{ 1, 4 }' accept
+        nft insert rule inet KILLSWITCH forward iifname '"ve-*"' meta mark 2 accept""")
+    there = {}
+    for name in ("web", "bpfroute-test", "web"):
+        if name in there:
+            old = index(there[name][0].dev); there.pop(name)[0].stop()
+            within(f"{name} stops: nothing is left of its interface", 1, lambda: old in lan_table(), False)
+        m = Machine(name)
+        within(f"{name} starts: {m.dev} is served", 1, lambda: lan_programs(m.dev), BOTH, m.since)
+        there[name] = m, m.connect()
+        for who, (_, src) in there.items():
+            reach(f"in {who}, by the rule for ve-*", src, FOREIGN[4], 80, "hk")
+            reach(f"in {who}, by the last rule", src, FOREIGN[4], 443, "main")
+            reach(f"in {who}, by one for all", src, CN[4], 443, "direct")
+            resolved_by(f"in {who}", src, FOREIGN[4], "example.com", PUBLIC_DNS, "main", "udp", SITE[4])
+    dev = there["bpfroute-test"][0].dev
+    check("a name that is too long for an interface is cut, and has another end", len(dev) == 15 and dev.startswith("ve-bpfroute"), dev)
+    for m, _ in there.values():
+        m.stop()
+    sh("nft -f /etc/nftables.conf")
+    reconfigured(kept)

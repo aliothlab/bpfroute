@@ -596,24 +596,69 @@ static bool interface_name(const char *s)
 	       strcmp(s, ".") && strcmp(s, "..");
 }
 
+/* A name of the file: of one interface, or with a * at its end, and there only,
+ * of all whose names begin so.
+ */
+static void check_ifname(const char *s, bool wildcard)
+{
+	size_t n = strcspn(s, "*?[]");
+
+	if (!interface_name(s))
+		fail("%s: not an interface name", s);
+	if (!s[n])
+		return;
+	if (!wildcard)
+		fail("%s: expected the name of one interface, without wildcards",
+		     s);
+	if (strcmp(s + n, "*"))
+		fail("%s: the only wildcard is a * at the end", s);
+	if (!n)
+		fail("*: expected the beginning of the names before it");
+}
+
+bool conf_ifname_matches(const char *pattern, const char *ifname)
+{
+	size_t n = strlen(pattern) - 1;
+
+	return pattern[n] == '*' ? !strncmp(pattern, ifname, n) :
+				   !strcmp(pattern, ifname);
+}
+
 bool conf_in_lan(const struct conf *c, const char *ifname)
 {
 	size_t i;
 
 	for (i = 0; i < c->nlans; i++)
-		if (!strcmp(c->lans[i], ifname))
+		if (conf_ifname_matches(c->lans[i], ifname))
 			return true;
 	return false;
 }
 
 __u64 conf_ifname_bits(const struct conf *c, const char *ifname)
 {
+	__u64 bits = 0;
 	size_t i;
 
 	for (i = 0; i < c->nifs; i++)
-		if (!strcmp(c->ifs[i].name, ifname))
-			return c->ifs[i].bits;
-	return 0;
+		if (conf_ifname_matches(c->ifs[i].name, ifname))
+			bits |= c->ifs[i].bits;
+	return bits;
+}
+
+static void check_lan(const char *s)
+{
+	size_t i;
+
+	check_ifname(s, true);
+	if (conf_ifname_matches(s, "lo"))
+		fail("%s: lo cannot be specified in lan", s);
+	for (i = 0; i < conf->nlans; i++) {
+		if (!strcmp(conf->lans[i], s))
+			fail("duplicate %s", s);
+		if (conf_ifname_matches(conf->lans[i], s) ||
+		    conf_ifname_matches(s, conf->lans[i]))
+			fail("%s and %s in lan overlap", conf->lans[i], s);
+	}
 }
 
 /* The interfaces whose devices have this machine as their router. */
@@ -623,12 +668,7 @@ static void parse_lan(void)
 	for (;;) {
 		if (tok != T_WORD)
 			fail("expected the name of an interface");
-		if (!interface_name(word))
-			fail("%s: not an interface name", word);
-		if (!strcmp(word, "lo"))
-			fail("lo cannot be specified in lan");
-		if (conf_in_lan(conf, word))
-			fail("duplicate %s", word);
+		check_lan(word);
 		if (conf->nlans == LAN_MAX)
 			fail("more than %d interfaces in lan", LAN_MAX);
 		strcpy(*push(conf->lans, conf->nlans), word);
@@ -1002,8 +1042,7 @@ static void find_resolver(struct conf_out *o)
 static void parse_oifname(struct conf_out *o)
 {
 	one_value("oifname");
-	if (!interface_name(word))
-		fail("%s: not an interface name", word);
+	check_ifname(word, false);
 	if (!strcmp(word, "lo") || conf_in_lan(conf, word))
 		fail("%s cannot be specified in oifname%s", word,
 		     strcmp(word, "lo") ? ", it is in lan" : "");
@@ -1420,8 +1459,7 @@ static void apply(enum kind kind, const char *v, __u64 bit)
 		unit->bits = bit;
 		break;
 	case K_IIFNAME:
-		if (!interface_name(v))
-			fail("%s: not an interface name", v);
+		check_ifname(v, true);
 		if (!conf_in_lan(conf, v))
 			fail("iifname(%s): %s is not in lan", v, v);
 		for (i = 0; i < conf->nifs; i++) {

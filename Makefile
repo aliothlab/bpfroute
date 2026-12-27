@@ -49,7 +49,7 @@ src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check dns-check log-check \
-       sweep-check hosts-check
+       sweep-check hosts-check ifname-check
 
 # make clean check SANITIZE=address,undefined
 SANITIZE ?=
@@ -60,6 +60,7 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/unit/ifname.sh test/unit/conf-check
 	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
 	test/unit/domain-check
+	test/unit/ifname-check
 	test/unit/table-check 1
 	test/unit/cache-check
 	test/unit/records-check
@@ -70,8 +71,8 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/ss/unit
 	test/ss/conf.sh ./shadowsocks
 
-test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check: src/conf.c src/log.c
-test/unit/conf-fuzz test/unit/domain-check: src/hosts.c
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/conf.c src/log.c
+test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/hosts.c
 test/unit/hosts-check: src/hosts.c src/conf.c src/log.c
 test/unit/table-check: src/table.c src/log.c
 test/unit/cache-check: src/cache.c

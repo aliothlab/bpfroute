@@ -719,20 +719,29 @@ void net_addrs(void)
 	nl_dump(RTM_GETADDR);
 }
 
+static void await_link(const struct if_nameindex *links, const char *pattern)
+{
+	for (; links->if_index; links++)
+		if (conf_ifname_matches(pattern, links->if_name))
+			return;
+	pr_info("%s: no such interface, waiting for it", pattern);
+}
+
 void net_links(void)
 {
+	struct if_nameindex *links;
 	size_t i;
 
 	nl_dump(RTM_GETLINK);
+	links = if_nameindex();
+	if (!links)
+		return; /* nothing depends on what is said here */
 	for (i = 0; i < conf.nlans; i++)
-		if (!if_nametoindex(conf.lans[i]))
-			pr_info("%s: no such interface, waiting for it",
-				conf.lans[i]);
+		await_link(links, conf.lans[i]);
 	for (i = 0; i < OUT_MAX; i++)
-		if (conf.outs[i].oifname[0] &&
-		    !if_nametoindex(conf.outs[i].oifname))
-			pr_info("%s: no such interface, waiting for it",
-				conf.outs[i].oifname);
+		if (conf.outs[i].oifname[0])
+			await_link(links, conf.outs[i].oifname);
+	if_freenameindex(links);
 }
 
 /* What was not to be had at once is tried again; true while there is some. */

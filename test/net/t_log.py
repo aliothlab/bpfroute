@@ -334,3 +334,31 @@ def fill_egress(ifindex):
         if link < 0:
             return links
         links.append(link)
+
+
+def tests_wildcard():
+    section("log: names of lan that end in *")
+    case("LOG-16")
+    log, kept = Journal(), open(CONF).read()
+    waits = lambda got: [m for l, m in got if l == "info" and "waiting" in m]
+
+    def begun(change):
+        """What it says from its start until it is ready."""
+        log.new(); reconfigured(change)
+        log.until(lambda got: PAGE in got and len(log.proxies) >= len(BESIDE)); return log.new()
+
+    got = waits(begun(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late*, wg7*, ve-*", 1)))
+    check("none of them is there: each is said once, as it is written", got == [f"net: {n}: no such interface, waiting for it" for n in ("late*", "wg7*", "ve-*")], got)
+    sh("ip link add late7 type dummy; ip link add wg71 type wireguard; ip link add late8 type dummy")
+    late, wg, other = index("late7"), index("wg71"), index("late8")
+    said("they appear: what is said is said of the interface", log, [None],
+         [[("info", f"net: late7 ({late}): attached (lan)"),
+           ("warning", f"net: wg71 ({wg}): non-Ethernet device in lan=, not routing its traffic"),
+           ("info", f"net: wg71 ({wg}): attached (layer 3)"), ("info", f"net: late8 ({other}): attached (lan)")]])
+    sh("for i in 1 2 3; do ip link set late7 up; ip link set wg71 up; ip link set late7 down; ip link set wg71 down; done; ip link property add dev late8 altname ve-late8")
+    said("up and down, and another name beside its own: nothing", log, [])
+    got = waits(begun(lambda t: t))
+    check("started again: only the one is waited for that no interface has as its name", got == ["net: ve-*: no such interface, waiting for it"], got)
+    sh("ip link del late8; ip link del wg71; ip link del late7")
+    said("and go", log, [None], [[("info", f"net: {n} ({i}): removed") for n, i in (("late8", other), ("wg71", wg), ("late7", late))]])
+    reconfigured(kept)

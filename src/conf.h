@@ -127,6 +127,7 @@ struct conf {
 	__u32 dns_cache;
 	struct endpoint monitor;
 	char geoip[256];
+	/* these, and the names of ifs, may end in a * */
 	char (*lans)[IF_NAMESIZE];
 	size_t nlans;
 
@@ -192,6 +193,10 @@ struct conf {
 bool conf_not_ready_reject(const char *path);
 int conf_log_level(const char *path);
 void conf_read(const char *path, struct conf *c);
+/* Whether a name that lan or iifname() has stands for this interface. Between
+ * two such names: whether the first stands for all that the other one does.
+ */
+bool conf_ifname_matches(const char *pattern, const char *ifname);
 bool conf_in_lan(const struct conf *c, const char *ifname);
 /* the conditions iifname() that an interface of this name meets */
 __u64 conf_ifname_bits(const struct conf *c, const char *ifname);
