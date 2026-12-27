@@ -293,6 +293,7 @@ def tests_interface():
         return rows[0] if rows else {}
 
     vz = sh("ip -4 -o addr show vz-nspawn | awk '$4 ~ /^192/ {print $4}' | cut -d/ -f1")
+    link = sh("ip -6 -o addr show dev vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
     uplink = {"if": "eth0", "if_lan": False, "machine": None}; vz_nspawn, wlan0 = ({"if": i, "if_lan": True} for i in ("vz-nspawn", "wlan0"))
     # the firewall lets a container go beyond this host, not to it
     rule = re.search(r"handle (\d+)", sh('nft -ae insert rule inet KILLSWITCH input iifname { vz-nspawn, new0, other0 } meta l4proto { tcp, udp } th dport 5203 accept')).group(1)
@@ -303,9 +304,10 @@ def tests_interface():
                 for who, src, want in (("a machine beyond the uplink", PHONE, uplink), ("a container", C1, vz_nspawn), ("the hotspot's device", G, wlan0)):
                     shown(f"{who}, {proto} to {HOST[v]}", src, ask, HOST[v], want)
             shown(f"a container, {proto} to the address of its own network", C1, ask, vz, vz_nspawn)
+            shown(f"a container, {proto} to a link-local address", C1, ask, f"{link}%host0", vz_nspawn)
         for v in (4, 6):
             at(HOST_DEFAULT, tcp, HOST[v], 5203); at(HOST_DEFAULT, udp, HOST[v], 5203)
-        for dst in ("127.0.0.1", "127.0.0.2", "::1"):
+        for dst in ("127.0.0.1", "127.0.0.2", "::1", f"{link}%vz-nspawn"):
             at(HOST_DEFAULT, tcp, dst, 5203); at(HOST_DEFAULT, udp, dst, 5203)
         rows = [e for e in st.read(1) if came(e)]
         check("this host itself, by each of its addresses and those of the loopback: not told", not rows, rows[:3])

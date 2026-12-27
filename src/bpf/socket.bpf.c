@@ -743,7 +743,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 	struct flow_key peer = {};
 	struct sock_info *info;
 	struct flow_event *event;
-	__u32 idx;
+	__u32 idx, ifindex;
 	__u8 out;
 
 	if (!sk)
@@ -801,8 +801,10 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		peer.saddr.a[3] = ops->remote_ip6[3];
 		if (ops->family == AF_INET)
 			map4(&peer.saddr, ops->remote_ip4);
+		/* what this host sends to itself is not told */
+		ifindex = came_in_on(sk);
 		if (!bpf_map_lookup_elem(&local_addrs, &peer.daddr) ||
-		    addr_is_local(&peer.saddr))
+		    ifindex == LOOPBACK_IFINDEX)
 			break;
 		info = bpf_sk_storage_get(&sock_info, sk, NULL,
 					  BPF_SK_STORAGE_GET_F_CREATE);
@@ -818,7 +820,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		peer.proto = IPPROTO_TCP;
 		event->cookie = bpf_get_socket_cookie(ops);
 		event->key = peer;
-		event_set_interface(event, came_in_on(sk));
+		event_set_interface(event, ifindex);
 		event_submit(event);
 		break;
 	case BPF_SOCK_OPS_TCP_CONNECT_CB:
