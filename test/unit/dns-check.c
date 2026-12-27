@@ -9,7 +9,7 @@ struct conf conf;
 static int failed;
 static __u8 m[65536];
 
-__u64 conf_domain_bits(const struct conf *c, const char *name)
+__u64 domain_bits(const struct conf *c, const char *name)
 {
 	(void)c;
 	return strlen(name);

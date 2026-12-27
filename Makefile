@@ -79,9 +79,10 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/ss/unit
 	test/ss/conf.sh ./shadowsocks
 
-test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/conf.c src/lib/log.c
+CONF = $(addprefix src/,conf.c lex.c value.c rule.c domain.c address.c)
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: $(CONF) src/lib/log.c
 test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/hosts.c
-test/unit/hosts-check: src/hosts.c src/conf.c src/lib/log.c
+test/unit/hosts-check: src/hosts.c src/address.c
 test/unit/table-check: src/table.c src/lib/log.c
 test/unit/cache-check: src/cache.c
 test/unit/dns-check: src/address.c src/cache.c src/child.c src/lib/log.c src/lib/loop.c src/entry.c src/publish.c \

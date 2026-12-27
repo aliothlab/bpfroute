@@ -230,7 +230,7 @@ void log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 /* The configuration under test: the length of a name says what it meets. */
 static __u64 meets[DNS_NAME];
 
-__u64 conf_domain_bits(const struct conf *c, const char *name)
+__u64 domain_bits(const struct conf *c, const char *name)
 {
 	(void)c;
 	return meets[strlen(name)];

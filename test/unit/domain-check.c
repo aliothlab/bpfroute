@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../src/conf.h"
+#include "../../src/domain.h"
 
 #define SETS 3
 
@@ -78,7 +79,7 @@ static int compare(const char *path)
 			strcpy(name, lists[s][random() % sizes[s]]);
 		if (k % 5 == 0)
 			strcat(name, ".b");
-		bits = conf_domain_bits(&c, name);
+		bits = domain_bits(&c, name);
 		for (s = 0, want = 0; s < SETS; s++)
 			for (i = 0; i < sizes[s]; i++)
 				if (under(name, lists[s][i])) {
@@ -92,7 +93,7 @@ static int compare(const char *path)
 	}
 	memset(name, 'a', sizeof(name) - 1);
 	name[sizeof(name) - 1] = '\0';
-	return conf_domain_bits(&c, name) || conf_domain_bits(&c, "");
+	return domain_bits(&c, name) || domain_bits(&c, "");
 }
 
 int main(void)

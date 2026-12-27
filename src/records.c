@@ -23,6 +23,7 @@
 #include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
+#include "domain.h"
 #include "entry.h"
 #include "publish.h"
 #include "records.h"
@@ -690,7 +691,7 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
 		 const char *asked, char other[DNS_NAME])
 {
-	__u64 bits = conf_domain_bits(&conf, asked);
+	__u64 bits = domain_bits(&conf, asked);
 	struct domain_key key = { .ip = *ip };
 	struct text *name;
 	bool conflict;
@@ -776,7 +777,7 @@ static void load_record(__u32 place)
 	key.ip = r.ip;
 	key.who = r.who;
 	key.kind = r.kind;
-	enter(e, &key, name, conf_domain_bits(&conf, name->s));
+	enter(e, &key, name, domain_bits(&conf, name->s));
 	e->program = program;
 	e->order = last = r.order;
 	own(e);

@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../src/address.h"
 #include "../../src/conf.h"
+#include "../../src/domain.h"
 #include "../../src/hosts.h"
 #include "../../src/lib/log.h"
 
@@ -27,7 +29,7 @@ struct passwd *getpwnam(const char *name)
 bool hosts_find(const char *path, const char *name, struct ip *ip)
 {
 	return !strcmp(path, HOSTS_PATH) && !strcmp(name, "vps-main") &&
-	       conf_parse_ip("2001:db8::7", ip);
+	       ip_parse("2001:db8::7", ip);
 }
 
 /* The rule for a connection to a port of an address that these names were asked
@@ -41,7 +43,7 @@ static const char *rule_of(const struct conf *c, char *names, int port)
 	int i;
 
 	while ((name = strsep(&next, ","))) {
-		bits = conf_domain_bits(c, name);
+		bits = domain_bits(c, name);
 		stay |= bits & c->must;
 	}
 	bits |= stay;

@@ -18,6 +18,7 @@
 #include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
+#include "domain.h"
 #include "entry.h"
 #include "pin.h"
 #include "publish.h"
@@ -463,7 +464,7 @@ static void route_name(const char *name)
 
 	if (!conf.nouts)
 		read_conf();
-	bits = conf_domain_bits(&conf, name);
+	bits = domain_bits(&conf, name);
 	for (i = 0; (bits & conf.routes[i].match) != conf.routes[i].match; i++)
 		;
 	o = conf.routes[i].out < conf.nouts ? &conf.outs[conf.routes[i].out] :
@@ -523,7 +524,7 @@ void show_route(char *arg)
 	} else if (strchr(host, ':') == strrchr(host, ':')) {
 		host[strcspn(host, ":")] = '\0';
 	}
-	if (conf_parse_ip(host, &ip)) {
+	if (ip_parse(host, &ip)) {
 		route_address(&ip, 0, 0);
 		return;
 	}

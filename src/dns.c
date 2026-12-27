@@ -30,6 +30,7 @@
 #include "cache.h"
 #include "child.h"
 #include "conf.h"
+#include "domain.h"
 #include "dns.h"
 #include "entry.h"
 #include "records.h"
@@ -632,7 +633,7 @@ static void on_query(struct watch *src, uint32_t events)
 	end = question(msg, n, name);
 	if (!end)
 		return;
-	out = decide(query.bits | conf_domain_bits(&conf, name));
+	out = decide(query.bits | domain_bits(&conf, name));
 	if (!answered_here(out)) {
 		end = refuse(msg, end);
 		record_message(&client, &query, out, end, false);
@@ -822,7 +823,7 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 		end = question(msg + 2, n, name);
 		if (!end)
 			break;
-		out = decide(query->bits | conf_domain_bits(&conf, name));
+		out = decide(query->bits | domain_bits(&conf, name));
 		if (!answered_here(out))
 			out = OUT_REJECT;
 		if (first == OUT_LOCAL) {

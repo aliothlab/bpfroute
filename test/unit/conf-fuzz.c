@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../src/conf.h"
+#include "../../src/domain.h"
 #include "../../src/lib/log.h"
 
 #define TEXTS 1000
@@ -135,7 +136,7 @@ int main(int argc, char **argv)
 			dup2(p[1], 2);
 			close(p[0]);
 			conf_read(path, &c);
-			conf_domain_bits(&c, "www.example.com");
+			domain_bits(&c, "www.example.com");
 			_exit(0);
 		}
 		close(p[1]);

@@ -211,11 +211,14 @@ bool conf_ifname_matches(const char *pattern, const char *ifname);
 bool conf_in_lan(const struct conf *c, const char *ifname);
 /* the conditions iifname() that an interface of this name meets */
 __u64 conf_ifname_bits(const struct conf *c, const char *ifname);
-__u64 conf_domain_bits(const struct conf *c, const char *name);
+/* NULL, or a negative number, if there is none of this name */
+struct conf_in *conf_find_in(const struct conf *c, const char *name);
+int conf_find_out(const struct conf *c, const char *name);
+/* The digest goes over this text as well. */
+void conf_note_text(struct conf *c, const char *s, size_t n);
 /* What stands in the file of a key, which nobody but root may read. false and what
  * is wrong, never the key. Whoever calls it wipes it.
  */
 bool conf_read_key(const char *path, char key[KEY_TEXT + 1], const char **why);
-bool conf_parse_ip(const char *s, struct ip *ip);
 
 #endif

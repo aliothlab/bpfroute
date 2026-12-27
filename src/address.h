@@ -14,6 +14,8 @@
 bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
 
+/* false if it is none, of either family */
+bool ip_parse(const char *s, struct ip *ip);
 /* Each is good until the next call. */
 const char *ip_str(const struct ip *ip);
 /* what the number of a device stands for, see bpf/abi.h */

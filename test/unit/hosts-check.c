@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../src/address.h"
 #include "../../src/conf.h"
 #include "../../src/hosts.h"
 
@@ -27,7 +28,7 @@ static void check(const char *what, const char *text, const char *name,
 	bool found, good;
 
 	write_file(text, strlen(text));
-	if (want && !conf_parse_ip(want, &wanted))
+	if (want && !ip_parse(want, &wanted))
 		abort();
 	found = hosts_find(path, name, &ip);
 	good = found == !!want && !memcmp(&ip, &wanted, sizeof(ip));

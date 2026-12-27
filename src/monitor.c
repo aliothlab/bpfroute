@@ -40,6 +40,7 @@
 #include "address.h"
 #include "child.h"
 #include "conf.h"
+#include "domain.h"
 #include "dns.h"
 #include "entry.h"
 #include "monitor.h"
@@ -1083,12 +1084,12 @@ static bool find_name(const struct domain_key *key, uint32_t rule,
 	    !published(maps.domains, key, &known) || known.flushed != flushed ||
 	    !record_read(&maps, key, known.last, a))
 		return false;
-	if (conf_domain_bits(&conf, a->name) & must)
+	if (domain_bits(&conf, a->name) & must)
 		return true;
 	for (at = must ? known.must : 0;
 	     at && record_read(&maps, key, at - 1, &with_must);
 	     at = with_must.next) {
-		if (conf_domain_bits(&conf, with_must.name) & must) {
+		if (domain_bits(&conf, with_must.name) & must) {
 			*a = with_must;
 			break;
 		}

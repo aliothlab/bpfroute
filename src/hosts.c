@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "conf.h"
+#include "address.h"
 #include "hosts.h"
 
 #define SPACE " \t\r\n"
@@ -15,7 +15,7 @@ static bool line_has(char *line, const char *name, struct ip *ip)
 
 	line[strcspn(line, "#")] = '\0';
 	word = strtok_r(line, SPACE, &rest);
-	if (!word || !conf_parse_ip(word, &addr))
+	if (!word || !ip_parse(word, &addr))
 		return false;
 	while ((word = strtok_r(NULL, SPACE, &rest)))
 		if (!strcasecmp(word, name)) {

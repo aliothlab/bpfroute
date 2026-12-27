@@ -1,0 +1,802 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The sets and the rules of the configuration file. Each condition of the rules,
+ * whatever it asks for, becomes a bit; a rule is the bits that must be there.
+ *
+ * A condition is one line in the table below, the function that notes who has
+ * its bit, and what sets the bit in the kernel.
+ */
+#define _GNU_SOURCE
+#define pr_fmt(fmt) "config: " fmt
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "domain.h"
+#include "lex.h"
+#include "rule.h"
+#include "value.h"
+#include "lib/log.h"
+
+#define RULE_TEXT 120
+#define VALUES_MAX 1024
+
+struct set {
+	char name[SET_NAME];
+	bool domain;
+	bool used;
+	__u64 bits;
+	struct net *nets;
+	size_t nnets;
+	char *names;
+	size_t names_len;
+};
+
+static struct conf *into;
+
+static struct set *sets;
+static size_t nsets;
+/* the domains that rules name themselves */
+static struct domain_name *names;
+static size_t nnames;
+
+/* the conditions by their texts, each has the bit of its place */
+static char *matches[MATCH_MAX];
+static int nmatches;
+static __u64 domain_matches;
+
+/* the rule at hand, and the first one of domain() without must */
+static int rule_line, plain_line;
+static const char *rule_from;
+static bool final_seen;
+
+/* set */
+
+static struct set *find_set(const char *name, bool domain)
+{
+	size_t i;
+
+	for (i = 0; i < nsets; i++)
+		if (sets[i].domain == domain && !strcmp(sets[i].name, name))
+			return &sets[i];
+	return NULL;
+}
+
+static void add_element(struct set *set, const char *s)
+{
+	char name[WORD_MAX];
+	size_t n;
+
+	if (!set->domain) {
+		if (!parse_net(s, push(set->nets, set->nnets)))
+			fail("%s: not an address or a prefix", s);
+		return;
+	}
+	if (!parse_domain(s, name))
+		fail("%s: not a domain", s);
+	n = strlen(name) + 1;
+	set->names = realloc(set->names, set->names_len + n);
+	if (!set->names)
+		fail("out of memory");
+	memcpy(set->names + set->names_len, name, n);
+	set->names_len += n;
+}
+
+static void add_file(struct set *set, const char *name)
+{
+	const char *was_path = lex.path;
+	char full[WORD_MAX + sizeof(DATA_DIR)], *text = NULL, *item;
+	size_t size = 0, n = 0;
+	int was_line = lex.line;
+	FILE *f;
+
+	snprintf(full, sizeof(full), "%s%s", name[0] == '/' ? "" : DATA_DIR "/",
+		 name);
+	f = fopen(full, "r");
+	if (!f)
+		fail("%s: %s", full, strerror(errno));
+	lex.path = full;
+	lex.line = 0;
+	while (getline(&text, &size, f) > 0) {
+		lex.line++;
+		conf_note_text(into, text, strlen(text));
+		text[strcspn(text, "#\n")] = '\0';
+		item = text + strspn(text, " \t\r");
+		item[strcspn(item, " \t\r")] = '\0';
+		if (!*item)
+			continue;
+		add_element(set, item);
+		n++;
+	}
+	if (ferror(f))
+		fail("%s", strerror(errno));
+	free(text);
+	fclose(f);
+	pr_info("%s %s: %zu lines from %s", set->domain ? "domain" : "ipset",
+		set->name, n, full);
+	lex.path = was_path;
+	lex.line = was_line;
+}
+
+void read_sets(void)
+{
+	char item[WORD_MAX];
+	struct set *set;
+	bool domain;
+
+	while (!closed()) {
+		if (!is("ipset") && !is("domain"))
+			fail("%s: a set is declared as ipset or as domain",
+			     token());
+		domain = is("domain");
+		next();
+		if (lex.tok != T_WORD)
+			fail("expected the name of the set");
+		if (strlen(lex.word) >= SET_NAME)
+			fail("%s: name is longer than %d characters", lex.word,
+			     SET_NAME - 1);
+		if (find_set(lex.word, domain))
+			fail("duplicate %s %s", domain ? "domain" : "ipset",
+			     lex.word);
+		set = push(sets, nsets);
+		memset(set, 0, sizeof(*set));
+		strcpy(set->name, lex.word);
+		set->domain = domain;
+		next();
+		expect(T_OPEN, "{");
+		for (;;) {
+			while (lex.tok == T_NEWLINE)
+				next();
+			if (closed())
+				break;
+			if (lex.tok != T_WORD)
+				fail("expected an element or }");
+			strcpy(item, lex.word);
+			next();
+			if (strcmp(item, "file") || lex.tok != T_LPAREN) {
+				add_element(set, item);
+				continue;
+			}
+			next();
+			if (lex.tok != T_WORD)
+				fail("expected the path of a file");
+			strcpy(item, lex.word);
+			next();
+			expect(T_RPAREN, ")");
+			add_file(set, item);
+		}
+		close_block();
+	}
+}
+
+/* The conditions. */
+
+static void add_id(struct id_bits **ids, size_t *n, __u32 id, __u64 bit)
+{
+	struct id_bits *e;
+	size_t i;
+
+	for (i = 0; i < *n; i++) {
+		if ((*ids)[i].id == id) {
+			(*ids)[i].bits |= bit;
+			return;
+		}
+	}
+	e = push(*ids, *n);
+	e->id = id;
+	e->bits = bit;
+}
+
+static void add_skuid(const char *v, __u64 bit)
+{
+	add_id(&into->uids, &into->nuids, user_id(v), bit);
+}
+
+static void add_skgid(const char *v, __u64 bit)
+{
+	add_id(&into->gids, &into->ngids, group_id(v), bit);
+}
+
+static void add_proc(const char *v, __u64 bit)
+{
+	struct proc_bits *proc;
+	size_t i;
+
+	if (strlen(v) >= PROC_NAME)
+		fail("%s: too long for proc(): %d bytes at most", v,
+		     PROC_NAME - 1);
+	if (strchr(v, '/'))
+		fail("%s: proc() takes the name of the program's file, without its directory",
+		     v);
+	for (i = 0; i < into->nprocs; i++) {
+		if (!strcmp(into->procs[i].name.s, v)) {
+			into->procs[i].bits |= bit;
+			return;
+		}
+	}
+	proc = push(into->procs, into->nprocs);
+	memset(proc, 0, sizeof(*proc));
+	strcpy(proc->name.s, v);
+	proc->bits = bit;
+}
+
+_Static_assert(WORD_MAX <= UNIT_NAME, "a word fits the name of a unit");
+
+static bool unit_name(const char *v)
+{
+	static const char *const ends[] = { ".service", ".scope", ".slice" };
+	size_t len = strlen(v), end, i;
+
+	for (i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+		end = strlen(ends[i]);
+		if (len > end && !strcmp(v + len - end, ends[i]))
+			return true;
+	}
+	return false;
+}
+
+static void add_unit(const char *v, __u64 bit)
+{
+	struct unit_bits *unit;
+	size_t i;
+
+	if (strchr(v, '/'))
+		fail("%s: unit() takes the unit's name without the path to it",
+		     v);
+	if (!unit_name(v))
+		fail("%s: unit() takes a unit's whole name, one that ends in .service, .scope or .slice",
+		     v);
+	for (i = 0; i < into->nunits; i++) {
+		if (!strcmp(into->units[i].name.s, v)) {
+			into->units[i].bits |= bit;
+			return;
+		}
+	}
+	unit = push(into->units, into->nunits);
+	memset(unit, 0, sizeof(*unit));
+	strcpy(unit->name.s, v);
+	unit->bits = bit;
+}
+
+static void add_iifname(const char *v, __u64 bit)
+{
+	struct if_bits *ifc;
+	size_t i;
+
+	check_ifname(v, true);
+	if (!conf_in_lan(into, v))
+		fail("iifname(%s): %s is not in lan", v, v);
+	for (i = 0; i < into->nifs; i++) {
+		if (!strcmp(into->ifs[i].name, v)) {
+			into->ifs[i].bits |= bit;
+			return;
+		}
+	}
+	ifc = push(into->ifs, into->nifs);
+	strcpy(ifc->name, v);
+	ifc->bits = bit;
+}
+
+static void add_inbound(const char *v, __u64 bit)
+{
+	struct conf_in *in = conf_find_in(into, v);
+
+	if (!in)
+		fail("unknown inbound '%s'", v);
+	in->bits |= bit;
+}
+
+static void add_smac(const char *v, __u64 bit)
+{
+	struct mac_bits *mac = push(into->macs, into->nmacs);
+	int n;
+
+	memset(mac, 0, sizeof(*mac));
+	if (sscanf(v, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx%n", &mac->mac.a[0],
+		   &mac->mac.a[1], &mac->mac.a[2], &mac->mac.a[3],
+		   &mac->mac.a[4], &mac->mac.a[5], &n) != 6 ||
+	    v[n] || strlen(v) != 17)
+		fail("%s: not a MAC address", v);
+	mac->bits = bit;
+}
+
+static struct set *use_set(const char *name, bool domain, __u64 bit)
+{
+	struct set *set = find_set(name + 1, domain);
+
+	if (!set)
+		fail("unknown %s '%s'", domain ? "domain set" : "ipset", name);
+	set->used = true;
+	set->bits |= bit;
+	return set;
+}
+
+static void add_net(const char *v, __u64 bit)
+{
+	struct net_bits *net;
+
+	if (v[0] == '@') {
+		use_set(v, false, bit);
+		return;
+	}
+	net = push(into->nets, into->nnets);
+	if (!parse_net(v, &net->net))
+		fail("%s: not an address or a prefix", v);
+	net->bits = bit;
+}
+
+static void add_saddr(const char *v, __u64 bit)
+{
+	into->saddr_mask |= bit;
+	add_net(v, bit);
+}
+
+static void add_daddr(const char *v, __u64 bit)
+{
+	into->daddr_mask |= bit;
+	add_net(v, bit);
+}
+
+static void add_dport(const char *v, __u64 bit)
+{
+	struct port_bits *ports = push(into->ports, into->nports);
+	char first[WORD_MAX], *dash;
+
+	snprintf(first, sizeof(first), "%s", v);
+	dash = strchr(first, '-');
+	if (dash)
+		*dash++ = '\0';
+	if (!parse_port(first, &ports->lo) ||
+	    !parse_port(dash ? dash : first, &ports->hi) ||
+	    ports->lo > ports->hi)
+		fail("%s: not a port or a range of ports", v);
+	ports->bits = bit;
+}
+
+static void add_proto(const char *v, __u64 bit)
+{
+	if (!strcmp(v, "tcp"))
+		into->tcp_bits |= bit;
+	else if (!strcmp(v, "udp"))
+		into->udp_bits |= bit;
+	else
+		fail("%s: not a protocol: tcp, udp", v);
+}
+
+static void add_domain(const char *v, __u64 bit)
+{
+	struct domain_name *one;
+	char name[WORD_MAX];
+
+	domain_matches |= bit;
+	if (v[0] == '@') {
+		use_set(v, true, bit);
+		return;
+	}
+	if (!parse_domain(v, name))
+		fail("%s: not a domain", v);
+	one = push(names, nnames);
+	one->name = copy(name);
+	one->bits = bit;
+}
+
+static void add_unix(const char *v, __u64 bit)
+{
+	struct unix_bits *sock;
+	size_t i;
+
+	if (v[0] != '/')
+		fail("%s: not an absolute path", v);
+	if (strlen(v) >= UNIX_PATH)
+		fail("%s: too long for unix(): %d bytes at most", v,
+		     UNIX_PATH - 1);
+	for (i = 0; i < into->nunixes; i++) {
+		if (!strcmp(into->unixes[i].path.s, v)) {
+			into->unixes[i].bits |= bit;
+			return;
+		}
+	}
+	sock = push(into->unixes, into->nunixes);
+	memset(sock, 0, sizeof(*sock));
+	strcpy(sock->path.s, v);
+	sock->bits = bit;
+}
+
+/* A rule is about a program of this host or about a device, not about both. */
+enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
+
+enum { SKUID, SKGID, PROC, UNIT, IIFNAME, INBOUND, SMAC, SADDR, DADDR, DPORT,
+       PROTO, DOMAIN, UNIX, NKINDS };
+
+static const struct kind {
+	const char *name;
+	enum about about;
+	/* one of its values, bit: of the condition */
+	void (*add)(const char *v, __u64 bit);
+} kinds[NKINDS] = {
+	[SKUID] = { "skuid", A_PROGRAM, add_skuid },
+	[SKGID] = { "skgid", A_PROGRAM, add_skgid },
+	[PROC] = { "proc", A_PROGRAM, add_proc },
+	[UNIT] = { "unit", A_PROGRAM, add_unit },
+	[IIFNAME] = { "iifname", A_DEVICE, add_iifname },
+	[INBOUND] = { "inbound", A_DEVICE, add_inbound },
+	[SMAC] = { "smac", A_DEVICE, add_smac },
+	[SADDR] = { "saddr", A_DEVICE, add_saddr },
+	[DADDR] = { "daddr", A_PACKET, add_daddr },
+	[DPORT] = { "dport", A_PACKET, add_dport },
+	[PROTO] = { "proto", A_PACKET, add_proto },
+	[DOMAIN] = { "domain", A_NAME, add_domain },
+	[UNIX] = { "unix", A_PROGRAM, add_unix },
+};
+
+/* the name of the first of these that is about that, or NULL */
+static const char *first(unsigned int used, enum about about)
+{
+	int i;
+
+	for (i = 0; i < NKINDS; i++)
+		if (used & 1u << i && kinds[i].about == about)
+			return kinds[i].name;
+	return NULL;
+}
+
+/* What goes together in one rule. */
+static void check_kinds(unsigned int used)
+{
+	const char *program = first(used, A_PROGRAM),
+		   *device = first(used, A_DEVICE),
+		   *packet = first(used, A_PACKET);
+
+	if (!(~used & (1u << IIFNAME | 1u << INBOUND)))
+		fail("iifname() cannot be specified with inbound()");
+	if (program && device)
+		fail("%s() cannot be specified with %s()", program, device);
+	if (used & 1u << UNIX && packet)
+		fail("unix() cannot be specified with %s()", packet);
+}
+
+/* The bit of a condition by its text, a new one if it is the first of its kind. */
+static __u64 match_bit(char *text, bool *known)
+{
+	int i;
+
+	for (i = 0; i < nmatches; i++) {
+		if (!strcmp(matches[i], text)) {
+			free(text);
+			*known = true;
+			return 1ull << i;
+		}
+	}
+	if (nmatches == MATCH_MAX)
+		fail("more than %d different conditions", MATCH_MAX);
+	matches[nmatches] = text;
+	*known = false;
+	return 1ull << nmatches++;
+}
+
+/* What is known of an address may come from several names, so that a rule must
+ * not find one of its domain() met by one of them and one by another. Those of
+ * a rule with must have a bit that no other rule looks at: another rule goes by
+ * the last name alone.
+ */
+static __u64 join_domains(__u64 match, bool must)
+{
+	__u64 need = match & domain_matches, bit;
+	bool known;
+	char *text;
+
+	if (!must && !(need & (need - 1)))
+		return match;
+	if (asprintf(&text, "%llx%s", (unsigned long long)need,
+		     must ? " must" : "") < 0)
+		fail("out of memory");
+	bit = match_bit(text, &known);
+	if (!known)
+		into->joined[into->njoined++] = (struct joined){ need, bit };
+	if (must)
+		into->must |= bit;
+	return (match & ~need) | bit;
+}
+
+/* The text of a condition by which it is known again. */
+static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
+{
+	char *text = NULL;
+	size_t size = 0;
+	FILE *f = open_memstream(&text, &size);
+	int i;
+
+	if (!f)
+		fail("out of memory");
+	fprintf(f, "%s(", name);
+	for (i = 0; i < n; i++)
+		fprintf(f, "%s%s", i ? "," : "", values[i]);
+	fputc(')', f);
+	if (fclose(f))
+		fail("out of memory");
+	return text;
+}
+
+static __u64 condition(bool dns, unsigned int *used)
+{
+	static char values[VALUES_MAX][WORD_MAX];
+	int kind, n = 0, i;
+	bool known;
+	__u64 bit;
+
+	for (kind = 0; kind < NKINDS && !is(kinds[kind].name); kind++)
+		;
+	if (kind == NKINDS)
+		fail("unknown condition '%s'", token());
+	if (dns && kind == DOMAIN)
+		fail("domain() is not known before a query is hijacked");
+	if (!dns && kind == DOMAIN && !into->hijacks)
+		fail("domain() needs a dns section that hijacks queries");
+	if (!dns && kind == UNIX)
+		fail("unix() belongs to dns");
+	next();
+	expect(T_LPAREN, "(");
+	if (lex.tok == T_RPAREN)
+		fail("expected a value");
+	for (;;) {
+		if (lex.tok != T_WORD)
+			fail("expected a value");
+		if (n == VALUES_MAX)
+			fail("more than %d values", VALUES_MAX);
+		strcpy(values[n++], lex.word);
+		next();
+		if (lex.tok != T_COMMA)
+			break;
+		next();
+	}
+	expect(T_RPAREN, ", or )");
+
+	*used |= 1u << kind;
+	bit = match_bit(condition_text(kinds[kind].name, values, n), &known);
+	for (i = 0; i < n && !known; i++)
+		kinds[kind].add(values[i], bit);
+	return bit;
+}
+
+/* dns and route */
+
+/* A rule is one line. Its text goes without the comment, and with one space
+ * where there are more.
+ */
+static char *rule_text(void)
+{
+	char text[RULE_TEXT];
+	const char *s;
+	size_t n = 0;
+
+	for (s = rule_from; *s && !strchr("#\n", *s) && n < sizeof(text) - 1;
+	     s++) {
+		if (!strchr(" \t\r", *s))
+			text[n++] = *s;
+		else if (text[n - 1] != ' ')
+			text[n++] = ' ';
+	}
+	n -= text[n - 1] == ' ';
+	text[n] = '\0';
+	return copy(text);
+}
+
+static void add_rule(bool dns, __u64 match, __u8 out, char *text)
+{
+	struct rule *rules = dns ? into->dns : into->routes;
+	int *n = dns ? &into->ndns : &into->nroutes;
+
+	if (*n == RULE_MAX)
+		fail("more than %d rules", RULE_MAX);
+	if (!dns)
+		into->route_text[*n] = text;
+	rules[*n].match = match;
+	rules[(*n)++].out = out;
+}
+
+/* What the clients send goes as it is, or it would come back to them: to their
+ * servers, and the answers that they hand on.
+ */
+static void add_client_rule(void)
+{
+	bool known;
+	__u64 bit;
+	char *text;
+	int out;
+
+	for (out = 0; out < into->nouts &&
+		      (into->outs[out].port || into->outs[out].oifname[0]);
+	     out++)
+		;
+	if (out == into->nouts)
+		fail("an outbound of type shadowsocks needs one of type direct, without oifname, besides");
+	into->outs[out].used = true;
+	bit = match_bit(copy("skuid(" CLIENT_USER ")"), &known);
+	add_id(&into->uids, &into->nuids, into->client_uid, bit);
+	if (asprintf(&text, "skuid(" CLIENT_USER ") -> %s",
+		     into->outs[out].name) < 0)
+		fail("out of memory");
+	add_rule(false, bit, out, text);
+}
+
+/* The rules of domain() with must stand above those without, or one of them
+ * would lose to a rule that it is meant to win against.
+ */
+static bool must(bool dns, unsigned int used)
+{
+	bool domain = used & 1u << DOMAIN, found = lex.tok == T_LPAREN;
+
+	if (found) {
+		next();
+		if (!is("must"))
+			fail("expected must");
+		if (dns || !domain)
+			fail("must takes a rule of route with domain()");
+		if (plain_line)
+			fail("a domain() rule with must belongs above every one without, there is one in line %d",
+			     plain_line);
+		next();
+		expect(T_RPAREN, ")");
+	} else if (!dns && domain && !plain_line) {
+		plain_line = rule_line;
+	}
+	end_line();
+	return found;
+}
+
+static __u8 target(bool dns)
+{
+	__u8 out;
+	int i;
+
+	if (dns) {
+		if (!is("hijack") && !is("pass") && !is("reject"))
+			fail("a rule of dns ends in hijack, pass or reject");
+		out = is("hijack") ? DNS_HIJACK :
+		      is("reject") ? DNS_REJECT :
+				     DNS_PASS;
+		into->hijacks |= out == DNS_HIJACK;
+	} else if (is("reject")) {
+		out = OUT_REJECT;
+	} else {
+		if (lex.tok != T_WORD)
+			fail("expected an outbound or reject");
+		i = conf_find_out(into, lex.word);
+		if (i < 0)
+			fail("unknown outbound '%s'", lex.word);
+		into->outs[i].used = true;
+		out = i;
+	}
+	next();
+	return out;
+}
+
+static void statements(bool dns, __u64 outer, unsigned int outer_used,
+		       bool inside)
+{
+	unsigned int used;
+	__u64 match;
+	__u8 out;
+
+	while (!closed()) {
+		rule_line = lex.line;
+		rule_from = lex.from;
+		if (final_seen)
+			fail("final is the last line of route");
+		if (is("final")) {
+			if (dns)
+				fail("final belongs to route");
+			if (inside)
+				fail("final stands outside the blocks");
+			next();
+			expect(T_ARROW, "->");
+			out = target(false);
+			must(false, 0);
+			add_rule(false, 0, out, rule_text());
+			final_seen = true;
+			continue;
+		}
+		match = outer;
+		used = outer_used;
+		for (;;) {
+			match |= condition(dns, &used);
+			if (lex.tok != T_AND)
+				break;
+			next();
+		}
+		check_kinds(used);
+		if (lex.tok == T_ARROW) {
+			next();
+			if ((used & 1u << UNIX) && is("hijack"))
+				fail("a rule with unix() ends in reject or pass");
+			if (dns && !(used & 1u << UNIX) && is("reject"))
+				fail("reject in dns takes unix(): a query is refused by route");
+			out = target(dns);
+			match = join_domains(match, must(dns, used));
+			add_rule(dns, match, out, dns ? NULL : rule_text());
+		} else if (lex.tok == T_OPEN) {
+			if (inside)
+				fail("blocks cannot be nested more than one level");
+			open_block();
+			statements(dns, match, used, true);
+			close_block();
+		} else if (lex.tok == T_WORD) {
+			fail("conditions are joined with &&");
+		} else {
+			fail("expected -> or {");
+		}
+	}
+}
+
+void read_rules(bool dns)
+{
+	if (!dns && into->client_uid)
+		add_client_rule();
+	statements(dns, 0, 0, false);
+	if (!dns && !final_seen)
+		fail("missing final in route");
+}
+
+void rules_start(struct conf *c)
+{
+	into = c;
+	plain_line = 0;
+	domain_matches = 0;
+	final_seen = false;
+}
+
+/* The domains of the sets and those that rules name themselves. */
+static void pack_names(void)
+{
+	size_t count = nnames, i, off;
+	const struct set *set;
+	struct domain_name *all;
+
+	for (set = sets; set < sets + nsets; set++)
+		for (off = 0; set->domain && off < set->names_len;
+		     off += strlen(set->names + off) + 1)
+			count++;
+	all = calloc(count ? count : 1, sizeof(*all));
+	if (!all)
+		fail("out of memory");
+	for (i = 0; i < nnames; i++)
+		all[i] = names[i];
+	for (set = sets; set < sets + nsets; set++)
+		for (off = 0; set->domain && off < set->names_len;
+		     off += strlen(set->names + off) + 1)
+			all[i++] = (struct domain_name){ set->names + off,
+							 set->bits };
+	domain_pack(into, all, count);
+	free(all);
+}
+
+void rules_finish(void)
+{
+	struct net_bits *net;
+	struct set *set;
+	size_t i;
+
+	for (set = sets; set < sets + nsets; set++) {
+		if (!set->used)
+			fail("%s %s is not used",
+			     set->domain ? "domain" : "ipset", set->name);
+		for (i = 0; i < set->nnets; i++) {
+			net = push(into->nets, into->nnets);
+			net->net = set->nets[i];
+			net->bits = set->bits;
+		}
+	}
+	pack_names();
+	for (set = sets; set < sets + nsets; set++) {
+		free(set->nets);
+		free(set->names);
+	}
+	free(sets);
+	sets = NULL;
+	nsets = 0;
+	while (nnames)
+		free(names[--nnames].name);
+	free(names);
+	names = NULL;
+	while (nmatches)
+		free(matches[--nmatches]);
+}

@@ -14,6 +14,17 @@ bool is_zero(const struct ip *ip)
 	return !ip->a[0] && !ip->a[1] && !ip->a[2] && !ip->a[3];
 }
 
+bool ip_parse(const char *s, struct ip *ip)
+{
+	struct in_addr v4;
+
+	if (inet_pton(AF_INET, s, &v4) == 1) {
+		*ip = (struct ip){ { 0, 0, MAPPED, v4.s_addr } };
+		return true;
+	}
+	return inet_pton(AF_INET6, s, ip) == 1;
+}
+
 const char *ip_str(const struct ip *ip)
 {
 	static char buf[INET6_ADDRSTRLEN];
