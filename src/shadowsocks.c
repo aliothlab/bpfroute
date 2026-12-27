@@ -23,7 +23,6 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
 #include "child.h"
 #include "daemon.h"
 #include "hosts.h"
@@ -46,21 +45,26 @@ struct role {
 	int given; /* the descriptor that it gets with this option, or -1 */
 	uid_t uid;
 	gid_t gid;
-	pid_t pid;
-	int64_t since;
-	struct timers clock; /* as this one alone waits for differing times */
-	struct timer again;
+	struct supervised process;
 };
 
 static void put_servers(int fd);
 static void put_clients(int fd);
-static void start_again(struct timer *t);
+static bool start(struct supervised *s);
 
 static struct role roles[] = {
 	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
-	  .option = "-r", .given = -1 },
+	  .option = "-r", .given = -1,
+	  .process = { .name = "shadowsocks: server",
+		       .start = start,
+		       .again = 1,
+		       .early = 5 } },
 	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
-	  .option = "-s", .given = -1 },
+	  .option = "-s", .given = -1,
+	  .process = { .name = "shadowsocks: client",
+		       .start = start,
+		       .again = 1,
+		       .early = 5 } },
 };
 
 static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
@@ -289,8 +293,6 @@ static void prepare(struct role *r, uid_t uid)
 	if (fcntl(r->conf, F_ADD_SEALS,
 		  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE))
 		die("memfd: %s", strerror(errno));
-	r->clock.fire = start_again;
-	timers_add(&r->clock);
 }
 
 /* How new the requests were that the servers have taken, src/ss/proto.c. It stays
@@ -395,62 +397,31 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
 
-static void start(struct role *r)
+static bool start(struct supervised *s)
 {
+	struct role *r = container_of(s, struct role, process);
 	int self = pidfd_open(getpid(), 0);
+	pid_t pid;
 
 	if (self < 0)
-		die("pidfd_open: %s", strerror(errno));
+		return false;
 	if (r == &roles[1] && r->given >= 0)
 		tell_client();
-	r->since = loop_now();
-	r->pid = fork();
-	if (!r->pid)
+	pid = child_fork(&s->child);
+	if (!pid)
 		become(r, self);
-	if (r->pid < 0) {
-		pr_ratelimited(LOG_WARNING,
-			       "failed to fork %s: %s, retrying in 5 s",
-			       r->name, strerror(errno));
-		r->pid = 0;
-		r->clock.ms = 5000;
-		timer_set(&r->clock, &r->again);
-	}
 	close(self);
+	return pid > 0;
 }
 
-static void start_again(struct timer *t)
-{
-	start(container_of(t, struct role, again));
-}
-
+/* Without a client what is meant for it is refused, so that both are always
+ * started again.
+ */
 void shadowsocks_run(void)
 {
 	struct role *r;
 
 	for (r = roles; r < end; r++)
 		if (r->uid)
-			start(r);
-}
-
-/* Without a client what is meant for it is refused, so it is always started
- * again. Returns whether it was one of these.
- */
-bool shadowsocks_exited(pid_t pid, int status)
-{
-	char text[CHILD_STATUS];
-	struct role *r;
-	int wait;
-
-	for (r = roles; r < end; r++) {
-		if (r->pid != pid)
-			continue;
-		wait = loop_now() - r->since >= 10000 ? 1 : 5;
-		r->pid = 0;
-		r->clock.ms = wait * 1000;
-		timer_set(&r->clock, &r->again);
-		pr_warn("%s %s, restarting in %d s", r->name,
-			child_status_str(status, text), wait);
-		return true;
-	}
-	return false;
+			supervise(&r->process);
 }

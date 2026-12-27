@@ -37,6 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "child.h"
 #include "daemon.h"
 #include "entry.h"
 #include "publish.h"
@@ -1944,22 +1945,24 @@ static void serve(int seen, int parent, void (*release)(void))
 }
 
 /* The parent keeps one end of a socket that the relay writes its answers to. */
-pid_t monitor_start(int seen, void (*release)(void))
+bool monitor_start(struct child *c, int seen, void (*release)(void))
 {
 	int pair[2];
 	pid_t pid;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,
 		       0, pair))
-		die("%s", strerror(errno));
-	pid = fork();
-	if (pid < 0)
-		die("%s", strerror(errno));
+		return false;
+	pid = child_fork(c);
 	if (!pid) {
 		close(pair[0]);
 		serve(seen, pair[1], release);
 	}
 	close(pair[1]);
+	if (pid < 0) {
+		close(pair[0]);
+		return false;
+	}
 	dns_notes(pair[0]);
-	return pid;
+	return true;
 }

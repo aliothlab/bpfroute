@@ -504,7 +504,7 @@ def tests_services():
         sh(f"kill -KILL {pids[u]}")
     ok, pids = settled(last=pids)
     check("killed: started again", ok, pids)
-    want = {("warning", f"shadowsocks: {w} terminated by signal SIGKILL, restarting in 1 s") for w in ("server", "client")}
+    want = {("warning", f"shadowsocks: {w}: terminated by signal SIGKILL, restarting in 1 s") for w in ("server", "client")}
     check("the log says so", log.until(lambda _: want <= set(log.proxies)), log.proxies)
     reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     away(CLIENT_USER)

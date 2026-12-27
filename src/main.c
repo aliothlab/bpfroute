@@ -12,7 +12,6 @@
 #include <unistd.h>
 #include <sys/signalfd.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include <systemd/sd-daemon.h>
 #include "child.h"
 #include "load.h"
@@ -30,11 +29,6 @@
 	" route ADDRESS|NAME|URL...]"
 
 struct conf conf;
-static pid_t watcher;
-static int64_t watching;
-static void run_monitor(struct timer *t);
-static struct timers rest = { .ms = 5000, .fire = run_monitor };
-static struct timer watch_again;
 
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
@@ -47,24 +41,36 @@ static int libbpf_print(enum libbpf_print_level level, const char *fmt,
 	return 0;
 }
 
-static void on_monitor_exited(int status)
+static bool start_monitor(struct supervised *s)
 {
-	bool again = loop_now() - watching >= 10000;
-	char text[CHILD_STATUS];
+	static bool before;
 
-	dns_notes(-1);
-	watcher = 0;
-	if (again)
-		timer_set(&rest, &watch_again);
-	log_line(again ? LOG_WARNING : LOG_ERR, "monitor: %s, %s",
-		 child_status_str(status, text),
-		 again ? "restarting in 5 s" : "not restarting");
+	if (!monitor_start(&s->child, bpf_map__fd(skel->maps.flow_events),
+			   prog_release))
+		return false;
+	/* the first hears of them as the programs are attached */
+	if (before)
+		prog_find_listeners();
+	before = true;
+	return true;
 }
+
+static void monitor_ended(struct supervised *s)
+{
+	(void)s;
+	dns_notes(-1);
+}
+
+/* What ends as soon as it starts will do so again, and nothing depends on it. */
+static struct supervised monitor = { .name = "monitor",
+				     .start = start_monitor,
+				     .ended = monitor_ended,
+				     .again = 5,
+				     .early = 0 };
 
 static void on_signal(struct watch *w, uint32_t events)
 {
 	struct signalfd_siginfo si;
-	int status;
 
 	(void)events;
 	if (read(w->fd, &si, sizeof(si)) != sizeof(si))
@@ -79,16 +85,7 @@ static void on_signal(struct watch *w, uint32_t events)
 		state_outlast();
 		exit(0);
 	}
-	for (;;) {
-		pid_t pid = waitpid(-1, &status, WNOHANG);
-
-		if (pid <= 0)
-			break;
-		if (pid == watcher)
-			on_monitor_exited(status);
-		else if (!shadowsocks_exited(pid, status))
-			dns_child_exited(pid, status);
-	}
+	children_reap();
 }
 
 static void watch_signals(void)
@@ -107,16 +104,6 @@ static void watch_signals(void)
 		die("signalfd: %s", strerror(errno));
 	if (!watch_set(&signals, EPOLLIN))
 		die("signalfd: %s", strerror(errno));
-}
-
-static void run_monitor(struct timer *t)
-{
-	(void)t;
-	watcher = monitor_start(bpf_map__fd(skel->maps.flow_events),
-				prog_release);
-	if (watching)
-		prog_find_listeners();
-	watching = loop_now();
 }
 
 static void __attribute__((noreturn)) run(const char *config)
@@ -152,9 +139,8 @@ static void __attribute__((noreturn)) run(const char *config)
 	pr_info("ready");
 	sd_notify(0, "READY=1");
 
-	timers_add(&rest);
 	if (conf.monitor.port)
-		run_monitor(NULL);
+		supervise(&monitor);
 	sweep_start();
 	loop_run();
 }

@@ -64,15 +64,15 @@ struct dns_note {
 
 __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes);
 void dns_share_port(void);
-void dns_child_exited(pid_t pid, int status);
 void dns_in_child(void (*release)(void));
 void dns_notes(int fd);
 
 /* the two processes beside this one, see shadowsocks.c */
 void shadowsocks_init(void);
 void shadowsocks_run(void);
-bool shadowsocks_exited(pid_t pid, int status);
 
-pid_t monitor_start(int seen, void (*release)(void));
+struct child;
+/* false if there was no room for it */
+bool monitor_start(struct child *c, int seen, void (*release)(void));
 
 #endif

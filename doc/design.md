@@ -121,11 +121,12 @@ src/lib/   两个程序共用
   loop.c   一个线程等所有的描述符和定时器：没有事就睡着，没有一处定时来看
   log.c    日志，说什么见 log.md
 src/
-  main.c   命令、信号、子进程
+  main.c   命令、信号，按什么次序启动
   load.c   装入、替换、撤下
   net.c    netlink：接口、地址、路由规则
   exits.c  从指定接口出去的出站：它们的规则和表，断开它们的套接字
   units.c  hooks.c show.c util.c
+  child.c  子进程：谁结束了告诉谁，哪些再启动、隔多久
   state.c  守护进程不在时留下的：钉住的表和链接、改过的系统设置
   entry.c  读内核里的程序写的哈希表  publish.c  写守护进程自己的
   sweep.c  删掉没有用了的记录，表满了让谁让位

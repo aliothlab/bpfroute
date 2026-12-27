@@ -170,9 +170,9 @@ global {
 | `warning` | `dns: TCP worker terminated by signal SIGSYS` | 同上 |
 | `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 分流不受影响 |
 | `err` | `monitor: exited with status 1, not restarting` | 启动不到 10 秒就停了 |
-| `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1 s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
-| `warning` | `shadowsocks: client exited with status 1, restarting in 5 s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
-| `warning` | `shadowsocks: failed to fork client: Resource temporarily unavailable, retrying in 5 s` | 服务端同样 |
+| `warning` | `shadowsocks: server: terminated by signal SIGKILL, restarting in 1 s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
+| `warning` | `shadowsocks: client: exited with status 1, restarting in 5 s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
+| `warning` | `shadowsocks: client: failed to start: Resource temporarily unavailable, retrying in 5 s` | 没有内存或者描述符。服务端、监测进程同样 |
 | `info` | `shadowsocks: outbound hk: server vps-hk changed to 2001:db8::1 by /etc/hosts` | `/etc/hosts` 改了，从现在起用这个地址 |
 | `info` | `shadowsocks: outbound hk: server vps.example.com no longer in /etc/hosts, client resolves it through direct` | 问到之前留在原来的地址 |
 | `warning` | `shadowsocks: outbound hk: server vps-hk no longer in /etc/hosts, keeping 203.0.113.1` | 名字没有了，或者整个文件没有了。只写一次，直到它又有了 |

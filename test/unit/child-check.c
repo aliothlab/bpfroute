@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* child-check: which processes are started again, and when. The clock is this
+ * program's own.
+ */
+#define _GNU_SOURCE
+#include <signal.h>
+#include "../../src/child.c"
+
+static int64_t clock_ms = 1000;
+static int64_t due;
+static struct timers *waiting;
+static struct timer *timer;
+static int failed;
+static bool good = true;
+static char last[256];
+static int level;
+
+int64_t loop_now(void)
+{
+	return clock_ms;
+}
+
+void timers_add(struct timers *q)
+{
+	(void)q;
+}
+
+void timer_set(struct timers *q, struct timer *t)
+{
+	waiting = q;
+	timer = t;
+	due = clock_ms + q->ms;
+}
+
+void log_line(int at, const char *fmt, ...)
+{
+	va_list ap;
+
+	level = at;
+	va_start(ap, fmt);
+	vsnprintf(last, sizeof(last), fmt, ap);
+	va_end(ap);
+}
+
+void log_ratelimited(struct ratelimit *l, int at, const char *fmt, ...)
+{
+	va_list ap;
+
+	(void)l;
+	level = at;
+	va_start(ap, fmt);
+	vsnprintf(last, sizeof(last), fmt, ap);
+	va_end(ap);
+}
+
+static void expect(const char *what, bool ok)
+{
+	if (!ok) {
+		good = false;
+		printf("# FAIL %s: <%d>%s, again in %lld ms\n", what, level,
+		       last, (long long)(due - clock_ms));
+	}
+}
+
+static void done(const char *what)
+{
+	static int n;
+
+	printf("%sok %d %s\n", good ? "" : "not ", ++n, what);
+	failed += !good;
+	good = true;
+}
+
+static bool room = true;
+static int nstarted, nended;
+
+static bool begin(struct supervised *s)
+{
+	pid_t pid;
+
+	if (!room) {
+		errno = EAGAIN;
+		return false;
+	}
+	nstarted++;
+	pid = child_fork(&s->child);
+	if (!pid)
+		for (;;)
+			pause();
+	return pid > 0;
+}
+
+static void end(struct supervised *s)
+{
+	(void)s;
+	nended++;
+}
+
+/* It has run for this long when it is killed. */
+static void die_after(struct supervised *s, int64_t ms)
+{
+	pid_t pid = s->child.pid;
+	siginfo_t info;
+
+	clock_ms += ms;
+	due = 0;
+	last[0] = '\0';
+	kill(pid, SIGKILL);
+	waitid(P_PID, pid, &info, WEXITED | WNOWAIT);
+	children_reap();
+}
+
+static void fire(void)
+{
+	clock_ms = due;
+	due = 0;
+	waiting->fire(timer);
+}
+
+static void rules(void)
+{
+	struct supervised s = { .name = "one", .start = begin, .ended = end,
+				.again = 1, .early = 5 };
+	struct supervised once = { .name = "two", .start = begin, .again = 5 };
+
+	supervise(&s);
+	expect("it runs at once", nstarted == 1 && s.child.pid && !due);
+	die_after(&s, 10000);
+	expect("after ten seconds", due == clock_ms + 1000 && nended == 1 &&
+	       !s.child.pid && level == LOG_WARNING &&
+	       !strcmp(last, "one: terminated by signal SIGKILL, restarting in 1 s"));
+	fire();
+	expect("it runs again", nstarted == 2 && s.child.pid);
+	die_after(&s, 9999);
+	expect("a moment before", due == clock_ms + 5000 &&
+	       !strcmp(last, "one: terminated by signal SIGKILL, restarting in 5 s"));
+	room = false;
+	fire();
+	expect("no room", due == clock_ms + 5000 && !s.child.pid &&
+	       level == LOG_WARNING &&
+	       !strcmp(last, "one: failed to start: Resource temporarily unavailable, retrying in 5 s"));
+	room = true;
+	fire();
+	expect("room again", nstarted == 3 && s.child.pid);
+
+	supervise(&once);
+	die_after(&once, 9999);
+	expect("that is not started again", !due && level == LOG_ERR &&
+	       !strcmp(last, "two: terminated by signal SIGKILL, not restarting"));
+	expect("the other one still runs", s.child.pid && nended == 2);
+	die_after(&s, 10000);
+	expect("and is still heard of", nended == 3 && !s.child.pid);
+}
+
+int main(void)
+{
+	rules();
+	done("[CHILD-01] what is started again, and after how long");
+	return failed != 0;
+}

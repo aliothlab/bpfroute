@@ -37,8 +37,8 @@
  */
 #define MAX_PENDING 256
 #define LAN_PENDING (MAX_PENDING / 2)
-#define MAX_CHILDREN 32
-#define LAN_CHILDREN (MAX_CHILDREN / 2)
+#define MAX_WORKERS 32
+#define LAN_WORKERS (MAX_WORKERS / 2)
 #define MAX_ANSWERS 64
 /* Queries of one question that wait for an answer at once: a forged answer that
  * fits one of them is enough, RFC 5452 5.
@@ -78,10 +78,12 @@ struct answer {
 	bool cached;
 };
 
-/* A child tells its answers through src before it passes them on. */
-struct child {
+/* What serves one TCP connection. It tells its answers through src before it
+ * passes them on.
+ */
+struct worker {
+	struct child child;
 	struct watch src;
-	pid_t pid;
 	struct ip client;
 	struct dns_query_src query;
 };
@@ -99,7 +101,7 @@ static struct watch tcp = { .fd = -1, .ready = on_connection };
 static struct pending pendings[MAX_PENDING];
 static struct timers unanswered = { .ms = DNS_TIMEOUT * 1000, .fire = expire };
 static int nlan_pending;
-static struct child children[MAX_CHILDREN];
+static struct worker workers[MAX_WORKERS];
 static unsigned int resolver_at[OUT_MAX];
 static void (*release)(void);
 static int notes_fd = -1;
@@ -843,9 +845,9 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 	_exit(0);
 }
 
-static void on_child(struct watch *src, uint32_t events)
+static void on_told(struct watch *src, uint32_t events)
 {
-	struct child *c = container_of(src, struct child, src);
+	struct worker *w = container_of(src, struct worker, src);
 	struct answer a;
 	ssize_t n = read(src->fd, &a, sizeof(a));
 
@@ -853,13 +855,13 @@ static void on_child(struct watch *src, uint32_t events)
 	if (n < 0 && errno == EAGAIN)
 		return;
 	if (n != sizeof(a) || a.n < 0 || a.n > MAX_ANSWERS) {
-		watch_close(&c->src);
+		watch_close(&w->src);
 		return;
 	}
 	a.name[sizeof(a.name) - 1] = '\0';
-	record(&c->client, &c->query, &a);
+	record(&w->client, &w->query, &a);
 	if (write(src->fd, "", 1) != 1)
-		watch_close(&c->src);
+		watch_close(&w->src);
 }
 
 /* the connection's two ends and what its first packet began with */
@@ -881,58 +883,10 @@ static bool connected_by(int client, struct dns_query_key *key)
 	return true;
 }
 
-static void on_connection(struct watch *src, uint32_t events)
+static void on_worker_exited(struct child *c, int status)
 {
-	int client = accept4(src->fd, NULL, NULL, SOCK_CLOEXEC);
-	int i, pair[2], lan_children = 0;
-	struct child *c = NULL;
-	struct dns_query_key key;
-	struct dns_query_src query;
-
-	(void)events;
-	if (client < 0)
-		return;
-	for (i = 0; i < MAX_CHILDREN; i++) {
-		if (!children[i].pid)
-			c = &children[i];
-		else
-			lan_children += from_device(&children[i].query);
-	}
-	if (!connected_by(client, &key) || !asked_by(&key, &query))
-		goto out;
-	if (!c || (from_device(&query) && lan_children >= LAN_CHILDREN)) {
-		stats_count(STAT_RELAY_BUSY);
-		goto out;
-	}
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
-		not_connected(-1);
-		goto out;
-	}
-	c->client = key.from;
-	c->query = query;
-	c->pid = fork();
-	if (!c->pid)
-		serve(client, pair[1], &query);
-	close(pair[1]);
-	if (c->pid < 0) {
-		pr_ratelimited(LOG_WARNING, "failed to fork TCP worker: %s",
-			       strerror(errno));
-		not_connected(pair[0]);
-		c->pid = 0;
-		goto out;
-	}
-	c->src = (struct watch){ .fd = pair[0], .ready = on_child };
-	fcntl(pair[0], F_SETFL, O_NONBLOCK);
-	if (!watch_set(&c->src, EPOLLIN))
-		watch_close(&c->src);
-out:
-	close(client);
-}
-
-void dns_child_exited(pid_t pid, int status)
-{
+	struct worker *w = container_of(c, struct worker, child);
 	char text[CHILD_STATUS];
-	int i;
 
 	if (WIFSIGNALED(status)) {
 		stats_count(WTERMSIG(status) == SIGALRM ? STAT_RELAY_TIMEOUT :
@@ -940,11 +894,56 @@ void dns_child_exited(pid_t pid, int status)
 		pr_ratelimited(LOG_WARNING, "TCP worker %s",
 			       child_status_str(status, text));
 	}
-	for (i = 0; i < MAX_CHILDREN; i++)
-		if (children[i].pid == pid) {
-			watch_close(&children[i].src);
-			children[i].pid = 0;
-		}
+	watch_close(&w->src);
+}
+
+static void on_connection(struct watch *src, uint32_t events)
+{
+	int client = accept4(src->fd, NULL, NULL, SOCK_CLOEXEC);
+	int i, pair[2], lan_workers = 0;
+	struct worker *w = NULL;
+	struct dns_query_key key;
+	struct dns_query_src query;
+	pid_t pid;
+
+	(void)events;
+	if (client < 0)
+		return;
+	for (i = 0; i < MAX_WORKERS; i++) {
+		if (!workers[i].child.pid)
+			w = &workers[i];
+		else
+			lan_workers += from_device(&workers[i].query);
+	}
+	if (!connected_by(client, &key) || !asked_by(&key, &query))
+		goto out;
+	if (!w || (from_device(&query) && lan_workers >= LAN_WORKERS)) {
+		stats_count(STAT_RELAY_BUSY);
+		goto out;
+	}
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
+		not_connected(-1);
+		goto out;
+	}
+	w->client = key.from;
+	w->query = query;
+	w->child.exited = on_worker_exited;
+	pid = child_fork(&w->child);
+	if (!pid)
+		serve(client, pair[1], &query);
+	close(pair[1]);
+	if (pid < 0) {
+		pr_ratelimited(LOG_WARNING, "failed to fork TCP worker: %s",
+			       strerror(errno));
+		not_connected(pair[0]);
+		goto out;
+	}
+	w->src = (struct watch){ .fd = pair[0], .ready = on_told };
+	fcntl(pair[0], F_SETFL, O_NONBLOCK);
+	if (!watch_set(&w->src, EPOLLIN))
+		watch_close(&w->src);
+out:
+	close(client);
 }
 
 void dns_in_child(void (*fn)(void))
@@ -995,8 +994,8 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 	}
 	for (i = 0; i < MAX_PENDING; i++)
 		pendings[i].src.fd = -1;
-	for (i = 0; i < MAX_CHILDREN; i++)
-		children[i].src.fd = -1;
+	for (i = 0; i < MAX_WORKERS; i++)
+		workers[i].src.fd = -1;
 	for (tries = 0; tries < 16; tries++) {
 		a.sin6_port = tries ? 0 : htons(before);
 		udp.fd = socket(AF_INET6,
