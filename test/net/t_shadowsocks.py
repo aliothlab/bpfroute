@@ -447,6 +447,7 @@ def named(kept):
         check("until then there was one warning, for two changes", log.proxies.count(gone) == 1, log.proxies)
         renamed(lines(VPS[6]))      # it was at the other when the daemon started
         check("and at the other address again", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} is {VPS[6]} now")) == 1), log.proxies)
+        away_and_back(name, lines, in_place, renamed)
         renew(CLIENT_USER)
         reach("the client was killed: host", HOST_DEFAULT, FOREIGN[6], 80, "main")
         held = Held(HOST_DEFAULT, FOREIGN[4]); got = until(lambda: leads("t"), {VPS[6]}, 10); held.end()
@@ -457,6 +458,47 @@ def named(kept):
     finally:
         in_place(before)
         reconfigured(kept)
+
+
+def away_and_back(name, lines, in_place, renamed):
+    """The file itself goes, and comes back by a name that is given to one that is there already. From IPv6 to IPv6."""
+    gone = ("warning", f"shadowsocks: outbound main: {name} is not in {HOSTS} any more, its server stays")
+    now_at = lambda v: ("info", f"shadowsocks: outbound main: server {name} is {VPS[v]} now")
+    other = HOSTS + ".other"
+    v = 6
+    for how, go, come in (("deleted, then a hard link", lambda: os.unlink(HOSTS), lambda: os.link(other, HOSTS)),
+                          ("renamed, then a symbolic link", lambda: os.rename(HOSTS, HOSTS + ".old"), lambda: os.symlink(other, HOSTS))):
+        warning = gone[0], f"{gone[1]} {VPS[v]}"; v = 10 - v
+        with open(other, "w") as f:
+            f.write(lines(VPS[v]))
+        log = Journal(); began = time.time(); go()
+        check(f"{how}: a warning that the name is gone", log.until(lambda _: warning in log.proxies), log.proxies)
+        in_time(f"{how}: in time", log.when.get(warning, 0) - began, 3)
+        reach(f"{how}: it stays where it was: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+        began = time.time(); come()
+        check(f"{how}: there again, at the other address", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
+        in_time(f"{how}: there again in time", log.when.get(now_at(v), 0) - began, 3)
+        check(f"{how}: nothing else was said", log.proxies == [warning, now_at(v)], log.proxies)
+        renamed(lines(VPS[v]))      # a file again, and nothing left to look at later
+    pid = int(sh("systemctl show -P MainPID bpfroute"))
+    slept = lambda: re.search(r"^voluntary_ctxt_switches:\s+(\d+)", open(f"/proc/{pid}/status").read(), re.M).group(1)
+    log = Journal(); v = 10 - v
+    before = slept(); os.rename(HOSTS, HOSTS + "~")
+    while slept() == before:            # it has heard of that before the new one is there
+        time.sleep(0.01)
+    in_place(lines(VPS[v]))
+    log.until(lambda _: now_at(v) in log.proxies); time.sleep(4); log.read()
+    check("saved by an editor that puts the old one away first: the new address, no warning", log.proxies == [now_at(v)], log.proxies)
+    most = int(open("/proc/sys/fs/inotify/max_queued_events").read())
+    log = Journal(); v = 10 - v; os.kill(pid, signal.SIGSTOP)
+    for n in range(most // 2 + 1):      # made, written
+        open(f"/etc/bpfroute-test{n % 2}", "w").close()
+        os.unlink(f"/etc/bpfroute-test{n % 2}")
+    in_place(lines(VPS[v])); os.kill(pid, signal.SIGCONT)
+    check("more happened in /etc than the kernel keeps for a reader that sleeps: the new address all the same", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
+    sh(f"rm -f {other} {HOSTS}.old {HOSTS}~")
+    if v != 6:
+        renamed(lines(VPS[6])); log.until(lambda _: now_at(6) in log.proxies)
 
 
 def many_changes(client, daemon, lines, write, leads):

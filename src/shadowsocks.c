@@ -110,6 +110,7 @@ static void put_clients(int fd)
  */
 static int addresses = -1;
 static struct source hosts = { .fd = -1 };
+static time_t look_again;
 
 static void tell_client(void)
 {
@@ -164,21 +165,32 @@ static void look_up(void)
 		tell_client();
 }
 
+/* A file that has been written, or that has come whole. One that is made is
+ * empty at first, and an editor may take the old one away before it writes the
+ * new one: then a moment later is early enough.
+ */
+#define COMPLETE (IN_CLOSE_WRITE | IN_MOVED_TO | IN_Q_OVERFLOW)
+#define UNDERWAY (IN_CREATE | IN_DELETE | IN_MOVED_FROM)
+
 static void on_hosts(struct source *src)
 {
 	char buf[4096] __attribute__((aligned(alignof(struct inotify_event))));
 	const struct inotify_event *e;
-	bool changed = false;
+	uint32_t what = 0;
 	ssize_t n, i;
 
 	while ((n = read(src->fd, buf, sizeof(buf))) > 0)
 		for (i = 0; i < n; i += sizeof(*e) + e->len) {
 			e = (const void *)(buf + i);
-			changed |= e->mask & IN_Q_OVERFLOW ||
-				   (e->len && !strcmp(e->name, HOSTS_FILE));
+			if (e->mask & IN_Q_OVERFLOW ||
+			    (e->len && !strcmp(e->name, HOSTS_FILE)))
+				what |= e->mask;
 		}
-	if (changed)
+	if (what & COMPLETE)
 		look_up();
+	/* at least a second, by a clock of whole ones */
+	if (what & UNDERWAY)
+		look_again = now() + 2;
 }
 
 /* An editor puts another file in the place of the old one, so it is the
@@ -199,8 +211,9 @@ static void watch_hosts(void)
 	addresses = fds[1];
 	hosts = (struct source){ on_hosts,
 				 inotify_init1(IN_CLOEXEC | IN_NONBLOCK) };
-	if (hosts.fd < 0 || inotify_add_watch(hosts.fd, HOSTS_DIR,
-					      IN_CLOSE_WRITE | IN_MOVED_TO) < 0)
+	if (hosts.fd < 0 ||
+	    inotify_add_watch(hosts.fd, HOSTS_DIR,
+			      IN_CLOSE_WRITE | IN_MOVED_TO | UNDERWAY) < 0)
 		die("inotify: " HOSTS_DIR ": %s", strerror(errno));
 	loop_add(&hosts);
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
@@ -321,6 +334,10 @@ void shadowsocks_run(void)
 	struct role *r;
 	int self;
 
+	if (look_again && now() >= look_again) {
+		look_again = 0;
+		look_up();
+	}
 	for (r = roles; r < end; r++) {
 		if (!r->again || now() < r->again)
 			continue;
@@ -351,7 +368,7 @@ bool shadowsocks_waiting(void)
 	for (r = roles; r < end; r++)
 		if (r->again)
 			return true;
-	return false;
+	return look_again;
 }
 
 /* Without a client what is meant for it is refused, so it is always started
