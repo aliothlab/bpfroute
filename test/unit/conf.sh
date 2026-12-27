@@ -40,9 +40,12 @@ done < <(grep '^# asked ' "$D/ok-must.conf")
 [ $fail = 0 ] && [ $pass -gt 0 ] && ok=ok || ok="not ok"
 echo "$ok [CONF-04] $pass passed, $fail failed"
 bad=$((bad + fail))
-got=$(for n in ok-shadowsocks ok-shadowsocks-name; do "$@" "$T/$n.conf" | sed -n 's/^server //p'; done)
-if [ "$got" = '00000000000000000000ffffc0000201 port 8443 -
-20010db8000000000000000000000001 port 8443 -
-20010db8000000000000000000000007 port 8443 vps-main
-20010db8000000000000000000000007 port 8443 vps-main' ]; then echo "ok [CONF-06] an address, a name"; else bad=$((bad + 1)); echo "not ok [CONF-06] $got"; fi
+got=$(for n in ok-shadowsocks ok-shadowsocks-name ok-server-resolver; do "$@" "$T/$n.conf" | sed -n 's/^server //p'; done)
+if [ "$got" = '00000000000000000000ffffc0000201 port 8443 - -
+20010db8000000000000000000000001 port 8443 - -
+20010db8000000000000000000000007 port 8443 vps-main -
+20010db8000000000000000000000007 port 8443 vps-main -
+00000000000000000000000000000000 port 8443 vps.example.com other
+20010db8000000000000000000000007 port 8443 vps-main other
+20010db8000000000000000000000001 port 8443 - other' ]; then echo "ok [CONF-06] an address, a name, who is asked for it"; else bad=$((bad + 1)); echo "not ok [CONF-06] $got"; fi
 [ $bad = 0 ]

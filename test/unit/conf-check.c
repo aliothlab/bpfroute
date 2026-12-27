@@ -63,13 +63,15 @@ int main(int argc, char **argv)
 	       c.nroutes, c.ndns, c.nnets, c.ndomains);
 	for (i = 0; i < c.nouts; i++)
 		if (c.outs[i].shadowsocks)
-			printf("server %08x%08x%08x%08x port %u %s\n",
+			printf("server %08x%08x%08x%08x port %u %s %s\n",
 			       ntohl(c.outs[i].server.ip.a[0]),
 			       ntohl(c.outs[i].server.ip.a[1]),
 			       ntohl(c.outs[i].server.ip.a[2]),
 			       ntohl(c.outs[i].server.ip.a[3]),
 			       ntohs(c.outs[i].server.port),
-			       c.outs[i].host ? c.outs[i].host : "-");
+			       c.outs[i].host ? c.outs[i].host : "-",
+			       c.outs[i].resolver[0] ? c.outs[i].resolver :
+						       "-");
 	for (i = 0; i < c.nroutes; i++)
 		printf("route %016llx -> %u  %s\n",
 		       (unsigned long long)c.routes[i].match, c.routes[i].out,

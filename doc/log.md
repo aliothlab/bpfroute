@@ -67,6 +67,8 @@ LogLevelMax=debug
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
 | `info` | `shadowsocks: ready, servers: 1, clients: 0` | 服务端开始监听。客户端也写一行。在 `ready` 前后 |
 | `info` | `shadowsocks: outbound hk: server vps-hk is 203.0.113.1` | `server` 写的是名字，`/etc/hosts` 里是这个地址 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com is not in /etc/hosts, the client asks the dns of direct` | 那里没有，由客户端去问 `server_resolver` 那个出站的 `dns` |
+| `info` | `shadowsocks: client hk: server vps.example.com is 2001:db8::1 and 203.0.113.1, by DNS` | 问到了。启动后第一次问到、地址变了、警告过之后又问到时写 |
 | `warning` | `shadowsocks: net: server 'phone': 192.0.2.7:10000 is not an address of this machine, waiting for it` | `inbound` 写的地址还没有。每秒再试 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
@@ -112,7 +114,10 @@ LogLevelMax=debug
 | `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
 | `warning` | `shadowsocks: client exited with exit status 1, restarting in 5s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
 | `info` | `shadowsocks: outbound hk: server vps-hk is 2001:db8::1 now` | `/etc/hosts` 改了，从现在起用这个地址 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com is not in /etc/hosts now, the client asks the dns of direct` | 从 `/etc/hosts` 里拿掉了，改问 DNS；问到之前留在原来的地址 |
 | `warning` | `shadowsocks: outbound hk: vps-hk is not in /etc/hosts any more, its server stays 203.0.113.1` | 名字没有了，或者整个文件没有了。只写一次，直到它又有了 |
+| `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer` | 问了 30 秒也没有问到，走它的连接都失败。原因还有 `there is no such name`、`the name has none`、`the resolver has failed`、`none that it has can be one`（只有回环这样的地址）、`no resolver can be reached`（没有网络）。只写一次，直到问到。会一直试 |
+| `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer, its server stays 203.0.113.1` | 同上，原来的地址接着用 |
 | `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
 | `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
 | `notice` | `8 messages suppressed` | 上一次写同一句之后略去的行数 |
@@ -138,7 +143,7 @@ LogLevelMax=debug
 | `warning` | `shadowsocks: dns: socket: Too many open files` | 同上 |
 | `warning` | `shadowsocks: loop: epoll_ctl: No space left on device` | 同上 |
 | `warning` | `shadowsocks: dns: /etc/resolv.conf: 'localhost' is not an address` | 这一行不用 |
-| `warning` | `shadowsocks: origin: not taken: Operation not permitted` | 内核没有收下设备的声明，这条流量没有发出 |
+| `warning` | `shadowsocks: origin: not taken: Operation not permitted` | 内核没有收下设备或者出站的声明，这条流量没有发出 |
 | `warning` | `shadowsocks: neigh: recv: No buffer space available` | 没问到设备的网卡地址，这一次按 IP 地址认它 |
 | `warning` | `shadowsocks: net: setsockopt 6 1: Invalid argument` | 内核不认识一个选项 |
 

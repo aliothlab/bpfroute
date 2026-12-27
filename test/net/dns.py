@@ -3,8 +3,9 @@ that received it and the address it came from; answers come from ZONE by suffix.
 A name that begins with ttl2. is answered for two seconds; one under soa.invalid
 does not exist, by an SOA record whose minimum is two seconds. One that begins
 with silent. gets no answer; one with forged. gets two answers that are not its
-own first: another ID, then another question."""
-import json, selectors, socket, struct, sys, threading, time
+own first: another ID, then another question. Names that a test wants to have and to
+change are in the file zone beside the log: {NAME: [TTL, A or null, AAAA or null]}."""
+import json, os, selectors, socket, struct, sys, threading, time
 
 ZONE = {
     "shared.example.com": ("151.101.65.140", "2a04:4e42:200::140"),
@@ -22,6 +23,12 @@ def place(a, port):
     return (a, port, 0, socket.if_nametoindex(dev)) if dev else (a, port)
 def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
 
+def own_zone():
+    try:
+        return json.load(open(os.path.join(os.path.dirname(sys.argv[1]), "zone")))
+    except FileNotFoundError:
+        return {}
+
 def answer(q, here, peer, proto):
     labels, i = [], 12
     while q[i]:
@@ -32,6 +39,13 @@ def answer(q, here, peer, proto):
     log.write(json.dumps({"resolver": here, "src": peer, "name": name, "type": qtype, "proto": proto}) + "\n")
     rr = b""
     ttl = 2 if name.startswith("ttl2.") else 60
+    own = own_zone().get(name)
+    if own:
+        ttl, a = own[0], own[1 if qtype == 1 else 2] if qtype in (1, 28) else None
+        if a:
+            data = socket.inet_pton(fam(a), a)
+            rr = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, ttl, len(data)) + data
+        return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 1 if rr else 0, 0, 0) + question + rr
     if name.endswith("soa.invalid"):
         soa = b"\xc0\x0c" + struct.pack("!HHIH", 6, 1, 300, 22) + b"\0\0" + struct.pack("!IIIII", 1, 1, 1, 1, 2)
         return q[:2] + b"\x81\x83" + struct.pack("!HHHH", 1, 0, 1, 0) + question + soa

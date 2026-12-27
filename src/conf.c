@@ -822,24 +822,70 @@ static void parse_inbounds(void)
 	close_block();
 }
 
-/* Names are those of /etc/hosts alone: to ask a resolver for the way to the
- * proxy, there would have to be a way already.
- */
+/* What ends in a number is an address that is wrong: RFC 3696 2. */
+static bool ends_in_number(const char *name)
+{
+	const char *dot = strrchr(name, '.'), *last = dot ? dot + 1 : name;
+
+	return !last[strspn(last, "0123456789")];
+}
+
 static void parse_server(struct conf_out *o)
 {
 	char name[WORD_MAX];
 
 	if (conf_parse_ip(word, &o->server.ip))
 		return;
-	if (!parse_domain(word, name) ||
-	    !hosts_find(HOSTS_PATH, name, &o->server.ip))
-		fail("%s: not an address, nor a name in " HOSTS_PATH, word);
+	if (!parse_domain(word, name) || ends_in_number(name))
+		fail("%s: neither an address nor a name", word);
 	o->host = copy(name);
+	hosts_find(HOSTS_PATH, name, &o->server.ip);
+}
+
+static void parse_server_resolver(struct conf_out *o)
+{
+	one_value("server_resolver");
+	check_name("outbound", OUT_NAME);
+	strcpy(o->resolver, word);
+	next();
+	end_line();
+}
+
+/* Of what is of type direct alone: the way to a proxy cannot be asked for
+ * through a proxy.
+ */
+static void find_resolver(struct conf_out *o)
+{
+	struct conf_out *r;
+	int i;
+
+	if (!o->resolver[0]) {
+		if (o->host &&
+		    !memcmp(&o->server.ip, &(struct ip){}, sizeof(struct ip)))
+			fail("outbound %s: %s is not in " HOSTS_PATH
+			     " and there is no server_resolver",
+			     o->name, o->host);
+		return;
+	}
+	i = find_out(o->resolver);
+	if (i < 0)
+		fail("outbound %s: server_resolver: unknown outbound '%s'",
+		     o->name, o->resolver);
+	r = &conf->outs[i];
+	if (r->port)
+		fail("outbound %s: server_resolver: outbound %s is not of type direct",
+		     o->name, r->name);
+	if (!r->ndns)
+		fail("outbound %s: server_resolver: outbound %s has dns = none",
+		     o->name, r->name);
+	r->used = true;
+	if (o->host)
+		conf->resolves = true;
 }
 
 static void parse_outbound(struct conf_out *o)
 {
-	enum { TYPE, PORT, DNS, OWNER, SERVER, SERVER_PORT, KEY };
+	enum { TYPE, PORT, DNS, OWNER, SERVER, SERVER_PORT, RESOLVER, KEY };
 	const unsigned int remote = 1u << SERVER | 1u << SERVER_PORT |
 				    1u << KEY;
 	unsigned int seen = 0;
@@ -894,11 +940,14 @@ static void parse_outbound(struct conf_out *o)
 			o->server.port = htons(o->server.port);
 			next();
 			end_line();
+		} else if (is("server_resolver")) {
+			once(&seen, RESOLVER, "server_resolver");
+			parse_server_resolver(o);
 		} else if (is("key")) {
 			once(&seen, KEY, "key");
 			o->key = key_value();
 		} else {
-			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, server_port, key",
+			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, server_port, server_resolver, key",
 			     token());
 		}
 	}
@@ -917,8 +966,8 @@ static void parse_outbound(struct conf_out *o)
 	if (o->shadowsocks && (seen & remote) != remote)
 		fail("outbound %s: type %s needs server, server_port and key",
 		     o->name, type);
-	if (!o->shadowsocks && seen & remote)
-		fail("outbound %s: type %s takes no server, server_port or key",
+	if (!o->shadowsocks && seen & (remote | 1u << RESOLVER))
+		fail("outbound %s: type %s takes no server, server_port, server_resolver or key",
 		     o->name, type);
 	if (proxy && !conf->mark_tproxy)
 		fail("outbound %s: type %s needs mark { tproxy } in global",
@@ -955,6 +1004,8 @@ static void parse_outbounds(void)
 		parse_outbound(o);
 		conf->nouts++;
 	}
+	for (o = conf->outs; o < conf->outs + conf->nouts; o++)
+		find_resolver(o);
 	close_block();
 }
 

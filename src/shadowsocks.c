@@ -92,7 +92,8 @@ static void put_servers(int fd)
 
 static void put_clients(int fd)
 {
-	const struct conf_out *o;
+	const struct conf_out *o, *r;
+	int i;
 
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
 		if (!o->shadowsocks)
@@ -100,12 +101,23 @@ static void put_clients(int fd)
 		dprintf(fd, "client %.*s {\nport = %u\n", OUT_NAME, o->name,
 			o->port);
 		put_address(fd, "server", &o->server);
+		if (o->host && o->resolver[0]) {
+			r = conf.outs;
+			while (strcmp(r->name, o->resolver))
+				r++;
+			dprintf(fd, "name = %s\noutbound = %s\n", o->host,
+				r->name);
+			for (i = 0; i < r->ndns; i++)
+				put_address(fd, "resolver", &r->dns[i]);
+		}
 		put_key(fd, o->key);
 	}
 }
 
 /* Where the servers are that have a name in /etc/hosts. The client cannot read
- * files, so it is told: the addresses of all, in the order of the configuration.
+ * files, so it is told: the addresses of all, in the order of the configuration,
+ * zeros for one that is not there, which the client asks its resolvers for. This
+ * process does not: it is root, and what they answer comes from outside.
  * This process has both ends of the pipe, the client that runs reads from it.
  */
 static int addresses = -1;
@@ -131,20 +143,31 @@ static void tell_client(void)
 		pr_warn("cannot tell the client: %s", strerror(errno));
 }
 
-/* A server whose name has gone stays where it is. */
+static void log_server(const struct conf_out *o, const char *now)
+{
+	if (is_zero(&o->server.ip))
+		pr_info("outbound %s: server %s is not in " HOSTS_PATH
+			"%s, the client asks the dns of %s",
+			o->name, o->host, now, o->resolver);
+	else
+		pr_info("outbound %s: server %s is %s%s", o->name, o->host,
+			ip_str(&o->server.ip), now);
+}
+
+/* A server whose name has gone stays where it is if nobody can be asked. */
 static void look_up(void)
 {
 	static bool gone[OUT_MAX];
 	bool changed = false;
 	struct conf_out *o;
-	struct ip ip;
 
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
 		bool *lost = &gone[o - conf.outs];
+		struct ip ip = {};
 
 		if (!o->host)
 			continue;
-		if (!hosts_find(HOSTS_PATH, o->host, &ip)) {
+		if (!hosts_find(HOSTS_PATH, o->host, &ip) && !o->resolver[0]) {
 			if (!*lost)
 				pr_warn("outbound %s: %s is not in " HOSTS_PATH
 					" any more, its server stays %s",
@@ -158,8 +181,7 @@ static void look_up(void)
 			continue;
 		o->server.ip = ip;
 		changed = true;
-		pr_info("outbound %s: server %s is %s now", o->name, o->host,
-			ip_str(&ip));
+		log_server(o, " now");
 	}
 	if (changed)
 		tell_client();
@@ -218,8 +240,7 @@ static void watch_hosts(void)
 	loop_add(&hosts);
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
 		if (o->host)
-			pr_info("outbound %s: server %s is %s", o->name,
-				o->host, ip_str(&o->server.ip));
+			log_server(o, "");
 	/* it may have changed since the configuration was read */
 	look_up();
 }

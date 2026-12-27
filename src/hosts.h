@@ -10,7 +10,8 @@
 #define HOSTS_PATH HOSTS_DIR "/" HOSTS_FILE
 
 /* The address on the first line of a file as hosts(5) has it that has the name,
- * which is in lower case; upper and lower are the same there.
+ * which is in lower case; upper and lower are the same there. Without such a line
+ * ip stays as it is.
  */
 bool hosts_find(const char *path, const char *name, struct ip *ip);
 

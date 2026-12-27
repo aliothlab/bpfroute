@@ -44,38 +44,99 @@ static __always_inline int cannot(int err)
 	return 0;
 }
 
+/* One of this host whose first connection is not begun. */
+static __always_inline struct sock_info *unused_sock(struct bpf_sock *sk)
+{
+	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+
+	if (!info || info->kind != SOCK_NETNS_SELF ||
+	    (sk->protocol == IPPROTO_TCP && info->connecting))
+		return NULL;
+	return info;
+}
+
 /* A server says of which device the traffic of its socket is. From then on the
- * socket is judged as that device, and not as the server. A connection has that
- * said once, before it is begun. The kernel holds the lock of the socket:
- * kernel/bpf/cgroup.c, __cgroup_bpf_run_filter_setsockopt().
+ * socket is judged as that device, and not as the server.
  */
-SEC("cgroup/setsockopt")
-int take_origin(struct bpf_sockopt *ctx)
+static __always_inline int take_origin(struct bpf_sockopt *ctx)
 {
 	struct origin *origin = ctx->optval;
-	struct bpf_sock *sk = ctx->sk;
 	struct sock_info *info;
 
-	if (ctx->level != SOL_BPFROUTE)
-		return 1;
-	if (ctx->optname != BPFROUTE_ORIGIN || !sk)
-		return cannot(ENOPROTOOPT);
-	if ((__u32)bpf_get_current_uid_gid() != cfg.server_uid)
-		return cannot(EPERM);
 	if (ctx->optlen != sizeof(*origin) ||
 	    (void *)(origin + 1) > ctx->optval_end ||
 	    !bpf_map_lookup_elem(&by_inbound, origin->inbound))
-		return cannot(EINVAL);
-	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-	if (!info || info->kind != SOCK_NETNS_SELF ||
-	    (sk->protocol == IPPROTO_TCP && info->connecting))
-		return cannot(EINVAL);
+		return EINVAL;
+	info = unused_sock(ctx->sk);
+	if (!info)
+		return EINVAL;
 	__builtin_memset(&info->program, 0, sizeof(info->program));
 	info->origin = *origin;
 	info->device = 1;
 	info->process = device_number(&info->origin);
 	info->bits = identity_bits(info);
 	info->config = cfg.id;
+	return 0;
+}
+
+/* The place of an outbound of type direct with this name, OUT_MAX if there is
+ * none.
+ */
+static __always_inline __u32 direct_place(const char *name)
+{
+	__u64 want[OUT_NAME / sizeof(__u64)], *has;
+	__u32 i, n;
+
+	__builtin_memcpy(want, name, sizeof(want));
+	for (i = 0; want[0] && i < OUT_MAX; i++) {
+		n = i;
+		has = bpf_map_lookup_elem(&outbound_names, &n);
+		if (has && has[0] == want[0] && has[1] == want[1] &&
+		    has[2] == want[2] && has[3] == want[3])
+			return proxy(i) ? OUT_MAX : i;
+	}
+	return OUT_MAX;
+}
+
+/* A client asks a resolver for where its server is, and that goes neither
+ * through the client itself nor to the relay.
+ */
+static __always_inline int take_outbound(struct bpf_sockopt *ctx)
+{
+	char *name = ctx->optval;
+	struct sock_info *info;
+	__u32 out;
+
+	if (ctx->optlen != OUT_NAME ||
+	    (void *)(name + OUT_NAME) > ctx->optval_end)
+		return EINVAL;
+	info = unused_sock(ctx->sk);
+	out = direct_place(name);
+	if (!info || out >= OUT_MAX)
+		return EINVAL;
+	info->forced = out + 1;
+	return 0;
+}
+
+/* The kernel holds the lock of the socket: kernel/bpf/cgroup.c,
+ * __cgroup_bpf_run_filter_setsockopt().
+ */
+SEC("cgroup/setsockopt")
+int take_option(struct bpf_sockopt *ctx)
+{
+	__u32 uid = bpf_get_current_uid_gid();
+	int err = ENOPROTOOPT;
+
+	if (ctx->level != SOL_BPFROUTE)
+		return 1;
+	if (!ctx->sk)
+		return cannot(err);
+	if (ctx->optname == BPFROUTE_ORIGIN)
+		err = uid && uid == cfg.server_uid ? take_origin(ctx) : EPERM;
+	else if (ctx->optname == BPFROUTE_OUTBOUND)
+		err = uid && uid == cfg.client_uid ? take_outbound(ctx) : EPERM;
+	if (err)
+		return cannot(err);
 	/* the kernel itself knows nothing of it */
 	ctx->optlen = -1;
 	return 1;

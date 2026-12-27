@@ -490,11 +490,11 @@ struct config {
 	__u32 mark_direct;
 	__u32 mark_hijack;
 	__u32 server_uid;
+	__u32 client_uid;
 	__u16 relay_port;
 	__u16 nroutes;
 	__u16 ndns;
 	__u16 monitor;
-	__u32 pad;
 };
 
 enum {

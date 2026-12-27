@@ -23,14 +23,14 @@ static void write_file(const char *text, size_t n)
 static void check(const char *what, const char *text, const char *name,
 		  const char *want)
 {
-	struct ip ip, wanted;
+	struct ip ip = { { 1, 2, 3, 4 } }, wanted = ip;
 	bool found, good;
 
 	write_file(text, strlen(text));
 	if (want && !conf_parse_ip(want, &wanted))
 		abort();
 	found = hosts_find(path, name, &ip);
-	good = want ? found && !memcmp(&ip, &wanted, sizeof(ip)) : !found;
+	good = found == !!want && !memcmp(&ip, &wanted, sizeof(ip));
 	failed += !good;
 	printf("%s [HOST-01] %s\n", good ? "ok" : "not ok", what);
 }

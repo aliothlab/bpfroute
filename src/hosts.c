@@ -11,14 +11,17 @@
 static bool line_has(char *line, const char *name, struct ip *ip)
 {
 	char *word, *rest;
+	struct ip addr;
 
 	line[strcspn(line, "#")] = '\0';
 	word = strtok_r(line, SPACE, &rest);
-	if (!word || !conf_parse_ip(word, ip))
+	if (!word || !conf_parse_ip(word, &addr))
 		return false;
 	while ((word = strtok_r(NULL, SPACE, &rest)))
-		if (!strcasecmp(word, name))
+		if (!strcasecmp(word, name)) {
+			*ip = addr;
 			return true;
+		}
 	return false;
 }
 

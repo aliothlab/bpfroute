@@ -142,12 +142,13 @@ outbound {
 		owner = ss-local
 	}
 	hk {
-		type        = shadowsocks
-		server      = vps-hk
-		server_port = 8443
-		key         = hk.key
-		port        = 34685
-		dns         = 1.1.1.1
+		type            = shadowsocks
+		server          = vps.example.com
+		server_port     = 8443
+		server_resolver = direct
+		key             = hk.key
+		port            = 34685
+		dns             = 1.1.1.1
 	}
 }
 ```
@@ -157,20 +158,29 @@ outbound {
 | `type = direct` | 不经代理 |
 | `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
 | `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server` 的 `server_port` 端口，`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个 `direct` 出站，不用写规则 |
-| `server` | 地址，或者 `/etc/hosts` 里的名字，见下面 |
+| `server` | 地址或者名字，见下面 |
+| `server_resolver` | `server` 是名字、`/etc/hosts` 里又没有时，用哪个出站的 `dns` 去问它的地址，查询也从那个出站走。写出站的名字，只能是 `type = direct` 的，它的 `dns` 不能是 `none`；写在前面还是后面都一样。`server` 是地址或者在 `/etc/hosts` 里时可以不写 |
 | `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答，或者没有路可走，换下一个；会用到只有 IPv6 的网络时，里面要有 IPv6 地址）；`none` 表示这个出站的查询一律被拒绝 |
 | `owner` | `tproxy` 才有：只有这个用户的套接字能成为这个出站 |
 
 不写 `owner` 时，谁在这个端口上监听谁就是代理：代理没在运行的时候，本机任何用户都可以占住端口冒充它。
 
-`server` 写名字时只在 `/etc/hosts` 里找，不查 DNS：查 DNS 要先有路可走，而这条路正是要找的。服务器有 IPv4 和 IPv6 两个地址时，写两行，用第一行；要换就把另一行挪到前面，或者把第一行注释掉：
+`server` 写名字时，`/etc/hosts` 里有就用那里的，不查 DNS；没有就去问 `server_resolver` 写的那个出站的 `dns`。
+
+**由 DNS 解析**：地址变了会自己换过去，不用重启。查询直接发出，不经过代理，`dns` 段的规则也不接管它；这条不用写规则。有去 IPv6 的路就用 IPv6 的地址，没有就用 IPv4 的，每次新连接时看。答案到了 TTL 再问，最短 30 秒，最长 5 分钟。问不到时接着用原来的地址；一直问不到，30 秒后日志里写一行警告。`bpfroute check` 不联网，所以域名拼错了它看不出来，看日志。
+
+`dns` 是 `127.0.0.53` 时，systemd-resolved 自己的查询也要能直接出去，`route` 里要有 `skuid(systemd-resolve) -> direct`，否则它们会互相等。想用另一个 DNS，另写一个 `direct` 类型的出站，再填它的名字。
+
+**用 `/etc/hosts` 固定**：想自己定用哪个地址，或者不想让本地网络看见这个域名，就写在那里。有 IPv4 和 IPv6 两个地址时，写两行，用第一行；要换就把另一行挪到前面，或者把第一行注释掉：
 
 ```
-203.0.113.1   vps-hk
-2001:db8::1   vps-hk
+203.0.113.1   vps.example.com
+2001:db8::1   vps.example.com
 ```
 
-存盘就生效，不用重启：已经连着的 TCP 不断，新的走新地址；UDP 立刻换过去，程序的套接字接着用。连不上时不会自己换另一个。名字找不到，`bpfroute check` 报错；运行中名字或者整个文件被删掉，接着用原来的地址，日志里写一行警告。`server` 写的都是地址时，不读也不监视 `/etc/hosts`。
+存盘就生效，不用重启。名字或者整个文件被删掉：有 `server_resolver` 就改问 DNS；没有就接着用原来的地址，日志里写一行警告，`bpfroute check` 报错。`server` 写的都是地址时，不读也不监视 `/etc/hosts`。
+
+不管怎样换：已经连着的 TCP 不断，新的走新地址；UDP 立刻换过去，程序的套接字接着用。连不上时不会自己换另一个。
 
 ### set
 

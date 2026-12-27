@@ -23,7 +23,9 @@
 
 /* key: the path of the file. An outbound of type shadowsocks is an outbound whose
  * proxy is this program's own. host: the name of its server, if that is not an
- * address; what it stands for can change while the daemon runs.
+ * address; what it stands for can change while the daemon runs. server: zeros if
+ * only the client can find it out. resolver: the outbound whose dns it asks then,
+ * and through which, or empty.
  */
 struct conf_out {
 	char name[OUT_NAME];
@@ -35,6 +37,7 @@ struct conf_out {
 	__u32 owner;
 	struct endpoint server;
 	char *host;
+	char resolver[OUT_NAME];
 	char *key;
 	int ndns;
 	struct endpoint dns[DNS_MAX];
@@ -124,6 +127,8 @@ struct conf {
 	/* who runs the servers and the clients, if there are any */
 	__u32 server_uid;
 	__u32 client_uid;
+	/* whether a client asks for the address of its server */
+	bool resolves;
 
 	struct id_bits *uids;
 	size_t nuids;

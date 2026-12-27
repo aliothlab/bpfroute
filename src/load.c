@@ -459,7 +459,8 @@ static void fill(void)
 								 getpagesize());
 	bpf_program__set_autoload(skel->progs.sock_release, conf.monitor.port);
 	bpf_program__set_autoload(skel->progs.unix_connect, conf.nunixes);
-	bpf_program__set_autoload(skel->progs.take_origin, conf.nins);
+	bpf_program__set_autoload(skel->progs.take_option,
+				  conf.nins || conf.resolves);
 	if (conf.nunixes)
 		hooks_check_connect();
 	if (conf.nunits)
@@ -594,6 +595,7 @@ void prog_load(const char *config)
 	cfg->mark_direct = conf.mark_direct;
 	cfg->mark_hijack = conf.mark_hijack;
 	cfg->server_uid = conf.server_uid;
+	cfg->client_uid = conf.client_uid;
 	cfg->monitor = conf.monitor.port != 0;
 	cfg->nroutes = conf.nroutes;
 	cfg->ndns = conf.ndns;
