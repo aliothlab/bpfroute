@@ -591,6 +591,8 @@ def tests_oif_churn(seconds=60):
                     threads.append(threading.Thread(target=lambda *a: got.append(at(a[0], sends_on, a[1], OUT[a[2]], seconds)), args=(src, proto, v)))
         for t in threads:
             t.start()
+        # A sender that is forked while sh() has its pipe open holds that open to its own end, and sh() waits for it.
+        until(lambda: all(open(f"/proc/self/task/{t.native_id}/children").read() for t in threads), True, 10)
         end, n = time.time() + seconds - 2, 0
         while time.time() < end:
             sh("ip link set wg0 down"); time.sleep(0.2); sh(f"ip link set wg0 up; ip addr replace {WG[6]}/128 dev wg0 nodad"); time.sleep(0.3)
