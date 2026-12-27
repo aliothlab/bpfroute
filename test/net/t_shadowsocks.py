@@ -1,12 +1,11 @@
 """The servers and the clients of shadowsocks that bpfroute runs itself; env.sh with OWN=1."""
-import base64, pwd, stat
+import base64, pwd
 
 from lib import *
 from t_monitor import Stream
 from t_socket import world_at
 
-SERVICES = "bpfroute-server", "bpfroute-client"
-FILES = {s: f"/run/bpfroute/{s.split('-')[1]}.conf" for s in SERVICES}
+USERS = SERVER_USER, CLIENT_USER = "bpfroute-server", "bpfroute-client"     # and the titles of the processes
 KEY = "/etc/bpfroute/test.key"
 HOTSPOT = "192.168.66.1"
 DEVICE = "192.168.66.10"
@@ -14,23 +13,13 @@ OTHER, THIRD = {4: "8.8.4.4", 6: "2606:4700:4700::1111"}, "1.0.0.1"
 SOL, ORIGIN = 0x62706672, 1     # src/bpf/origin.h
 
 
-def invocation(service):
-    return sh(f"systemctl show -P InvocationID {service}")
-
-
-def state(service):
-    return sh(f"systemctl show -P ActiveState {service}")
-
-
-def settled(want="active", services=SERVICES):
-    """Whether these services are so, and stay so."""
-    got = None
+def settled(there=USERS, last=None):
+    """Whether exactly these run, others than the last ones, and stay."""
     for _ in range(60):
-        got = {s: state(s) for s in services}
-        if all(v == want for v in got.values()):
+        got = {u: pid_of(u) for u in USERS}
+        if all(bool(p) == (u in there) and (not p or p != (last or {}).get(u)) for u, p in got.items()):
             time.sleep(1.5)
-            again = {s: state(s) for s in services}
-            return all(v == want for v in again.values()), again
+            return got == {u: pid_of(u) for u in USERS}, got
         time.sleep(0.25)
     return False, got
 
@@ -47,7 +36,7 @@ class Tunnels:
         log = open(name + ".log", "w")
         self.all = [subprocess.Popen(["ip", "netns", "exec", ns, *what], stdout=log, stderr=log) for what in
                     (["sslocal", "--log-without-time", "-c", name], ["python3", f"{here}/phone.py", str(socks), *specs])]
-        time.sleep(2)
+        until(lambda: {("tcp", str(p)) for p in (socks, *self.ports.values())} <= heard_in(ns), True, 20)
 
     def ask(self, target, proto="tcp"):
         port = self.ports[target]
@@ -132,7 +121,7 @@ def check_own(ok, got):
 def monitored(far, near, mac):
     stream = Stream(); stream.read()
     far.ask((FOREIGN[4], 80)); near.ask((FOREIGN[4], 80), "udp"); near.ask(("shared.example.com", 80))
-    seen = stream.read(2)
+    seen = stream.read(2, lambda rows: any(e["t"] == "dns" for e in rows))
     begun = [e for e in seen if e["t"] == "begin"]
     for who, proto, src, device in (("from the internet", "tcp", "99.99.99.2", None), ("from the hotspot", "udp", DEVICE, mac)):
         got = [e for e in begun if e["dst"] == FOREIGN[4] and e["proto"] == proto and e["src"] == src]
@@ -143,7 +132,8 @@ def monitored(far, near, mac):
     check("the query for the name: of the device too", bool(got) and all((e["dir"], e["src"], e["inbound"], e["mac"]) == ("lan", DEVICE, "main", mac) for e in got), got)
     got = [e for e in begun if e["dst"] in LEARNED.values()]
     check("the connection to the name: with the name", bool(got) and got[0]["name"] == "shared.example.com", got)
-    ends = {e["id"] for e in seen + stream.read(1) if e["t"] == "end"}
+    ended = lambda rows: {e["id"] for e in rows if e["t"] == "end"}
+    ends = ended(seen + stream.read(1, lambda rows: {e["id"] for e in begun if e["proto"] == "tcp" and e["dir"] == "lan"} <= ended(seen + rows)))
     check("the TCP connections: their ends", all(e["id"] in ends for e in begun if e["proto"] == "tcp" and e["dir"] == "lan"), (begun, ends))
     check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
 
@@ -163,7 +153,7 @@ def declare(uid, inbound=b"main", size=56, kind=socket.SOCK_STREAM, option=ORIGI
 
 
 def declarations():
-    server, client = (pwd.getpwnam(s).pw_uid for s in SERVICES)
+    server, client = (pwd.getpwnam(s).pw_uid for s in USERS)
     here = (None, None)
     for what, want, args in (
             ("the server", "taken", dict(uid=server)), ("the server, udp", "taken", dict(uid=server, kind=socket.SOCK_DGRAM)),
@@ -194,112 +184,164 @@ def the_ports():
         for proto in "udp", "tcp", "mptcp":
             got = at(HOST_DEFAULT, takes_port, proto, 10000)
             check(f"somebody else binds the server's port over {proto}, the server is {state}: refused", got.startswith("ERR"), got)
-        away("bpfroute-server")
-    again("bpfroute-server")
+        if state == "there":
+            away(SERVER_USER)
+    again(SERVER_USER)
+
+
+CAPS = {"SETGID": 6, "SETUID": 7, "NET_BIND_SERVICE": 10, "NET_ADMIN": 12, "NET_RAW": 13, "PERFMON": 38, "BPF": 39}
+
+
+def status(pid):
+    got = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
+    may = {k: {n for n, bit in CAPS.items() if int(got[k], 16) >> bit & 1} | ({"others"} if int(got[k], 16) & ~sum(1 << b for b in CAPS.values()) else set())
+           for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")}
+    return got, may
+
+
+def main_caps():
+    return status(sh(f"systemctl show -P MainPID {rig.daemon}"))[1]["CapPrm"]
+
+
+def shut_in(key):
+    """Each process as /proc shows it: what a unit of its own would have to say of it, and more."""
+    for user in USERS:
+        pids = [int(p) for p in sh(f"pgrep -f '^{user} '").split()]
+        who = pwd.getpwnam(user)
+        check(f"{user}: {'it and its helper' if user == CLIENT_USER else 'one process'}", len(pids) == 1 + (user == CLIENT_USER), pids)
+        for pid in pids:
+            helper = pid != pid_of(user)
+            name = f"{user}: {'the helper' if helper else 'the process'}:"
+            got, may = status(pid)
+            check(f"{name} its user, no other group", (got["Uid"].split(), got["Gid"].split(), got["Groups"].split()) == ([str(who.pw_uid)] * 4, [str(who.pw_gid)] * 4, []),
+                  {k: got[k] for k in ("Uid", "Gid", "Groups")})
+            want = {"NET_RAW", "NET_BIND_SERVICE"} if helper else set()
+            check(f"{name} its capabilities", all(may[k] == want for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), may)
+            check(f"{name} no new privileges, a filter of system calls", (got["NoNewPrivs"], got["Seccomp"]) == ("1", "2"), (got["NoNewPrivs"], got["Seccomp"]))
+            open_ = sorted({re.sub(r":\[.*", "", os.readlink(f"/proc/{pid}/fd/{f}")) for f in os.listdir(f"/proc/{pid}/fd")})
+            check(f"{name} nothing is open but sockets, and what it waits by", set(open_) <= {"socket", "anon_inode"} and
+                  not re.search("bpf|btf", sh(f"cat /proc/{pid}/fdinfo/* | grep -E '^(prog|map|link|btf)_'")), open_)
+            check(f"{name} nobody but root may look into it, no dump", os.stat(f"/proc/{pid}/environ").st_uid == 0 and
+                  re.search(r"^Max core file size +0 +0 ", open(f"/proc/{pid}/limits").read(), re.M) is not None, os.stat(f"/proc/{pid}/environ").st_uid)
+            env = open(f"/proc/{pid}/environ").read()
+            check(f"{name} its environment: the journal, and no key", re.fullmatch(r"JOURNAL_STREAM=\d+:\d+\0", env) is not None and key not in open(f"/proc/{pid}/cmdline").read(), env)
+    got = {(who, f): at((None, None), read_as, pwd.getpwnam(who).pw_uid, f) for who in ("nobody", *USERS) for f in (KEY, "/sys/fs/bpf")}
+    check("the key cannot be read by any of them", all(got[who, KEY] == "EACCES" for who in ("nobody", *USERS)), got)
+    check("no file that bpfroute writes has a key", not sh(f"grep -laF '{key}' /run/bpfroute/*"), sh("ls -l /run/bpfroute"))
+    check("the journal has no key", key not in sh("journalctl -o cat -u bpfroute"), "")
+    got = main_caps()
+    check("bpfroute has the four capabilities for them, and its own three", got == set(CAPS), got)
+    got = sh("systemd-analyze security bpfroute | tail -1")
+    check("systemd-analyze security: OK", float(re.search(r": ([\d.]+) ", got).group(1)) < 5, got)
 
 
 def tests_services():
-    section("21  the services of shadowsocks: what they may, when they start, end and stay")
+    section("21  the processes of shadowsocks: what they may, when they start, end and stay")
     if not OWN:
         return print("# left out: env.sh had no OWN=1")
-    ok, got = settled()
-    if not check_own(ok, got):
+    ok, pids = settled()
+    if not check_own(ok, pids):
         return
     conf = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     before = open(conf).read()
     key = open(KEY).read().strip()
     case("SSS-01")
-    for s, path in FILES.items():
-        st = os.stat(path)
-        check(f"{s}: only root may read its configuration", (st.st_uid, stat.S_IMODE(st.st_mode)) == (0, 0o600), oct(st.st_mode))
-        pids = sh(f"cat /sys/fs/cgroup/system.slice/{s}.service/cgroup.procs").split()
-        user = pwd.getpwnam(s).pw_uid
-        for pid in pids:
-            status = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
-            main = pid == sh(f"systemctl show -P MainPID {s}")
-            check(f"{s}: {'the process' if main else 'its helper'}: user, privileges",
-                  status["Uid"].split() == [str(user)] * 4 and status["NoNewPrivs"] == "1" and (not main or not int(status["CapPrm"], 16) | int(status["CapAmb"], 16))
-                  and int(status["CapPrm"], 16) & ~(1 << 10 | 1 << 13) == 0, {k: status[k] for k in ("Uid", "CapPrm", "CapAmb", "NoNewPrivs")})
-            told = open(f"/proc/{pid}/environ").read() + open(f"/proc/{pid}/cmdline").read()
-            check(f"{s}: the key is not in what others can see of it", key not in told, "")
-        got = {who: at((None, None), read_as, pwd.getpwnam(who).pw_uid, f) for who in ("nobody", *SERVICES) for f in (path, KEY)}
-        check(f"{s}: neither its file nor the key can be read by others", set(got.values()) == {"EACCES"}, got)
-    check("the journal has no key", key not in sh("journalctl -o cat -u bpfroute -u bpfroute-server -u bpfroute-client"), "")
-    got = {s: sh(f"systemd-analyze security {s} | tail -1") for s in SERVICES}
-    check("systemd-analyze security: OK", all(float(re.search(r": ([\d.]+) ", g).group(1)) < 2.5 for g in got.values()), got)
+    shut_in(key)
 
     case("SSS-02")
-    ids = {s: invocation(s) for s in SERVICES}
     held = Held(HOST_DEFAULT, FOREIGN[4]), Held(HOST_DEFAULT, FOREIGN[6])
-    sh("systemctl restart bpfroute"); time.sleep(2)
-    check("bpfroute starts again: both go on", ids == {s: invocation(s) for s in SERVICES}, ids)
-    got = [sh(f"ss -Hnt state established 'sport = :{h.port}'") for h in held]
-    check("connections through a client go on", all(got), got)
-    [h.end() for h in held]
-    reach("host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    direct = Held(HOST_DEFAULT, CN[4])
+    restart()
+    ok, pids = settled(last=pids)
+    check("bpfroute starts again: others in place of both", ok, pids)
+    got = [sh(f"ss -Hnt state established 'sport = :{h.port}'") for h in (*held, direct)]
+    check("connections through a client have ended, others go on", not got[0] and not got[1] and got[2], got)
+    [h.end() for h in (*held, direct)]
+    for v in (4, 6):
+        reach("host", HOST_DEFAULT, FOREIGN[v], 80, "main")
 
     case("SSS-03")
     kept = reconfigured(lambda t: t.replace("server = 45.76.1.2:8388", "server = 45.76.3.2:8388"))
-    ok, got = settled()
-    check("another server for an outbound: only the client is started again",
-          ok and invocation(SERVICES[0]) == ids[SERVICES[0]] and invocation(SERVICES[1]) != ids[SERVICES[1]], got)
+    ok, pids = settled(last=pids)
+    check("another server for an outbound: there is a client", ok, pids)
     for v in (4, 6):
         got = at(HOST_DEFAULT, tcp, FOREIGN[v], 80); check(f"it goes by the new one, {FOREIGN[v]}", via(got, "proton", FOREIGN[v], 80), got)
-    reconfigured(kept); settled(); ids = {s: invocation(s) for s in SERVICES}
-    reach("as before: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     other = base64.b64encode(os.urandom(32)).decode()
     with open(KEY.replace("test", "other"), "w") as f:
         os.fchmod(f.fileno(), 0o600); f.write(other + "\n")
     reconfigured(kept.replace("key = test.key", "key = other.key", 1))
-    ok, got = settled()
-    check("another key for an inbound: only the server is started again", ok and invocation(SERVICES[1]) == ids[SERVICES[1]] and invocation(SERVICES[0]) != ids[SERVICES[0]], got)
+    ok, pids = settled(last=pids)
+    check("another key for an inbound: there is a server", ok, pids)
+    reach("the client is as before: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), key=other) as t:
         t.reach("with the new key", (FOREIGN[4], 80), "main")
     with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80)) as t:
         got = t.ask((FOREIGN[4], 80)); check("with the old key: nothing", "src=" not in got, got)
-    reconfigured(kept); settled(); ids = {s: invocation(s) for s in SERVICES}
 
     case("SSS-04")
     without = re.sub(r"\ninbound \{.*?\n\}\n", "\n", kept, flags=re.S)
     without = re.sub(r"\n\tinbound\(proton\) -> proton\n", "\n", without)
     without = re.sub(r"\n\tinbound\(main, proton\) \{.*?\n\t\}\n", "\n", without, flags=re.S)
     reconfigured(without)
-    ok, got = settled("inactive", SERVICES[:1])
-    check("no inbound any more: no server, no file", ok and not os.path.exists(FILES[SERVICES[0]]), got)
-    check("the client goes on", invocation(SERVICES[1]) == ids[SERVICES[1]] and state(SERVICES[1]) == "active", state(SERVICES[1]))
+    ok, pids = settled([CLIENT_USER])
+    check("no inbound any more: no server, the client is there", ok, pids)
     got = sh("bpftool prog show name take_origin")
     check("nor the program in the kernel that hears the server", not got, got)
+    reach("host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    foreign = re.sub(r"type = shadowsocks\n\t\tserver = .*\n\t\tkey = .*\n", "type = tproxy\n\t\towner = ss-local\n", kept)
+    reconfigured(foreign)
+    ok, pids = settled([SERVER_USER]); got = main_caps()
+    check("the clients are of another program: only the server is there", ok, pids)
+    check("and bpfroute has given up what only a client needs", got == set(CAPS) - {"NET_RAW"}, got)
+    reconfigured(re.sub(r"type = shadowsocks\n\t\tserver = .*\n\t\tkey = .*\n", "type = tproxy\n\t\towner = ss-local\n", without))
+    ok, pids = settled([]); got = main_caps()
+    check("neither: no process", ok, pids)
+    check("and bpfroute has no more than it needs itself", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
     reconfigured(kept)
-    ok, got = settled()
-    check("an inbound again: the server too", ok, got)
+    ok, pids = settled()
+    check("as it was: both", ok, pids)
 
     case("SSS-05")
-    ids = {s: invocation(s) for s in SERVICES}
-    for s in SERVICES:
-        sh(f"systemctl kill -s KILL {s}")
-    time.sleep(1)
-    ok, got = settled()
-    check("killed: started again", ok and all(invocation(s) != ids[s] for s in SERVICES), got)
+    time.sleep(10)
+    log = Journal()
+    for u in USERS:
+        sh(f"kill -KILL {pids[u]}")
+    ok, pids = settled(last=pids)
+    check("killed: started again", ok, pids)
+    want = {("warning", f"shadowsocks: {w} terminated by signal SIGKILL, restarting in 1s") for w in ("server", "client")}
+    check("the log says so", log.until(lambda _: want <= set(log.proxies)), log.proxies)
     reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
-    away("bpfroute-client")
+    away(CLIENT_USER)
+    check("the client is not there, the server is", settled([SERVER_USER])[0], "")
     refused("no client: host", HOST_DEFAULT, FOREIGN[4], 80, ("tcp",))
     refused("no client: host", HOST_DEFAULT, FOREIGN[4], 80, ("udp",), prompt=False)
-    again("bpfroute-client")
+    reach("no client: host", HOST_DEFAULT, CN[4], 80, "direct")
+    again(CLIENT_USER)
     reach("a client again: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
-    ids = {s: invocation(s) for s in SERVICES}
+    sh(f"kill -STOP {pid_of(SERVER_USER)}")
     got = leave("KILL")
-    reach(f"bpfroute killed ({got}): host", HOST_DEFAULT, FOREIGN[6], 80, "main")
-    with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80)) as t:
-        t.reach("bpfroute killed: a device", (FOREIGN[4], 80), "main")
-    back(); time.sleep(2)
-    check("bpfroute is back: both went on", ids == {s: invocation(s) for s in SERVICES}, ids)
+    check(f"bpfroute killed ({got}): both are gone, one that does not hear too", settled([])[0], "")
+    refused("bpfroute killed: host", HOST_DEFAULT, FOREIGN[6], 80, ("tcp",))
+    reach("bpfroute killed: host", HOST_DEFAULT, CN[6], 80, "direct")
+    back()
+    check("bpfroute is back: both too", settled()[0], "")
+    reach("then host", HOST_DEFAULT, FOREIGN[6], 80, "main")
 
     case("SSS-06")
     stop()
-    ok, got = settled("inactive")
-    check("bpfroute stops: both stop, no file is left", ok and not any(map(os.path.exists, FILES.values())), (got, sh("ls /run/bpfroute")))
-    sh("systemctl start bpfroute-server bpfroute-client")
-    check("by themselves they do not start", settled("inactive")[0], got)
+    ok, got = settled([])
+    check("bpfroute stops: no process", ok, got)
+    p = subprocess.Popen([rig.daemon], stderr=subprocess.PIPE, text=True)
+    next(l for l in p.stderr if "ready, servers: 2" in l)
+    ok, got = settled()
+    check("run by hand: both are there", ok, got)
+    p.kill(); p.wait(); p.stderr.close()
+    got = until(lambda: sh("pgrep -a -f '^bpfroute-'"), "", 10)
+    check("killed, and no systemd to clean up: both end by themselves", not got, got)
+    p = subprocess.Popen([rig.daemon], stderr=subprocess.DEVNULL); settled()
+    p.send_signal(signal.SIGINT); p.wait()
+    got = until(lambda: sh("pgrep -a -f '^bpfroute-'"), "", 10)
+    check("run by hand and interrupted: both end too", not got, got)
     sh("systemctl start bpfroute")
     ok, got = settled()
     check("bpfroute starts: both start", ok, got)
@@ -307,10 +349,11 @@ def tests_services():
         sh("systemctl stop bpfroute; systemctl start bpfroute")
     ok, got = settled()
     check("stopped and started again at once, five times: both are there", ok, got)
-    sh("systemctl stop bpfroute; systemctl start bpfroute; until systemctl is-active -q bpfroute-client; do sleep 0.05; done; systemctl stop bpfroute; systemctl start bpfroute")
+    sh("systemctl restart bpfroute; until pgrep -f '^bpfroute-client '; do sleep 0.02; done; systemctl restart bpfroute")
     ok, got = settled()
-    check("stopped and started again when they had just begun: both are there", ok, got)
+    check("started again when they had just begun: both are there", ok, got)
     reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    rig.relay = find_relay()
 
     case("SSS-07")
     text = kept.replace("key = test.key", "key = gone.key", 1)
@@ -339,10 +382,10 @@ def switched(conf, own):
     for what, command, proc in ("back with one command", home, "ssserver"), ("here again", there.replace("disable --now", "stop"), "shadowsocks"):
         if proc == "shadowsocks":
             open(conf, "w").write(own)
-        sh(command); time.sleep(3)
+        sh(command)
         if proc == "shadowsocks":
-            sh("systemctl start shadowsocks-rust-local@proton"); time.sleep(1)
-        got = settled("active" if proc == "shadowsocks" else "inactive")
+            again("shadowsocks-rust-local@proton")
+        got = settled(USERS if proc == "shadowsocks" else [])
         check(f"{what}: who is there", got[0] and proc in sh("ss -Hltnp 'sport = :10000'"), (got[1], sh("ss -Hltnp 'sport = :10000'")))
         for v in (4, 6):
             reach(f"{what}: host", HOST_DEFAULT, FOREIGN[v], 80, "main"); reach(f"{what}: hk-group", HOST_HK, FOREIGN[v], 80, "hk")

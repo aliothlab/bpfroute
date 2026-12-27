@@ -544,6 +544,19 @@ def names_():
         ok("DN-08", how_it_ends(Client((name, 7), b"x").s) == (b"", "reset"), f"tcp to {name.decode()}")
 
 
+    # the file is another one while it runs, or there was nothing in it at the start
+    path = "/etc/netns/home/resolv.conf"
+    was = open(path).read()
+    open(path, "w").write("nameserver 203.0.113.99\n")
+    ok("DN-09", how_it_ends(Client((b"both.test", 7), b"x").s, 10) == (b"", "reset"), "resolv.conf names another resolver: that is asked, and is not there")
+    open(path, "w").write("")
+    p = run_ours(f"server early {{\nlisten = 10006\nkey = {wire.b64(KEY)}\n}}\n", log="early", ports=[10006])
+    open(path, "w").write(was)
+    for server in SERVER, (HOME4, 10006):
+        ok("DN-09", Client((b"both.test", 7), b"x", server=server).want(1) == b"x", f"and the right one again: port {server[1]}")
+    stop(p)
+
+
 # ---- client, against a server that is made up ----
 
 class Fake:
@@ -642,8 +655,11 @@ def client_tcp():
     s.sendall(b"x")
     ok("TC-06", exactly(s, 3) == b"<x>", "the next one goes")
     for a in "10.8.0.2", "fd08::2":
-        s = tcp("lan", (a, 34684))
-        ok("TC-08", how_it_ends(s) == (b"", "reset"), f"asked for itself, {a}")
+        try:
+            end = how_it_ends(tcp("lan", (a, 34684)))
+        except ConnectionResetError:    # before connect() had come back
+            end = b"", "reset"
+        ok("TC-08", end == (b"", "reset"), f"asked for itself, {a}")
 
 
 @section
@@ -1005,6 +1021,7 @@ def life():
     pid = ours.pid
     status = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
     ok("PR-01", all(int(status[c], 16) == 0 for c in ("CapInh", "CapPrm", "CapEff", "CapAmb")) and status["NoNewPrivs"].strip() == "1", "no capability, no way to a new one")
+    ok("PR-01", SAN or status["Seccomp"].strip() == "2", "and a list of system calls")
     kids = sh(f"pgrep -P {pid}").split()
     ok("PR-01", len(kids) == 1, "one helper")
     idle = memory(ours)
@@ -1062,6 +1079,17 @@ def life():
     s = tcp("lan", (T4, 7), timeout=20)
     s.sendall(b"x")
     ok("LF-05", exactly(s, 1) == b"x", "the client works after a restart")
+    for a, n in ("10.9.0.88", 24), ("fd09::88", 64):
+        at = f"[{a}]:10007" if ":" in a else f"{a}:10007"
+        p = run_ours(f"server late {{\nlisten = {at}\nkey = {wire.b64(KEY)}\n}}\n", log="late", ports=())
+        time.sleep(2.5)
+        text = open(p.log).read()
+        ok("LF-08", p.poll() is None and text.count("waiting for it") == 1 and "ready" not in text, f"{a} is not an address of this machine yet: {text!r}")
+        sh(f"ip -n home addr add {a}/{n} dev device")
+        time.sleep(4)
+        ok("LF-08", "ready" in open(p.log).read() and Client((T4, 7), b"x", server=(a, 10007)).want(1) == b"x", "now it is")
+        stop(p)
+        sh(f"ip -n home addr del {a}/{n} dev device")
     pid = ours.pid
     kids = sh(f"pgrep -P {pid}").split()
     ours.kill()

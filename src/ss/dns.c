@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include "dns.h"
 #include "log.h"
 #include "loop.h"
@@ -37,6 +38,7 @@ struct lookup {
 	void *of;
 };
 
+static const char *resolv_conf;
 static struct sockaddr_in6 resolvers[RESOLVERS];
 static int nresolvers;
 
@@ -60,21 +62,41 @@ static bool resolver_add(const char *s)
 	return true;
 }
 
-void dns_init(const char *resolv_conf)
+/* As it is now: this starts before the network does, and later there may be
+ * another network.
+ */
+static void resolvers_read(void)
 {
 	char line[256], addr[64];
-	FILE *f = fopen(resolv_conf, "re");
+	static struct stat had;
+	struct stat st;
+	FILE *f;
 
-	while (f && nresolvers < RESOLVERS && fgets(line, sizeof(line), f))
+	if (stat(resolv_conf, &st) ||
+	    (st.st_dev == had.st_dev && st.st_ino == had.st_ino &&
+	     st.st_mtim.tv_sec == had.st_mtim.tv_sec &&
+	     st.st_mtim.tv_nsec == had.st_mtim.tv_nsec))
+		goto out;
+	f = fopen(resolv_conf, "re");
+	if (!f)
+		goto out;
+	had = st;
+	nresolvers = 0;
+	while (nresolvers < RESOLVERS && fgets(line, sizeof(line), f))
 		if (sscanf(line, "nameserver %63s", addr) == 1 &&
 		    !resolver_add(addr))
 			pr_warn("%s: '%s' is not an address", resolv_conf,
 				addr);
-	if (f)
-		fclose(f);
+	fclose(f);
+out:
 	/* what resolv.conf(5) says of a file without any */
 	if (!nresolvers)
 		resolver_add("127.0.0.1");
+}
+
+void dns_init(const char *path)
+{
+	resolv_conf = path;
 	timers_add(&waiting);
 }
 
@@ -267,6 +289,7 @@ struct lookup *dns_ask(const char *name, const struct origin *o, dns_done done,
 
 	if (!l)
 		return NULL;
+	resolvers_read();
 	random_bytes(id, sizeof(id));
 	if (id[0] == id[1])
 		id[1]++;

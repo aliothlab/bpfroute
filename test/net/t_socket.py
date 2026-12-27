@@ -2,7 +2,7 @@
 import threading
 
 from lib import *
-from t_monitor import Stream
+from t_monitor import Stream, over
 
 MPTCP = 262
 MSG_FASTOPEN = 0x20000000
@@ -192,7 +192,7 @@ def tests_paths():
         check(f"host udp to {dst}: on the link, as it was sent", int(got) >= 1, got)
     case("ADDR-01")
     sh("ip addr add 192.168.177.1/24 dev vz-nspawn; ip addr add 10.99.0.77/24 dev eth0; ip -6 addr add fd99::77/64 dev eth0 nodad")
-    time.sleep(1)
+    until(lambda: {"::ffff:192.168.177.1", "::ffff:10.99.0.77", "fd99::77"} <= known(), True, 10)
     try:
         for proto in ("udp", "tcp"):
             resolved_by("c1", C1, "192.168.177.1", "example.com", PUBLIC_DNS, "main", proto, SITE[4])
@@ -207,7 +207,7 @@ def tests_paths():
 
 def held_mptcp(dst, r, w):
     s = socket.socket(fam(dst), socket.SOCK_STREAM, MPTCP); s.settimeout(T); s.connect((dst, 7))
-    os.write(w, b"-"); os.read(r, 1); s.close(); time.sleep(0.5)
+    os.write(w, b"-"); os.read(r, 1); s.close()
 
 
 def serve_mptcp(port, w):
@@ -240,19 +240,19 @@ def tests_mptcp():
         rows = st.read(1)
         row = next((e for e in rows if e["t"] == "begin" and e["dst"] == FOREIGN[v] and e["dport"] == 7), None)
         check(f"v{v} the monitor shows it", bool(row) and not any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
-        os.write(w, b"-"); rows = st.read(1.5)
-        check(f"v{v} and that it is over once closed", bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
+        os.write(w, b"-"); rows = st.read(1.5, lambda rows: over(rows, row))
+        check(f"v{v} and that it is over once closed", over(rows, row), rows[:3])
         os.close(w); os.close(r); os.close(child[1]); os.waitpid(child[0], 0); st.s.close()
     case("MPTCP-03")
     st = Stream(); st.read(1)
     pid, r = forked(HOST_DEFAULT, serve_mptcp, 5201)
     for v in (4, 6):
         for how, protocol in (("tcp", 0), ("mptcp", MPTCP)):
-            got = at(PHONE, tcp_other, HOST[v], 5201, fam(HOST[v]), protocol); rows = st.read(2)
-            row = next((e for e in rows if e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5201), None)
+            got = at(PHONE, tcp_other, HOST[v], 5201, fam(HOST[v]), protocol); come = lambda rows: next((e for e in rows if e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5201), None)
+            rows = st.read(2, lambda rows: over(rows, come(rows))); row = come(rows)
             check(f"v{v} a client by {how} of a service that listens by MPTCP: the service is known",
                   got == "pong" and bool(row) and bool(row["proc"]) and row["pid"] == pid, (got, pid, rows[:3]))
-            check(f"v{v} and it is over once closed", bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
+            check(f"v{v} and it is over once closed", over(rows, row), rows[:3])
     os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r); st.s.close()
 
 
@@ -287,7 +287,7 @@ def tests_ports():
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
         check(f"nor while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
     was = rig.relay
-    back(); time.sleep(1); rig.relay = find_relay()
+    back(); rig.relay = find_relay()
     check("the relay comes back to its port", rig.relay == was, (was, rig.relay))
     case("PORT-02")
     server = world_at(34685)
@@ -332,14 +332,17 @@ def tests_frames():
             6: sh("ip -n c1 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")}
     options = bytes([17, 0, 1, 4, 0, 0, 0, 0])
 
-    def arrives(what, frames):
+    def arrives(what, frames, wanted=0):
+        """From where to where, once so many have; all that do in most of a second if none is to."""
+        there = lambda: sorted({(e["src"], e["dst"]) for e in rig.world.new() if e.get("len") == 5})
         rig.world.mark(); at(C1, send_frames, "host0", frames); time.sleep(0.6)
-        return sorted({(e["src"], e["dst"]) for e in rig.world.new() if e.get("len") == "5"})
+        until(lambda: len(there()) >= wanted, True, 5)
+        return there()
 
     for v in (4, 6):
         plain = udp_frame(own, bridge, addr[v], CN[v], 80)
         case("FRAME-01")
-        got = arrives("plain", [plain, udp_frame(own, bridge, addr[v], FOREIGN[v], 80, sport=20601)])
+        got = arrives("plain", [plain, udp_frame(own, bridge, addr[v], FOREIGN[v], 80, sport=20601)], 2)
         check(f"v{v} the frames are good: one goes direct, one through main",
               got == sorted([(EXIT["direct"][v], f"{CN[v]}:80"), (EXIT["main"][v], f"{FOREIGN[v]}:80")]), got)
         case("FRAME-02")
@@ -353,7 +356,7 @@ def tests_frames():
               got in ([], [(EXIT["main"][v], f"{FOREIGN[v]}:80")]), got)
     case("FRAME-03")
     got = arrives("options", [udp_frame(own, bridge, addr[6], dst, port, extension=options, sport=20604)
-                              for dst, port in ((FOREIGN[6], 80), (CN[6], 80), (FOREIGN[6], 3478))])
+                              for dst, port in ((FOREIGN[6], 80), (CN[6], 80), (FOREIGN[6], 3478))], 2)
     check("v6 behind a header of options: judged as without it",
           got == sorted([(EXIT["direct"][6], f"{CN[6]}:80"), (EXIT["main"][6], f"{FOREIGN[6]}:80")]), got)
 
@@ -384,7 +387,7 @@ def tests_uplinks():
             bits = 24 if v == 4 else 64
             sh(f"ip addr add {back[v]}/{bits} dev up9 {'nodad' if v == 6 else ''}; ip -n w addr add {there[v]}/{bits} dev up9 {'nodad' if v == 6 else ''};"
                f"ip -{v} route add {foreign[v]} dev up9 src {back[v]}; ip -{v} route add {cn[v]} dev up9 src {back[v]}")
-        time.sleep(1.5)
+        served("up9")
         for v in versions:
             for proto, fn in (("tcp", tcp), ("udp", udp)):
                 rig.world.mark()

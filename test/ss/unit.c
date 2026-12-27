@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include "../../src/ss/blake3.h"
 #include "../../src/ss/dns.h"
 #include "../../src/ss/log.h"
@@ -293,6 +294,69 @@ static void test_dns(void)
 
 static int fired[4], nfired;
 
+/* The clocks of proto.c, when a test sets them. */
+static time_t real, up;
+
+int clock_gettime(clockid_t which, struct timespec *ts)
+{
+	if (!up)
+		return syscall(SYS_clock_gettime, which, ts);
+	*ts = (struct timespec){ .tv_sec = which == CLOCK_REALTIME ? real :
+								     up };
+	return 0;
+}
+
+static bool taken(time_t made)
+{
+	static uint8_t p[REQUEST_MAX + 1];
+	const struct key key = { 0 };
+	const time_t now = real;
+	struct target to = {};
+	uint8_t salt[SALT];
+	struct request r = {};
+	struct aead a = {};
+	refusal why;
+
+	to.addr.sin6_family = AF_INET6;
+	to.addr.sin6_port = htons(7);
+	real = made;
+	request_make(&key, &a, &to, "x", 1, salt, p);
+	real = now;
+	why = request_first(&key, p, &r);
+	aead_close(&a);
+	aead_close(&r.aead);
+	return !why;
+}
+
+static void test_start(void)
+{
+	real = 1800000000;
+	up = 100;
+	fresh_init();
+	ok("RP-06", taken(real) && !taken(real - 1),
+	   "none from before the start");
+	real += 20;
+	up += 20;
+	ok("RP-06", taken(real - 20) && !taken(real - 21),
+	   "nor 20 seconds later");
+	real += 41;
+	up += 41;
+	ok("RP-06", taken(real - 30) && !taken(real - 31),
+	   "after a minute any that is in time");
+	/* a machine without a clock of its own: the start was long ago */
+	real = 1000;
+	fresh_init();
+	real = 1800000000;
+	up += 5;
+	ok("RP-13", taken(real) && taken(real - 5) && !taken(real - 6),
+	   "the clock is set forward after the start: as if it had been right");
+	real -= 7200;
+	up += 5;
+	ok("RP-13", taken(real) && !taken(real - 11),
+	   "set back: new ones are taken, old ones are not");
+	up = 0;
+}
+
 static void fire(struct timer *t);
 static struct timers queue = { .ms = 30, .fire = fire };
 static struct timer timers[4];
@@ -335,6 +399,7 @@ int main(void)
 	test_window();
 	test_header();
 	test_dns();
+	test_start();
 	test_timers();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
 	       failed);

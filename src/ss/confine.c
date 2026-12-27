@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
+#define pr_fmt(fmt) "confine: " fmt
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <string.h>
+#include <unistd.h>
+#include <linux/audit.h>
+#include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/landlock.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include "confine.h"
+#include "log.h"
+
+#if defined(__x86_64__)
+#define ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define ARCH AUDIT_ARCH_AARCH64
+#else
+#error "which system calls are there?"
+#endif
+
+#define COUNT(a) (sizeof(a) / sizeof(*(a)))
+
+static const int calls[] = {
+	SYS_epoll_pwait, SYS_epoll_ctl, SYS_accept4, SYS_connect, SYS_bind,
+	SYS_shutdown, SYS_close, SYS_getsockopt, SYS_setsockopt,
+	SYS_getsockname, SYS_read, SYS_write, SYS_readv, SYS_writev,
+	SYS_recvfrom, SYS_sendto, SYS_recvmsg, SYS_sendmsg, SYS_recvmmsg,
+	SYS_sendmmsg,
+#ifdef SYS_epoll_wait
+	SYS_epoll_wait,
+#endif
+	/* what glibc and libcrypto need for themselves */
+	SYS_brk, SYS_mmap, SYS_munmap, SYS_mremap, SYS_madvise, SYS_futex,
+	SYS_getrandom, SYS_clock_gettime, SYS_restart_syscall, SYS_rt_sigreturn,
+	SYS_rt_sigprocmask, SYS_getpid, SYS_gettid, SYS_tgkill, SYS_exit_group,
+/* the last ones are a server's: to read a file */
+#define CALLS_SERVER 4
+	SYS_openat, SYS_newfstatat, SYS_fstat, SYS_lseek
+};
+
+static const int helper_calls[] = { SYS_read,	   SYS_write,	   SYS_sendmsg,
+				    SYS_bind,	   SYS_setsockopt, SYS_close,
+				    SYS_exit_group };
+
+/* Another call fails as in a kernel that does not have it: libraries are
+ * prepared for that. Sockets are those of IPv6, which take IPv4 too.
+ */
+static void only(const int *call, size_t n)
+{
+	struct sock_filter f[COUNT(calls) + 9] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, arch)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ARCH, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, nr)),
+	};
+	const struct sock_filter end[] = {
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 2),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+			 offsetof(struct seccomp_data, args)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog prog = { 4 + n + COUNT(end), f };
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		f[4 + i] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, call[i],
+			n - i + COUNT(end) - 2, 0);
+	memcpy(f + 4 + n, end, sizeof(end));
+	if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog))
+		die("seccomp: %s", strerror(errno));
+}
+
+static void allow(int ruleset, const char *path, __u64 access)
+{
+	struct landlock_path_beneath_attr rule = {
+		.allowed_access = access,
+		.parent_fd = open(path, O_PATH | O_CLOEXEC),
+	};
+
+	if (rule.parent_fd < 0 || syscall(SYS_landlock_add_rule, ruleset,
+					  LANDLOCK_RULE_PATH_BENEATH, &rule, 0))
+		die("landlock: %s: %s", path, strerror(errno));
+	close(rule.parent_fd);
+}
+
+static void no_files(bool server)
+{
+	struct landlock_ruleset_attr attr = {
+		.handled_access_fs = (LANDLOCK_ACCESS_FS_RESOLVE_UNIX << 1) - 1,
+		.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP,
+		.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET |
+			  LANDLOCK_SCOPE_SIGNAL,
+	};
+	int ruleset =
+		syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
+
+	if (ruleset < 0)
+		die("landlock: %s", strerror(errno));
+	if (server) {
+		allow(ruleset, "/etc", LANDLOCK_ACCESS_FS_READ_FILE);
+		allow(ruleset, "/run", LANDLOCK_ACCESS_FS_READ_FILE);
+	}
+	if (syscall(SYS_landlock_restrict_self, ruleset, 0))
+		die("landlock: %s", strerror(errno));
+	close(ruleset);
+}
+
+/* The sanitizers need what is refused here. */
+#ifdef SANITIZED
+#define only(call, n) ((void)(only), (void)(call), (void)(n))
+#define no_files(server) ((void)(no_files), (void)(server))
+#endif
+
+static void no_new_privs(void)
+{
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+		die("no_new_privs: %s", strerror(errno));
+}
+
+void confine(bool server)
+{
+	struct __user_cap_header_struct head = {
+		.version = _LINUX_CAPABILITY_VERSION_3
+	};
+	struct __user_cap_data_struct none[2] = {};
+
+	no_new_privs();
+	no_files(server);
+	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) ||
+	    syscall(SYS_capset, &head, none))
+		die("cannot drop capabilities: %s", strerror(errno));
+	only(calls, COUNT(calls) - (server ? 0 : CALLS_SERVER));
+}
+
+void confine_helper(void)
+{
+	no_new_privs();
+	no_files(false);
+	only(helper_calls, COUNT(helper_calls));
+}

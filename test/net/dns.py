@@ -4,7 +4,7 @@ A name that begins with ttl2. is answered for two seconds; one under soa.invalid
 does not exist, by an SOA record whose minimum is two seconds. One that begins
 with silent. gets no answer; one with forged. gets two answers that are not its
 own first: another ID, then another question."""
-import selectors, socket, struct, sys, threading, time
+import json, selectors, socket, struct, sys, threading, time
 
 ZONE = {
     "shared.example.com": ("151.101.65.140", "2a04:4e42:200::140"),
@@ -29,7 +29,7 @@ def answer(q, here, peer, proto):
     name = ".".join(labels).lower()
     qtype = struct.unpack("!H", q[i + 1:i + 3])[0]
     question = q[12:i + 5]
-    log.write(f"resolver={here} src={peer} name={name} type={qtype} proto={proto}\n")
+    log.write(json.dumps({"resolver": here, "src": peer, "name": name, "type": qtype, "proto": proto}) + "\n")
     rr = b""
     ttl = 2 if name.startswith("ttl2.") else 60
     if name.endswith("soa.invalid"):

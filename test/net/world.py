@@ -1,7 +1,7 @@
 """The outside world: answers on every address given, says what it saw.
 TCP 80/443/853/3478: one line, then close.  TCP 7: one line per line received.
 TCP 9: reads to EOF, answers with the byte count and SHA-256.  UDP 80/443/3478/7: one datagram each."""
-import hashlib, selectors, socket, sys, threading
+import hashlib, json, selectors, socket, sys, threading
 
 log = open(sys.argv[1], "a", buffering=1)
 sel = selectors.DefaultSelector()
@@ -43,14 +43,14 @@ while True:
         s = key.fileobj
         if kind == "tcp":
             c, peer = s.accept()
-            log.write(f"tcp src={addr(peer)} dst={here}:{port}\n")
+            log.write(json.dumps({"proto": "tcp", "src": addr(peer), "dst": f"{here}:{port}"}) + "\n")
             if port in (7, 9):
                 threading.Thread(target=serve, args=(c, addr(peer), here, port), daemon=True).start()
             else:
                 c.sendall(f"src={addr(peer)} dst={here}:{port}".encode()); c.close()
         else:
             data, peer = s.recvfrom(65536)
-            log.write(f"udp src={addr(peer)} dst={here}:{port} len={len(data)}\n")
+            log.write(json.dumps({"proto": "udp", "src": addr(peer), "dst": f"{here}:{port}", "len": len(data)}) + "\n")
             try:
                 s.sendto(f"src={addr(peer)} dst={here}:{port} len={len(data)}".encode(), peer)
             except OSError:

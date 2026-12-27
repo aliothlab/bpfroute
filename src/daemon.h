@@ -85,9 +85,11 @@ void dns_child_exited(pid_t pid, int status);
 void dns_in_child(void (*release)(void));
 void dns_notes(int fd);
 
-/* the services beside this one, see shadowsocks.c */
-void shadowsocks_tell(void);
-void shadowsocks_stop(void);
+/* the two processes beside this one, see shadowsocks.c */
+void shadowsocks_init(void);
+void shadowsocks_run(void);
+bool shadowsocks_waiting(void);
+bool shadowsocks_exited(pid_t pid, int status);
 
 pid_t monitor_start(int seen, void (*release)(void));
 

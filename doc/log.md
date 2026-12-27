@@ -65,7 +65,8 @@ LogLevelMax=debug
 | `info` | `load: startup finished, accepting outgoing connections` | 撤掉 `not-ready` 的那一个程序 |
 | `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
-| `info` | `shadowsocks: /run/bpfroute/server.conf written` | 给服务端或客户端的配置是新的。内容和原来一样时不写，它们也不重启 |
+| `info` | `shadowsocks: ready, servers: 1, clients: 0` | 服务端开始监听。客户端也写一行。在 `ready` 前后 |
+| `warning` | `shadowsocks: net: server 'phone': 192.0.2.7:10000 is not an address of this machine, waiting for it` | `inbound` 写的地址还没有。每秒再试 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
 | `warning` | `monitor: failed to open /var/lib/bpfroute/ipinfo_lite.mmdb: No such file or directory, GeoIP data unavailable` | `geoip` 写了，文件没有或者不对 |
@@ -107,7 +108,35 @@ LogLevelMax=debug
 | `warning` | `dns: TCP worker terminated by signal SIGSYS` | 同上 |
 | `warning` | `monitor: terminated by signal SIGKILL, restarting in 5s` | 分流不受影响 |
 | `err` | `monitor: exited with exit status 1, not restarting` | 启动不到 10 秒就停了 |
+| `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
+| `warning` | `shadowsocks: client exited with exit status 1, restarting in 5s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
+| `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
 | `notice` | `8 messages suppressed` | 上一次写同一句之后略去的行数 |
+
+### 服务端和客户端
+
+别人发来什么就写什么的，都限制行数。
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `info` | `shadowsocks: tcp: server phone: refused 198.51.100.7:51234: wrong key` | 一条 TCP 连接不对，已经复位。密钥、时间、重放、格式各写各的原因 |
+| `info` | `shadowsocks: udp: server phone: dropped one from 198.51.100.7:51234: wrong key` | UDP 同上，没有回应 |
+| `info` | `shadowsocks: tcp: client main: 203.0.113.9:8443 does not answer as it should` | 远端服务器的应答不对，多半是密钥不同 |
+| `info` | `shadowsocks: udp: client main: dropped an answer: damaged` | UDP 同上 |
+| `warning` | `shadowsocks: tcp: client main: cannot reach 203.0.113.9:8443: Connection refused` | 连不上远端服务器。程序的连接被复位 |
+| `warning` | `shadowsocks: udp: client main: cannot reach 203.0.113.9:8443: Network is unreachable` | UDP 同上 |
+| `debug` | `shadowsocks: tcp: server phone: cannot reach www.example.com` | 设备要的地址连不上，每个都写 |
+| `warning` | `shadowsocks: udp: cannot answer from 8.8.8.8:53: Permission denied` | 没能从这个地址把应答发给程序 |
+| `warning` | `shadowsocks: udp: 16384 sessions are open, no more are taken` | UDP 会话太多 |
+| `warning` | `shadowsocks: udp: no new session: Too many open files` | 描述符或内存不够 |
+| `warning` | `shadowsocks: tcp: accept4: Too many open files` | 同上，1 秒后再收新的连接 |
+| `warning` | `shadowsocks: tcp: socket: Too many open files` | 同上 |
+| `warning` | `shadowsocks: dns: socket: Too many open files` | 同上 |
+| `warning` | `shadowsocks: loop: epoll_ctl: No space left on device` | 同上 |
+| `warning` | `shadowsocks: dns: /etc/resolv.conf: 'localhost' is not an address` | 这一行不用 |
+| `warning` | `shadowsocks: origin: not taken: Operation not permitted` | 内核没有收下设备的声明，这条流量没有发出 |
+| `warning` | `shadowsocks: neigh: recv: No buffer space available` | 没问到设备的网卡地址，这一次按 IP 地址认它 |
+| `warning` | `shadowsocks: net: setsockopt 6 1: Invalid argument` | 内核不认识一个选项 |
 
 ### 停止
 

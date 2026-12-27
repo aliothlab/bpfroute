@@ -321,20 +321,20 @@
 | RST-01 | 代理停着，再启动 | 停着时失败，外面什么都没收到；启动后恢复，UDP 也不需要重启本程序 | R7 |
 | RST-02 | 有流量时换三次配置 | 没有一个包直接出去 | R7；`kernel/bpf/cgroup.c:__cgroup_bpf_replace`、`kernel/bpf/tcx.c:tcx_link_update`、`kernel/bpf/net_namespace.c:bpf_netns_link_update_prog` 都是原子替换 |
 | RST-03 | 运行中出现新的上联，反复改名，消失 | 立刻可用 | R7 |
-| RST-04 | 守护进程停着；停着时代理重启 | 已有规则照常；代理重启后的 UDP 走对的出站或者失败，绝不直连；守护进程回来后恢复 | R7；bpffs 上的 `bpf_link` 持有程序 |
+| RST-04 | 守护进程停着；停着时代理重启 | 已有规则照常；代理重启后的 UDP 走对的出站或者失败，绝不直连；自带的客户端跟着守护进程停，走它的失败，直连的照常；守护进程回来后恢复 | R7；bpffs 上的 `bpf_link` 持有程序 |
 | RELOAD-01 | 条件重新编号、`final` 改变，连接开着 | 开着的不变，新的按新规则 | R2 |
 | RELOAD-05 | 一个 `smac()` 里三百个同一厂家的 MAC，只有最后两个字节不同；另一条是容器的 | 装得进去，一条不少；容器照它那条走 | `kernel/bpf/hashtab.c:rhtab_hashfn_long`：八个字节的键只把两半异或，一样的低位会挤在一处；`lib/rhashtable.c:rhashtable_insert_rehash` 挤多了返回 `EBUSY` |
 | RELOAD-02 | 开着的连接的出站从配置里消失 | 直连的不受影响；代理的断掉，绝不直连 | R2 R7 |
-| RELOAD-03 | 传 24 MiB 的过程中换四次配置 | 摘要一致 | R2 |
-| RELOAD-04 | 出站换顺序，组改到别的出站 | 开着的流留在原来的出站；新的按新规则 | R2 |
+| RELOAD-03 | 传 24 MiB 的过程中换四次配置 | 摘要一致；经自带的客户端的除外，它跟着重启（SSS-02） | R2 |
+| RELOAD-04 | 出站换顺序，组改到别的出站 | 开着的流留在原来的出站；新的按新规则；经自带的客户端的 TCP 除外，它跟着重启 | R2 |
 | EXCH-01 | 新配置里 `domain()` 条件换了编号：新程序和表都已装入，一个挂载点都还没换（读 `accept_local` 时停在一个管道上） | 旧程序照旧判定：早先学到的地址仍走原来的出站，本机和容器、TCP 和 UDP、两个地址族都是 | R2 R3；`kernel/bpf/inode.c:bpf_lookup`、`fs/libfs.c:simple_rename_exchange` |
 | EXCH-02 | 在那个时刻被 SIGKILL | 同上 | R7 |
 | EXCH-03 | 在那一步失败 | 最后一行说明原因，退出码 1；同上 | R7 W9 |
 | EXCH-04 | 放它走完；再换回来 | 学到的地址不用重新问，仍走它的域名规则给的出站；路由规则和路由也跟着换回来 | R3 |
 | EXCH-05 | 新配置里没有了 `main`，停在同一时刻；在那里被 SIGKILL | 旧程序照旧把新的、开着的连接交给 `main` 的代理 | R2 R7 |
 | EXCH-06 | 新配置换了路由规则的优先级和表，停在同一时刻，被 SIGKILL，再来一次，最后走完 | 停住和被杀之后 UDP 照旧到得了代理；走完之后只剩新的规则和路由 | R7 W3 |
-| STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站 | R7 R8；`systemd.service(5)` 的 `FileDescriptorStoreMax=`、`RestartKillSignal=`；`kernel/bpf/inode.c:bpf_free_inode` |
-| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流；命令说没有在运行，对不是 root 的也是；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
+| STOP-01 | `systemctl restart` 两次，开着本机和容器的 TCP、UDP | 链接的编号、规则、路由、`accept_local` 都没变，一刻也没消失过；四条流接着用原来的出站；经自带的客户端的除外（SSS-02） | R7 R8；`systemd.service(5)` 的 `FileDescriptorStoreMax=`、`RestartKillSignal=`；`kernel/bpf/inode.c:bpf_free_inode` |
+| STOP-02 | 守护进程被 SIGKILL、SIGTERM，不经 systemctl | systemd 等着重新启动它；内核里的不变，新连接照常分流，走自带的客户端的失败；命令说没有在运行，对不是 root 的也是；之后自己恢复 | R7 R8；`systemd.service(5)` 的 `Restart=always` |
 | STOP-03 | `systemctl stop` | 链接、表、规则、路由都没了，`accept_local` 是原来的值；本机的流量不论来自谁都直连；容器的包不再带标记，由防火墙决定 | R8 W3 W4 |
 | STOP-04 | `stop` 之后马上 `start` | 照常分流 | R8 |
 | STOP-05 | 配置有错，起不来：原来有一份在跑，和原来什么都没有；这时 `stop`；守护进程被杀、还没有重新启动时 `stop`，隔 0 到 0.3 秒各两次 | 前者原来的照常，后者本机不能发起连接；`stop` 之后没有一个程序还挂着，本机直连；再启动、停止一次之后规则、路由和 `accept_local` 也都还原 | R7 R8；`systemd.service(5)`：服务停了，描述符库就清空 |
@@ -343,8 +343,8 @@
 | STOP-08 | 设为开机启动；公用的 bpffs 上已经有一份（手动运行后被强行杀掉的） | `restart` 报告失败，已经挂着的不动，每 5 秒再试；`stop` 之后什么都不留；停着时 `start` 也报告失败，不挂上任何东西；那一份没了，自己起来 | W9；`systemd.service(5)` 的 `ExecStartPre=` 和 `Restart=` |
 | STOP-09 | 关机，守护进程在；一个不随关机停、不理信号的程序不停地去连被规则拒绝的端口 | 从头到尾每一次都被拒绝，直到它自己结束 | R7 R8；`systemd-shutdown` 先对所有进程发 SIGTERM，再等它们结束 |
 | STOP-10 | 同上，但是关机时守护进程不在，正等着重新启动 | 所有单元停下之前照常拒绝；systemd 换成 `systemd-shutdown` 的前一刻起不再拒绝，也就是直连。这是预期的：程序不在，内核里的那一份只由 systemd 拿着，systemd 退出时放手 | 见 [design.md](design.md) 的“停和重启” |
-| FAIL-01 | 换上有错误的配置 | 不接受；原来的照常工作 | R7 W9 |
-| FAIL-02 | 守护进程被 SIGKILL | 流量不受影响；systemd 重新启动它 | R7 |
+| FAIL-01 | 换上有错误的配置 | 不接受；原来的照常工作；自带的客户端不在，走它的失败，绝不直连 | R7 W9 |
+| FAIL-02 | 守护进程被 SIGKILL | 流量不受影响，走自带的客户端的失败，绝不直连；systemd 重新启动它 | R7 |
 | FAIL-03 | 在启动过程的十二个时刻杀掉它，同时有流量 | 没有一个包直接出去；之后能完整启动 | R7 |
 | FAIL-04 | 正在运行时手动再启动一个 | 拒绝，什么都没变 | W9 |
 | FAIL-05 | 内核拒绝其中一部分（描述符不够） | 说明原因并退出；`not_ready` 仍挂着，本机什么都发不出去；原因消除后自己恢复并撤掉 `not_ready` | R7 W9 |
@@ -415,12 +415,12 @@
 | INB-05 | 设备要本机的回环地址、没人听的本机地址 | 复位 | W7 |
 | INB-06 | 对内核声明来源：服务端的用户，别的用户，root；名字没有、不对、没有结尾；长度不对；已经 `connect` 的套接字；别的选项 | 只收服务端的、完整的、连接之前的；其余 `EPERM`、`EINVAL`、`ENOPROTOOPT` | W7；`kernel/bpf/cgroup.c:__cgroup_bpf_run_filter_setsockopt` |
 | INB-07 | 目标的端口号正好是服务端、客户端在本机监听的；别的用户绑定服务端的端口，服务端在和不在 | 照常收到应答；绑定被拒绝 | `net/ipv4/udp.c:udp_lib_get_port`：绑定同一个端口，两边都要 `SO_REUSEADDR` |
-| SSS-01 | 服务端和客户端运行时：配置和密钥文件，进程的用户和特权，`/proc`，日志，`systemd-analyze security` | 只有 root 读得到；主进程没有特权；哪里都看不到密钥；评级 OK | W7 |
-| SSS-02 | `systemctl restart bpfroute` | 两个都不重启，经过它们的连接不断 | R8 |
-| SSS-03 | 换一个出站的服务器；换一个 `inbound` 的密钥 | 只有对应的那个重启；按新的走；旧的密钥没用了 | W2 |
-| SSS-04 | 去掉 `inbound`，再加回来 | 服务端停掉，文件和内核程序都没有了，客户端不受影响；再回来 | W2 |
-| SSS-05 | 两个被杀；客户端停着；守护进程被杀 | 自己回来；停着时本机的连接失败，不直连；守护进程不在时流量照常 | R7 R8 |
-| SSS-06 | `systemctl stop bpfroute`；单独启动它们；再启动；停掉后立刻启动，五次；它们自己还在启动时就停掉再启动 | 跟着停，不留文件；没有配置就不启动；跟着回来，每次都是 | R8 |
+| SSS-01 | 服务端、客户端和它的辅助进程运行时：`/proc` 里的用户、组、特权、过滤器、打开的描述符、环境变量；谁能读密钥；日志；`systemd-analyze security` | 各是自己的用户，没有别的组；只有辅助进程有两项特权；打开的只有套接字、epoll、pidfd；只有 root 能查看它们；哪里都看不到密钥；评级 OK | W7；capabilities(7)、proc_pid_status(5) |
+| SSS-02 | `systemctl restart bpfroute` | 两个都是新的；经过它们的连接断开，直连的不断 | R8；`systemd.kill(5)` 的 `KillMode=control-group` |
+| SSS-03 | 换一个出站的服务器；换一个 `inbound` 的密钥 | 按新的走；旧的密钥没用了；没改的照常 | W2 |
+| SSS-04 | 去掉 `inbound`；出站换成外面的代理；两样都没有；再加回来 | 没用到的那个不存在，内核程序也没有；守护进程多出的特权跟着少掉；再回来 | W2 W7 |
+| SSS-05 | 两个被杀；客户端停着；守护进程被杀，那时服务端被 SIGSTOP 停住 | 自己回来，日志里有；停着时本机的连接失败，不直连；守护进程不在时它们也不在，直连的照常；一起回来 | R7 R8 |
+| SSS-06 | `systemctl stop bpfroute`；手动运行，被强行杀掉，按 Ctrl-C；停掉后立刻启动，五次；它们自己还在启动时就重启 | 跟着停；没有 systemd 时也一个不留；跟着回来，每次都是 | R8；pidfd_open(2) |
 | SSS-07 | 密钥文件没有；别人能读 | `check` 说是哪个文件、怎么改 | W7 |
 | SSS-08 | 照 [shadowsocks.md](shadowsocks.md) 从 shadowsocks-rust 换过来，再用那一条命令退回去 | 换过去、退回来，手机和本机都照常 | R7 |
 

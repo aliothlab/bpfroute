@@ -15,7 +15,7 @@ struct lookup;
 /* n is 0 if there is no address, or no answer. The lookup is over by then. */
 typedef void (*dns_done)(void *of, const struct in6_addr *addrs, int n);
 
-void dns_init(const char *resolv_conf);
+void dns_init(const char *path);
 /* NULL if it could not even be asked; done is not called then. */
 struct lookup *dns_ask(const char *name, const struct origin *o, dns_done done,
 		       void *of);

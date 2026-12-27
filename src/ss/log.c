@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* One line on stderr for each thing. In the journal a line begins with its
- * level, sd-daemon(3); elsewhere debug lines are left out.
+ * level, sd-daemon(3); elsewhere debug lines are left out. It stands among those
+ * of the program that started this one, so it says from whom it is.
  */
 #include <errno.h>
 #include <stdarg.h>
@@ -37,7 +38,7 @@ text(int level, const char *fmt, va_list ap)
 		return;
 	vsnprintf(line, sizeof(line), fmt, ap);
 	if (journal)
-		dprintf(STDERR_FILENO, "<%d>%s\n", level, line);
+		dprintf(STDERR_FILENO, "<%d>shadowsocks: %s\n", level, line);
 	else
 		dprintf(STDERR_FILENO, "shadowsocks: %s\n", line);
 	errno = err;

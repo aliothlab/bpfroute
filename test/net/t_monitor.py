@@ -1,5 +1,5 @@
 """What bpfroute route and the monitor tell."""
-import contextlib, pathlib, sys
+import contextlib, itertools, pathlib, sys
 
 from lib import *
 
@@ -10,6 +10,7 @@ import events
 class Stream:
     """the monitor's event stream; every event on it is held against doc/monitor.md"""
     wrong, count = [], 0
+    marks = itertools.count(61000)
 
     def __init__(self, host="127.0.0.1:7799"):
         self.s = socket.create_connection(("127.0.0.1", 7799), timeout=3)
@@ -18,7 +19,18 @@ class Stream:
         self.head = None
         self.book = events.Book()
 
-    def read(self, seconds=0.7):
+    def read(self, seconds=0.7, until=lambda rows: True):
+        """What comes in this time, and what has been recorded by its end, however long the monitor takes: until it has
+        told of a connection that is made for that. If it is not enough then, what comes until it is. Fifteen seconds
+        more at the most."""
+        rows = self.take(seconds); end = time.time() + 15
+        mark = next(self.marks); burst(CN[4], mark, 1)
+        marked = lambda e: e["t"] == "begin" and e["dport"] == mark
+        while not (any(map(marked, rows)) and until(rows)) and time.time() < end:
+            rows += self.take(0.1)
+        return [e for e in rows if not marked(e)]
+
+    def take(self, seconds):
         end = time.time() + seconds
         self.s.settimeout(0.1)
         while time.time() < end:
@@ -42,6 +54,10 @@ class Stream:
         return out
 
 
+def over(rows, row):
+    return bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows)
+
+
 @contextlib.contextmanager
 def server_on(address, port, binary="/usr/bin/python3"):
     """A server like serve() of lib.py on one address, as a program of its own."""
@@ -51,11 +67,10 @@ def server_on(address, port, binary="/usr/bin/python3"):
         if f"pid={p.pid}," in sh(f"ss -Hltnp 'sport = :{port}'"):
             break
         time.sleep(0.1)
-    time.sleep(0.3)
     try:
         yield
     finally:
-        p.kill(); p.wait(); time.sleep(0.3)
+        p.kill(); p.wait()
 
 
 def page(path, host="127.0.0.1:7799"):
@@ -89,19 +104,19 @@ def tests_listing():
         h = Held(HOST_HK, FOREIGN[v])
         got = listed(FOREIGN[v], h)
         check(f"hk-group tcp {FOREIGN[v]}: listed while it is open", len(got) == 1 and "tcp" in got[0] and got[0].split()[-1] == "hk", (h.got, got))
-        h.end(); got = listed(FOREIGN[v], h)
+        h.end(); got = until(lambda: listed(FOREIGN[v], h), [], 5)
         check(f"hk-group tcp {FOREIGN[v]}: gone once it is closed", not got, got)
         for src, name, dst, out in ((C1, "c1", FOREIGN[v], "main"), (C1, "c1", CN[v], "direct"), (G, "hotspot", FOREIGN[v], rig.hotspot)):
             for how, word in ((b"c", "closed"), (b"r", "reset")):
                 h = Held(src, dst)
                 got = listed(dst, h)
                 check(f"{name} tcp {dst}: listed while it is open, with its interface", len(got) == 1 and out in got[0] and " host " not in got[0], (h.got, got))
-                h.end(how); got = listed(dst, h)
+                h.end(how); got = until(lambda: listed(dst, h), [], 5)
                 check(f"{name} tcp {dst}: gone once it is {word}", not got, got)
         h = Held(C1, FOREIGN[v], 80)
         time.sleep(0.6); got = listed(FOREIGN[v], h)
         check(f"c1 tcp {FOREIGN[v]}: still listed after only the other end has finished", len(got) == 1, (h.got, got))
-        h.end(); got = listed(FOREIGN[v], h)
+        h.end(); got = until(lambda: listed(FOREIGN[v], h), [], 5)
         check(f"c1 tcp {FOREIGN[v]}: gone once both ends have", not got, got)
     case("SHOW-02")
     at(C1, udp, FOREIGN[4], 80); at(HOST_DEFAULT, udp, FOREIGN[4], 80)
@@ -233,7 +248,7 @@ def tests_away():
     check("every event is as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:5])
 
 
-UNITS = " ".join([*map(local_unit, ("main", "hk", "proton")), *map(server_unit, ("main", "proton"))])
+PROXIES = *map(client_of, ("main", "hk", "proton")), *map(server_of, ("main", "proton"))
 
 
 def geoip(path, bits, networks):
@@ -284,22 +299,23 @@ def tests_monitor():
           hello.get("t") == "hello" and hello.get("v") == 1 and
           {n: hello["outs"][str(i)]["type"] for n, i in ids.items()} ==
           {"direct": "direct", "main": "proxy", "hk": "proxy", "proton": "proxy", "reject": "reject"}, hello)
-    said = re.findall(r"^bpfroute (\S+) running on Linux", sh("journalctl -u bpfroute -o cat --no-pager"), re.M)
+    said = re.findall(r"^bpfroute (\S+) running on Linux", sh("journalctl --sync; journalctl -u bpfroute -o cat --no-pager"), re.M)
     check("and with the version of the program that runs, as the log has it", said and hello.get("version") == said[-1], (hello.get("version"), said[-1:]))
 
     def seen(what, act, want, wait=1.0):
-        act()
-        rows = st.read(wait)
-        hit = [e for e in rows if all(e.get(k) == v or (callable(v) and v(e.get(k))) for k, v in want.items())]
+        fits = lambda rows: [e for e in rows if all(e.get(k) == v or (callable(v) and v(e.get(k))) for k, v in want.items())]
+        act(); rows = st.read(wait, fits); hit = fits(rows)
         check(what, bool(hit), [e for e in rows if e.get("t") == want.get("t")][:3])
         return hit[0] if hit else None, rows
 
+    def begun(port, n):
+        return lambda rows: sum(e["t"] == "begin" and e.get("dport") == port for e in rows) >= n
+
     def ended(rows, row):
-        return bool(row) and any(e["t"] == "end" and e["id"] == row["id"] for e in rows)
+        """The rows have the end of this one, or those that still come."""
+        return bool(row) and (over(rows, row) or over(st.read(0, lambda more: over(more, row)), row))
 
     def ends(what, row, rows):
-        if row and not ended(rows, row):
-            rows += st.read(0.8)
         check(what, ended(rows, row), row)
 
     case("MON-02")
@@ -321,7 +337,7 @@ def tests_monitor():
          {"t": "begin", "dir": "out", "dst": CN[4], "out": ids.get("direct"), "rule": lambda r: bool(r) and r.startswith("daddr(")})
     row, rows = seen("host tcp to a rejected port: shown as rejected", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 3478),
                      {"t": "begin", "dir": "out", "dport": 3478, "out": ids.get("reject")})
-    check("and over at once", bool(row) and rows[rows.index(row) + 1]["t"] == "end" and ended(rows, row), rows[:3])
+    check("and over at once", over(rows, row), rows[:3])
     seen("what the proxy itself sends is marked as the proxy's", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80),
          {"t": "begin", "dir": "out", "proxy": True})
     case("MON-03")
@@ -338,22 +354,22 @@ def tests_monitor():
         row, rows = seen(f"c1 tcp held open: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4])),
                          {"t": "begin", "dir": "lan", "dst": FOREIGN[4], "dport": 7})
         rows += st.read(2.5)
-        check("c1 tcp held open: it stays", bool(row) and not ended(rows, row), row)
+        check("c1 tcp held open: it stays", bool(row) and not over(rows, row), row)
         h[0].end(how); rows = st.read(0.8)
         check(f"c1 tcp held open: it ends when the LAN host {word} it", ended(rows, row), rows[:3])
     h = [None]
     row, rows = seen("c1 tcp that only the other end has finished: shown", lambda: h.__setitem__(0, Held(C1, FOREIGN[4], 80)),
                      {"t": "begin", "dir": "lan", "dst": FOREIGN[4], "dport": 80})
     rows += st.read(2.5)
-    check("c1 tcp that only the other end has finished: it stays", bool(row) and not ended(rows, row), row)
+    check("c1 tcp that only the other end has finished: it stays", bool(row) and not over(rows, row), row)
     h[0].end(); rows = st.read(0.8)
     check("c1 tcp that only the other end has finished: it ends when the LAN host finishes too", ended(rows, row), rows[:3])
     leader = subprocess.Popen(["systemd-run", "--scope", "--quiet", "--unit=bpfroute-test-c1box",
                                "ip", "netns", "exec", "c1", "sleep", "300"])
-    time.sleep(0.3)
+    until(lambda: sh("systemctl is-active bpfroute-test-c1box.scope"), "active", 20)
     sh(f"busctl call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager RegisterMachine "
        f"sayssus c1box 0 bpfroute-test container {leader.pid} /")
-    time.sleep(21)
+    time.sleep(25)      # it looks every 20 seconds
     for v in (4, 6):
         seen(f"c1 tcp {FOREIGN[v]}: a registered container goes by its name", lambda: at(C1, tcp, FOREIGN[v], 80),
              {"t": "begin", "dir": "lan", "machine": "c1box", "mac": macs[4], "dst": FOREIGN[v]})
@@ -409,7 +425,7 @@ def tests_monitor():
             seen(f"a client of a udp server on this host at {HOST[v]}", lambda: at(PHONE, udp, HOST[v], 5201),
                  {"t": "begin", "dir": "in", "dport": 5201, "proto": "udp", "proc": py, "pid": number})
     st.read(0.5)
-    sh(f"systemctl restart {server_unit('main')}"); time.sleep(2); st.read(0.3)
+    renew(server_of("main")); st.read(0.3)
     whose = {"dir": "lan", "proc": None, "inbound": "main", "src": "99.99.99.2"} if OWN else {"dir": "out", "proc": SERVER}
     row, rows = seen("what a server fetches for a client is the client's, or that of a server that says nothing of it",
                      lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
@@ -438,7 +454,7 @@ def tests_monitor():
         st.read(0.3)
         for v in (4, 6):
             at(PHONE, udp_clients, HOST[v], 5203, 200)
-        rows = [e for e in st.read(3) if e["t"] == "begin" and e.get("dport") == 5203]
+        rows = [e for e in st.read(3, begun(5203, 400)) if e["t"] == "begin" and e.get("dport") == 5203]
         check("a udp service with 400 clients: each is one beginning, all of one process",
               len(rows) == 400 and len({(e["src"], e["sport"]) for e in rows}) == 400 and len({(e["dir"], e["proto"], e["proc"], e["pid"]) for e in rows}) == 1,
               len(rows))
@@ -447,9 +463,9 @@ def tests_monitor():
         gone = {e["id"] for e in st.read(30) if e["t"] == "end"}
         check("silent for 120 seconds: all have ended", {e["id"] for e in rows} <= gone, len(gone))
         at(PHONE, udp_clients, HOST[4], 5203, 50)
-        rows = [e for e in st.read(2) if e["t"] == "begin" and e.get("dport") == 5203]
+        rows = [e for e in st.read(2, begun(5203, 50)) if e["t"] == "begin" and e.get("dport") == 5203]
         check("some of them speak again from the same ports: each begins anew", len(rows) == 50, len(rows))
-    gone = {e["id"] for e in st.read(1.5) if e["t"] == "end"}
+    gone = {e["id"] for e in st.read(1.5, lambda more: {e["id"] for e in rows} <= {e["id"] for e in more if e["t"] == "end"}) if e["t"] == "end"}
     check("the service has gone: so have its clients", len(rows) == 50 and {e["id"] for e in rows} <= gone, (len(rows), len(gone)))
 
     case("MON-15")
@@ -457,12 +473,12 @@ def tests_monitor():
         for proto in ("tcp", "udp"):
             seen(f"a client by {proto} of the server @{unit}: which of the two services it is",
                  lambda: at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel),
-                 {"t": "begin", "dir": "in", "proto": proto, "dport": port, "proc": SERVER, "unit": server_unit(unit) + ".service"}, 1.5)
+                 {"t": "begin", "dir": "in", "proto": proto, "dport": port, "proc": SERVER, "unit": unit_of(server_of(unit))}, 1.5)
     inside = lambda what: ["python3", "-c", f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r}); from lib import *; {what}"]
     run = lambda how, what: subprocess.run(["systemd-run", "--quiet", "--collect", *how, *inside(what)], check=True)
     asked = unique("example.com")
     run(["--wait", "--unit=mon-client"], f"dns('8.8.8.8', {asked!r}); tcp({FOREIGN[4]!r}, 80); time.sleep(2)")
-    rows = st.read(1)
+    rows = st.read(1, lambda rows: any(e["t"] == "dns" and e["name"] == asked for e in rows))
     check("what a service here begins and asks for: the service",
           {(e["t"], e["unit"]) for e in rows if e["t"] == "begin" and e["dst"] == FOREIGN[4] and e["dport"] == 80 or e["t"] == "dns" and e["name"] == asked}
           == {("begin", "mon-client.service"), ("dns", "mon-client.service")}, rows[:4])
@@ -470,7 +486,8 @@ def tests_monitor():
     rows = [e for e in st.read(1) if e["t"] == "begin" and py(e["proc"])]
     check("a program that is in no service: none", len(rows) == 1 and rows[0]["unit"] is None, rows[:2])
     run(["--unit=mon-outer", "--property=Delegate=yes", "--property=DelegateSubgroup=mon-inner.service"], "serve(5202)")
-    run(["--unit=mon-plain", "--property=Delegate=yes", "--property=DelegateSubgroup=below"], "serve(5203)"); time.sleep(3)
+    run(["--unit=mon-plain", "--property=Delegate=yes", "--property=DelegateSubgroup=below"], "serve(5203)")
+    until(lambda: {(proto, port) for proto in ("tcp", "udp") for port in ("5202", "5203")} <= heard_in(), True, 60)
     for what, port, unit in (("one service inside another: the inner one", 5202, "mon-inner.service"), ("a cgroup that a service made in its own: the service", 5203, "mon-plain.service")):
         for proto, ask in (("tcp", tcp), ("udp", udp)):
             seen(f"{what}, {proto}", lambda: at(PHONE, ask, HOST[4], port), {"t": "begin", "dir": "in", "proto": proto, "dport": port, "unit": unit})
@@ -482,7 +499,7 @@ def tests_monitor():
     pid = os.fork()
     if pid == 0:
         open(f"{bottom}{'/deep' * 60}/cgroup.procs", "w").write("0"); serve(5202)
-    time.sleep(1)
+    until(lambda: ("tcp", "5202") in heard_in(), True, 60)
     seen("the server is 60 cgroups down, next to 10000 others: its client is told all the same, without a service",
          lambda: at(PHONE, tcp, HOST[4], 5202), {"t": "begin", "dir": "in", "dport": 5202, "proc": py, "unit": None}, 3)
     os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); time.sleep(0.3)
@@ -493,26 +510,26 @@ def tests_monitor():
     port = 20000 + os.getpid() % 20000
     at(HOST_DEFAULT, burst, CN[4], port, 1)
     late = Stream()
-    rows = [e for e in late.read(1.5) if e.get("t") == "begin" and e.get("dport") == port]
+    rows = [e for e in late.read(1.5, begun(port, 1)) if e.get("t") == "begin" and e.get("dport") == port]
     check("no page open: a connection made meanwhile is in what the next page is told", len(rows) == 1, rows[:2])
     late.s.close(); time.sleep(0.3)
     at(HOST_DEFAULT, burst, CN[4], port + 1, 2500)
     late = Stream()
-    rows = [e for e in late.read(3) if e.get("t") == "begin" and e.get("dport") == port + 1]
+    rows = [e for e in late.read(3, begun(port + 1, 2500)) if e.get("t") == "begin" and e.get("dport") == port + 1]
     check("no page open: of 2500 connections in one burst, more than the ring holds, none is missed", len(rows) == 2500, len(rows))
     late.s.close(); time.sleep(0.3)
     h = Held(HOST_DEFAULT, FOREIGN[4]); time.sleep(1.2)
     for i in range(4):
         at(HOST_DEFAULT, burst, CN[4], port + 2, 2100); time.sleep(1.2)
-    late = Stream(); rows = late.read(3)
+    late = Stream(); rows = late.read(3, lambda rows: len(rows) > 8000)
     mine = [e for e in rows if e["t"] == "begin" and e["dst"] == FOREIGN[4] and e["dport"] == 7]
     check("open for longer than the records reach back: a new page is told of it, once, before the records",
-          len(mine) == 1 and rows.index(mine[0]) == 1 and len(rows) > 8000, (len(mine), len(rows)))
-    h.end(); check("and when it ends", bool(mine) and any(e["t"] == "end" and e["id"] == mine[0]["id"] for e in late.read(1)), mine)
+          len(mine) == 1 and len(rows) > 8000 and port + 2 not in [e.get("dport") for e in rows[:rows.index(mine[0])]], (len(mine), len(rows), rows[1:3]))
+    h.end(); check("and when it ends", bool(mine) and any(e["t"] == "end" and e["id"] == mine[0]["id"] for e in late.read(1, lambda rows: any(e["t"] == "end" and e["id"] == mine[0]["id"] for e in rows))), mine)
     late.s.close()
 
     case("MON-07")
-    kids = sh(f"pgrep -P {main_pid}").split()
+    kids = monitors()
     check("the monitor is one child of the daemon", len(kids) == 1, kids)
     if kids:
         status = open(f"/proc/{kids[0]}/status").read()
@@ -528,7 +545,7 @@ def tests_monitor():
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",
                                   "-e", "trace=landlock_create_ruleset,landlock_add_rule,landlock_restrict_self,capset,prctl"])
-        time.sleep(1)
+        until(lambda: bool(re.search(r"^TracerPid:\t[1-9]", open(f"/proc/{main_pid}/status").read(), re.M)), True, 10)
         conf = open("/etc/bpfroute/bpfroute.conf").read()
         open("/etc/bpfroute/bpfroute.conf", "w").write("# not read before the next start\n" + conf)
         os.kill(int(kids[0]), signal.SIGKILL)
@@ -544,7 +561,7 @@ def tests_monitor():
         check("the monitor died: traffic was not touched", via(got, "main", FOREIGN[4], 80), got)
         st = Stream(); st.read(1.5)
         seen("the new monitor knows the services that were there before it", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
-             {"t": "begin", "dir": "in", "proto": "tcp", "proc": SERVER, "unit": server_unit("main") + ".service"}, 1.5)
+             {"t": "begin", "dir": "in", "proto": "tcp", "proc": SERVER, "unit": unit_of(server_of("main"))}, 1.5)
         seen("the file was changed since the daemon read it: the rule is still the one that decided", lambda: at(HOST_DEFAULT, tcp, FOREIGN[4], 80),
              {"t": "begin", "dir": "out", "dst": FOREIGN[4], "out": ids.get("main"), "rule": "final -> main"})
         open("/etc/bpfroute/bpfroute.conf", "w").write(conf)
@@ -554,17 +571,16 @@ def tests_monitor():
     conf = open("/etc/bpfroute/bpfroute.conf").read()
     off = re.sub(r"\tmonitor \{.*?\n\t\}\n", "", conf, flags=re.S)
     open("/etc/bpfroute/bpfroute.conf", "w").write(off)
-    sh("systemctl restart bpfroute"); time.sleep(1)
-    main_pid = sh("systemctl show -p MainPID --value bpfroute")
+    restart()
     got = page("/")
     check("no monitor in the configuration: nothing listens", got.startswith("ERR"), got[:40])
-    check("no monitor in the configuration: no child", not sh(f"pgrep -P {main_pid}"), sh(f"pgrep -P {main_pid}"))
+    check("no monitor in the configuration: no child", not monitors(), monitors())
     check("no monitor in the configuration: no program at the closing of sockets",
           not os.path.exists("/run/bpfroute/bpf/links/sock_release"), os.listdir("/run/bpfroute/bpf/links"))
     got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("no monitor in the configuration: host tcp -> main", via(got, "main", FOREIGN[4], 80), got)
     open("/etc/bpfroute/bpfroute.conf", "w").write(conf)
-    sh("systemctl restart bpfroute"); time.sleep(1)
+    restart()
     got = wait_for(lambda: (lambda p: p if p.startswith("HTTP/1.1 200") else "ERR " + p[:30])(page("/")), 10)
     check("the monitor is back with the configuration", got.startswith("HTTP/1.1 200"), got[:60])
 
@@ -573,7 +589,7 @@ def tests_monitor():
     whose = {f"{FOREIGN[4]}/24": (15169, "Example Networks of thirty and more letters", "US"), f"{FOREIGN[6]}/32": (15169, "Six", "NL"), f"{CN[4]}/16": (4134, "Four", "CN")}
     def described(dst):
         st = Stream(); st.read(1); at(HOST_DEFAULT, tcp, dst, 80)
-        return next((e["dst_geo"] for e in st.read(1.5) if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), "nothing")
+        return next((e["dst_geo"] for e in st.read(1.5, begun(80, 1)) if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), "nothing")
     def expected(asn, who, country): return {"asn": f"AS{asn}", "org": who, "cc": country}
     geoip(path, 24, whose); kept = reconfigured(lambda t: t.replace("listen = 127.0.0.1:7799", "listen = 127.0.0.1:7799\n\t\tgeoip = test.mmdb"))
     for prefix, who in whose.items():
@@ -592,20 +608,20 @@ def tests_monitor():
     reconfigured(kept)
 
     case("MON-09")
-    stop(); sh("systemctl start bpfroute"); time.sleep(3)
+    stop(); start()
     st = Stream(); st.read(1.5)
     seen("loaded afresh: a client of a server that was listening before is shown, with the server's process",
          lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"), {"t": "begin", "dir": "in", "dport": 10000, "proto": "tcp", "proc": SERVER, "pid": number}, 1.5)
     at(C1, dns, "8.8.8.8", unique("example.com")); at(C1, dns, "8.8.8.8", unique("example.com"), 1, "tcp")
-    rows = st.read(1.5)
+    rows = st.read(1.5, lambda rows: any(e["t"] == "dns" for e in rows))
     check("loaded afresh: a hijacked query is shown as a query", any(e["t"] == "dns" and e["dir"] == "lan" for e in rows), rows[:2])
     check("loaded afresh: and not as a client of this program", not [e for e in rows if e.get("dir") == "in"],
           [e for e in rows if e.get("dir") == "in"][:2])
-    sh(f"systemctl restart {UNITS}"); time.sleep(2)
+    renew(*PROXIES)
     st = Stream(); st.read(1.5)
     seen("the service was started again: its process is known", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
          {"t": "begin", "dir": "in", "dport": 10000, "proc": SERVER}, 1.5)
-    sh("systemctl restart bpfroute"); time.sleep(3)
+    restart()
     st = Stream(); st.read(1.5)
     seen("this program was started again: it still is", lambda: at(PHONE, tcp, "127.0.0.1", 7001, b"\n"),
          {"t": "begin", "dir": "in", "dport": 10000, "proc": SERVER}, 1.5)

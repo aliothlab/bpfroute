@@ -5,9 +5,11 @@
 #include <arpa/inet.h>
 #include "proto.h"
 
+#define NS 1000000000ll
+
 enum { TO_SERVER, TO_CLIENT };
 
-static struct timespec started_real, started_mono;
+static int64_t started;
 
 static uint64_t get16(const uint8_t *p)
 {
@@ -34,18 +36,22 @@ static void put64(uint8_t *p, uint64_t v)
 	memcpy(p, &v, sizeof(v));
 }
 
-static uint64_t wall(void)
+static int64_t clock_ns(clockid_t which)
 {
 	struct timespec ts;
 
-	clock_gettime(CLOCK_REALTIME, &ts);
-	return ts.tv_sec;
+	clock_gettime(which, &ts);
+	return ts.tv_sec * NS + ts.tv_nsec;
+}
+
+static uint64_t wall(void)
+{
+	return clock_ns(CLOCK_REALTIME) / NS;
 }
 
 void fresh_init(void)
 {
-	clock_gettime(CLOCK_REALTIME, &started_real);
-	clock_gettime(CLOCK_BOOTTIME, &started_mono);
+	started = clock_ns(CLOCK_BOOTTIME);
 }
 
 static bool fresh(uint64_t ts)
@@ -56,18 +62,17 @@ static bool fresh(uint64_t ts)
 }
 
 /* A server has forgotten what it saw before it started, so it takes nothing
- * from before that, as long as such a thing could still be in time. Later the
- * start does not count: a clock that was ahead then must not keep everyone out.
+ * from before that, as long as such a thing could still be in time. How long
+ * it has run is not taken from the wall clock: that may be set right only after
+ * the start.
  */
 static bool fresh_request(uint64_t ts)
 {
-	struct timespec mono;
+	int64_t ran = clock_ns(CLOCK_BOOTTIME) - started;
 
-	if (!fresh(ts))
-		return false;
-	clock_gettime(CLOCK_BOOTTIME, &mono);
-	return mono.tv_sec - started_mono.tv_sec > 2 * TS_MAX ||
-	       ts >= (uint64_t)started_real.tv_sec;
+	return fresh(ts) &&
+	       (ran > 2 * TS_MAX * NS ||
+		(int64_t)ts >= (clock_ns(CLOCK_REALTIME) - ran) / NS);
 }
 
 size_t addr_put(uint8_t *p, const struct target *t)

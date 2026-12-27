@@ -1,146 +1,256 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the servers and the clients of shadowsocks are told: each of the two is a
- * service of its own, and gets a configuration that has no more in it than it
- * needs. systemd hands them these files, which only root may read, when it starts
- * them; one whose file is not there it does not start. A service ends when its
- * file is another one, and is then started with that: so a file that would say
- * the same stays as it is, and what goes through the service goes on.
+/* The servers and the clients of shadowsocks are two processes beside this one:
+ * they run another program, each as a user of its own, and know no more of the
+ * configuration than they need. What one of them gives away is not in the other,
+ * and nothing of what this process holds is in either.
  */
 #define _GNU_SOURCE
 #define pr_fmt(fmt) "shadowsocks: " fmt
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/stat.h>
+#include <grp.h>
+#include <linux/capability.h>
+#include <sys/mman.h>
+#include <sys/pidfd.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include "daemon.h"
 
-#define SERVER_CONF RUN_DIR "/server.conf"
-#define CLIENT_CONF RUN_DIR "/client.conf"
+#define CAP(cap) (1u << (cap))
+/* only for these two: this process itself never needs them */
+#define CAPS_USER (CAP(CAP_SETUID) | CAP(CAP_SETGID))
+#define CAPS_SERVER CAP(CAP_NET_BIND_SERVICE)
+#define CAPS_CLIENT (CAP(CAP_NET_BIND_SERVICE) | CAP(CAP_NET_RAW))
 
-static void put_address(FILE *f, const char *what, const struct endpoint *e)
+struct role {
+	const char *name;
+	char *title; /* what ps shows, and the name of its user */
+	__u32 caps;
+	void (*put)(int fd);
+	int conf; /* in memory, there is no file with the keys together */
+	uid_t uid;
+	gid_t gid;
+	pid_t pid;
+	time_t since;
+	time_t again;
+};
+
+static void put_servers(int fd);
+static void put_clients(int fd);
+
+static struct role roles[] = {
+	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1 },
+	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1 },
+};
+
+static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
+
+static void put_address(int fd, const char *what, const struct endpoint *e)
 {
-	fprintf(f, is_v4(&e->ip) ? "%s = %s:%u\n" : "%s = [%s]:%u\n", what,
+	dprintf(fd, is_v4(&e->ip) ? "%s = %s:%u\n" : "%s = [%s]:%u\n", what,
 		ip_str(&e->ip), ntohs(e->port));
 }
 
-static void put_key(FILE *f, const char *path)
+static void put_key(int fd, const char *path)
 {
 	char key[KEY_TEXT + 1];
 	const char *why;
 
 	if (!conf_read_key(path, key, &why))
 		die("%s: %s", path, why);
-	fprintf(f, "key = %s\n}\n", key);
+	dprintf(fd, "key = %s\n}\n", key);
 	explicit_bzero(key, sizeof(key));
 }
 
-static void put_servers(FILE *f)
+static void put_servers(int fd)
 {
 	const struct conf_in *in;
 
-	fprintf(f, "origin = yes\n");
+	dprintf(fd, "origin = yes\n");
 	for (in = conf.ins; in < conf.ins + conf.nins; in++) {
-		fprintf(f, "server %s {\n", in->name.s);
+		dprintf(fd, "server %s {\n", in->name.s);
 		if (is_zero(&in->listen.ip))
-			fprintf(f, "listen = %u\n", ntohs(in->listen.port));
+			dprintf(fd, "listen = %u\n", ntohs(in->listen.port));
 		else
-			put_address(f, "listen", &in->listen);
-		put_key(f, in->key);
+			put_address(fd, "listen", &in->listen);
+		put_key(fd, in->key);
 	}
 }
 
-static void put_clients(FILE *f)
+static void put_clients(int fd)
 {
 	const struct conf_out *o;
 
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
 		if (!o->shadowsocks)
 			continue;
-		fprintf(f, "client %.*s {\nport = %u\n", OUT_NAME, o->name,
+		dprintf(fd, "client %.*s {\nport = %u\n", OUT_NAME, o->name,
 			o->port);
-		put_address(f, "server", &o->server);
-		put_key(f, o->key);
+		put_address(fd, "server", &o->server);
+		put_key(fd, o->key);
 	}
 }
 
-/* Whether the file says this, after its own first line. */
-static bool says(const char *path, const char *text, size_t size)
-{
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	char *had = malloc(size + 64), *from;
-	ssize_t n = -1;
-	bool same;
-
-	if (!had)
-		die("out of memory");
-	if (fd >= 0) {
-		n = read(fd, had, size + 64);
-		close(fd);
-	}
-	from = n > 0 ? memchr(had, '\n', n) : NULL;
-	same = from && had + n - ++from == (ssize_t)size &&
-	       !memcmp(from, text, size);
-	explicit_bzero(had, size + 64);
-	free(had);
-	return same;
-}
-
-/* The number of the file stands in it: a service that was given an older one
- * sees that by the one that is there. No two files here ever have the same.
+/* Written once: one that is started again gets what the kernel programs of this
+ * run were made from, whatever became of the files.
  */
-static void exchange(const char *path, const char *text, size_t size)
+static void prepare(struct role *r, uid_t uid)
 {
-	struct stat st;
-	int fd;
+	struct passwd *pw = getpwuid(uid);
 
-	unlink(RUN_DIR "/new");
-	fd = open(RUN_DIR "/new", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
-		  0600);
-	if (fd < 0 || fstat(fd, &st) ||
-	    dprintf(fd, "file = %llu\n", (unsigned long long)st.st_ino) < 0 ||
-	    write(fd, text, size) != (ssize_t)size || close(fd) ||
-	    rename(RUN_DIR "/new", path))
-		die("%s: %s", path, strerror(errno));
+	if (!pw)
+		die("%s: no user %u", r->name, uid);
+	r->uid = uid;
+	r->gid = pw->pw_gid;
+	r->conf = memfd_create(r->title, MFD_CLOEXEC | MFD_NOEXEC_SEAL);
+	if (r->conf < 0)
+		die("memfd_create: %s", strerror(errno));
+	r->put(r->conf);
+	if (fcntl(r->conf, F_ADD_SEALS,
+		  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE))
+		die("memfd: %s", strerror(errno));
+	r->again = now();
 }
 
-static void tell(const char *path, void (*put)(FILE *f))
+void shadowsocks_init(void)
 {
-	char *text = NULL;
-	size_t size = 0;
-	FILE *f = open_memstream(&text, &size);
+	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
+						 0 };
+	__u32 unused = CAPS_USER | CAPS_SERVER | CAPS_CLIENT;
+	struct __user_cap_data_struct caps[2];
+	struct role *r;
 
-	if (!f)
-		die("out of memory");
-	/* another version of the program is another program to run */
-	fprintf(f, "# " VERSION "\n");
-	put(f);
-	if (fclose(f))
-		die("out of memory");
-	if (!says(path, text, size)) {
-		exchange(path, text, size);
-		pr_info("%s written", path);
-	}
-	explicit_bzero(text, size);
-	free(text);
-}
-
-void shadowsocks_tell(void)
-{
 	if (conf.server_uid)
-		tell(SERVER_CONF, put_servers);
-	else
-		unlink(SERVER_CONF);
+		prepare(&roles[0], conf.server_uid);
 	if (conf.client_uid)
-		tell(CLIENT_CONF, put_clients);
-	else
-		unlink(CLIENT_CONF);
+		prepare(&roles[1], conf.client_uid);
+	for (r = roles; r < end; r++)
+		if (r->uid)
+			unused &= ~(CAPS_USER | r->caps);
+	if (syscall(SYS_capget, &head, caps))
+		die("capget: %s", strerror(errno));
+	caps[0].effective &= ~unused;
+	caps[0].permitted &= ~unused;
+	caps[0].inheritable &= ~unused;
+	if (syscall(SYS_capset, &head, caps))
+		die("capset: %s", strerror(errno));
 }
 
-void shadowsocks_stop(void)
+/* Nothing of this process goes along: no descriptor but its configuration, this
+ * process to watch, and where it logs to; no memory, no environment. The program
+ * shuts itself in once it listens, see src/ss/confine.c.
+ */
+static void __attribute__((noreturn)) become(const struct role *r, int self)
 {
-	unlink(SERVER_CONF);
-	unlink(CLIENT_CONF);
+	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
+						 0 };
+	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
+						    .permitted = r->caps,
+						    .inheritable = r->caps } };
+	char *argv[] = { r->title, "-c", "-", "-p", "3", NULL };
+	const char *stream = getenv("JOURNAL_STREAM");
+	struct rlimit files, none = {};
+	char env[64], *envp[] = { env, NULL };
+	sigset_t unblocked;
+	__u32 cap;
+
+	snprintf(env, sizeof(env), "JOURNAL_STREAM=%s", stream ? stream : "");
+	sigemptyset(&unblocked);
+	sigprocmask(SIG_SETMASK, &unblocked, NULL);
+	if (lseek(r->conf, 0, SEEK_SET) || dup2(r->conf, STDIN_FILENO) < 0)
+		die("%s: its configuration: %s", r->name, strerror(errno));
+	self = fcntl(self, F_DUPFD, 4);
+	if (self < 0 || dup2(self, 3) < 0 ||
+	    syscall(SYS_close_range, 4, ~0U, 0))
+		die("%s: descriptors: %s", r->name, strerror(errno));
+	if (getrlimit(RLIMIT_NOFILE, &files))
+		die("getrlimit: %s", strerror(errno));
+	files.rlim_cur = files.rlim_max;
+	/* the keys are in its memory */
+	if (setrlimit(RLIMIT_NOFILE, &files) || setrlimit(RLIMIT_CORE, &none))
+		die("setrlimit: %s", strerror(errno));
+	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) || setgroups(0, NULL) ||
+	    setresgid(r->gid, r->gid, r->gid) ||
+	    setresuid(r->uid, r->uid, r->uid) ||
+	    syscall(SYS_capset, &head, caps) ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+		die("%s: cannot become %s: %s", r->name, r->title,
+		    strerror(errno));
+	for (cap = 0; cap < 32; cap++)
+		if (r->caps & CAP(cap) &&
+		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))
+			die("%s: capability %u: %s", r->name, cap,
+			    strerror(errno));
+	execve(SHADOWSOCKS, argv, envp);
+	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
+}
+
+/* Those that are to run and do not. */
+void shadowsocks_run(void)
+{
+	struct role *r;
+	int self;
+
+	for (r = roles; r < end; r++) {
+		if (!r->again || now() < r->again)
+			continue;
+		self = pidfd_open(getpid(), 0);
+		if (self < 0)
+			die("pidfd_open: %s", strerror(errno));
+		r->since = now();
+		r->again = 0;
+		r->pid = fork();
+		if (!r->pid)
+			become(r, self);
+		if (r->pid < 0) {
+			pr_warn_ratelimited("failed to fork: %s",
+					    strerror(errno));
+			r->pid = 0;
+			r->again = now() + 5;
+		}
+		close(self);
+	}
+}
+
+bool shadowsocks_waiting(void)
+{
+	struct role *r;
+
+	for (r = roles; r < end; r++)
+		if (r->again)
+			return true;
+	return false;
+}
+
+/* Without a client what is meant for it is refused, so it is always started
+ * again. Returns whether it was one of these.
+ */
+bool shadowsocks_exited(pid_t pid, int status)
+{
+	struct role *r;
+	int wait;
+
+	for (r = roles; r < end; r++) {
+		if (r->pid != pid)
+			continue;
+		wait = now() - r->since >= 10 ? 1 : 5;
+		r->pid = 0;
+		r->again = now() + wait;
+		if (WIFSIGNALED(status))
+			pr_warn("%s terminated by signal SIG%s, restarting in %ds",
+				r->name, sigabbrev_np(WTERMSIG(status)), wait);
+		else
+			pr_warn("%s exited with exit status %d, restarting in %ds",
+				r->name, WEXITSTATUS(status), wait);
+		return true;
+	}
+	return false;
 }

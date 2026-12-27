@@ -71,7 +71,6 @@ static void on_signal(struct source *src)
 		return;
 	if (si.ssi_signo == SIGINT) {
 		pr_info("received SIGINT, shutting down");
-		shadowsocks_stop();
 		prog_unload();
 		exit(0);
 	}
@@ -87,7 +86,7 @@ static void on_signal(struct source *src)
 			break;
 		if (pid == watcher)
 			on_monitor_exited(status);
-		else
+		else if (!shadowsocks_exited(pid, status))
 			dns_child_exited(pid, status);
 	}
 }
@@ -136,12 +135,16 @@ static void __attribute__((noreturn)) run(const char *config)
 	prog_recover();
 	prog_block_until_ready(config);
 	conf_read(config, &conf);
+	shadowsocks_init();
 	prog_load(config);
 	net_watch();
 	prog_watch_wakeups();
 	prog_attach_all();
 	dns_share_port();
-	shadowsocks_tell();
+	/* only now: until here the rules of the last run hold, and what they send
+	 * to a port may not be what the client there takes now
+	 */
+	shadowsocks_run();
 	malloc_trim(0);
 	starting = false;
 	watch_again = conf.monitor.port ? now() : 0;
@@ -151,7 +154,9 @@ static void __attribute__((noreturn)) run(const char *config)
 	swept = now();
 	for (;;) {
 		run_monitor();
-		loop_wait(net_repair() || dns_waiting() || watch_again ?
+		shadowsocks_run();
+		loop_wait(net_repair() || dns_waiting() || watch_again ||
+					  shadowsocks_waiting() ?
 				  1000 :
 				  SWEEP_EVERY * 1000);
 		if (dns_waiting())

@@ -23,10 +23,11 @@ all: bpfroute shadowsocks
 bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 	  src/monitor.html
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
+		-DSHADOWSOCKS='"$(PREFIX)/lib/bpfroute/shadowsocks"' \
 		-fPIE $(SOURCES) -o $@ \
 		$(LDFLAGS) -pie -lbpf -lsystemd
 
-# a program of its own, which bpfroute only gives a configuration
+# a program of its own, which bpfroute runs as other users
 SS_SOURCES = $(wildcard src/ss/*.c)
 SS_HEADERS = $(wildcard src/ss/*.h) src/bpf/origin.h
 
@@ -88,7 +89,7 @@ $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
 		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
 
-SS_PARTS = $(filter-out src/ss/main.c src/ss/net.c src/ss/tcp.c src/ss/udp.c, \
+SS_PARTS = $(filter-out $(addprefix src/ss/,confine.c main.c net.c tcp.c udp.c), \
 	   $(SS_SOURCES))
 SS_SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	 -fno-sanitize-recover=undefined
@@ -97,13 +98,16 @@ test/ss/unit: test/ss/unit.c $(SS_PARTS) $(SS_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
 		$< $(SS_PARTS) -o $@ $(LDFLAGS) -lcrypto
 
+test/ss/confine: test/ss/confine.c src/ss/confine.c src/ss/log.c $(SS_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@ $(LDFLAGS)
+
 test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
 	$(CLANG) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
 		-lcrypto
 
 # finds its own memory errors, and at SIGUSR1 what it has lost
 shadowsocks-san: $(SS_SOURCES) test/ss/leak.c $(SS_HEADERS)
-	$(CC) $(SS_SAN) $(WARN) -DVERSION='"$(VERSION)"' $(SS_SOURCES) \
+	$(CC) $(SS_SAN) $(WARN) -DSANITIZED -DVERSION='"$(VERSION)"' $(SS_SOURCES) \
 		test/ss/leak.c -o $@ -lcrypto
 
 test/ss/origin.bpf.o: test/ss/origin.bpf.c src/bpf/origin.h
@@ -117,7 +121,8 @@ fuzz-shadowsocks: test/ss/fuzz
 
 # needs root, python3 with cryptography, and a machine that is there for this
 # alone
-check-shadowsocks: shadowsocks test/ss/origin.bpf.o
+check-shadowsocks: shadowsocks test/ss/origin.bpf.o test/ss/confine
+	test/ss/confine
 	test/ss/run.py
 
 check-shadowsocks-san: shadowsocks-san test/ss/origin.bpf.o
@@ -152,14 +157,11 @@ test/bpf/prog: test/bpf/prog.c src/table.c src/entry.c src/publish.c \
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
 		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf
 
-UNITS = bpfroute.service bpfroute-server.path bpfroute-server.service \
-	bpfroute-client.path bpfroute-client.service
-
 install: bpfroute shadowsocks
 	install -Dm755 bpfroute $(DESTDIR)$(PREFIX)/bin/bpfroute
 	install -Dm755 shadowsocks $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/lib/systemd/system \
-		$(UNITS:%=systemd/%)
+		systemd/bpfroute.service
 	install -Dm644 systemd/bpfroute.sysusers \
 		$(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf
 	install -Dm644 systemd/bpfroute.tmpfiles \
@@ -179,7 +181,7 @@ install: bpfroute shadowsocks
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
 	      $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks \
-	      $(UNITS:%=$(DESTDIR)$(PREFIX)/lib/systemd/system/%) \
+	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
 	      $(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute \
@@ -188,7 +190,7 @@ uninstall:
 
 clean:
 	rm -f bpfroute shadowsocks shadowsocks-san test/ss/unit test/ss/fuzz \
-	      test/ss/origin.bpf.o \
+	      test/ss/confine test/ss/origin.bpf.o \
 	      src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
 	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)

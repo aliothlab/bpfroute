@@ -36,12 +36,6 @@ def own(prefix="", flags=""):
     return [l.split()[3].split("/")[0] for l in lines if "tentative" not in l and l.split()[3].startswith(prefix)]
 
 
-def known():
-    """The addresses that the programs take for this host's."""
-    return {socket.inet_ntop(socket.AF_INET6, bytes(int(b, 16) for b in e["key"]))
-            for e in json.loads(sh("bpftool -j map dump name local_addrs") or "[]")}
-
-
 def out_of(got):
     return m.group(1) if (m := re.search(r"src=(\S+)", got)) else got
 
@@ -217,7 +211,7 @@ def tests_gone():
         for pid, r in kids:
             os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
     os.kill(server[0], signal.SIGKILL); os.waitpid(server[0], 0); os.close(server[1])
-    until(lambda: bool(sh("ip -n c1 -6 route show default")) and "192.168" in sh("ip -4 addr show dev vz-nspawn"), True, 20)
+    until(lambda: bool(bridge()) and bridge() in sh("ip -n c1 -6 route show default") and "192.168" in sh("ip -4 addr show dev vz-nspawn"), True, 30)
     readdress(); rig.gateway = gateways()
 
 
@@ -262,8 +256,8 @@ def advertised(kept):
     case("IP6-01")
     got = until(lambda: len(own(FIRST)) >= 2 and ROUTER in sh("ip -6 route show default"), True, 30)
     check("a stable and a temporary address, and the router is a link-local one", got, (own(FIRST), sh("ip -6 route show default")))
-    time.sleep(1)
-    check("the programs know every one of them", set(own(FIRST)) <= known(), (own(FIRST), known()))
+    got = until(lambda: set(own(FIRST)) <= known(), True, 10)
+    check("the programs know every one of them", got, (own(FIRST), known()))
     temporary = own(FIRST, "temporary")
     near("host", HOST_DEFAULT, CN[6], 80, FIRST, wanted=temporary)
     near("host by group", HOST_DIRECT, FOREIGN[6], 80, FIRST, wanted=temporary)
@@ -284,7 +278,8 @@ def advertised(kept):
         os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
 
     case("IP6-03")
-    sh(f"ip -6 addr add {FIRST}::dead/64 dev eth0"); time.sleep(2.5)
+    sh(f"ip -6 addr add {FIRST}::dead/64 dev eth0")
+    until(lambda: "dadfailed" in sh(f"ip -6 addr show dev eth0 to {FIRST}::dead"), True, 10)
     state = sh(f"ip -6 addr show dev eth0 to {FIRST}::dead")
     check("an address that another machine has: the kernel does not use it", "dadfailed" in state, state)
     check("and the programs do not take it for this host's", f"{FIRST}::dead" not in known(), known())
@@ -409,7 +404,7 @@ def lan():
     case("IP6-13")
     victim = sh("ip -n c2 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")
     mine = sh("ip -n c1 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1"); rig.world.mark()
-    at(C1, spoofed6, mine, 20223, FOREIGN[6], 80); at(C1, spoofed6, mine, 20223, CN[6], 80); time.sleep(0.4); seen = rig.world.new()
+    at(C1, spoofed6, mine, 20223, FOREIGN[6], 80); at(C1, spoofed6, mine, 20223, CN[6], 80); seen = arrived(lambda seen: len(seen) >= 2)
     check("what c1 builds itself, from its own address, arrives", len(seen) == 2, seen)
     for what, claimed in (("an address outside", CN[6]), ("this host's", own(FIRST)[0]), ("one on no interface", "fd77::7")):
         rig.world.mark()
@@ -424,7 +419,7 @@ def lan():
     check("a link-local source does not leave the link", not seen, seen)
     here = sh("ip -6 -o addr show vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
     refusals = lambda: int(re.search(r"^rp_filter +(\d+)", sh("bpfroute stat"), re.M).group(1))
-    before = refusals(); got = at(C1, spoofed6, here, 20226, own(FIRST)[0], find_relay()); time.sleep(0.4)
+    before = refusals(); got = at(C1, spoofed6, here, 20226, own(FIRST)[0], find_relay()); until(refusals, before + 1, 5)
     check("c1 claims to be this host on the link: refused", got == "sent" and refusals() == before + 1, (got, before, refusals()))
     for v, dst in (("tcp", tcp), ("udp", udp)):
         got = at(C1, dst, victim, 20299)
@@ -484,8 +479,8 @@ def changes():
     advertise([(FIRST, 40, 0), (SECOND, 60, 40)])
     got = until(lambda: len(own(SECOND)) >= 2 and not own(FIRST, "-deprecated"), True, 30)
     check("the network renumbers: new addresses, the old ones are deprecated", got, sh("ip -6 -o addr show dev eth0 scope global"))
-    time.sleep(1)
-    check("the programs know old and new", set(own()) <= known(), (own(), known()))
+    got = until(lambda: set(own()) <= known(), True, 10)
+    check("the programs know old and new", got, (own(), known()))
     for what, (f, _) in flows.items():
         got = out_of(f.again())
         check(f"open: {what}: goes on from where it was", got == begun[what], (begun[what], got))
@@ -499,8 +494,8 @@ def changes():
     direct = lambda f: l3(f)[1] in (6, 17) and socket.inet_pton(socket.AF_INET6, FOREIGN[6]) in l3(f)[2:4]
     leaked = heard("w", "eth0", direct, lambda: None)
     got = until(lambda: not own(FIRST), True, 60)
-    check("the old addresses are gone", got, own()); time.sleep(1)
-    check("and the programs have forgotten them", not known() & set(old), known())
+    check("the old addresses are gone", got, own()); got = until(lambda: not known() & set(old), True, 10)
+    check("and the programs have forgotten them", got, known())
     leaked += heard("w", "eth0", direct, lambda: [f.again() for f, dst in flows.values() if dst == FOREIGN[6]])
     check("what was open through a proxy: nothing of it is seen on the uplink", not leaked, leaked)
     for f, _ in flows.values():
@@ -537,7 +532,7 @@ def alone():
         for o in kept:
             text = open(of_client(o)).read()
             open(of_client(o), "w").write(text.replace(f"server = {EXIT[o][4]}:", f"server = [{EXIT[o][6]}]:") if OWN else text.replace(EXIT[o][4], EXIT[o][6]))
-            sh(f"systemctl restart {'bpfroute' if OWN else local_unit(o)}")
+            sh(f"systemctl restart {'bpfroute' if OWN else client_of(o)}")
         until(lambda: "10.99" not in sh("ip -4 addr show dev eth0") and bool(own(SECOND)), True, 20); time.sleep(2)
         check("the uplink has no IPv4", not sh("ip -4 route show default"), sh("ip -4 route show"))
         for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
@@ -553,4 +548,4 @@ def alone():
         resolved_by("c1", C1, rig.gateway["c1"][6], "example.com", PUBLIC_DNS, "main", "tcp", SITE[4])
     finally:
         for o, text in kept.items():
-            open(of_client(o), "w").write(text); sh(f"systemctl restart {'bpfroute' if OWN else local_unit(o)}")
+            open(of_client(o), "w").write(text); sh(f"systemctl restart {'bpfroute' if OWN else client_of(o)}")

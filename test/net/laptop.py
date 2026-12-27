@@ -19,7 +19,7 @@ laptop = open(sys.argv[1]).read().replace("VPS-IPV4 VPS-IPV6", " ".join(servers)
 try:
     open(CONF, "w").write(laptop)
     print(sh("bpfroute check; echo check=$?"))
-    sh("systemctl stop shadowsocks-rust-local@hk; systemctl restart bpfroute"); time.sleep(2)
+    sh("systemctl stop shadowsocks-rust-local@hk"); restart()
 
     case("LAPTOP-01")
     section(os.path.basename(sys.argv[1]))
@@ -58,5 +58,5 @@ finally:
         if os.path.isdir(scope[1]):
             os.rmdir(scope[1]); os.rmdir(os.path.dirname(scope[1]))
     open(CONF, "w").write(kept)
-    sh("systemctl start shadowsocks-rust-local@hk; systemctl restart bpfroute")
+    sh("systemctl start shadowsocks-rust-local@hk"); restart()
 sys.exit(lib.report(time.time() - started))

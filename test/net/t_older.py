@@ -167,7 +167,7 @@ def tests_older():
         stop()
         open(conf, "w").write(kept.replace("\tproc(probe-proc)", "\tunit(older-unit.service) -> proton\n\tproc(probe-proc)")
                               .replace("dns {\n", "dns {\n\tunit(older-unit.service) -> pass\n"))
-        sh("systemctl start bpfroute"); time.sleep(2)
+        start()
         st = Stream(); st.read(1.5)
 
         def come_in(rows, port, proto):
@@ -183,7 +183,7 @@ def tests_older():
         for proto, v in both:
             client("a service from before", 5210, proto, v, (py, server.pid))
         for unit, tunnel, port in (("main", 7001, 10000), ("proton", 7101, 10001)):
-            pid = int(sh(f"systemctl show -p MainPID --value {server_unit(unit)}"))
+            pid = pid_of(server_of(unit))
             for proto in ("tcp", "udp"):
                 at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel)
                 rows = come_in(st.read(1.5), port, proto)
@@ -226,11 +226,11 @@ def tests_older():
             stop()
             maker = held(HOST_DEFAULT, list)
             maker.calls.send((keep_opening, (5220, LAST, 0.02)))
-            sh("systemctl start bpfroute")
-            got = maker.calls.recv(); time.sleep(1.5)
+            start()
+            got = maker.calls.recv()
             st = Stream(); st.read(1.5)
             at(PHONE, knock, HOST[4], 5220, LAST)
-            rows = [e for e in st.read(4) if e["t"] == "begin" and e["dir"] == "in" and 5220 <= e["dport"] <= LAST]
+            rows = [e for e in st.read(4, lambda rows: sum(e["t"] == "begin" and e.get("dir") == "in" and 5220 <= e["dport"] <= LAST for e in rows) >= 2 * (LAST - 5219)) if e["t"] == "begin" and e["dir"] == "in" and 5220 <= e["dport"] <= LAST]
             check("services begun one after another while the programs were being attached: each is known",
                   got == "opened" and len(rows) == 2 * (LAST - 5219) and {(e["proc"], e["pid"]) for e in rows} == {(py, maker.pid)},
                   (got, len(rows), {(e["proc"], e["pid"]) for e in rows}))
@@ -242,4 +242,4 @@ def tests_older():
             p.kill(); p.wait()
         sh(f"kill {lower} {heir}; systemctl stop older-activated.socket older-activated older-unit")
         open(conf, "w").write(kept)
-        sh(rig.reload); time.sleep(1)
+        restart()

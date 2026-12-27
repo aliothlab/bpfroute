@@ -1,6 +1,6 @@
 # bpfroute
 
-分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出站，决定在内核（BPF）里做。它不解析域名，不改流量的内容。Shadowsocks 2022 的服务端和客户端是另外两个没有特权的进程，写进配置才有；别的代理照样可以接。
+分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出站，决定在内核（BPF）里做。它不解析域名，不改流量的内容。Shadowsocks 2022 的服务端和客户端是它带起的两个没有特权的进程，写进配置才有；别的代理照样可以接。
 
 ## 安装
 
@@ -24,7 +24,7 @@ make check
 sudo make install
 ```
 
-装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）；还有 `/usr/lib/bpfroute/shadowsocks`、`bpfroute-server.service`、`bpfroute-client.service` 和它们的两个用户，配置里用到时才启动，不用自己启用。
+装下 `/usr/bin/bpfroute`、`bpfroute.service`、`/var/lib/bpfroute/`，和一份什么都不分的 `/etc/bpfroute/bpfroute.conf`（只有一个直连出站；已有配置时不覆盖）；还有 `/usr/lib/bpfroute/shadowsocks` 和它的两个用户，配置里用到 Shadowsocks 时由 `bpfroute` 启动，没有别的服务要管。
 
 还有 bash、zsh、fish 的补全，在各自规定的目录里：Tab 补全子命令，`run` 和 `check` 后面补全文件，`route` 后面补全这台机器知道的主机名。bash 要装 `bash-completion` 才会去读它（zsh 要在 `.zshrc` 里启用过 `compinit`），开着的终端要重新打开。
 
@@ -321,8 +321,8 @@ bpfroute check
 | | 内核里的程序、表、规则、路由 | 流量 |
 | --- | --- | --- |
 | `systemctl stop bpfroute` | 全部还原，见上表 | 直连 |
-| `systemctl restart bpfroute` | 不动，新的装好后逐个替换 | 照常分流，开着的连接不断 |
-| 进程崩溃、被杀，配置写错起不来 | 不动，每 5 秒自动重启 | 同上，这期间不回答 DNS 查询 |
+| `systemctl restart bpfroute` | 不动，新的装好后逐个替换 | 照常分流，开着的连接不断；经自带的 Shadowsocks 服务端、客户端的断开，几秒后恢复，这期间不会改为直连 |
+| 进程崩溃、被杀，配置写错起不来 | 不动，每 5 秒自动重启 | 照常分流，开着的连接不断；这期间不回答 DNS 查询，自带的 Shadowsocks 服务端、客户端也不在，判为走它们的被拒绝。所以重启之前先 `bpfroute check` |
 | 关机、重启机器 | 不动，守护进程等别的程序都结束了才退出 | 照常分流，直到最后 |
 | 关机、重启机器，恰好在它崩溃之后、或者起不来的时候 | 随 systemd 结束而消失 | 还没有结束的程序直连 |
 
@@ -350,7 +350,7 @@ bpfroute check && systemctl restart bpfroute
 sudo systemctl restart bpfroute
 ```
 
-重启期间内核里的程序和状态不动，已有的连接不断，没有流量绕过。守护进程停着时分流照常，有四件事等它回来：被接管的 DNS 查询没人回答；sslocal 重启后 UDP 出站的登记；新出现的网卡和本机新拿到的地址；被删掉的路由规则。
+重启期间内核里的程序和状态不动，已有的连接不断（经自带的 Shadowsocks 服务端、客户端的除外，它们跟着重启），没有流量绕过。守护进程停着时分流照常，有四件事等它回来：被接管的 DNS 查询没人回答；sslocal 重启后 UDP 出站的登记；新出现的网卡和本机新拿到的地址；被删掉的路由规则。
 
 一个出站的名字、端口或 `owner` 变了，内核里经它走的流就作废：LAN 主机的 TCP 连接断开重连，本机的不受影响。别的出站、出站的顺序都不影响。记下的是名字，所以换了配置之后，已经查过的名字立刻按新的 `domain()` 条件算，不用再查一次。
 
@@ -487,11 +487,11 @@ sudo systemctl stop bpfroute
 
 ## 服务的权限
 
-`bpfroute.service` 只留 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，系统调用限制在 `@system-service` 和 `bpf`，文件系统只读。转发 TCP 查询的子进程先放掉从父进程带来的映射（只剩一页计数）和描述符，丢掉全部权限，连上上游之后用 seccomp 把自己限制到读和写；答案里的地址交给守护进程记。
+`bpfroute.service` 只留 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，系统调用限制在 `@system-service` 和 `bpf`，文件系统只读。配置里有自带的 Shadowsocks 时，守护进程另外留着启动它们要的 `CAP_SETUID`、`CAP_SETGID`、`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW`；没有时启动后就丢掉。转发 TCP 查询的子进程先放掉从父进程带来的映射（只剩一页计数）和描述符，丢掉全部权限，连上上游之后用 seccomp 把自己限制到读和写；答案里的地址交给守护进程记。
 
 监测是另一个子进程：只带着事件流和记答案的那条管道，另外以只读方式打开流、记下的地址和计数这几张表；绑好监听端口后设 `no_new_privs`，用 Landlock 把文件系统收到只读的 `/run/dbus` 和 GeoIP 数据库所在目录、只能列目录的 `/sys/fs/cgroup`，禁止再绑定或连接任何 TCP、UDP 端口，然后丢掉全部权限。其中任何一步失败它就退出，不会不受限地跑。
 
-服务端和客户端各有自己的用户，监听之后放掉全部权限，不能读守护进程的任何东西，见 [doc/shadowsocks.md](doc/shadowsocks.md)。
+服务端和客户端是守护进程的另外两个子进程，运行的是另一个程序，各有自己的用户；监听之后放掉全部权限，用 seccomp 和 Landlock 把自己关起来，不能读守护进程的任何东西，见 [doc/shadowsocks.md](doc/shadowsocks.md)。
 
 不要给它加 `MemoryMax=`：每个套接字的那一小块状态记在这个服务的内存账上。
 

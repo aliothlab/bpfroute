@@ -2,15 +2,19 @@
 #define pr_fmt(fmt) "net: " fmt
 #include <arpa/inet.h>
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include "confine.h"
 #include "log.h"
 #include "net.h"
 
+int starter = -1;
 static int helper = -1;
 
 const char *show(const struct sockaddr_in6 *a)
@@ -37,10 +41,28 @@ void set(int fd, int level, int option, int value)
 				    strerror(errno));
 }
 
+/* Whether to try again. */
+static bool absent(const char *what, const char *name,
+		   const struct sockaddr_in6 *at, bool *said)
+{
+	struct pollfd gone = { .fd = starter, .events = POLLIN };
+
+	if (errno != EADDRNOTAVAIL)
+		return false;
+	if (!*said)
+		pr_warn("%s '%s': %s is not an address of this machine, waiting for it",
+			what, name, show(at));
+	*said = true;
+	if (poll(&gone, 1, 1000) > 0)
+		exit(0);
+	return true;
+}
+
 int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
 	       const char *what, const char *name)
 {
 	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	bool said = false;
 	int on = 1;
 
 	if (fd < 0)
@@ -57,11 +79,12 @@ int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
 	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)))
 		die("%s '%s': IPV6_TRANSPARENT: %s, it needs CAP_NET_RAW", what,
 		    name, strerror(errno));
-	if (bind(fd, (const void *)at, sizeof(*at)) ||
-	    (type == SOCK_STREAM && listen(fd, SOMAXCONN)))
-		die("%s '%s': %s %s: %s", what, name,
-		    type == SOCK_STREAM ? "tcp" : "udp", show(at),
-		    strerror(errno));
+	while (bind(fd, (const void *)at, sizeof(*at)) ||
+	       (type == SOCK_STREAM && listen(fd, SOMAXCONN)))
+		if (!absent(what, name, at, &said))
+			die("%s '%s': %s %s: %s", what, name,
+			    type == SOCK_STREAM ? "tcp" : "udp", show(at),
+			    strerror(errno));
 	return fd;
 }
 
@@ -135,6 +158,7 @@ static void helper_run(int ask)
 	struct sockaddr_in6 at;
 	int fd;
 
+	confine_helper();
 	while (read(ask, &at, sizeof(at)) == sizeof(at)) {
 		union passed passed = {};
 		struct iovec v = { &fd, sizeof(fd) };

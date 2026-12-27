@@ -323,10 +323,13 @@ def tests_must():
     pid = sh(f"systemctl show -P MainPID {rig.daemon}")
     sh(f"kill -9 {pid}"); time.sleep(0.5)
     for who, src in both:
-        goes(f"{who}, the daemon killed", src, "hk")
+        if not OWN:
+            goes(f"{who}, the daemon killed", src, "hk")
+        for v in (4, 6) if OWN else ():
+            refused_or(f"{who}, the daemon killed and with it the client of hk:", src, LEARNED[v], 80, "hk")
     got = wait_for(lambda: "ERR" * (sh(f"systemctl is-active {rig.daemon}") != "active") or "active", 60)
     check("it is started again", got == "active" and sh(f"systemctl show -P MainPID {rig.daemon}") != pid, got)
-    time.sleep(2); rig.relay = find_relay()
+    start(); rig.relay = find_relay()
     for who, src in both:
         goes(f"{who}, the next daemon", src, "hk")
         ask(src, plain)
@@ -458,7 +461,7 @@ def tests_constant():
 def tests_server():
     section("8  clients of this host's ssserver")
     case("SRV-01")
-    sh(f"systemctl restart {server_unit('main')} {server_unit('proton')}"); time.sleep(2)  # forgets the names it resolved
+    renew(server_of("main"), server_of("proton"))  # forgets the names it resolved
     tunnel = lambda port, proto="tcp": at(PHONE, tcp, "127.0.0.1", port, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", port)
     for port, proto, dst, out in ((7001, "tcp", "8.8.8.8:80", "main"), (7001, "udp", "8.8.8.8:80", "main"),
                                   (7002, "tcp", "220.181.38.148:80", "direct"), (7002, "udp", "220.181.38.148:80", "direct"),
@@ -482,7 +485,7 @@ def tests_server():
     server = os.fork()
     if server == 0:
         serve(5201)
-    time.sleep(0.3)
+    until(lambda: {("tcp", "5201"), ("udp", "5201")} <= heard_in(), True, 10)
     for v in (4, 6):
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             got = at(PHONE, fn, HOST[v], 5201)
@@ -597,7 +600,7 @@ def tests_service():
     section("18  a service of this host answers a LAN host from the address it asked")
     case("SVC-01")
     held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 20123), ("0.0.0.0", 20124))]
-    time.sleep(0.5)
+    until(lambda: {("udp", "20123"), ("udp", "20124")} <= heard_in(), True, 10)
     # the firewall of this environment lets a container reach nothing on the host but the DNS
     sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport { 20123, 20124 } accept')
     try:

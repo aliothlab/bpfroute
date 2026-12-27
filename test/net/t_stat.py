@@ -34,28 +34,28 @@ def tests_stat():
     check("connections and queries that go well, or are refused by a rule: nothing goes up", not raised(was), raised(was))
 
     case("STAT-04")
-    away(local_unit("main")); time.sleep(0.5)
+    away(client_of("main"))
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             was = stat(); at(src, fn, FOREIGN[4], 80); got = raised(was)
             check(f"no proxy, {who} {proto}: no_proxy, nothing else", list(got) == ["no_proxy"], got)
     was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], unique("example.com"), 1, "tcp"); got = raised(was)
     check("no proxy, a query over tcp: the resolver was not reached", got.get("relay_failed") == 1 and set(got) == {"relay_failed", "no_proxy"}, got)
-    again(local_unit("main")); time.sleep(2)
+    again(client_of("main"))
     was = stat(); at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("the proxy is back: nothing goes up", not raised(was), raised(was))
 
     case("STAT-05")
-    was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], "silent." + unique("example.com")); time.sleep(7); got = raised(was)
+    was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], "silent." + unique("example.com")); until(lambda: bool(raised(was)), True, 15); time.sleep(1); got = raised(was)
     check("a resolver that does not answer: one timeout for each time it was asked", set(got) == {"relay_timeout"}, got)
-    was = stat(); at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.s{n}.example.com")); time.sleep(8); got = raised(was)
+    was = stat(); at(C1, flood, FOREIGN[4], 400, lambda n: asking(f"silent.s{n}.example.com")); until(lambda: raised(was).get("relay_timeout", 0) >= 128, True, 20); got = raised(was)
     check("400 queries of a container at once: 128 wait, the others are over the limit",
           got == {"relay_timeout": 128, "relay_busy": 272}, got)
-    before = stat(); sh("systemctl restart bpfroute"); time.sleep(2); now = stat()
+    before = stat(); restart(); now = stat()
     check("a restart does not start them anew", all(now[k] >= before[k] for k in now), (before, now))
 
     case("STAT-06")
-    pid = sh(f"pgrep -P {sh('systemctl show -p MainPID --value bpfroute')}")
+    pid, = monitors()
     st = Stream(); rows = st.read(1.5)
     check("nothing is lost: nothing is said of it", not [e for e in rows if e["t"] == "lost"], rows[-1:])
     qname = unique("example.com"); at(HOST_DEFAULT, dns, FOREIGN[4], qname)

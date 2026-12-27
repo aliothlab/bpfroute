@@ -92,6 +92,7 @@ src/
   entry.c  读内核里的程序写的哈希表  publish.c  写守护进程自己的
   sweep.c  删掉没有用了的记录，表满了让谁让位
   stats.c  失败计数：读内核的，记守护进程自己的
+  shadowsocks.c 带起服务端和客户端，把配置交给它们  ss/ 它们自己的程序，见 shadowsocks.md
   conf.c   配置语言      table.c  地址表  vcalloc.h 没写过就不占内存的数组
   dns.c    转发 DNS 查询  cache.c  答案的缓存  records.c  谁问到了哪个地址
   monitor.c 监测：把事件变成 monitor.md 写定的格式  monitor.html 网页，分类和排布都在这里
@@ -347,7 +348,7 @@ BPF 程序在进程上下文可以被抢占，在软中断里会和自己在别�
 | LAN 主机直接访问代理端口或转发器 | `proxy_sk_lookup`：LAN 主机对代理端口一律丢弃；转发器只收本程序送来的 |
 | LAN 主机用分片、扩展头、VLAN 叠加藏起端口 | `packet.h`：看不到端口就不放行 |
 | LAN 主机用查询占满转发器 | 一半的名额只给本机 |
-| 从公网攻破服务端 | 它是另一个进程，用户没有任何特权，只有 `inbound` 的密钥（[shadowsocks.md](shadowsocks.md)） |
+| 从公网攻破服务端 | 它是另一个进程、另一个程序，用户没有任何特权，系统调用只有一张名单，只有 `inbound` 的密钥（[shadowsocks.md](shadowsocks.md)） |
 | 本机用户冒充一台设备，或者占住服务端的端口 | `take_origin` 只收服务端的用户；`post_bind` 不让别人绑定这个端口，服务端没在运行时也一样 |
 | 本机用户冒充代理 | `owner`；登记表里只有它的套接字 |
 | 本机用户占住转发器的端口收别人的查询 | `post_bind`：非 root 不能在本机地址上绑定这个端口，守护进程停着时也一样 |

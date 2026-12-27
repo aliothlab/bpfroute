@@ -21,9 +21,7 @@ struct client {
 	struct key key;
 };
 
-/* file: the number of the file that it was read from, 0 if that is not said */
 struct conf {
-	unsigned long long file;
 	bool origin;
 	struct server *servers;
 	int nservers;

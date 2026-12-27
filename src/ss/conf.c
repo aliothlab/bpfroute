@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* file = INODE
- * origin = yes
+/* origin = yes
  * server NAME {
  *	listen = PORT | ADDRESS:PORT
  *	key    = BASE64
@@ -172,7 +171,7 @@ void conf_read(const char *file)
 
 	path = file;
 	line = 0;
-	f = fopen(file, "re");
+	f = strcmp(file, "-") ? fopen(file, "re") : stdin;
 	if (!f)
 		die("config: %s: %s", file, strerror(errno));
 	while (fgets(buf, sizeof(buf), f)) {
@@ -232,8 +231,6 @@ void conf_read(const char *file)
 			if (strcmp(value, "yes") && strcmp(value, "no"))
 				bad("origin is yes or no");
 			conf.origin = !strcmp(value, "yes");
-		} else if (!strcmp(s, "file")) {
-			conf.file = strtoull(value, NULL, 10);
 		} else {
 			bad("unknown '%s', expected origin, server, client", s);
 		}

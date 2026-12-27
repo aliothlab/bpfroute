@@ -13,7 +13,12 @@
 const char *show(const struct sockaddr_in6 *a);
 
 void set(int fd, int level, int option, int value);
-/* Bound, and listening if it is a stream. Ends the program if it cannot be. */
+/* A pidfd of the process that started this one, or -1. */
+extern int starter;
+
+/* Bound, and listening if it is a stream. Waits for an address that is not there
+ * yet, as before the network is up. Ends the program if it cannot be.
+ */
 int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
 	       const char *what, const char *name);
 /* An address that nobody is let to through a server: it is this machine's own

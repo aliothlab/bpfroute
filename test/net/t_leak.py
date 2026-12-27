@@ -1,7 +1,7 @@
 """That nothing is held for ever: the same traffic again and again takes no more memory."""
 from lib import *
 from t_monitor import Stream, page
-from t_shadowsocks import SERVICES, Tunnels
+from t_shadowsocks import USERS, Tunnels
 
 TABLES = ("host_flows", "lan_flows", "tcp_redirects", "dns_nat", "dns_query_src", "udp_local_addrs", "frag_verdicts")
 
@@ -44,16 +44,16 @@ def datagrams_by(port, n):
     return "sent"
 
 
-def anonymous(service):
-    """kB of each process of a service that no file backs."""
+def anonymous(what):
+    """kB of each process that no file backs, of those whose command line begins so."""
     return [int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
-            for pid in sorted(map(int, open(f"/sys/fs/cgroup/system.slice/{service}.service/cgroup.procs").read().split()))]
+            for pid in map(int, sh(f"pgrep -f '^{what}'").split())]
 
 
 def held():
     """kB of the daemon and of the monitor that no file backs, and of the service in the kernel."""
     group = f"/sys/fs/cgroup/system.slice/{rig.daemon}.service"
-    return *anonymous(rig.daemon), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
+    return *anonymous(f"/usr/bin/{rig.daemon}$"), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
 
 
 def sizes():
@@ -80,6 +80,10 @@ def tests_leak(fill=6000, warm=3, rounds=6):
         check(f"{fill} names, more than are kept, are answered", got > fill * 0.95, got)
     got = sh(f"journalctl -u {rig.daemon} -o cat _PID=$(systemctl show -P MainPID {rig.daemon}) | grep -c failed")
     check("every answer is recorded", got == "0", got)
+    # what the monitor has room for it takes page by page, until each place was used once: 8192 of this host, as many of others
+    for _ in range(5):
+        for src, _ in askers:
+            at(src, burst, CN[4], 443, 2000); watching.read(0.5)
     seen = []
     for n in range(warm + rounds):
         one_round(askers, n * 800); watching.read(3); seen.append(held())
@@ -111,7 +115,7 @@ def tunnelled(rounds=5):
                 far.ask(t); far.ask(t, "udp")
             at(HOST_DEFAULT, burst, FOREIGN[4], 443, 300); at(HOST_DEFAULT, datagrams, n * 400, 400)
             if n % rounds == rounds - 1:
-                time.sleep(200); left.append([sum(anonymous(s)) for s in SERVICES])
-    for who, (first, last) in zip(SERVICES, zip(*left)):
+                time.sleep(200); left.append([sum(anonymous(u + " ")) for u in USERS])
+    for who, (first, last) in zip(USERS, zip(*left)):
         check(f"{who}: what is left after {2 * rounds} rounds is no more than after {rounds}, and less than 4 MiB",
               last <= first + 128 and last < 4096, (first, last))

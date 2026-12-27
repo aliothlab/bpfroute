@@ -36,7 +36,6 @@ key = $key
 try "a server" "" <<< "$server"
 try "all there is, comments, blank lines, tabs" "" << END
 # comment
-	file = 18446744073709551615
 	origin = yes # another
 
 server 手机:"1"/a {

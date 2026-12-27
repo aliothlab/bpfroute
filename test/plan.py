@@ -68,9 +68,11 @@ def pattern(literal):
 
 
 said = []
-for path in sorted((root / "src").glob("*.c")):
+for path in sorted((root / "src").glob("*.c")) + sorted((root / "src/ss").glob("*.c")):
     text = path.read_text()
     prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
+    if path.parent.name == "ss":
+        prefix = "shadowsocks: " + prefix
     for call in re.finditer(r"^\t+(?:pr_(err|warn|notice|info|debug)(?:_ratelimited)?|log_line)(?=\()", text, re.M):
         literal = next(a for a in arguments(text[call.end():]) if '"' in a).strip()
         own = call[1] or literal.startswith("pr_fmt(")

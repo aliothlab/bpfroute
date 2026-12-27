@@ -639,15 +639,51 @@ def again_answers(dev, dst, port, gw):
 # ---- bookkeeping
 
 class Log:
+    """what world.py or dns.py has seen: a line of JSON each, written before it answers"""
     def __init__(self, path):
         self.path = path; self.mark()
 
     def mark(self):
-        self.pos = os.path.getsize(self.path)
+        self.pos = 0; self.pos = len(self.whole())
 
     def new(self):
-        with open(self.path) as f:
-            f.seek(self.pos); return [dict(kv.split("=", 1) for kv in l.split() if "=" in kv) for l in f]
+        """all since the mark"""
+        return [json.loads(l) for l in self.whole().splitlines()]
+
+    def whole(self):
+        """without the end of a line that is still being written"""
+        with open(self.path, "rb") as f:
+            f.seek(self.pos); text = f.read()
+        return text[:text.rfind(b"\n") + 1]
+
+
+LEVEL = {"3": "err", "4": "warning", "5": "notice", "6": "info", "7": "debug"}
+
+
+class Journal:
+    """What the daemon and its children say from now on, (level, text) each; the servers and clients of shadowsocks
+    apart, they start beside it. It is read on from the last entry that was read, never from a time."""
+    def __init__(self):
+        self.lines, self.proxies = [], []
+        self.cursor = json.loads(sh("journalctl --sync; journalctl -n 1 -o json"))["__CURSOR"]
+
+    def read(self):
+        for line in sh(f"journalctl --sync; journalctl -t bpfroute -u bpfroute -o json --after-cursor='{self.cursor}'").splitlines():
+            e = json.loads(line); self.cursor = e["__CURSOR"]
+            (self.proxies if e["MESSAGE"].startswith("shadowsocks: ") else self.lines).append((LEVEL[e["PRIORITY"]], e["MESSAGE"]))
+        return self.lines
+
+    def until(self, enough, seconds=30):
+        """Reads until that is so; whether it is."""
+        end = time.time() + seconds
+        while not (ok := enough(self.read())) and time.time() < end:
+            time.sleep(0.2)
+        return ok
+
+    def new(self):
+        """all since the last time"""
+        got = self.read(); self.lines = []
+        return got
 
 
 class rig:
@@ -761,14 +797,64 @@ def resolved_by(src_name, src, server, suffix, resolvers, out, proto="udp", answ
 # With OWN=1, as env.sh had it, bpfroute runs the servers and the clients of main and hk itself.
 OWN = bool(os.environ.get("OWN"))
 SERVER = "shadowsocks" if OWN else "ssserver"
-def local_unit(out): return "bpfroute-client" if OWN and out != "proton" else f"shadowsocks-rust-local@{out}"
-def away(unit): sh("systemctl stop " + f"{unit}.path " * unit.startswith("bpfroute-") + unit)   # the path unit would start it again
-def again(unit): sh("systemctl start " + f"{unit}.path " * unit.startswith("bpfroute-") + unit)
-def server_unit(which): return "bpfroute-server" if OWN else f"shadowsocks-rust-server@{which}"
+PROGRAM = "/usr/lib/bpfroute/shadowsocks"
+def client_of(out): return "bpfroute-client" if OWN and out != "proton" else f"shadowsocks-rust-local@{out}"
+def server_of(which): return "bpfroute-server" if OWN else f"shadowsocks-rust-server@{which}"
+def unit_of(proxy): return ("bpfroute" if proxy.startswith("bpfroute-") else proxy) + ".service"
+
+
+def pid_of(proxy):
+    """The process of a proxy, 0 if there is none. The helper of a client is younger."""
+    if proxy.startswith("bpfroute-"):
+        return int(sh(f"pgrep -o -f '^{proxy} '") or 0)
+    return int(sh(f"systemctl show -P MainPID {proxy}"))
+
+
+def away(proxy):
+    """It ends and does not come back: the one of bpfroute, because it cannot be run."""
+    if not proxy.startswith("bpfroute-"):
+        return sh(f"systemctl stop {proxy}")
+    os.rename(PROGRAM, PROGRAM + ".away"); sh(f"pkill -f '^{proxy} '"); until(lambda: pid_of(proxy), 0, 10)
+
+
+def again(proxy):
+    if proxy.startswith("bpfroute-"):
+        os.rename(PROGRAM + ".away", PROGRAM)
+    else:
+        sh(f"systemctl start {proxy}")
+    listening(proxy)
+
+
+def listening(proxy, was=0):
+    """Until it runs, as another process than it was, and listens."""
+    def there():
+        pid = pid_of(proxy)
+        return pid not in (0, was) and all(f"pid={pid}," in sh(f"ss -H{how}np") for how in ("lt", "lu"))
+    until(there, True, 20)
+
+
+def renew(*proxies):
+    before = {p: pid_of(p) for p in proxies}
+    for p in before:
+        sh(f"pkill -f '^{p} '" if p.startswith("bpfroute-") else f"systemctl restart {p}")
+    for p, was in before.items():
+        listening(p, was)
 
 
 def sh(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
+
+
+def refused_or(who, src, dst, port, out):
+    """While the daemon is away its own client is too; five seconds later both are back."""
+    for proto, fn in (("tcp", tcp), ("udp", udp)):
+        got = at(src, fn, dst, port)
+        check(f"{who} {proto} {dst}:{port} fails, or -> {out} once that is back", got.startswith("ERR") or got == "closed" or via(got, out, dst, port), got)
+
+
+def monitors():
+    """The processes of the monitor: one, or none."""
+    return sh(f"pgrep -P $(systemctl show -P MainPID {rig.daemon}) -f '^/usr/bin/{rig.daemon}'").split()
 
 
 def leave(sig="TERM"):
@@ -786,7 +872,45 @@ def soon():
 
 def back():
     """The daemon again after leave()."""
-    soon(); sh(f"systemctl start {rig.daemon}")
+    soon(); start()
+
+
+def start(how="start"):
+    """The daemon, and once it is ready what it starts after that: the page, the servers and the clients that its
+    configuration has. Whether it is ready."""
+    if subprocess.run(["systemctl", how, rig.daemon], capture_output=True).returncode:
+        return False
+    text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
+    ports = re.findall(r"^\s*monitor\s*\{[^}]*?listen\s*=\s*\S*?(\d+)$", text, re.M)
+    both = [p for block in re.findall(r"\{([^{}]*type\s*=\s*shadowsocks\b[^{}]*)\}", text) for p in re.findall(r"^\s*(?:listen|port)\s*=\s*\S*?(\d+)$", block, re.M)]
+    until(lambda: {("tcp", p) for p in ports + both} | {("udp", p) for p in both} <= heard_in(), True, 30)
+    return True
+
+
+def restart():
+    return start("restart")
+
+
+def arrived(enough):
+    """What the world has seen since the mark, once that is enough, or after five seconds."""
+    until(lambda: bool(enough(rig.world.new())), True, 5)
+    return rig.world.new()
+
+
+def heard_in(ns=None):
+    """The ports that somebody listens on."""
+    return {(l.split()[0], l.split()[4].rsplit(":", 1)[1]) for l in sh(f"ip netns exec {ns} ss -Hltun" if ns else "ss -Hltun").splitlines()}
+
+
+def known():
+    """The addresses that the programs take for this host's."""
+    return {socket.inet_ntop(socket.AF_INET6, bytes(int(b, 16) for b in e["key"]))
+            for e in json.loads(sh("bpftool -j map dump name local_addrs") or "[]")}
+
+
+def served(dev):
+    """The daemon has seen this interface and attached its programs."""
+    until(lambda: "tcx/" in sh(f"bpftool net show dev {dev}"), True, 10)
 
 
 def stop():
@@ -810,8 +934,7 @@ def reconfigured(change):
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     kept = open(path).read()
     open(path, "w").write(change(kept) if callable(change) else change)
-    sh(rig.reload); time.sleep(2)
-    rig.relay = find_relay()
+    restart(); rig.relay = find_relay()
     return kept
 
 
@@ -857,12 +980,25 @@ HOST_HK = (None, "tproxy-hk")
 HOST_PROTON = (None, "tproxy-proton")
 C1 = ("c1", None)       # container, like the host
 C2 = ("c2", None)       # container pinned to proton
+# What goes on while the daemon is started again: with OWN=1 the clients of main and hk end with it.
+STAYS, STAYS_HOST, STAYS_LAN = ("proton", HOST_PROTON, C2) if OWN else ("main", HOST_DEFAULT, C1)
 G = ("g", None)         # hotspot device
 PHONE = ("p", None)     # a machine on the internet; its sslocal tunnels (127.0.0.1:70xx) use this host's ssserver
 
 
+def bridge():
+    """The link-local address by which the containers have this host as their router."""
+    return sh("ip -6 -o addr show vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
+
+
 def readdress():
-    """networkd picks the bridge's network anew: the containers follow it"""
+    """networkd picks the bridge's network anew: the containers follow it. The bridge may have another link-local
+    address too, and what is routed through the last one, until it runs out half an hour later, goes nowhere."""
+    router = bridge()
+    for c in ("c1", "c2"):
+        for old in re.findall(r"via (\S+)", sh(f"ip -n {c} -6 route show default")):
+            if router and old != router:
+                sh(f"ip -n {c} -6 route del default via {old} dev host0")
     r = subprocess.run("ip -4 -o addr show vz-nspawn | awk '$4 ~ /^192/ {print $4}' | cut -d/ -f1",
                        shell=True, capture_output=True, text=True).stdout.split()
     if not r:
@@ -887,7 +1023,7 @@ def until(fn, want, seconds):
     """What fn returns once it is that, or after this long."""
     end = time.time() + seconds
     while (got := fn()) != want and time.time() < end:
-        time.sleep(1)
+        time.sleep(0.2)
     return got
 
 
@@ -920,7 +1056,7 @@ def started(cmd):
 
 
 def awaited(path):
-    for _ in range(100):
+    for _ in range(300):
         if os.path.exists(path) and os.path.getsize(path):
             return open(path).read()
         time.sleep(0.1)

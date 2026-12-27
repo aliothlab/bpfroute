@@ -6,38 +6,60 @@
 
 不做的：别的加密方法、旧协议、SIP023 的多用户标识、SOCKS5 和 HTTP 入口、插件、多路复用、多线程。
 
-## 三个进程
+## 三个进程，一个服务
 
-| 单元 | 用户 | 特权 | 做什么 |
+只有 `bpfroute.service`。守护进程按配置带起另外两个，都是同一个程序 `/usr/lib/bpfroute/shadowsocks`，只链接 libcrypto：
+
+| 进程 | 用户 | 特权 | 做什么 |
 | --- | --- | --- | --- |
-| `bpfroute.service` | root | `CAP_BPF` `CAP_PERFMON` `CAP_NET_ADMIN` | 分流。读整份配置，把服务端和客户端各自要知道的那一点写进 `/run/bpfroute/server.conf`、`client.conf` |
-| `bpfroute-server.service` | `bpfroute-server` | 监听之后没有 | 所有 `inbound` |
-| `bpfroute-client.service` | `bpfroute-client` | 主进程监听之后没有；一个不读网络数据的辅助进程留着 `CAP_NET_RAW` `CAP_NET_BIND_SERVICE` | 所有 `shadowsocks` 出站 |
+| `bpfroute` | root | `CAP_BPF` `CAP_PERFMON` `CAP_NET_ADMIN`；带着另外两个时多四项，见下面 | 分流。读整份配置，把另外两个各自要知道的那一点交给它们 |
+| `bpfroute-server` | `bpfroute-server` | 监听之后没有 | 所有 `inbound` |
+| `bpfroute-client` | `bpfroute-client` | 主进程监听之后没有；一个不读网络数据的辅助进程留着 `CAP_NET_RAW` `CAP_NET_BIND_SERVICE` | 所有 `shadowsocks` 出站 |
 
-服务端解析公网上任何人发来的数据，所以不能和管着全机网络的守护进程在一个进程里，也不和客户端在一起：它被攻破时，拿到的只有几个 `inbound` 的密钥和一个什么特权都没有的用户，拿不到远端服务器的密钥，也冒充不了客户端。客户端和守护进程分开是同一个道理。各占约 1.5 MB 内存。
+服务端解析公网上任何人发来的数据，所以不能和管着全机网络的守护进程在一个进程里，也不和客户端在一起：它被攻破时，拿到的只有几个 `inbound` 的密钥和一个什么特权都没有的用户，拿不到远端服务器的密钥，也冒充不了客户端。客户端和守护进程分开是同一个道理。
 
-后两个是同一个程序 `/usr/lib/bpfroute/shadowsocks`，只链接 libcrypto。
+另外执行一个程序，而不是 `fork()` 之后接着跑：守护进程的内存里有两边的密钥和全部配置，`fork()` 出来的带着一份副本，执行新的程序以后什么都不剩。守护进程也因此不装入 libcrypto。
 
 ### 什么时候启动和停止
 
-不用自己启用。`bpfroute.service` 带起两个 `.path` 单元，它们看着各自的配置文件：文件在而服务不在，就启动服务（`PathExists=`）。不用 `Wants=` 直接带服务，是因为它只在 `bpfroute.service` 启动的那一刻看一次：停掉后立刻再启动，服务可能还没来得及结束，systemd 以为已经在运行，等它结束以后就没有人再启动它。单独停掉一个要连 `.path` 一起停：`systemctl stop bpfroute-client.path bpfroute-client`。
-
 | | 服务端和客户端 |
 | --- | --- |
-| 配置里没有 `inbound`，或者没有 `shadowsocks` 出站 | 对应的那一个不存在：没有进程，没有文件；`inbound` 的内核程序也不装入 |
-| `systemctl restart bpfroute`，和它们有关的内容没变 | 不动，经过它们的连接不断 |
-| 内容变了，或者换了新版本 | 只有变了的那一个重启，1 秒左右，经过它的连接断开 |
+| 配置里没有 `inbound`，或者没有 `shadowsocks` 出站 | 对应的那一个不存在；`inbound` 的内核程序也不装入 |
+| `systemctl restart bpfroute` | 跟着重启，经过它们的连接断开；直连的和经别的代理的不断 |
 | `systemctl stop bpfroute` | 跟着停 |
-| 守护进程崩溃、被杀 | 不动 |
-| 它们自己崩溃、被杀 | 1 秒后重启。这期间判为走客户端的连接被拒绝，不会改为直连 |
+| 守护进程崩溃、被杀 | systemd 清掉它们，5 秒后一起回来。这期间判为走客户端的连接被拒绝，不会改为直连；直连的照常 |
+| 重启时配置有错，起不来 | 同上，直到配置改对。所以先 `bpfroute check` 再重启 |
+| 它们自己崩溃、被杀，或者内存不够时被内核杀掉（`OOMPolicy=continue`） | 守护进程 1 秒后再启动它，不到 10 秒又结束的隔 5 秒，一直试下去。另一个和分流都不受影响 |
 
-守护进程只在内容不同时才换掉文件（写好新的再 `rename()`）。服务用 inotify 看着那个目录，文件换了就结束，由 systemd 带着新的内容再启动；文件没了就以状态 3 结束，systemd 不再启动它。文件的第一行是它自己的 inode 编号，服务启动时拿它和目录里的比一次，所以在它开始看之前换掉的也不会漏。正要启动时文件没了，systemd 交给它的是单元里写着的一份空的（`SetCredential=`），它自己一看没有文件，照样以状态 3 结束，而不是启动失败。
+守护进程不等它们准备好就算启动完成：它在网络之前启动（`Before=network-pre.target`），那时 `inbound` 写的地址可能还没有。服务端碰到这种情况每秒再试一次，日志里写一行；所有 `inbound` 在一个进程里，等到齐了才一起开始。`/etc/resolv.conf` 也一样，每次查询之前看它换了没有。
+
+每个子进程拿着守护进程的一个 pidfd，那边一结束它就结束，所以在终端里手动运行、守护进程被强行杀掉时，也不会留下一个没人管的服务端。
+
+### 沙箱
+
+子进程从守护进程那里什么都不带：标准输入是它的配置，标准输出是日志，3 号是那个 pidfd，其余的描述符全部关掉；环境变量只有 `JOURNAL_STREAM`；换成自己的用户，不在别的组里。`bpfroute.service` 的限制照样管着它（只读的文件系统、没有设备、不能有新的特权、不能有可写又可执行的内存、按类别过滤的系统调用）。读完配置、开始监听以后，收到第一个字节之前，它再把自己关起来（`src/ss/confine.c`）：
+
+| | 服务端 | 客户端 | 客户端的辅助进程 |
+| --- | --- | --- | --- |
+| 特权 | 没有 | 没有 | `CAP_NET_RAW` `CAP_NET_BIND_SERVICE` |
+| 系统调用（seccomp），别的都是 `ENOSYS` | 收发、epoll、内存这些约四十个，和读文件的 | 同左，没有读文件的 | 七个和 `socket()` |
+| 套接字的种类 | 只有 `AF_INET6` | 只有 `AF_INET6` | 只有 `AF_INET6` |
+| 文件（Landlock） | 只能读 `/etc`、`/run` 下面的，为了 `resolv.conf` | 没有 | 没有 |
+| 再监听 TCP、向别的进程发信号、连接抽象的 Unix 套接字（Landlock） | 不能 | 不能 | 不能 |
+| 被别的进程调试、内存转储 | 不能 | 不能 | 不能 |
+
+和各用一个 systemd 单元相比，不一样的地方：
+
+- 守护进程多四项特权，只为启动它们：`CAP_SETUID`、`CAP_SETGID` 换用户，`CAP_NET_BIND_SERVICE`、`CAP_NET_RAW` 交给它们。不带着它们时，启动后马上丢掉；只有服务端时丢掉 `CAP_NET_RAW`。守护进程本来就有 `CAP_BPF` 和 `CAP_NET_ADMIN`，能改写全机的网络，多出来的主要是能换成别的用户。它不解析公网来的数据；读网页请求的监测进程、读 TCP 查询的进程照旧一项都没有。
+- 沙箱里最严的那一层是程序自己加的，不是 systemd 在它运行之前加的。从启动到加上之间，它只读过守护进程给的配置。
+- `/proc` 的内核参数和 `/proc` 里不是进程的部分（`ProtectKernelTunables=`、`ProcSubset=pid`）在它的文件系统里看得到，由 Landlock 和 seccomp 挡住。
+- `/tmp`、IPC 命名空间、cgroup 和守护进程是同一个。前两样用不到，打不开；cgroup 合在一起，`systemctl status` 里的内存和 CPU 是几个进程的和。
 
 ### 密钥
 
 - 每个密钥一个文件，要求属于 root、别人不能读写，否则 `bpfroute check` 报错。配置文件里只写路径，照旧可以让所有人读。
-- `/run/bpfroute/*.conf` 是 0600；systemd 用 `LoadCredential=` 交给服务，只有那个服务看得到，不在环境变量和命令行里。
-- 日志和报错从不显示密钥的内容。用过的缓冲区清零。崩溃时不存内存转储（`LimitCORE=0`），密钥在内存里。
+- 守护进程把密钥写进内存里的一个匿名文件（`memfd_create()`），封住以后作为标准输入交过去。不在任何目录里，不在环境变量和命令行里。它留着这个文件，再启动子进程时用：和内核里的程序用的是同一份配置，之后改了配置文件也不会两边对不上。
+- 日志和报错从不显示密钥的内容。用过的缓冲区清零。崩溃时不存内存转储，密钥在内存里。
 
 ## 内核怎样知道是哪台设备
 
@@ -59,7 +81,7 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_ORIGIN, &origin, sizeof(origin));
 
 **一台设备是什么。** 和本机在同一个网络上时是它的网卡地址：服务端向内核问（rtnetlink），不管设备用哪个 IPv4、IPv6 地址都一样，也和它直接经本机上网时是同一台，解析过的域名是同一份记录。从别的网络来的没有网卡地址，是它的 IPv4 地址，或者 IPv6 地址的前 64 位。几台设备在同一个路由器后面、共用一个 IPv4 地址连进来时，分不开；给它们各写一个 `inbound`。
 
-**域名。** 设备要的若是域名，由服务端去问 `/etc/resolv.conf` 里的地址；这个查询也带着声明，按 `dns` 段被接管，答案记给那台设备，`domain()` 照常。
+**域名。** 设备要的若是域名，由服务端去问 `/etc/resolv.conf` 里的地址，文件换了就用新的；这个查询也带着声明，按 `dns` 段被接管，答案记给那台设备，`domain()` 照常。
 
 ## 服务端怎样对待不该来的
 
@@ -70,7 +92,7 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_ORIGIN, &origin, sizeof(origin));
 | 10 秒没有完成第一个请求的连接 | 复位；这样的连接最多 1024 个，再多时关掉最老的 |
 | 别的用户想绑定 `inbound` 的端口 | 内核程序拒绝，服务端没在运行的时候也一样 |
 
-**防重放。** 盐记 60 秒，UDP 会话的包编号用 2048 宽的窗口（RFC 6479 的做法）。重启后没有这些记录，所以启动后的 60 秒里，时间戳早于启动时刻的请求一律拒绝。
+**防重放。** 盐记 60 秒，UDP 会话的包编号用 2048 宽的窗口（RFC 6479 的做法）。重启后没有这些记录，所以启动后的 60 秒里，时间戳早于启动时刻的请求一律拒绝。运行了多久按不受校时影响的时钟算：启动以后系统时间才校准的，也不会把人关在外面或者放进旧的。
 
 ## 程序的结构
 
@@ -78,7 +100,8 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_ORIGIN, &origin, sizeof(origin));
 
 | 文件 | |
 | --- | --- |
-| `main.c` `conf.c` `log.c` `loop.c` `net.c` | 启动和放弃特权；配置；日志；epoll 和定时器；监听、地址检查、辅助进程 |
+| `main.c` `conf.c` `log.c` `loop.c` `net.c` | 启动；配置；日志；epoll 和定时器；监听、地址检查、辅助进程 |
+| `confine.c` | 沙箱 |
 | `tcp.c` `udp.c` | 服务端和客户端 |
 | `proto.c` | 报文的格式：只处理内存，不碰套接字，模糊测试测它 |
 | `crypto.c` `blake3.c` | AES-256-GCM 用 libcrypto。BLAKE3 只用来导出密钥，输入不超过一个块，约 60 行，用作者公布的测试向量检查；Arch 的 libblake3 会带进 oneTBB 和 C++ 运行库 |
@@ -137,5 +160,5 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_ORIGIN, &origin, sizeof(origin));
 一条命令退回原来的样子（`@` 后面换成自己的名字）：
 
 ```bash
-sudo sh -c 'cp /etc/bpfroute/bpfroute.conf.rust /etc/bpfroute/bpfroute.conf; systemctl restart bpfroute; systemctl stop bpfroute-server bpfroute-client; systemctl enable --now shadowsocks-rust-local@main shadowsocks-rust-server@main'
+sudo sh -c 'cp /etc/bpfroute/bpfroute.conf.rust /etc/bpfroute/bpfroute.conf; systemctl restart bpfroute; systemctl enable --now shadowsocks-rust-local@main shadowsocks-rust-server@main'
 ```

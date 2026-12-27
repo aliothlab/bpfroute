@@ -2,7 +2,7 @@
 Description=Traffic splitting
 DefaultDependencies=no
 After=local-fs.target systemd-sysusers.service
-Wants=network-pre.target bpfroute-server.path bpfroute-client.path
+Wants=network-pre.target
 Before=network-pre.target
 StartLimitIntervalSec=0
 
@@ -18,10 +18,15 @@ PrivateBPF=yes
 FileDescriptorStoreMax=1
 RuntimeDirectory=bpfroute
 RuntimeDirectoryPreserve=yes
+# a server or client that was killed is started again by bpfroute
+OOMPolicy=continue
 MemoryTHP=disable
 LogLevelMax=info
 
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
+# only for the server and the client of shadowsocks: to become their users, and
+# what they have as such. Dropped at the start if there is neither.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -43,6 +48,7 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service bpf
 SystemCallFilter=~@resources @chown @clock @setuid
+SystemCallFilter=setgroups setresuid setresgid
 SystemCallErrorNumber=EPERM
 UMask=0077
 
