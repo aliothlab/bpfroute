@@ -587,9 +587,12 @@ static void parse_monitor(void)
 	close_block();
 }
 
+/* What the kernel lets an interface be called, net/core/dev.c:dev_valid_name()
+ * and __dev_alloc_name(): a % never stays, and \xa0 is a space to it.
+ */
 static bool interface_name(const char *s)
 {
-	return *s && strlen(s) < IF_NAMESIZE && !strchr(s, '/') &&
+	return *s && strlen(s) < IF_NAMESIZE && !strpbrk(s, "/:%\v\f\xa0") &&
 	       strcmp(s, ".") && strcmp(s, "..");
 }
 

@@ -57,6 +57,7 @@ check: export UBSAN_OPTIONS = halt_on_error=1
 
 check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/unit/conf.sh test/unit/conf-check
+	test/unit/ifname.sh test/unit/conf-check
 	test/unit/conf-fuzz $(CURDIR)/test/unit/conf 5000
 	test/unit/domain-check
 	test/unit/table-check 1
