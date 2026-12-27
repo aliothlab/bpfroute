@@ -451,7 +451,7 @@
 | SSS-10 | `server` 是一个域名，`/etc/hosts` 里没有；`server_resolver` 写的出站的 `dns` 是 systemd-resolved；是另一个 `direct`，写在 main 的前面、后面；`dns` 段里有 `dport(53) -> hijack` | 本机、容器经 main 照常；域名是从直连问的，问的是那个出站的 `dns`，别的 `direct` 的一次也没问，main 的服务器停着也问得到；`dns` 段不接管；日志有一行地址；守护进程自己不问，也不多监听什么 | R5 R7；[shadowsocks.md](shadowsocks.md) 的“服务器的地址” |
 | SSS-11 | 运行中把这个名字写进 `/etc/hosts`，再删掉；DNS 里是另一个地址 | 写进去就用它，不再问；删掉后 3 秒内改问 DNS；开着的 TCP、UDP 都不断；谁都没有重启；各有一行日志 | hosts(5)；同 SSS-09 |
 | SSS-12 | DNS 里的地址变了 | TTL 到了就换过去：开着的 TCP、UDP 不断，新的走新地址 | RFC 1035 3.2.1 |
-| SSS-13 | 启动时没有网络，也没有 DNS；后来有了 | `start` 照常成功，直连照常；走 main 的失败，绝不直连；有了以后，第一条连接就通 | R7 R8 |
+| SSS-13 | 启动时没有网络，也没有 DNS；后来有了，`eth0` 的 IPv6 地址也查完了重复 | `start` 照常成功，直连照常；走 main 的失败，绝不直连；有了以后，第一条连接就通 | R7 R8 |
 | SSS-14 | `check`：域名不在 `/etc/hosts` 里，有 `server_resolver`；没有网络；`server` 是地址或者在 `/etc/hosts` 里，没有 `server_resolver`；域名不在那里，又没有它；它是没有的出站、不是 `direct` 的、`dns = none` 的、一个地址；域名的最后一段全是数字 | 通过，不发一个包；一样通过；通过；其余都报错，说明原因和是哪个出站 | 设计；RFC 3696 2 |
 | SSS-15 | 问不到：没有这个名字 | 走 main 的失败，绝不直连；一行警告 | R7 W9 |
 | SSS-16 | 客户端被杀 | 新的重新问，照常 | R8 |

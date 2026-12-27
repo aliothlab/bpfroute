@@ -13,8 +13,9 @@ def place(a, port):
 def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
 
 def serve(c, peer, here, port):
+    """Never gives up by itself: a case can leave a connection behind that this host has closed without a word, and minutes
+    later its end here would be heard of in the middle of another one."""
     try:
-        c.settimeout(300)
         if port == 7:
             f = c.makefile("rwb", buffering=0)
             f.write(f"src={peer} dst={here}:{port}\n".encode())

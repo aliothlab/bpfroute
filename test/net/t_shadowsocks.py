@@ -696,8 +696,9 @@ def by_domain(kept):
             got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80); check("main fails", got.startswith("ERR"), got)
         finally:
             sh("ip link set eth0 up"); until(routes, [True, True], 30)
+        # the way is there before the address is, RFC 4862 5.4: until then the kernel takes that of another interface
+        until(lambda: sh("ip -6 -o addr show dev eth0 tentative"), "", 30)
         rig.relay = find_relay()
-        time.sleep(1)
         everywhere("there is a network, the first connection")
         silent = "silent.example.net"       # a resolver that says nothing
         reconfigured(conf(silent, "asking", THIRD)); check("nobody answers: both are there", *settled())
