@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "conf.h"
+#include "hosts.h"
+
+#define SPACE " \t\r\n"
+
+/* A line whose address is none, as one with an interface, does not count. */
+static bool line_has(char *line, const char *name, struct ip *ip)
+{
+	char *word, *rest;
+
+	line[strcspn(line, "#")] = '\0';
+	word = strtok_r(line, SPACE, &rest);
+	if (!word || !conf_parse_ip(word, ip))
+		return false;
+	while ((word = strtok_r(NULL, SPACE, &rest)))
+		if (!strcasecmp(word, name))
+			return true;
+	return false;
+}
+
+bool hosts_find(const char *path, const char *name, struct ip *ip)
+{
+	FILE *f = fopen(path, "re");
+	bool found = false;
+	char *line = NULL;
+	size_t size = 0;
+
+	if (!f)
+		return false;
+	while (!found && getline(&line, &size, f) >= 0)
+		found = line_has(line, name, ip);
+	free(line);
+	fclose(f);
+	return found;
+}

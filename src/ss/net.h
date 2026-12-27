@@ -30,6 +30,8 @@ bool net_itself(const struct client *c, const struct sockaddr_in6 *to);
 
 void tcp_init(void);
 void udp_init(void);
+/* The server of a client has another address. */
+void udp_moved(const struct client *c);
 
 /* The part that keeps its capabilities: it hands out UDP sockets that are bound
  * to an address of someone else, CAP_NET_RAW, and may be to a port below 1024,

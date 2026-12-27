@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "conf.h"
+#include "hosts.h"
 #include "log.h"
 
 #define MAPPED htonl(0xffff)
@@ -784,7 +785,8 @@ static void parse_inbound(struct conf_in *in)
 		fail("inbound %s: missing key", in->name.s);
 	for (other = conf->ins; other < in; other++)
 		if (other->listen.port == in->listen.port &&
-		    (everywhere(&other->listen.ip) || everywhere(&in->listen.ip) ||
+		    (everywhere(&other->listen.ip) ||
+		     everywhere(&in->listen.ip) ||
 		     !memcmp(&other->listen.ip, &in->listen.ip,
 			     sizeof(in->listen.ip))))
 			fail("inbound %s: listens where %s does", in->name.s,
@@ -820,9 +822,26 @@ static void parse_inbounds(void)
 	close_block();
 }
 
+/* Names are those of /etc/hosts alone: to ask a resolver for the way to the
+ * proxy, there would have to be a way already.
+ */
+static void parse_server(struct conf_out *o)
+{
+	char name[WORD_MAX];
+
+	if (conf_parse_ip(word, &o->server.ip))
+		return;
+	if (!parse_domain(word, name) ||
+	    !hosts_find(HOSTS_PATH, name, &o->server.ip))
+		fail("%s: not an address, nor a name in " HOSTS_PATH, word);
+	o->host = copy(name);
+}
+
 static void parse_outbound(struct conf_out *o)
 {
-	enum { TYPE, PORT, DNS, OWNER, SERVER, KEY };
+	enum { TYPE, PORT, DNS, OWNER, SERVER, SERVER_PORT, KEY };
+	const unsigned int remote = 1u << SERVER | 1u << SERVER_PORT |
+				    1u << KEY;
 	unsigned int seen = 0;
 	const char *type;
 	bool proxy;
@@ -864,15 +883,22 @@ static void parse_outbound(struct conf_out *o)
 		} else if (is("server")) {
 			once(&seen, SERVER, "server");
 			one_value("server");
-			if (!parse_address(word, &o->server))
-				fail("%s: not an address and a port", word);
+			parse_server(o);
+			next();
+			end_line();
+		} else if (is("server_port")) {
+			once(&seen, SERVER_PORT, "server_port");
+			one_value("server_port");
+			if (!parse_port(word, &o->server.port))
+				fail("%s: not a port", word);
+			o->server.port = htons(o->server.port);
 			next();
 			end_line();
 		} else if (is("key")) {
 			once(&seen, KEY, "key");
 			o->key = key_value();
 		} else {
-			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, key",
+			fail("unknown key '%s' in outbound, expected type, port, dns, owner, server, server_port, key",
 			     token());
 		}
 	}
@@ -888,11 +914,12 @@ static void parse_outbound(struct conf_out *o)
 		fail("outbound %s: type %s takes no port", o->name, type);
 	if (!o->tproxy && o->owned)
 		fail("outbound %s: type %s takes no owner", o->name, type);
-	if (o->shadowsocks && (!(seen & 1u << SERVER) || !o->key))
-		fail("outbound %s: type %s needs server and key", o->name, type);
-	if (!o->shadowsocks && (seen & 1u << SERVER || o->key))
-		fail("outbound %s: type %s takes no server and no key", o->name,
-		     type);
+	if (o->shadowsocks && (seen & remote) != remote)
+		fail("outbound %s: type %s needs server, server_port and key",
+		     o->name, type);
+	if (!o->shadowsocks && seen & remote)
+		fail("outbound %s: type %s takes no server, server_port or key",
+		     o->name, type);
 	if (proxy && !conf->mark_tproxy)
 		fail("outbound %s: type %s needs mark { tproxy } in global",
 		     o->name, type);

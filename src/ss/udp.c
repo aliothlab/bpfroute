@@ -674,6 +674,40 @@ static void from_server(struct watch *w, uint32_t events)
 	out_flush();
 }
 
+/* To where the server is now, from an address that leads there. */
+static bool to_server(struct session *s)
+{
+	const struct client *c = s->from->client;
+
+	if (!connect(s->w.fd, (const void *)&c->server, sizeof(c->server)))
+		return true;
+	pr_warn_ratelimited("client %s: cannot reach %s: %s", c->name,
+			    show(&c->server), strerror(errno));
+	return false;
+}
+
+/* The server knows a session by its number, wherever that comes from, SIP022
+ * 3.2.4, so it goes on. One that hears each address by itself takes it for new.
+ */
+void udp_moved(const struct client *c)
+{
+	const struct sockaddr_in6 nowhere = { .sin6_family = AF_UNSPEC };
+	struct session *s, *next;
+	int i;
+
+	for (i = 0; i < SLOTS; i++) {
+		for (s = slots[i]; s; s = next) {
+			next = s->chain;
+			if (s->from->client != c)
+				continue;
+			if (connect(s->w.fd, (const void *)&nowhere,
+				    sizeof(nowhere)) ||
+			    !to_server(s))
+				session_free(s);
+		}
+	}
+}
+
 static void client_take(struct listener *l, int i)
 {
 	const struct client *c = l->client;
@@ -693,12 +727,7 @@ static void client_take(struct listener *l, int i)
 		if (!s)
 			return;
 		s->peer = *from;
-		if (connect(s->w.fd, (const void *)&c->server,
-			    sizeof(c->server)) ||
-		    !watch_set(&s->w, EPOLLIN)) {
-			pr_warn_ratelimited("client %s: cannot reach %s: %s",
-					    c->name, show(&c->server),
-					    strerror(errno));
+		if (!to_server(s) || !watch_set(&s->w, EPOLLIN)) {
 			session_free(s);
 			return;
 		}

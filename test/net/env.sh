@@ -170,8 +170,8 @@ world() {
 # What the configuration has for the servers and for the clients.
 proxy() { # name number dns
 	if [ "$OWN" ]; then
-		printf '%s {\n\t\ttype = shadowsocks\n\t\tserver = %s\n\t\tkey = test.key\n\t\tport = %s\n\t\tdns = %s\n\t}\n' \
-			$1 $([ $2 = 2 ] && echo [2001:19f0:2::2]:8388 || echo 45.76.$2.2:8388) $((34683 + $2)) "$3"
+		printf '%s {\n\t\ttype = shadowsocks\n\t\tserver = %s\n\t\tserver_port = 8388\n\t\tkey = test.key\n\t\tport = %s\n\t\tdns = %s\n\t}\n' \
+			$1 $([ $2 = 2 ] && echo 2001:19f0:2::2 || echo 45.76.$2.2) $((34683 + $2)) "$3"
 	else
 		printf '%s {\n\t\ttype = tproxy\n\t\tport = %s\n\t\tdns = %s\n\t\towner = ss-local\n\t}\n' \
 			$1 $((34683 + $2)) "$3"

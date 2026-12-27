@@ -89,10 +89,10 @@ def unredirect():
 _procs = []
 
 
-def start(ns, *argv, log, wait=None, prefix=()):
+def start(ns, *argv, log, wait=None, prefix=(), pass_fds=()):
     """wait: ports that listen once it is up."""
     f = open(f"{RUN}/{log}.log", "w")
-    p = subprocess.Popen(["ip", "netns", "exec", ns, *prefix, *argv], stdout=f, stderr=f)
+    p = subprocess.Popen(["ip", "netns", "exec", ns, *prefix, *argv], stdout=f, stderr=f, pass_fds=pass_fds)
     _procs.append(p)
     p.log, p.born = f"{RUN}/{log}.log", time.time()
     for port in wait or ():

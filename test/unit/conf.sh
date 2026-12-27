@@ -39,4 +39,10 @@ while read -r _ _ names port want; do
 done < <(grep '^# asked ' "$D/ok-must.conf")
 [ $fail = 0 ] && [ $pass -gt 0 ] && ok=ok || ok="not ok"
 echo "$ok [CONF-04] $pass passed, $fail failed"
-[ $((bad + fail)) = 0 ]
+bad=$((bad + fail))
+got=$(for n in ok-shadowsocks ok-shadowsocks-name; do "$@" "$T/$n.conf" | sed -n 's/^server //p'; done)
+if [ "$got" = '00000000000000000000ffffc0000201 port 8443 -
+20010db8000000000000000000000001 port 8443 -
+20010db8000000000000000000000007 port 8443 vps-main
+20010db8000000000000000000000007 port 8443 vps-main' ]; then echo "ok [CONF-06] an address, a name"; else bad=$((bad + 1)); echo "not ok [CONF-06] $got"; fi
+[ $bad = 0 ]

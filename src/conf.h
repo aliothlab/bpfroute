@@ -22,7 +22,8 @@
 #define LAN_MAX 16
 
 /* key: the path of the file. An outbound of type shadowsocks is an outbound whose
- * proxy is this program's own.
+ * proxy is this program's own. host: the name of its server, if that is not an
+ * address; what it stands for can change while the daemon runs.
  */
 struct conf_out {
 	char name[OUT_NAME];
@@ -33,6 +34,7 @@ struct conf_out {
 	__u16 port;
 	__u32 owner;
 	struct endpoint server;
+	char *host;
 	char *key;
 	int ndns;
 	struct endpoint dns[DNS_MAX];

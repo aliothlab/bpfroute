@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <grp.h>
 #include <linux/capability.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/pidfd.h>
 #include <sys/prctl.h>
@@ -23,6 +24,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include "daemon.h"
+#include "hosts.h"
 
 #define CAP(cap) (1u << (cap))
 /* only for these two: this process itself never needs them */
@@ -36,6 +38,7 @@ struct role {
 	__u32 caps;
 	void (*put)(int fd);
 	int conf; /* in memory, there is no file with the keys together */
+	int news; /* the end that it reads of the pipe below, or -1 */
 	uid_t uid;
 	gid_t gid;
 	pid_t pid;
@@ -47,8 +50,10 @@ static void put_servers(int fd);
 static void put_clients(int fd);
 
 static struct role roles[] = {
-	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1 },
-	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1 },
+	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
+	  .news = -1 },
+	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
+	  .news = -1 },
 };
 
 static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
@@ -99,6 +104,113 @@ static void put_clients(int fd)
 	}
 }
 
+/* Where the servers are that have a name in /etc/hosts. The client cannot read
+ * files, so it is told: the addresses of all, in the order of the configuration.
+ * This process has both ends of the pipe, the client that runs reads from it.
+ */
+static int addresses = -1;
+static struct source hosts = { .fd = -1 };
+
+static void tell_client(void)
+{
+	struct ip ips[OUT_MAX], old[OUT_MAX];
+	const struct conf_out *o;
+	size_t n = 0;
+
+	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
+		if (o->shadowsocks)
+			ips[n++] = o->server.ip;
+	n *= sizeof(*ips);
+	if (write(addresses, ips, n) == (ssize_t)n)
+		return;
+	/* full, of what holds no more: nobody has read for long */
+	while (read(roles[1].news, old, n) > 0)
+		;
+	if (write(addresses, ips, n) != (ssize_t)n)
+		pr_warn("cannot tell the client: %s", strerror(errno));
+}
+
+/* A server whose name has gone stays where it is. */
+static void look_up(void)
+{
+	static bool gone[OUT_MAX];
+	bool changed = false;
+	struct conf_out *o;
+	struct ip ip;
+
+	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
+		bool *lost = &gone[o - conf.outs];
+
+		if (!o->host)
+			continue;
+		if (!hosts_find(HOSTS_PATH, o->host, &ip)) {
+			if (!*lost)
+				pr_warn("outbound %s: %s is not in " HOSTS_PATH
+					" any more, its server stays %s",
+					o->name, o->host,
+					ip_str(&o->server.ip));
+			*lost = true;
+			continue;
+		}
+		*lost = false;
+		if (!memcmp(&ip, &o->server.ip, sizeof(ip)))
+			continue;
+		o->server.ip = ip;
+		changed = true;
+		pr_info("outbound %s: server %s is %s now", o->name, o->host,
+			ip_str(&ip));
+	}
+	if (changed)
+		tell_client();
+}
+
+static void on_hosts(struct source *src)
+{
+	char buf[4096] __attribute__((aligned(alignof(struct inotify_event))));
+	const struct inotify_event *e;
+	bool changed = false;
+	ssize_t n, i;
+
+	while ((n = read(src->fd, buf, sizeof(buf))) > 0)
+		for (i = 0; i < n; i += sizeof(*e) + e->len) {
+			e = (const void *)(buf + i);
+			changed |= e->mask & IN_Q_OVERFLOW ||
+				   (e->len && !strcmp(e->name, HOSTS_FILE));
+		}
+	if (changed)
+		look_up();
+}
+
+/* An editor puts another file in the place of the old one, so it is the
+ * directory that is watched. Without names nothing is.
+ */
+static void watch_hosts(void)
+{
+	const struct conf_out *o;
+	int fds[2];
+
+	for (o = conf.outs; o < conf.outs + conf.nouts && !o->host; o++)
+		;
+	if (o == conf.outs + conf.nouts)
+		return;
+	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
+		die("pipe: %s", strerror(errno));
+	roles[1].news = fds[0];
+	addresses = fds[1];
+	hosts = (struct source){ on_hosts,
+				 inotify_init1(IN_CLOEXEC | IN_NONBLOCK) };
+	if (hosts.fd < 0 || inotify_add_watch(hosts.fd, HOSTS_DIR,
+					      IN_CLOSE_WRITE | IN_MOVED_TO) < 0)
+		die("inotify: " HOSTS_DIR ": %s", strerror(errno));
+	loop_add(&hosts);
+	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
+		if (o->host)
+			pr_info("outbound %s: server %s is %s", o->name,
+				o->host, ip_str(&o->server.ip));
+	/* it may have changed since the configuration was read */
+	look_up();
+}
+
 /* Written once: one that is started again gets what the kernel programs of this
  * run were made from, whatever became of the files.
  */
@@ -130,8 +242,10 @@ void shadowsocks_init(void)
 
 	if (conf.server_uid)
 		prepare(&roles[0], conf.server_uid);
-	if (conf.client_uid)
+	if (conf.client_uid) {
+		watch_hosts();
 		prepare(&roles[1], conf.client_uid);
+	}
 	for (r = roles; r < end; r++)
 		if (r->uid)
 			unused &= ~(CAPS_USER | r->caps);
@@ -145,8 +259,9 @@ void shadowsocks_init(void)
 }
 
 /* Nothing of this process goes along: no descriptor but its configuration, this
- * process to watch, and where it logs to; no memory, no environment. The program
- * shuts itself in once it listens, see src/ss/confine.c.
+ * process to watch, news of the addresses, and where it logs to; no memory, no
+ * environment. The program shuts itself in once it listens, see
+ * src/ss/confine.c.
  */
 static void __attribute__((noreturn)) become(const struct role *r, int self)
 {
@@ -155,9 +270,10 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
 						    .permitted = r->caps,
 						    .inheritable = r->caps } };
-	char *argv[] = { r->title, "-c", "-", "-p", "3", NULL };
+	char *argv[] = { r->title, "-c", "-", "-p", "3", "-s", "4", NULL };
 	const char *stream = getenv("JOURNAL_STREAM");
 	struct rlimit files, none = {};
+	int news = -1, last = 3;
 	char env[64], *envp[] = { env, NULL };
 	sigset_t unblocked;
 	__u32 cap;
@@ -167,9 +283,15 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
 	if (lseek(r->conf, 0, SEEK_SET) || dup2(r->conf, STDIN_FILENO) < 0)
 		die("%s: its configuration: %s", r->name, strerror(errno));
-	self = fcntl(self, F_DUPFD, 4);
-	if (self < 0 || dup2(self, 3) < 0 ||
-	    syscall(SYS_close_range, 4, ~0U, 0))
+	self = fcntl(self, F_DUPFD, 5);
+	if (r->news >= 0) {
+		news = fcntl(r->news, F_DUPFD, 5);
+		last = dup2(news, 4);
+	} else {
+		argv[5] = NULL;
+	}
+	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
+	    syscall(SYS_close_range, last + 1, ~0U, 0))
 		die("%s: descriptors: %s", r->name, strerror(errno));
 	if (getrlimit(RLIMIT_NOFILE, &files))
 		die("getrlimit: %s", strerror(errno));
@@ -205,6 +327,8 @@ void shadowsocks_run(void)
 		self = pidfd_open(getpid(), 0);
 		if (self < 0)
 			die("pidfd_open: %s", strerror(errno));
+		if (r->news >= 0)
+			tell_client();
 		r->since = now();
 		r->again = 0;
 		r->pid = fork();

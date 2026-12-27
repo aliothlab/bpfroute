@@ -22,13 +22,41 @@ static void starter_gone(struct watch *w, uint32_t events)
 	exit(0);
 }
 
+/* The addresses of all servers, the last ones hold. What is connected stays as
+ * it is; the sockets of UDP go on to where the server is now.
+ */
+static void moved(struct watch *w, uint32_t events)
+{
+	size_t n = conf.nclients * sizeof(struct in6_addr);
+	struct in6_addr *at;
+	bool news = false;
+	int i;
+
+	(void)events;
+	at = malloc(n);
+	if (!at)
+		die("-s: no memory");
+	while (read(w->fd, at, n) == (ssize_t)n)
+		news = true;
+	for (i = 0; news && i < conf.nclients; i++) {
+		struct client *c = &conf.clients[i];
+
+		if (IN6_ARE_ADDR_EQUAL(&at[i], &c->server.sin6_addr))
+			continue;
+		c->server.sin6_addr = at[i];
+		udp_moved(c);
+	}
+	free(at);
+}
+
 static void __attribute__((noreturn)) usage(void)
 {
-	fputs("usage: shadowsocks -c FILE [-t | -p FD]\n"
+	fputs("usage: shadowsocks -c FILE [-t | -p FD [-s FD]]\n"
 	      "       shadowsocks -V\n"
 	      "  -c FILE  the configuration, - is the standard input\n"
 	      "  -t       only check it\n"
 	      "  -p FD    end when the process of this pidfd has ended\n"
+	      "  -s FD    where the servers of the clients are from now on: 16 bytes each\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);
@@ -37,11 +65,12 @@ static void __attribute__((noreturn)) usage(void)
 int main(int argc, char **argv)
 {
 	static struct watch parent = { .fd = -1, .ready = starter_gone };
+	static struct watch servers = { .fd = -1, .ready = moved };
 	const char *path = NULL;
 	bool check = false;
 	int c;
 
-	while ((c = getopt(argc, argv, "c:tp:V")) != -1) {
+	while ((c = getopt(argc, argv, "c:tp:s:V")) != -1) {
 		switch (c) {
 		case 'c':
 			path = optarg;
@@ -51,6 +80,9 @@ int main(int argc, char **argv)
 			break;
 		case 'p':
 			parent.fd = starter = atoi(optarg);
+			break;
+		case 's':
+			servers.fd = atoi(optarg);
 			break;
 		case 'V':
 			puts(VERSION);
@@ -75,6 +107,11 @@ int main(int argc, char **argv)
 	loop_init();
 	if (starter >= 0 && !watch_set(&parent, EPOLLIN))
 		die("-p: %s", strerror(errno));
+	if (servers.fd >= 0) {
+		moved(&servers, EPOLLIN);
+		if (!watch_set(&servers, EPOLLIN))
+			die("-s: %s", strerror(errno));
+	}
 	dns_init("/etc/resolv.conf");
 	if (conf.origin)
 		neigh_init();

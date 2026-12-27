@@ -66,6 +66,7 @@ LogLevelMax=debug
 | `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
 | `info` | `shadowsocks: ready, servers: 1, clients: 0` | 服务端开始监听。客户端也写一行。在 `ready` 前后 |
+| `info` | `shadowsocks: outbound hk: server vps-hk is 203.0.113.1` | `server` 写的是名字，`/etc/hosts` 里是这个地址 |
 | `warning` | `shadowsocks: net: server 'phone': 192.0.2.7:10000 is not an address of this machine, waiting for it` | `inbound` 写的地址还没有。每秒再试 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
@@ -110,6 +111,9 @@ LogLevelMax=debug
 | `err` | `monitor: exited with exit status 1, not restarting` | 启动不到 10 秒就停了 |
 | `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
 | `warning` | `shadowsocks: client exited with exit status 1, restarting in 5s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
+| `info` | `shadowsocks: outbound hk: server vps-hk is 2001:db8::1 now` | `/etc/hosts` 改了，从现在起用这个地址 |
+| `warning` | `shadowsocks: outbound hk: vps-hk is not in /etc/hosts any more, its server stays 203.0.113.1` | 名字没有了。只写一次，直到它又有了 |
+| `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
 | `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
 | `notice` | `8 messages suppressed` | 上一次写同一句之后略去的行数 |
 

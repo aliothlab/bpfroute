@@ -142,11 +142,12 @@ outbound {
 		owner = ss-local
 	}
 	hk {
-		type   = shadowsocks
-		server = 203.0.113.1:8443
-		key    = hk.key
-		port   = 34685
-		dns    = 1.1.1.1
+		type        = shadowsocks
+		server      = vps-hk
+		server_port = 8443
+		key         = hk.key
+		port        = 34685
+		dns         = 1.1.1.1
 	}
 }
 ```
@@ -155,11 +156,21 @@ outbound {
 | --- | --- |
 | `type = direct` | 不经代理 |
 | `type = tproxy` | 交给本机 `port` 上的透明代理，目的地原样保留，TCP 和 UDP |
-| `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server`（`地址:端口` 或 `[v6]:端口`，不能是域名），`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个 `direct` 出站，不用写规则 |
+| `type = shadowsocks` | 自带的 Shadowsocks 2022 客户端：送到 `server` 的 `server_port` 端口，`key` 同 `inbound`，`port` 是它在本机监听的端口。它自己发出的流量走第一个 `direct` 出站，不用写规则 |
+| `server` | 地址，或者 `/etc/hosts` 里的名字，见下面 |
 | `dns` | 走这个出站的查询由谁回答：地址、`地址:端口`、`[v6]:端口`，可以写几个（前一个不答，或者没有路可走，换下一个；会用到只有 IPv6 的网络时，里面要有 IPv6 地址）；`none` 表示这个出站的查询一律被拒绝 |
 | `owner` | `tproxy` 才有：只有这个用户的套接字能成为这个出站 |
 
 不写 `owner` 时，谁在这个端口上监听谁就是代理：代理没在运行的时候，本机任何用户都可以占住端口冒充它。
+
+`server` 写名字时只在 `/etc/hosts` 里找，不查 DNS：查 DNS 要先有路可走，而这条路正是要找的。服务器有 IPv4 和 IPv6 两个地址时，写两行，用第一行；要换就把另一行挪到前面，或者把第一行注释掉：
+
+```
+203.0.113.1   vps-hk
+2001:db8::1   vps-hk
+```
+
+存盘就生效，不用重启：已经连着的 TCP 不断，新的走新地址；UDP 立刻换过去，程序的套接字接着用。连不上时不会自己换另一个。名字找不到，`bpfroute check` 报错；运行中被删掉，接着用原来的地址，日志里写一行警告。`server` 写的都是地址时，不读也不监视 `/etc/hosts`。
 
 ### set
 

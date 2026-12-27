@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../src/conf.h"
+#include "../../src/hosts.h"
 
 /* In place of the one of libc: the users of the servers and the clients may not
  * be there where this is built.
@@ -18,6 +19,13 @@ struct passwd *getpwnam(const char *name)
 		    !strcmp(name, "nobody")    ? 65534 :
 						 0;
 	return pw.pw_uid || !strcmp(name, "root") ? &pw : NULL;
+}
+
+/* In place of /etc/hosts, of which nobody knows what is in it here. */
+bool hosts_find(const char *path, const char *name, struct ip *ip)
+{
+	return !strcmp(path, HOSTS_PATH) && !strcmp(name, "vps-main") &&
+	       conf_parse_ip("2001:db8::7", ip);
 }
 
 /* The rule for a connection to a port of an address that these names were asked
@@ -53,6 +61,15 @@ int main(int argc, char **argv)
 	conf_read(argv[1], &c);
 	printf("outbounds %d routes %d dns %d nets %zu domains %zu\n", c.nouts,
 	       c.nroutes, c.ndns, c.nnets, c.ndomains);
+	for (i = 0; i < c.nouts; i++)
+		if (c.outs[i].shadowsocks)
+			printf("server %08x%08x%08x%08x port %u %s\n",
+			       ntohl(c.outs[i].server.ip.a[0]),
+			       ntohl(c.outs[i].server.ip.a[1]),
+			       ntohl(c.outs[i].server.ip.a[2]),
+			       ntohl(c.outs[i].server.ip.a[3]),
+			       ntohs(c.outs[i].server.port),
+			       c.outs[i].host ? c.outs[i].host : "-");
 	for (i = 0; i < c.nroutes; i++)
 		printf("route %016llx -> %u  %s\n",
 		       (unsigned long long)c.routes[i].match, c.routes[i].out,

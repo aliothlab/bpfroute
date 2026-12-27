@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the world sees. As root, in a throwaway virtual machine; the names are
 those of doc/shadowsocks-test-plan.md, the output is KTAP. run.py [SECTION...]"""
-import collections, hashlib, json, os, random, resource, signal, socket, struct, subprocess, sys, threading, time, traceback
+import collections, fcntl, hashlib, json, os, random, resource, signal, socket, struct, subprocess, sys, termios, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from env import *
 import wire
@@ -53,8 +53,10 @@ def write(name, text):
     return path
 
 
-def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=()):
-    return start(ns, BIN, "-c", write(log + ".conf", conf), log=log, wait=ports, prefix=prefix)
+def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=(), servers=None):
+    """servers: the descriptor from which it learns where the servers of its clients are."""
+    more = () if servers is None else ("-s", str(servers))
+    return start(ns, BIN, "-c", write(log + ".conf", conf), *more, log=log, wait=ports, prefix=prefix, pass_fds=more and (servers,))
 
 
 def read_all(s, limit=1 << 30):
@@ -739,6 +741,108 @@ def client_udp():
     x.sendto(b"x", ("10.8.0.2", 34684))
     time.sleep(0.3)
     ok("TC-08", len(got) == before, "udp for itself goes nowhere")
+
+
+@section
+def moving():
+    """The far server has two addresses. One that hears both through one socket knows a
+    session by its number, wherever it comes from; one with a socket for each, as
+    shadowsocks-rust has when it is given two addresses, takes it for another."""
+    global far, ours
+    stop(ours)
+    stop(far)
+    there = run_ours(f"server far {{\nlisten = 8443\nkey = {wire.b64(FARKEY)}\n}}\n", log="moving-far", ports=[8443], ns="out")
+    theirs, mine = os.pipe2(os.O_NONBLOCK)
+
+    def at(far, fake=FAKE):
+        os.write(mine, b"".join(socket.inet_pton(socket.AF_INET6, a if ":" in a else "::ffff:" + a) for a in (far, fake)))
+
+    def leads(proto, port, state=""):
+        """From which port of the client to which address, for each of its sockets."""
+        lines = sh(f"ip netns exec home ss -H{proto}n {state} dport = {port}").splitlines()
+        return {(l.split()[-2].rsplit(":", 1)[1], l.split()[-1].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:")) for l in lines}
+
+    def until(what):
+        end = time.time() + 5
+        while not what() and time.time() < end:
+            time.sleep(0.02)
+        return bool(what())
+
+    def source(s):
+        """Whom the target sees."""
+        seen.clear()
+        s.sendto(b"who", (T4, 9))
+        until(lambda: seen["udp"])
+        return seen["udp"][-1][1] if seen["udp"] else None
+
+    def echo(s, p):
+        s.sendto(p, (T4, 7))
+        try:
+            return s.recvfrom(2000) == (p, (T4, 7))
+        except TimeoutError:
+            return False
+    def heard():
+        """It has read all that it was told."""
+        return until(lambda: fcntl.ioctl(theirs, termios.FIONREAD, bytes(4)) == bytes(4))
+    at("203.0.113.250", "203.0.113.250")
+    at(FAR)
+    ours = run_ours(CONF.replace(f"server = {FAR}:", "server = 203.0.113.251:"), log="moving", servers=theirs)
+    fds = lambda: len(os.listdir(f"/proc/{ours.pid}/fd"))
+    s = tcp("lan", (T4, 7))
+    s.sendall(b"x")
+    ok("MV-01", exactly(s, 1) == b"x" and leads("t", 8443) and {a for _, a in leads("t", 8443)} == {FAR}, "it starts with what it was told last, not with its configuration")
+    u = udp("lan", timeout=3)
+    good, was, port = echo(u, b"1"), source(u), leads("u", 8443)
+    ok("MV-02", good and was and {a for _, a in port} == {FAR}, f"udp there, the target sees {was}")
+    for name, to in ("MV-02", FAR6), ("MV-03", FAR):
+        at(to)
+        moved = until(lambda: {a for _, a in leads("u", 8443)} == {to})
+        good, now = echo(u, b"2"), source(u)
+        ok(name, moved and good and now == was, f"the server is at {to}: the same socket of the program goes on, the target sees {now}")
+        s.sendall(b"y")
+        ok(name, exactly(s, 1) == b"y", "so does the connection of before")
+        t = tcp("lan", (T4, 7))
+        t.sendall(b"z")
+        ok(name, exactly(t, 1) == b"z" and to in {a for _, a in leads("t", 8443)}, "a new one goes there")
+        t.close()
+    before = leads("u", 8443)
+    at(FAR, "203.0.113.2")
+    ok("MV-04", heard() and echo(u, b"3") and before and leads("u", 8443) == before, "the server of another client moves: nothing happens here")
+    others = [udp("lan", timeout=3) for _ in range(50)]
+    good, open_, used = all(echo(o, b"4") for o in others), fds(), memory(ours)
+    for i in range(400):
+        at(FAR6 if i % 2 else FAR)
+        time.sleep(0.005)
+    good &= heard() and until(lambda: {a for _, a in leads("u", 8443)} == {FAR6})
+    now = memory(ours)
+    ok("MV-05", good and all(echo(o, b"5") for o in others) and fds() == open_ and (SAN or now - used < 64), f"400 times to and fro with 51 sessions: all go on, as many descriptors, {used} KB before, {now} KB after")
+    at("fe80::1")
+    until(lambda: not leads("u", 8443) and open_ - fds() == 51)
+    text = open(ours.log).read()
+    gone = open_ - fds()
+    ok("MV-06", not leads("u", 8443) and gone == 51 and "cannot reach [fe80::1]:8443" in text and fails(lambda: u.sendto(b"x", (T4, 7)) and u.recvfrom(100)),
+       f"no way to where it is now: {gone} of 51 sessions are closed, the log says why")
+    ok("MV-06", fails(lambda: exactly(tcp("lan", (T4, 7), timeout=3), 1)) and ours.poll() is None, "a new connection is reset")
+    at(FAR)
+    ok("MV-06", until(lambda: echo(u, b"6")) and Client((T4, 7), b"x").want(1) == b"x", "it is back: all is well")
+    s.sendall(b"w")
+    ok("MV-06", exactly(s, 1) == b"w", "the first connection is still there")
+    for x in (s, u, *others):
+        x.close()
+    stop(there)
+    far = rust_server(8443, FARKEY)
+    u = udp("lan", timeout=3)
+    first, before = echo(u, b"7"), source(u)
+    at(FAR6)
+    moved = until(lambda: {a for _, a in leads("u", 8443)} == {FAR6})
+    good, now = echo(u, b"9"), source(u)
+    ok("MV-07", first and moved and good and before and now and now[0] == before[0] and now != before,
+       f"shadowsocks-rust on two addresses: it goes on, the target sees {before}, then {now}")
+    u.close()
+    stop(ours)
+    os.close(theirs)
+    os.close(mine)
+    ours = run_ours()
 
 
 # ---- with shadowsocks-rust, sing-box ----

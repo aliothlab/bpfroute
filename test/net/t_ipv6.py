@@ -531,7 +531,7 @@ def alone():
         uplink("IPv6AcceptRA=yes\nIPv6PrivacyExtensions=yes\n")
         for o in kept:
             text = open(of_client(o)).read()
-            open(of_client(o), "w").write(text.replace(f"server = {EXIT[o][4]}:", f"server = [{EXIT[o][6]}]:") if OWN else text.replace(EXIT[o][4], EXIT[o][6]))
+            open(of_client(o), "w").write(text.replace(EXIT[o][4] + "\n", EXIT[o][6] + "\n") if OWN else text.replace(EXIT[o][4], EXIT[o][6]))
             sh(f"systemctl restart {'bpfroute' if OWN else client_of(o)}")
         until(lambda: "10.99" not in sh("ip -4 addr show dev eth0") and bool(own(SECOND)), True, 20); time.sleep(2)
         check("the uplink has no IPv4", not sh("ip -4 route show default"), sh("ip -4 route show"))
