@@ -2,7 +2,7 @@
 /* origin = yes
  * log-level = info
  * server NAME {
- *	listen = PORT | ADDRESS:PORT
+ *	listen = PORT | ADDRESS:PORT	there can be more than one
  *	key    = BASE64
  * }
  * client NAME {
@@ -96,14 +96,17 @@ static void key_get(struct key *k, const char *s)
 
 static void server_line(struct server *s, const char *key, char *value)
 {
+	struct listening *p;
+
 	if (!strcmp(key, "listen")) {
-		if (s->listen.sin6_port)
-			bad("'listen' is there twice");
+		s->listen = grow(s->listen, s->nlisten, sizeof(*s->listen));
+		p = &s->listen[s->nlisten++];
 		if (strchr(value, ':')) {
-			address_get(value, &s->listen);
+			address_get(value, &p->at);
 		} else {
-			s->listen.sin6_family = AF_INET6;
-			s->listen.sin6_port = htons(port_get(value));
+			p->at.sin6_family = AF_INET6;
+			p->at.sin6_port = htons(port_get(value));
+			p->both = true;
 		}
 	} else if (!strcmp(key, "key")) {
 		if (s->has_key)
@@ -156,7 +159,7 @@ static void server_end(const struct server *s)
 {
 	int i;
 
-	if (!s->listen.sin6_port || !s->has_key)
+	if (!s->nlisten || !s->has_key)
 		bad("server '%s' needs listen and key", s->name);
 	for (i = 0; i < conf.nservers - 1; i++)
 		if (!strcmp(conf.servers[i].name, s->name))

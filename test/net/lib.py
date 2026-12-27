@@ -133,13 +133,13 @@ def bound_from(local, proto, dst, port):
         s.close()
 
 
-def takes_port(proto, port):
-    """Somebody who is not root binds a loopback port."""
+def takes_port(proto, port, addr="127.0.0.1"):
+    """Somebody who is not root binds a port, on a loopback address if no other is named."""
     os.setgroups([]); os.setgid(65534); os.setuid(65534)
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM, 262 if proto == "mptcp" else 0)
+    s = socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM, 262 if proto == "mptcp" else 0)
     try:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", port)); return "bound"
+        s.bind((addr, port)); return "bound"
     except OSError as e:
         return "ERR " + name(e)
 
@@ -883,8 +883,8 @@ def start(how="start"):
     if subprocess.run(["systemctl", how, rig.daemon], capture_output=True).returncode:
         return False
     text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
-    ports = re.findall(r"^\s*monitor\s*\{[^}]*?listen\s*=\s*\S*?(\d+)$", text, re.M)
-    both = [p for block in re.findall(r"\{([^{}]*type\s*=\s*shadowsocks\b[^{}]*)\}", text) for p in re.findall(r"^\s*(?:listen|port)\s*=\s*\S*?(\d+)$", block, re.M)]
+    ports = re.findall(r"^\s*monitor\s*\{[^}]*?\bport\s*=\s*(\d+)$", text, re.M)
+    both = [p for block in re.findall(r"\{([^{}]*type\s*=\s*shadowsocks\b[^{}]*)\}", text) for p in re.findall(r"^\s*port\s*=\s*(\d+)$", block, re.M)]
     until(lambda: {("tcp", p) for p in ports + both} | {("udp", p) for p in both} <= heard_in(), True, 30)
     rig.relay = find_relay()
     return True

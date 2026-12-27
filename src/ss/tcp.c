@@ -497,7 +497,7 @@ static bool dial(struct conn *c, const struct sockaddr_in6 *to)
 {
 	struct watch *w = c->server ? &c->plain : &c->ss;
 
-	w->fd = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	w->fd = net_socket(SOCK_STREAM);
 	if (w->fd < 0) {
 		pr_warn_ratelimited("socket: %s", strerror(errno));
 		return false;
@@ -845,26 +845,23 @@ static void accept_ready(struct watch *w, uint32_t events)
 }
 
 static void listen_to(struct listener *l, const struct server *s,
-		      const struct client *c)
+		      const struct client *c, const struct listening *at)
 {
-	struct sockaddr_in6 at = { .sin6_family = AF_INET6 };
-
-	if (c)
-		at.sin6_port = htons(c->port);
 	l->server = s;
 	l->client = c;
 	l->w.ready = accept_ready;
-	l->w.fd = net_listen(s ? &s->listen : &at, SOCK_STREAM, c,
-			     s ? "server" : "client", s ? s->name : c->name);
+	l->w.fd = net_listen(at, SOCK_STREAM, c, s ? "server" : "client",
+			     s ? s->name : c->name);
 	if (!watch_set(&l->w, EPOLLIN))
 		die("no memory");
 }
 
 void tcp_init(void)
 {
-	int i, n = conf.nservers + conf.nclients;
+	int i, j, n = conf.nclients;
 	/* they stay */
-	static struct listener *l;
+	static struct listener *all;
+	struct listener *l;
 
 	timers_add(&strangers);
 	timers_add(&next_try);
@@ -872,11 +869,20 @@ void tcp_init(void)
 	timers_add(&silent);
 	timers_add(&full);
 	timers_add(&salts);
-	l = calloc(n, sizeof(*l));
+	for (i = 0; i < conf.nservers; i++)
+		n += conf.servers[i].nlisten;
+	l = all = calloc(n, sizeof(*l));
 	if (!l)
 		die("no memory");
 	for (i = 0; i < conf.nservers; i++)
-		listen_to(&l[i], &conf.servers[i], NULL);
+		for (j = 0; j < conf.servers[i].nlisten; j++)
+			listen_to(l++, &conf.servers[i], NULL,
+				  &conf.servers[i].listen[j]);
 	for (i = 0; i < conf.nclients; i++)
-		listen_to(&l[conf.nservers + i], NULL, &conf.clients[i]);
+		listen_to(l++, NULL, &conf.clients[i],
+			  &(struct listening){
+				  .at = { .sin6_family = AF_INET6,
+					  .sin6_port =
+						  htons(conf.clients[i].port) },
+				  .both = true });
 }

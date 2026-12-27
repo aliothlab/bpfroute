@@ -26,13 +26,13 @@ def settled(there=USERS, last=None):
 
 class Tunnels:
     """A device with a client of shadowsocks-rust: a local port for each target, which apps on it use."""
-    def __init__(self, ns, server, port, *targets, key=None, socks=1090):
+    def __init__(self, ns, server, port, *targets, key=None, socks=1090, first=7201):
         name = f"{RUN}/tunnels-{ns}-{socks}"
         json.dump({"locals": [{"local_address": "127.0.0.1", "local_port": socks, "mode": "tcp_and_udp"}], "server": server, "server_port": port,
                    "method": "2022-blake3-aes-256-gcm", "password": key or open(KEY).read().strip(), "mode": "tcp_and_udp", "no_delay": True}, open(name, "w"))
         here = os.path.dirname(os.path.abspath(__file__))
-        specs = [f"{7201 + i},{host},{to}" for i, (host, to) in enumerate(targets)]
-        self.src, self.ports = (ns, None), {t: 7201 + i for i, t in enumerate(targets)}
+        specs = [f"{first + i},{host},{to}" for i, (host, to) in enumerate(targets)]
+        self.src, self.ports = (ns, None), {t: first + i for i, t in enumerate(targets)}
         log = open(name + ".log", "w")
         self.all = [subprocess.Popen(["ip", "netns", "exec", ns, *what], stdout=log, stderr=log) for what in
                     (["sslocal", "--log-without-time", "-c", name], ["python3", f"{here}/phone.py", str(socks), *specs])]
@@ -199,6 +199,67 @@ def the_ports():
         if state == "there":
             away(SERVER_USER)
     again(SERVER_USER)
+
+
+def listening(port):
+    """Where somebody listens on a port, over which protocol. An IPv4 address of an AF_INET6 socket is an IPv4 address."""
+    lines = [l.split() for l in sh("ss -Hltun").splitlines()]
+    return sorted((l[0], re.sub(r"^\[::ffff:([0-9.]+)\]$", r"\1", l[4].rsplit(":", 1)[0])) for l in lines if l[4].endswith(f":{port}"))
+
+
+def tests_listen():
+    section("22  address and port: where the servers and the page listen")
+    if not OWN:
+        return print("# left out: env.sh had no OWN=1")
+    kept = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
+    port = "port = 10000\n"
+    target = (FOREIGN[4], 80)
+
+    def listens(address, where, families, said):
+        log = Journal()
+        reconfigured(kept.replace(port, (f"address = {address}\n\t\t" if address else "") + port))
+        what = f"address = {address}" if address else "no address"
+        want = sorted((proto, a) for proto in ("tcp", "udp") for a in where); got = until(lambda: listening(10000), want, 10)
+        check(f"{what}: listens there and nowhere else", got == want, got)
+        lines = log.read()
+        check(f"{what}: the log has it", ("info", f"config: inbound main: shadowsocks, {said}") in lines, [l for l in lines if "inbound" in l[1]])
+        for v in (4, 6):
+            with Tunnels("p", HOST[v], 10000, target) as t:
+                if v in families:
+                    t.reach(f"{what}: a device over IPv{v}", target, "main")
+                else:
+                    for proto in "tcp", "udp":
+                        got = t.ask(target, proto); check(f"{what}: a device over IPv{v}, {proto}: nothing", "src=" not in got, got)
+        for addr in "127.0.0.1", "::1", "0.0.0.0", "::":
+            for proto in "udp", "tcp":
+                got = at(HOST_DEFAULT, takes_port, proto, 10000, addr)
+                check(f"{what}: somebody else binds {addr} over {proto}: refused", got.startswith("ERR"), got)
+
+    try:
+        case("LST-01")
+        listens("", ("*",), (4, 6), "port 10000")
+        listens("0.0.0.0, ::", ("0.0.0.0", "[::]"), (4, 6), "0.0.0.0:10000, [::]:10000")
+        case("LST-02")
+        listens("0.0.0.0", ("0.0.0.0",), (4,), "0.0.0.0:10000")
+        listens("::", ("[::]",), (6,), "[::]:10000")
+        case("LST-03")
+        listens(f"{HOTSPOT}, {HOST[6]}", (HOTSPOT, f"[{HOST[6]}]"), (6,), f"{HOTSPOT}:10000, [{HOST[6]}]:10000")
+        case("LST-04")
+        reconfigured(kept.replace(port, "address = 0.0.0.0\n\t\t" + port).replace("port = 10001\n", "address = ::\n\t\t" + port))
+        for v, out in (4, "main"), (6, "proton"):
+            with Tunnels("p", HOST[v], 10000, target) as t:
+                t.reach(f"two inbounds at one port: over IPv{v}", target, out)
+        case("LST-05")
+        for a in "127.0.0.1", "::1":
+            reconfigured(kept.replace("address = 127.0.0.1", f"address = {a}"))
+            want = [("tcp", f"[{a}]" if ":" in a else a)]; got = until(lambda: listening(7799), want, 10)
+            check(f"the page: at {a} alone", got == want, got)
+            s = socket.create_connection((a, 7799), timeout=3)
+            s.sendall(f"GET / HTTP/1.1\r\nHost: {'[::1]' if ':' in a else a}:7799\r\n\r\n".encode())
+            got = s.recv(100).split(b"\r\n")[0].decode(); s.close()
+            check(f"the page: served at {a}", got.startswith("HTTP/1.1 200"), got)
+    finally:
+        reconfigured(kept)
 
 
 CAPS = {"SETGID": 6, "SETUID": 7, "NET_BIND_SERVICE": 10, "NET_ADMIN": 12, "NET_RAW": 13, "PERFMON": 38, "BPF": 39}

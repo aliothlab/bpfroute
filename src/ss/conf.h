@@ -7,9 +7,16 @@
 
 #define NAME 32
 
+/* both: of IPv6 and of IPv4, which :: alone is not */
+struct listening {
+	struct sockaddr_in6 at;
+	bool both;
+};
+
 struct server {
 	char name[NAME];
-	struct sockaddr_in6 listen;
+	struct listening *listen;
+	int nlisten;
 	bool has_key;
 	struct key key;
 };

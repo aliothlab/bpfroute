@@ -416,16 +416,6 @@ static bool parse_domain(const char *s, char *name)
 	return label;
 }
 
-/* An address and a port, both there: 1.2.3.4:443, [2001:db8::1]:443. */
-static bool parse_address(const char *s, struct endpoint *e)
-{
-	const char *port = strrchr(s, ':');
-
-	return port && port > s &&
-	       (s[0] == '[' ? port[-1] == ']' : strchr(s, ':') == port) &&
-	       parse_endpoint(s, e);
-}
-
 static __u32 user_id(const char *s)
 {
 	struct passwd *pw = getpwnam(s);
@@ -509,30 +499,62 @@ static void parse_rule_numbers(void)
 	close_block();
 }
 
+static bool is_v4(const struct ip *ip)
+{
+	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
+}
+
+static struct ip address_value(void)
+{
+	struct ip ip;
+
+	if (tok != T_WORD)
+		fail("expected an address");
+	if (!conf_parse_ip(word, &ip))
+		fail("%s: not an address", word);
+	next();
+	return ip;
+}
+
+static __u16 port_value(void)
+{
+	__u16 port;
+
+	one_value("port");
+	if (!parse_port(word, &port))
+		fail("%s: not a port", word);
+	next();
+	end_line();
+	return port;
+}
+
 /* The page has no login: it is served to this host only. */
 static void parse_monitor(void)
 {
 	unsigned int seen = 0;
+	char text[WORD_MAX];
 	const __u32 *a;
 
 	next();
 	open_block();
 	while (!closed()) {
-		if (is("listen")) {
-			once(&seen, 0, "listen");
-			one_value("listen");
-			if (!parse_address(word, &conf->monitor))
-				fail("%s: not an address and a port", word);
+		if (is("address")) {
+			once(&seen, 0, "address");
+			one_value("address");
+			strcpy(text, word);
+			conf->monitor.ip = address_value();
 			a = conf->monitor.ip.a;
-			if (a[0] || a[1] ||
-			    (a[2] == MAPPED ? (ntohl(a[3]) >> 24) != 127 :
-					      a[2] || a[3] != htonl(1)))
+			if (is_v4(&conf->monitor.ip) ?
+				    (ntohl(a[3]) >> 24) != 127 :
+				    a[0] || a[1] || a[2] || a[3] != htonl(1))
 				fail("%s: the monitor listens on a loopback address",
-				     word);
-			next();
+				     text);
 			end_line();
+		} else if (is("port")) {
+			once(&seen, 1, "port");
+			conf->monitor.port = htons(port_value());
 		} else if (is("geoip")) {
-			once(&seen, 1, "geoip");
+			once(&seen, 2, "geoip");
 			one_value("geoip");
 			if ((size_t)snprintf(conf->geoip, sizeof(conf->geoip),
 					     "%s%s",
@@ -542,13 +564,15 @@ static void parse_monitor(void)
 				     sizeof(conf->geoip) - 1);
 			next();
 			end_line();
+		} else if (is("listen")) {
+			fail("listen is now address and port");
 		} else {
-			fail("unknown key '%s' in monitor, expected listen, geoip",
+			fail("unknown key '%s' in monitor, expected address, port, geoip",
 			     token());
 		}
 	}
-	if (!(seen & 1))
-		fail("missing listen in monitor");
+	if ((seen & 3) != 3)
+		fail("missing address or port in monitor");
 	close_block();
 }
 
@@ -762,12 +786,68 @@ static struct conf_in *find_in(const char *name)
 
 static bool everywhere(const struct ip *ip)
 {
-	return !(ip->a[0] | ip->a[1] | ip->a[2] | ip->a[3]);
+	return !ip->a[0] && !ip->a[1] && !ip->a[3] &&
+	       (!ip->a[2] || ip->a[2] == MAPPED);
+}
+
+/* Whether who listens on a hears what is sent to b. */
+static bool covers(const struct ip *a, const struct ip *b)
+{
+	return everywhere(a) ? is_v4(a) == is_v4(b) :
+			       !memcmp(a, b, sizeof(*a));
+}
+
+static bool collide(const struct conf_in *a, const struct conf_in *b)
+{
+	int i, j;
+
+	if (a->port != b->port)
+		return false;
+	for (i = 0; i < a->naddrs; i++)
+		for (j = 0; j < b->naddrs; j++)
+			if (covers(&a->addrs[i], &b->addrs[j]) ||
+			    covers(&b->addrs[j], &a->addrs[i]))
+				return true;
+	return !a->naddrs || !b->naddrs;
+}
+
+static const char *ip_text(char text[INET6_ADDRSTRLEN], const struct ip *ip)
+{
+	return is_v4(ip) ? inet_ntop(AF_INET, &ip->a[3], text,
+				     INET6_ADDRSTRLEN) :
+			   inet_ntop(AF_INET6, ip->a, text, INET6_ADDRSTRLEN);
+}
+
+static void parse_listen_addresses(struct conf_in *in)
+{
+	char one[INET6_ADDRSTRLEN], all[INET6_ADDRSTRLEN];
+	const struct ip *a;
+	struct ip ip;
+
+	one_value("address");
+	for (;;) {
+		if (in->naddrs == LISTEN_MAX)
+			fail("more than %d addresses", LISTEN_MAX);
+		ip = address_value();
+		for (a = in->addrs; a < in->addrs + in->naddrs; a++) {
+			bool by = covers(a, &ip);
+
+			if (by || covers(&ip, a))
+				fail("inbound %s: %s is in %s already",
+				     in->name.s, ip_text(one, by ? &ip : a),
+				     ip_text(all, by ? a : &ip));
+		}
+		in->addrs[in->naddrs++] = ip;
+		if (tok != T_COMMA)
+			break;
+		next();
+	}
+	end_line();
 }
 
 static void parse_inbound(struct conf_in *in)
 {
-	enum { TYPE, LISTEN, KEY };
+	enum { TYPE, ADDRESS, PORT, KEY };
 	const struct conf_in *other;
 	unsigned int seen = 0;
 
@@ -777,36 +857,30 @@ static void parse_inbound(struct conf_in *in)
 			once(&seen, TYPE, "type");
 			one_value("type");
 			shadowsocks_value();
-		} else if (is("listen")) {
-			once(&seen, LISTEN, "listen");
-			one_value("listen");
-			if (parse_port(word, &in->listen.port))
-				in->listen.port = htons(in->listen.port);
-			else if (!parse_address(word, &in->listen))
-				fail("%s: not a port, nor an address and a port",
-				     word);
-			next();
-			end_line();
+		} else if (is("address")) {
+			once(&seen, ADDRESS, "address");
+			parse_listen_addresses(in);
+		} else if (is("port")) {
+			once(&seen, PORT, "port");
+			in->port = port_value();
 		} else if (is("key")) {
 			once(&seen, KEY, "key");
 			in->key = key_value();
+		} else if (is("listen")) {
+			fail("listen is now address and port");
 		} else {
-			fail("unknown key '%s' in inbound, expected type, listen, key",
+			fail("unknown key '%s' in inbound, expected type, address, port, key",
 			     token());
 		}
 	}
 	if (!(seen & 1u << TYPE))
 		fail("inbound %s: missing type", in->name.s);
-	if (!in->listen.port)
-		fail("inbound %s: missing listen", in->name.s);
+	if (!in->port)
+		fail("inbound %s: missing port", in->name.s);
 	if (!in->key)
 		fail("inbound %s: missing key", in->name.s);
 	for (other = conf->ins; other < in; other++)
-		if (other->listen.port == in->listen.port &&
-		    (everywhere(&other->listen.ip) ||
-		     everywhere(&in->listen.ip) ||
-		     !memcmp(&other->listen.ip, &in->listen.ip,
-			     sizeof(in->listen.ip))))
+		if (collide(other, in))
 			fail("inbound %s: listens where %s does", in->name.s,
 			     other->name.s);
 	close_block();
@@ -1944,37 +2018,37 @@ static unsigned int scan_sections(void)
 /* An address and a port, with the brackets that IPv6 needs. */
 #define ADDRESS_TEXT (INET6_ADDRSTRLEN + 8)
 
-static void address_text(char *text, const struct endpoint *e)
+static void address_text(char *text, const struct ip *ip, __u16 port)
 {
-	bool v4 = !e->ip.a[0] && !e->ip.a[1] && e->ip.a[2] == MAPPED;
-	char ip[INET6_ADDRSTRLEN];
+	char s[INET6_ADDRSTRLEN];
 
-	inet_ntop(v4 ? AF_INET : AF_INET6, v4 ? &e->ip.a[3] : e->ip.a, ip,
-		  sizeof(ip));
-	snprintf(text, ADDRESS_TEXT, v4 ? "%s:%u" : "[%s]:%u", ip,
-		 ntohs(e->port));
+	snprintf(text, ADDRESS_TEXT, is_v4(ip) ? "%s:%u" : "[%s]:%u",
+		 ip_text(s, ip), port);
 }
 
 static void log_summary(void)
 {
 	char resolvers[DNS_MAX * (ADDRESS_TEXT + 2) + 1], text[ADDRESS_TEXT];
+	char at[LISTEN_MAX * (ADDRESS_TEXT + 2) + 1];
 	const struct conf_in *in;
 	const struct conf_out *o;
 	size_t n;
 	int i;
 
 	for (in = conf->ins; in < conf->ins + conf->nins; in++) {
-		if (everywhere(&in->listen.ip))
-			snprintf(text, sizeof(text), "port %u",
-				 ntohs(in->listen.port));
-		else
-			address_text(text, &in->listen);
-		pr_info("inbound %s: shadowsocks, %s", in->name.s, text);
+		if (!in->naddrs)
+			snprintf(at, sizeof(at), "port %u", in->port);
+		for (i = 0, n = 0; i < in->naddrs; i++) {
+			address_text(text, &in->addrs[i], in->port);
+			n += snprintf(at + n, sizeof(at) - n, "%s%s",
+				      i ? ", " : "", text);
+		}
+		pr_info("inbound %s: shadowsocks, %s", in->name.s, at);
 	}
 	for (o = conf->outs; o < conf->outs + conf->nouts; o++) {
 		resolvers[0] = '\0';
 		for (i = 0, n = 0; i < o->ndns; i++) {
-			address_text(text, &o->dns[i]);
+			address_text(text, &o->dns[i].ip, ntohs(o->dns[i].port));
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,
 				      "%s%s", i ? ", " : "", text);
 		}

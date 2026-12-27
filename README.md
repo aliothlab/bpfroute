@@ -68,8 +68,9 @@ global {
 		table    = 100
 	}
 	monitor {
-		listen = 127.0.0.1:7799
-		geoip  = /var/lib/ipinfo/ipinfo_lite.mmdb
+		address = 127.0.0.1
+		port    = 7799
+		geoip   = /var/lib/ipinfo/ipinfo_lite.mmdb
 	}
 }
 ```
@@ -84,7 +85,7 @@ global {
 | `mark.direct` | LAN 主机的直连包带的标记 | 不打标记 |
 | `mark.hijack` | LAN 主机被接管的 DNS 查询带的标记 | 不打标记 |
 | `rule` | 程序自己装的那条路由规则的优先级和表号：带 `mark.tproxy` 的包查这张表，表里只有一条指向 `lo` 的路由 | 同上 |
-| `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出站、是哪条规则定的。`listen` 是它的地址和端口，只能是回环地址；`geoip` 是 GeoIP 数据库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
+| `monitor` | 一个网页，实时显示每条连接和每次被接管的查询：谁发起的、去哪、走了哪个出站、是哪条规则定的。`address` 和 `port` 是它监听的地址和端口，都要写，地址只写一个，而且只能是回环地址；`geoip` 是 GeoIP 数据库文件（见“监测”；相对路径在 `/var/lib/bpfroute/` 下找），可以不写 | 不启动，内核里也不产生任何事件 |
 
 标记是接口：程序判完的包带着它继续往下走，防火墙用不用、怎么用由你决定。被拒绝的包不在其中：拒绝由程序自己完成（见“route”），包到此为止。防火墙的 input 默认丢弃时，要放行 `mark.hijack` 和 `mark.tproxy`，否则 LAN 主机的 DNS 查询到不了本程序，交给代理的包到不了代理。用 `fib daddr type unicast` 放行后者不够：上联没有 IPv6 的时候，去 IPv6 地址的包不符合它。例子，LAN 主机只有程序判为直连的才转发，没经程序判过的一律出不去：
 
@@ -103,9 +104,9 @@ table inet filter {
 ```
 inbound {
 	phone {
-		type   = shadowsocks
-		listen = 10000
-		key    = phone.key
+		type = shadowsocks
+		port = 10000
+		key  = phone.key
 	}
 }
 ```
@@ -115,8 +116,13 @@ inbound {
 | | 含义 |
 | --- | --- |
 | `type` | 只有 `shadowsocks`，加密方法是 `2022-blake3-aes-256-gcm` |
-| `listen` | 端口，或者 `地址:端口`、`[v6]:端口`。只写端口时监听所有地址。TCP 和 UDP 都监听。这个端口别的用户不能再绑定 |
+| `port` | 监听的端口，必须写，TCP 和 UDP 都监听。这个端口别的用户不能再绑定 |
+| `address` | 监听的地址，可以写几个，用逗号隔开；IPv6 地址不加方括号。`0.0.0.0` 是所有 IPv4 地址，`::` 是所有 IPv6 地址，不包括 IPv4，和系统的 `net.ipv6.bindv6only` 无关。不写就是两族的所有地址，和 `0.0.0.0, ::` 一样 |
 | `key` | 密钥文件，相对路径在 `/etc/bpfroute/` 下找。里面是 32 字节的 base64，和别的实现的 `password` 相同；要属于 root，别人不能读写 |
+
+`port` 总是本机监听的端口，`server_port` 总是对方的。两个入站可以用同一个端口，只要没有地址是两边都收的。
+
+以前的 `listen = 10000` 现在写 `port = 10000`；`listen = 192.0.2.1:10000` 写 `address = 192.0.2.1` 和 `port = 10000`。`monitor` 也一样。
 
 做一个密钥：
 
@@ -438,7 +444,7 @@ ready
 
 ## 监测
 
-配置里写了 `monitor` 才有。打开 `listen` 的地址，例如 http://127.0.0.1:7799 。
+配置里写了 `monitor` 才有。用浏览器打开它的 `address` 和 `port`，例如 http://127.0.0.1:7799 。
 
 一张表，一台机器一块：本机的块里是它的每个进程，容器写登记的名字，别的写地址；名字前的图标说它是本机、容器或虚拟机、局域网设备、代理客户端，还是从上联进来的。每个来源写着主要的目标、对方的 AS 和国家/地区、协议/端口、规则、出站、连接数和持续时间；点开，每一行也是这几列。点表头排序；点一行里的规则或出站，只看和它一样的。
 

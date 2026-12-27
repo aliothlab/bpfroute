@@ -113,7 +113,7 @@ def tests_log():
     changed(lambda t: t.replace("34685", "34699").replace("table    = 100", "table    = 101").replace("not-ready = reject", "")
             .replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late0")
             .replace("proc(probe-proc)", "unit(systemd-journald.service) -> direct\n\tproc(probe-proc)")
-            .replace("listen = 127.0.0.1:7799", "listen = 127.0.0.1:7799\n\t\tgeoip = none.mmdb"))
+            .replace("port    = 7799", "port    = 7799\n\t\tgeoip   = none.mmdb"))
     wants = (("info", "load: outbound hk changed, resetting forwarded connections"),
                  ("info", "net: late0: no such interface, waiting for it"),
                  ("info", "units: found 1 cgroups of 1 units"),

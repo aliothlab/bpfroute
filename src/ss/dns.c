@@ -15,6 +15,7 @@
 #include "dns.h"
 #include "log.h"
 #include "loop.h"
+#include "net.h"
 #include "proto.h"
 
 /* as resolv.conf(5) has it */
@@ -216,7 +217,7 @@ static bool reachable(const struct in6_addr *a)
 	struct sockaddr_in6 to = { .sin6_family = AF_INET6,
 				   .sin6_port = htons(9),
 				   .sin6_addr = *a };
-	int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	int fd = net_socket(SOCK_DGRAM);
 	bool ok = fd >= 0 && !connect(fd, (void *)&to, sizeof(to));
 
 	if (fd >= 0)
@@ -307,8 +308,7 @@ static bool ask(struct lookup *l)
 	int i;
 
 	watch_close(&l->w);
-	l->w.fd =
-		socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	l->w.fd = net_socket(SOCK_DGRAM);
 	if (l->w.fd < 0) {
 		pr_warn_ratelimited("socket: %s", strerror(errno));
 		return false;

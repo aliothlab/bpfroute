@@ -181,7 +181,7 @@ proxy() { # name number dns
 inbounds() {
 	[ "$OWN" ] || return
 	printf 'inbound {\n'
-	printf '\t%s {\n\t\ttype = shadowsocks\n\t\tlisten = %s\n\t\tkey = test.key\n\t}\n' main 10000 proton 10001
+	printf '\t%s {\n\t\ttype = shadowsocks\n\t\tport = %s\n\t\tkey = test.key\n\t}\n' main 10000 proton 10001
 	printf '}\n'
 }
 
@@ -217,7 +217,8 @@ global {
 		table    = 100
 	}
 	monitor {
-		listen = 127.0.0.1:7799
+		address = 127.0.0.1
+		port    = 7799
 	}
 }
 

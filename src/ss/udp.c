@@ -305,11 +305,7 @@ static struct session *session_new(const struct listener *from,
 	s->id = random64();
 	/* the salt is the number as it stands on the wire */
 	memcpy(salt, &(uint64_t){ htobe64(s->id) }, sizeof(salt));
-	s->w = (struct watch){
-		.fd = socket(AF_INET6,
-			     SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0),
-		.ready = ready
-	};
+	s->w = (struct watch){ .fd = net_socket(SOCK_DGRAM), .ready = ready };
 	if (s->w.fd < 0 ||
 	    !aead_open(&s->aead, key, salt, sizeof(salt), true)) {
 		pr_warn_ratelimited("no new session: %s", strerror(errno));
@@ -485,7 +481,7 @@ static struct session *session_find(const struct listener *l,
 	struct session *s;
 
 	for (s = *at; s; s = s->chain)
-		if (s->from == l && s->in[0].id == k->session)
+		if (s->from->server == l->server && s->in[0].id == k->session)
 			return s;
 	return NULL;
 }
@@ -539,6 +535,8 @@ static refusal server_take(struct listener *l, uint8_t *p, size_t n,
 			return NULL;
 		}
 	}
+	/* it may have come to another address, which another socket has */
+	s->from = l;
 	s->peer = *peer;
 	s->here = *here;
 	timer_set(&sessions, &s->timer);
@@ -781,17 +779,13 @@ static void client_ready(struct watch *w, uint32_t events)
 }
 
 static void listen_to(struct listener *l, const struct server *s,
-		      const struct client *c)
+		      const struct client *c, const struct listening *at)
 {
-	struct sockaddr_in6 at = { .sin6_family = AF_INET6 };
-
-	if (c)
-		at.sin6_port = htons(c->port);
 	l->server = s;
 	l->client = c;
 	l->w.ready = s ? server_ready : client_ready;
-	l->w.fd = net_listen(s ? &s->listen : &at, SOCK_DGRAM, c,
-			     s ? "server" : "client", s ? s->name : c->name);
+	l->w.fd = net_listen(at, SOCK_DGRAM, c, s ? "server" : "client",
+			     s ? s->name : c->name);
 	if (s)
 		set(l->w.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1);
 	if (c) {
@@ -804,17 +798,27 @@ static void listen_to(struct listener *l, const struct server *s,
 
 void udp_init(void)
 {
-	int i, n = conf.nservers + conf.nclients;
+	int i, j, n = conf.nclients;
 	/* they stay */
-	static struct listener *l;
+	static struct listener *all;
+	struct listener *l;
 
 	timers_add(&sessions);
 	timers_add(&spoofs);
-	l = calloc(n, sizeof(*l));
+	for (i = 0; i < conf.nservers; i++)
+		n += conf.servers[i].nlisten;
+	l = all = calloc(n, sizeof(*l));
 	if (!l)
 		die("no memory");
 	for (i = 0; i < conf.nservers; i++)
-		listen_to(&l[i], &conf.servers[i], NULL);
+		for (j = 0; j < conf.servers[i].nlisten; j++)
+			listen_to(l++, &conf.servers[i], NULL,
+				  &conf.servers[i].listen[j]);
 	for (i = 0; i < conf.nclients; i++)
-		listen_to(&l[conf.nservers + i], NULL, &conf.clients[i]);
+		listen_to(l++, NULL, &conf.clients[i],
+			  &(struct listening){
+				  .at = { .sin6_family = AF_INET6,
+					  .sin6_port =
+						  htons(conf.clients[i].port) },
+				  .both = true });
 }

@@ -53,6 +53,7 @@ SECTIONS = {
     "monitor": t_monitor.tests_monitor,
     "interface": t_monitor.tests_interface,
     "inbound": t_shadowsocks.tests_inbound,
+    "listen": t_shadowsocks.tests_listen,
     "services": t_shadowsocks.tests_services,
     "leak": t_leak.tests_leak,
 }

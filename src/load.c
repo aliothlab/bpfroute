@@ -508,8 +508,7 @@ static void fill(void)
 	for (i = 0; i < conf.nins; i++) {
 		map_set(skel->maps.by_inbound, &conf.ins[i].name,
 			&conf.ins[i].bits);
-		port = ntohs(conf.ins[i].listen.port);
-		map_set(skel->maps.server_ports, &port, &one);
+		map_set(skel->maps.server_ports, &conf.ins[i].port, &one);
 	}
 	for (i = 0; i < conf.nunixes; i++)
 		map_set(skel->maps.by_unix, &conf.unixes[i].path,

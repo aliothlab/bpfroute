@@ -54,7 +54,8 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `load: still rejecting outgoing connections until startup is finished` | 上一次没能启动完，本机还关着 |
 | `info` | `load: not-ready= is not set, connections are not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
 | `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
-| `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站；只在一个地址上监听时写地址和端口 |
+| `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站，没有写 `address` |
+| `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 写了 `address`，每个地址都列出 |
 | `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |
 | `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出站 |
 | `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |

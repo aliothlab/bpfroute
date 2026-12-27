@@ -41,6 +41,15 @@ void set(int fd, int level, int option, int value)
 				    strerror(errno));
 }
 
+int net_socket(int type)
+{
+	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+
+	if (fd >= 0)
+		set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
+	return fd;
+}
+
 /* Whether to try again. */
 static bool absent(const char *what, const char *name,
 		   const struct sockaddr_in6 *at, bool *said)
@@ -58,17 +67,18 @@ static bool absent(const char *what, const char *name,
 	return true;
 }
 
-int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
+int net_listen(const struct listening *place, int type, bool transparent,
 	       const char *what, const char *name)
 {
-	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	const struct sockaddr_in6 *at = &place->at;
+	int fd = net_socket(type);
 	bool said = false;
 	int on = 1;
 
 	if (fd < 0)
 		die("%s '%s': socket: %s", what, name, strerror(errno));
-	/* also where net.ipv6.bindv6only is 1 */
-	set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
+	if (!place->both && !IN6_IS_ADDR_V4MAPPED(&at->sin6_addr))
+		set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
 	/* A connection may still be on its way out. A client answers from other
 	 * addresses with any port, this one too: both sockets have to allow
 	 * that. That nobody else makes use of it, the kernel programs see to.
@@ -112,7 +122,7 @@ bool net_itself(const struct client *c, const struct sockaddr_in6 *to)
 		return false;
 	/* only an address of this machine can be bound */
 	a.sin6_port = 0;
-	fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	fd = net_socket(SOCK_DGRAM);
 	own = fd < 0 || !bind(fd, (void *)&a, sizeof(a));
 	if (fd >= 0)
 		close(fd);
@@ -129,7 +139,7 @@ static int helper_bind(const struct sockaddr_in6 *at)
 
 	if (net_inside(&at->sin6_addr))
 		return -EACCES;
-	fd = socket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	fd = net_socket(SOCK_DGRAM);
 	if (fd < 0)
 		return -errno;
 	/* another proxy may answer from the same address, and allows it too */

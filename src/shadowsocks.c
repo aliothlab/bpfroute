@@ -58,10 +58,11 @@ static struct role roles[] = {
 
 static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
 
-static void put_address(int fd, const char *what, const struct endpoint *e)
+static void put_address(int fd, const char *what, const struct ip *ip,
+			__u16 port)
 {
-	dprintf(fd, is_v4(&e->ip) ? "%s = %s:%u\n" : "%s = [%s]:%u\n", what,
-		ip_str(&e->ip), ntohs(e->port));
+	dprintf(fd, is_v4(ip) ? "%s = %s:%u\n" : "%s = [%s]:%u\n", what,
+		ip_str(ip), port);
 }
 
 static void put_key(int fd, const char *path)
@@ -78,14 +79,15 @@ static void put_key(int fd, const char *path)
 static void put_servers(int fd)
 {
 	const struct conf_in *in;
+	int i;
 
 	dprintf(fd, "origin = yes\n");
 	for (in = conf.ins; in < conf.ins + conf.nins; in++) {
 		dprintf(fd, "server %s {\n", in->name.s);
-		if (is_zero(&in->listen.ip))
-			dprintf(fd, "listen = %u\n", ntohs(in->listen.port));
-		else
-			put_address(fd, "listen", &in->listen);
+		if (!in->naddrs)
+			dprintf(fd, "listen = %u\n", in->port);
+		for (i = 0; i < in->naddrs; i++)
+			put_address(fd, "listen", &in->addrs[i], in->port);
 		put_key(fd, in->key);
 	}
 }
@@ -100,7 +102,7 @@ static void put_clients(int fd)
 			continue;
 		dprintf(fd, "client %.*s {\nport = %u\n", OUT_NAME, o->name,
 			o->port);
-		put_address(fd, "server", &o->server);
+		put_address(fd, "server", &o->server.ip, ntohs(o->server.port));
 		if (o->host && o->resolver[0]) {
 			r = conf.outs;
 			while (strcmp(r->name, o->resolver))
@@ -108,7 +110,8 @@ static void put_clients(int fd)
 			dprintf(fd, "name = %s\noutbound = %s\n", o->host,
 				r->name);
 			for (i = 0; i < r->ndns; i++)
-				put_address(fd, "resolver", &r->dns[i]);
+				put_address(fd, "resolver", &r->dns[i].ip,
+					    ntohs(r->dns[i].port));
 		}
 		put_key(fd, o->key);
 	}

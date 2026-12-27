@@ -20,6 +20,7 @@
 #define DNS_MAX 4
 #define SET_NAME 32
 #define LAN_MAX 16
+#define LISTEN_MAX 8
 
 /* key: the path of the file. An outbound of type shadowsocks is an outbound whose
  * proxy is this program's own. host: the name of its server, if that is not an
@@ -43,10 +44,14 @@ struct conf_out {
 	struct endpoint dns[DNS_MAX];
 };
 
-/* listen: an address of zeros is any */
+/* Listens on every address if it has none. 0.0.0.0 is every one of IPv4 and ::
+ * every one of IPv6.
+ */
 struct conf_in {
 	struct inbound_name name;
-	struct endpoint listen;
+	__u16 port;
+	int naddrs;
+	struct ip addrs[LISTEN_MAX];
 	char *key;
 	__u64 bits;
 };

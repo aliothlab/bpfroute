@@ -719,7 +719,7 @@ def tests_monitor():
         st = Stream(); st.read(1); at(HOST_DEFAULT, tcp, dst, 80)
         return next((e["dst_geo"] for e in st.read(1.5, begun(80, 1)) if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), "nothing")
     def expected(asn, who, country): return {"asn": f"AS{asn}", "org": who, "cc": country}
-    geoip(path, 24, whose); kept = reconfigured(lambda t: t.replace("listen = 127.0.0.1:7799", "listen = 127.0.0.1:7799\n\t\tgeoip = test.mmdb"))
+    geoip(path, 24, whose); kept = reconfigured(lambda t: t.replace("port    = 7799", "port    = 7799\n\t\tgeoip   = test.mmdb"))
     for prefix, who in whose.items():
         got = described(prefix.split("/")[0]); check(f"whose {prefix} is, by the database", got == expected(*who), got)
     for dst in (PRIVATE[4], CN[6]):

@@ -145,9 +145,15 @@ try "server by name" "c:2: not an address" <<< "client a {
 server = example.com:8443"
 try "server without port" "c:2: expected ADDRESS:PORT" <<< "client a {
 server = 192.0.2.1"
-try "twice" "c:3: 'listen' is there twice" <<< "server a {
-listen = 1
-listen = 2"
+try "listens in more than one place" "" <<< "server a {
+listen = 0.0.0.0:1
+listen = [::]:1
+listen = 192.0.2.1:2
+key = $key
+}"
+try "the key twice" "c:3: 'key' is there twice" <<< "server a {
+key = $key
+key = $key"
 try "key too short" "c:2: a key is" <<< "server a {
 key = AAECAwQFBgcICQoLDA0ODw=="
 try "two keys, SIP023" "c:2: a key is" <<< "server a {

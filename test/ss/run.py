@@ -528,6 +528,89 @@ def server_udp():
 # ---- names ----
 
 @section
+def places():
+    """Where a server listens, and by which families it can be reached there."""
+    def reached(port, at=(HOME4, HOME6), key=KEY):
+        """Of each address: whether a connection, and whether a packet, gets an answer. A connection that nobody takes is refused at once."""
+        out = []
+        for a in at:
+            start_ = time.time()
+            refused = fails(lambda: tcp("device", (a, port), timeout=3), ConnectionRefusedError) and time.time() - start_ < 0.5
+            try:
+                there = not refused and Client((T4, 7), b"x", server=(a, port), key=key).want(1) == b"x"
+            except OSError:
+                there = False
+            c = Packets((a, port), key)
+            c.send((T4, 7), b"x")
+            answer = c.get(1)
+            out.append((there, answer == ((T4, 7), b"x")) if refused or there else "neither refused nor answered")
+        return out
+    yes, no = (True, True), (False, False)
+    def run(conf):
+        p = run_ours(conf, log="places", ports=())
+        for _ in range(100):
+            if "ready" in open(p.log).read():
+                break
+            time.sleep(0.05)
+        return p
+    def server(places, name="places", key=KEY):
+        return f"server {name} {{\n" + "".join(f"listen = {p}\n" for p in places) + f"key = {wire.b64(key)}\n}}\n"
+    try:
+        for only in 0, 1:
+            sh(f"ip netns exec home sysctl -qw net.ipv6.bindv6only={only}")
+            for name, places_, want in (("LA-01", ["10010"], [yes, yes]), ("LA-01", ["0.0.0.0:10010", "[::]:10010"], [yes, yes]),
+                                        ("LA-02", ["0.0.0.0:10010"], [yes, no]), ("LA-02", ["[::]:10010"], [no, yes])):
+                p = run(server(places_))
+                got = reached(10010)
+                ok(name, got == want, f"{' and '.join(places_)}, bindv6only is {only}: {got}")
+                stop(p)
+    finally:
+        sh("ip netns exec home sysctl -qw net.ipv6.bindv6only=0")
+    sh("ip -n home addr add 10.9.0.77/24 dev device; ip -n home addr add fd09::77/64 dev device nodad")
+    p = run(server([f"{HOME4}:10010", f"[{HOME6}]:10010"]))
+    got = reached(10010, (HOME4, HOME6, "10.9.0.77", "fd09::77"))
+    ok("LA-03", got == [yes, yes, no, no], f"two addresses of four: {got}")
+    stop(p)
+    sh("ip -n home addr del 10.9.0.77/24 dev device; ip -n home addr del fd09::77/64 dev device")
+    p = run(server(["0.0.0.0:10010"], "four") + server(["[::]:10010"], "six", KEY2))
+    got = [reached(10010, (HOME4,)), reached(10010, (HOME6,), KEY2)]
+    ok("LA-04", got == [[yes], [yes]], f"two servers at one port, one for each family: {got}")
+    wrong = [Packets((HOME4, 10010), KEY2), Packets((HOME6, 10010), KEY)]
+    for c in wrong:
+        c.send((T4, 7), b"x")
+    ok("LA-04", [c.get(0.5) for c in wrong] == [None, None], "neither takes the key of the other")
+    stop(p)
+    # one session, by one address and then by the other
+    p = run(server(["0.0.0.0:10010", "[::]:10010"]))
+    seen.clear()
+    four, six = udp("device"), udp("device", True)
+    for both in ((six, HOME6), (four, HOME4)), ((four, HOME4), (six, HOME6)):
+        c = Packets((HOME4, 10010))
+        for n, (s, to) in enumerate(both * 2):
+            s.sendto(wire.packet(KEY, c.id, n, (T4, 7), b"m%d" % n), (to, 10010))
+            ok("LA-05", c.get(s=s) == ((T4, 7), b"m%d" % n), f"begun at {both[0][1]}, asked at {to}, answered from there")
+    for n, s, to in (10, four, HOME4), (11, six, HOME6):
+        s.sendto(wire.packet(KEY, c.id, n, (T4, 9), b"p%d" % n), (to, 10010))
+        time.sleep(0.3)
+    ports = {p: w[1] for p, w in seen["udp"]}
+    ok("LA-05", ports.get(b"p10") and ports.get(b"p10") == ports.get(b"p11"), f"one port towards the world: {ports}")
+    stranger = udp("out", bind=("203.0.113.2", 5556))
+    stranger.sendto(b"later", ("192.0.2.2", ports.get(b"p11", 1)))
+    ok("LA-05", c.get(s=six) == (("203.0.113.2", 5556), b"later") and c.get(0.3, four) is None, "what comes later goes to where it was last")
+    stop(p)
+    p = run_ours(server([f"{HOME4}:10010", "10.9.0.88:10010"]), log="places", ports=())
+    time.sleep(2.5)
+    text = open(p.log).read()
+    ok("LA-06", p.poll() is None and text.count("10.9.0.88:10010 is not an address of this machine, waiting for it") == 1 and "ready" not in text, f"one of two is not there yet: {text!r}")
+    sh("ip -n home addr add 10.9.0.88/24 dev device")
+    time.sleep(4)
+    got = reached(10010, (HOME4, "10.9.0.88"))
+    ok("LA-06", got == [yes, yes], f"now it is: {got}")
+    stop(p)
+    sh("ip -n home addr del 10.9.0.88/24 dev device")
+
+
+@section
 def names_():
     n = names
     before = len(n.asked)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What TCP and UDP have in common. All sockets are AF_INET6 and take IPv4 too.
+/* What TCP and UDP have in common. All sockets are AF_INET6 and take IPv4 too,
+ * except the one that listens on ::.
  */
 #ifndef NET_H
 #define NET_H
@@ -13,13 +14,15 @@
 const char *show(const struct sockaddr_in6 *a);
 
 void set(int fd, int level, int option, int value);
+/* For both families, whatever net.ipv6.bindv6only is; does not block. */
+int net_socket(int type);
 /* A pidfd of the process that started this one, or -1. */
 extern int starter;
 
 /* Bound, and listening if it is a stream. Waits for an address that is not there
  * yet, as before the network is up. Ends the program if it cannot be.
  */
-int net_listen(const struct sockaddr_in6 *at, int type, bool transparent,
+int net_listen(const struct listening *place, int type, bool transparent,
 	       const char *what, const char *name);
 /* An address that nobody is let to through a server: it is this machine's own
  * inside, or not that of one machine.
