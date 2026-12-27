@@ -43,7 +43,7 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 
 ## 每一种情况
 
-`make check-plan` 拿这几张表和源码比对：源码里每一处日志在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
+`make check-plan` 拿这几张表和源码比对：源码里每一处日志、每一个原因在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
 
 ### 启动
 
@@ -76,7 +76,8 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `load: startup finished, accepting outgoing connections` | 撤掉 `not-ready` 的那一个程序 |
 | `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
-| `info` | `shadowsocks: ready, servers: 1, clients: 0` | 服务端开始监听。客户端也写一行。在 `ready` 前后 |
+| `info` | `shadowsocks: server ready: main, proton` | 列出的服务端都在监听。在 `ready` 前后 |
+| `info` | `shadowsocks: client ready: main, hk` | 客户端同上。它和服务端是两个独立的进程，各写一行 |
 | `info` | `shadowsocks: outbound hk: server vps-hk is 203.0.113.1` | `server` 写的是名字，`/etc/hosts` 里是这个地址 |
 | `info` | `shadowsocks: outbound hk: server vps.example.com is not in /etc/hosts, the client asks the dns of direct` | 那里没有，由客户端去问 `server_resolver` 那个出站的 `dns` |
 | `info` | `shadowsocks: client hk: server vps.example.com is 2001:db8::1 and 203.0.113.1, by DNS` | 问到了。启动后第一次问到、地址变了、警告过之后又问到时写 |
@@ -141,16 +142,44 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
 | `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
 
-### 服务端和客户端
-
-别人发来什么就写什么的，都限制行数。
+### 服务端拒绝了谁
 
 | 级别 | 日志 | 什么时候 |
 | --- | --- | --- |
-| `info` | `shadowsocks: tcp: server phone: refused 198.51.100.7:51234: wrong key` | 一条 TCP 连接不对，已经复位。密钥、时间、重放、格式各写各的原因 |
-| `info` | `shadowsocks: udp: server phone: dropped one from 198.51.100.7:51234: wrong key` | UDP 同上，没有回应 |
-| `info` | `shadowsocks: tcp: client main: 203.0.113.9:8443 does not answer as it should` | 远端服务器的应答不对，多半是密钥不同 |
-| `info` | `shadowsocks: udp: client main: dropped an answer: damaged` | UDP 同上 |
+| `info` | `shadowsocks: server phone: refused connection from 198.51.100.7:51234: authentication failed` | TCP，已经复位 |
+| `info` | `shadowsocks: server phone: dropped packet from 198.51.100.7:51234: authentication failed` | UDP，没有回应 |
+
+两种都带下表里的一个原因，级别由原因决定。不知道密钥也能造成的是 `info`，要知道密钥、或者重放录下的数据才能造成的是 `notice`；预料之中的也是 `info`。来自网络的内容没有比 `notice` 更高的，否则谁都能让这台机器的日志里出现 `warning`，把真正的问题埋掉。
+
+| 级别 | 原因 | 什么时候 |
+| --- | --- | --- |
+| `info` | `truncated header` | 第一次收到的数据比一个头还短 |
+| `info` | `authentication failed` | 解不开：密钥不同，或者根本不是 Shadowsocks |
+| `info` | `timestamp predates replay history by 2 s` | 时间戳和本机相差不到 30 秒，但是不比服务端启动以前收过的都新，分不出是不是重放。重启时正在路上或正在重发的请求会这样，设备自己会再连，不用管，见下 |
+| `notice` | `timestamp is behind local clock by 45 s` | 时间戳比本机慢了 30 秒以上。或者两边的时钟不一样，或者有人在重放以前录下的请求，从这一条分不出是哪一种 |
+| `notice` | `timestamp is ahead of local clock by 45 s` | 快了 30 秒以上 |
+| `notice` | `salt already used` | 同一个 TCP 请求来了第二次 |
+| `info` | `packet ID already used or too old` | 同一个 UDP 包来了第二次，网络本来就可能重复送达；或者比最新的晚了 2048 个以上 |
+| `notice` | `unexpected header type` | 应该是请求，写的是应答，或者反过来 |
+| `notice` | `invalid header length` | 头里的长度对不上 |
+| `notice` | `variable-length header authentication failed` | 头的前一半对，后一半解不开 |
+| `notice` | `neither payload nor padding` | SIP022 3.1.3 不允许 |
+| `notice` | `invalid address` | 目的地的格式不对 |
+| `info` | `destination is an address of this host` | 设备要去这台机器自己的地址，不代为连接 |
+| `warning` | `out of memory` | 本机的问题，不是对方的 |
+
+**为什么时间对的也可能拒绝。** 防重放靠记住 62 秒内见过的盐。服务端重启之后这些记录没有了，系统时间往回拨过也一样。这时如果照常接受，录下请求的人就能重放一次而不被认出。所以只收比以前收过的都新的，满一分钟后恢复成只看相差 30 秒，见[防重放](shadowsocks.md)。有一台设备的时钟快几秒时，别的设备在重启后也会有几秒是这样。两种原因都符合时先说时钟，因为它不会自己好。
+
+### 客户端和本机
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `warning` | `shadowsocks: client main: rejected response from 203.0.113.9:8443: authentication failed` | TCP。这个出站不能用，多半要改配置。原因除上表外还有下面的 |
+| `info` | `shadowsocks: client main: dropped response from 203.0.113.9:8443: authentication failed` | UDP。谁都能冒充服务器的地址发一个，所以只是 `info` |
+| `info` | `response before request` | 请求还没有发出，应答就来了 |
+| `info` | `response to another request` | 应答里的盐不是这个请求的 |
+| `info` | `unknown client session ID` | 同上，UDP |
+| `info` | `more than two server sessions` | 服务器一分钟内重启了两次，SIP022 3.2.4 |
 | `warning` | `shadowsocks: tcp: client main: cannot reach 203.0.113.9:8443: Connection refused` | 连不上远端服务器。程序的连接被复位 |
 | `warning` | `shadowsocks: udp: client main: cannot reach 203.0.113.9:8443: Network is unreachable` | UDP 同上 |
 | `debug` | `shadowsocks: tcp: server phone: cannot reach www.example.com` | 设备要的地址连不上，每个都写 |

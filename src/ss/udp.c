@@ -488,27 +488,27 @@ static struct session *session_find(const struct listener *l,
 	return NULL;
 }
 
-static refusal server_take(struct listener *l, uint8_t *p, size_t n,
-			   const struct sockaddr_in6 *peer,
-			   const struct in6_pktinfo *here)
+static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
+				  const struct sockaddr_in6 *peer,
+				  const struct in6_pktinfo *here)
 {
 	const struct server *sv = l->server;
 	struct aead fresh = {};
 	struct session *s, **at;
 	struct packet k;
-	refusal why;
+	struct refusal why;
 
 	why = packet_head(&sv->key, p, n, &k);
-	if (why)
+	if (why.reason)
 		return why;
 	at = slot(l, k.session, NULL);
 	s = session_find(l, &k, at);
 	if (s && !window_fits(&s->in[0].window, k.id))
-		return "seen before";
+		return REFUSED(PACKET_ID);
 	if (!s && !aead_open(&fresh, &sv->key, k.head, 8, false))
-		return "no memory";
+		return REFUSED(NO_MEMORY);
 	why = packet_body(s ? &s->in[0].aead : &fresh, false, p, n, &k);
-	if (why) {
+	if (why.reason) {
 		aead_close(&fresh);
 		return why;
 	}
@@ -516,7 +516,7 @@ static refusal server_take(struct listener *l, uint8_t *p, size_t n,
 		s = session_new(l, &sv->key, at, from_world);
 		if (!s) {
 			aead_close(&fresh);
-			return NULL;
+			return ACCEPTED;
 		}
 		s->in[0].id = k.session;
 		s->in[0].aead = fresh;
@@ -525,7 +525,7 @@ static refusal server_take(struct listener *l, uint8_t *p, size_t n,
 		if (!origin_declare(s->w.fd, &s->origin) ||
 		    !watch_set(&s->w, EPOLLIN)) {
 			session_free(s);
-			return NULL;
+			return ACCEPTED;
 		}
 	}
 	window_add(&s->in[0].window, k.id);
@@ -534,7 +534,7 @@ static refusal server_take(struct listener *l, uint8_t *p, size_t n,
 		s->origin = origin_of(peer, sv->name);
 		if (!origin_declare(s->w.fd, &s->origin)) {
 			session_free(s);
-			return NULL;
+			return ACCEPTED;
 		}
 	}
 	/* it may have come to another address, which another socket has */
@@ -547,14 +547,15 @@ static refusal server_take(struct listener *l, uint8_t *p, size_t n,
 	else
 		to_world(s, &k.target.addr.sin6_addr, k.target.addr.sin6_port,
 			 k.payload, k.len);
-	return NULL;
+	return ACCEPTED;
 }
 
 static void server_ready(struct watch *w, uint32_t events)
 {
 	struct listener *l = container_of(w, struct listener, w);
 	struct in6_pktinfo here;
-	refusal why;
+	char text[REFUSAL_TEXT];
+	struct refusal why;
 	int i, n;
 
 	(void)events;
@@ -564,11 +565,12 @@ static void server_ready(struct watch *w, uint32_t events)
 			continue;
 		why = server_take(l, in[i] + PACKET_HEAD_MAX, got.m[i].msg_len,
 				  &got.from[i], &here);
-		if (why)
-			pr_ratelimited(LOG_INFO,
-				       "server %s: dropped one from %s: %s",
-				       l->server->name, show(&got.from[i]),
-				       why);
+		if (why.reason)
+			server_log_ratelimited(
+				&l->server->limits->refused[why.reason],
+				refusal_level(why), l->server,
+				"dropped packet from %s: %s",
+				show(&got.from[i]), refusal_str(why, text));
 	}
 	out_flush();
 }
@@ -629,33 +631,33 @@ static int spoof_get(const struct sockaddr_in6 *from)
 /* The server that sends now, or the one before it: a server that was started
  * anew has a new number, SIP022 3.2.4.
  */
-static refusal answer_open(struct session *s, uint8_t *p, size_t n,
-			   struct packet *k)
+static struct refusal answer_open(struct session *s, uint8_t *p, size_t n,
+				  struct packet *k)
 {
 	const struct key *key = &s->from->client->key;
 	struct sender *in = NULL, new = {};
-	refusal why;
+	struct refusal why;
 	int i;
 
 	why = packet_head(key, p, n, k);
-	if (why)
+	if (why.reason)
 		return why;
 	for (i = 0; i < 2; i++)
 		if (s->in[i].aead.ctx && s->in[i].id == k->session)
 			in = &s->in[i];
 	if (in && !window_fits(&in->window, k->id))
-		return "seen before";
+		return REFUSED(PACKET_ID);
 	if (!in && s->in[1].aead.ctx &&
 	    loop_now() - s->in[1].seen < 2 * TS_MAX * 1000)
-		return "a third server";
+		return REFUSED(SERVER_SESSIONS);
 	if (!in && !aead_open(&new.aead, key, k->head, 8, false))
-		return "no memory";
+		return REFUSED(NO_MEMORY);
 	why = packet_body(in ? &in->aead : &new.aead, true, p, n, k);
-	if (!why && k->client != s->id)
-		why = "for another session";
-	if (!why && k->target.name[0])
-		why = "from a name";
-	if (why) {
+	if (!why.reason && k->client != s->id)
+		why = REFUSED(OTHER_SESSION);
+	if (!why.reason && k->target.name[0])
+		why = REFUSED(ADDRESS);
+	if (why.reason) {
 		aead_close(&new.aead);
 		return why;
 	}
@@ -668,14 +670,16 @@ static refusal answer_open(struct session *s, uint8_t *p, size_t n,
 	}
 	window_add(&in->window, k->id);
 	in->seen = loop_now();
-	return NULL;
+	return ACCEPTED;
 }
 
 static void from_server(struct watch *w, uint32_t events)
 {
 	struct session *s = container_of(w, struct session, w);
+	const struct client *c = s->from->client;
+	char text[REFUSAL_TEXT];
+	struct refusal why;
 	struct packet k;
-	refusal why;
 	int fd, i, n;
 
 	(void)events;
@@ -683,10 +687,13 @@ static void from_server(struct watch *w, uint32_t events)
 	for (i = 0; i < n; i++) {
 		why = answer_open(s, in[i] + PACKET_HEAD_MAX, got.m[i].msg_len,
 				  &k);
-		if (why) {
-			pr_ratelimited(LOG_INFO,
-				       "client %s: dropped an answer: %s",
-				       s->from->client->name, why);
+		if (why.reason) {
+			/* anyone can send one with the server's address */
+			client_log_ratelimited(&c->limits->refused[why.reason],
+					       LOG_INFO, c,
+					       "dropped response from %s: %s",
+					       show(&got.from[i]),
+					       refusal_str(why, text));
 			continue;
 		}
 		timer_set(&sessions, &s->timer);

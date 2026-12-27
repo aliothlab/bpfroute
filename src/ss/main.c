@@ -58,6 +58,28 @@ static void __attribute__((noreturn)) usage(void)
 	exit(2);
 }
 
+static void add_name(char *list, size_t size, const char *name)
+{
+	size_t n = strlen(list);
+
+	snprintf(list + n, size - n, "%s%s", n ? ", " : "", name);
+}
+
+static void log_ready(void)
+{
+	char servers[512] = "", clients[512] = "";
+	int i;
+
+	for (i = 0; i < conf.nservers; i++)
+		add_name(servers, sizeof(servers), conf.servers[i].name);
+	for (i = 0; i < conf.nclients; i++)
+		add_name(clients, sizeof(clients), conf.clients[i].name);
+	if (conf.nservers)
+		pr_info("server ready: %s", servers);
+	if (conf.nclients)
+		pr_info("client ready: %s", clients);
+}
+
 int main(int argc, char **argv)
 {
 	static struct watch parent = { .fd = -1, .ready = starter_gone };
@@ -121,7 +143,6 @@ int main(int argc, char **argv)
 	tcp_init();
 	udp_init();
 	confine(conf.nservers);
-	pr_info("ready, servers: %d, clients: %d", conf.nservers,
-		conf.nclients);
+	log_ready();
 	loop_run();
 }

@@ -209,6 +209,8 @@ void conf_read(const char *file)
 {
 	enum { TOP, SERVER, CLIENT } in = TOP;
 	char buf[1024], *s, *value;
+	struct server *server;
+	struct client *client;
 	size_t n;
 	FILE *f;
 
@@ -245,14 +247,18 @@ void conf_read(const char *file)
 				in = SERVER;
 				conf.servers = grow(conf.servers, conf.nservers,
 						    sizeof(*conf.servers));
-				name_set(conf.servers[conf.nservers++].name,
-					 value);
+				server = &conf.servers[conf.nservers++];
+				name_set(server->name, value);
+				server->limits =
+					grow(NULL, 0, sizeof(*server->limits));
 			} else if (!strcmp(s, "client")) {
 				in = CLIENT;
 				conf.clients = grow(conf.clients, conf.nclients,
 						    sizeof(*conf.clients));
-				name_set(conf.clients[conf.nclients++].name,
-					 value);
+				client = &conf.clients[conf.nclients++];
+				name_set(client->name, value);
+				client->limits =
+					grow(NULL, 0, sizeof(*client->limits));
 			} else {
 				bad("expected server NAME { or client NAME {");
 			}

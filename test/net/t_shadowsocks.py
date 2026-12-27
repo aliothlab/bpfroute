@@ -528,7 +528,7 @@ def tests_services():
     ok, got = settled([])
     check("bpfroute stops: no process", ok, got)
     p = subprocess.Popen([rig.daemon], stderr=subprocess.PIPE, text=True)
-    next(l for l in p.stderr if "ready, servers: 2" in l)
+    next(l for l in p.stderr if "server ready: " in l)
     ok, got = settled()
     check("run by hand: both are there", ok, got)
     p.kill(); p.wait(); p.stderr.close()

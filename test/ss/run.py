@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the world sees. As root, in a throwaway virtual machine; the names are
 those of doc/shadowsocks-test-plan.md, the output is KTAP. run.py [SECTION...]"""
-import collections, fcntl, hashlib, json, os, random, resource, signal, socket, struct, subprocess, sys, termios, threading, time, traceback
+import collections, fcntl, hashlib, json, os, random, re, resource, signal, socket, struct, subprocess, sys, termios, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from env import *
 import wire
@@ -53,9 +53,9 @@ def write(name, text):
     return path
 
 
-def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=(), servers=None):
-    """servers: the descriptor from which it learns where the servers of its clients are. "ours" is started again and finds the record of the one before, another is new."""
-    record = os.open(f"{RUN}/{log}.record", os.O_RDWR | os.O_CREAT | (os.O_TRUNC if log != "ours" else 0), 0o600)
+def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=(), servers=None, keep=False):
+    """servers: the descriptor from which it learns where the servers of its clients are. "ours" is started again and finds the record of the one before, another only to keep it."""
+    record = os.open(f"{RUN}/{log}.record", os.O_RDWR | os.O_CREAT | (os.O_TRUNC if log != "ours" and not keep else 0), 0o600)
     os.truncate(record, 8)
     more = ("-r", str(record)) if servers is None else ("-r", str(record), "-s", str(servers))
     try:
@@ -411,6 +411,111 @@ def replay():
     ok("RP-14", first and how_it_ends(b) == (b"", "reset") and late < 60.9, f"a request with the time of 30 s later, again {late:.1f} s after it")
 
 
+# ---- what the log says of it ----
+
+class Lines:
+    """The lines that a process of ours writes, a few at a time."""
+    def __init__(self, p):
+        self.f = open(p.log)
+        self.new()
+
+    def new(self, want=0):
+        got = []
+        until(lambda: got.extend(l.rstrip("\n").removeprefix("shadowsocks: ") for l in self.f) or len(got) >= want, 5)
+        time.sleep(0.2)
+        return got + [l.rstrip("\n").removeprefix("shadowsocks: ") for l in self.f]
+
+
+@section
+def reasons():
+    conf = f"server door {{\nlisten = 10010\nkey = {wire.b64(KEY)}\n}}\nserver next {{\nlisten = 10011\nkey = {wire.b64(KEY2)}\n}}\n"
+    conf += f"client away {{\nport = 34690\nserver = [{FAKE}]:8450\nkey = {wire.b64(FAKEKEY)}\n}}\n"
+    p = run_ours(conf, log="reasons", ports=(10010,))
+    log, door = Lines(p), (HOME4, 10010)
+    ok("RP-19", open(p.log).read() == "shadowsocks: server ready: door, next\nshadowsocks: client ready: away\n", "who is ready, by name")
+
+    def says(what, name, event, reason):
+        got = log.new(1)
+        ok(name, len(got) == 1 and re.fullmatch(rf"server door: {event} from 10\.9\.0\.\d+:\d+: {reason}", got[0]), f"{what}: {got}")
+    good, now = wire.address(T4, 7), lambda: int(time.time())
+    late, early = r"timestamp is behind local clock by 4[56] s", r"timestamp is ahead of local clock by 4[45] s"
+    full = wire.request(KEY, (T4, 7), b"x")[0]
+    for what, data, reason in (
+            ("ten bytes", os.urandom(10), "truncated header"), ("noise", os.urandom(500), "authentication failed"),
+            ("a clock behind", wire.request(KEY, (T4, 7), b"x", ts=-45)[0], late), ("a clock ahead", wire.request(KEY, (T4, 7), b"x", ts=45)[0], early),
+            ("a response", wire.request(KEY, (T4, 7), b"x", kind=1)[0], "unexpected header type"),
+            ("padding beyond the end", wire.request(KEY, None, var=good + b"\xff\xffx")[0], "invalid header length"),
+            ("the second part damaged", full[:-1] + bytes([full[-1] ^ 1]), "variable-length header authentication failed"),
+            ("nothing in it", wire.request(KEY, None, var=good + b"\0\0")[0], "neither payload nor padding"),
+            ("no address", wire.request(KEY, None, var=b"\5" + bytes(30))[0], "invalid address"),
+            ("to this host", wire.request(KEY, ("127.0.0.1", 7), b"x")[0], "destination is an address of this host")):
+        s = tcp("device", door)
+        s.sendall(data)
+        ok("RP-19", how_it_ends(s) == (b"", "reset"), f"tcp, {what}: reset")
+        says(f"tcp, {what}", "RP-19", "refused connection", reason)
+    kept = wire.request(KEY, (T4, 7), b"x")[0]
+    for again in False, True:
+        s = tcp("device", door)
+        s.sendall(kept)
+        end = s.recv(100) if not again else how_it_ends(s)
+        if again:
+            ok("RP-19", end == (b"", "reset"), "tcp, twice the same: reset")
+            says("tcp, twice the same", "RP-19", "refused connection", "salt already used")
+        else:
+            ok("RP-19", end and not log.new(), "one that is right: no line")
+    stop(p)
+
+    p = run_ours(conf, log="reasons", ports=(10010,))
+    log = Lines(p)
+    body = lambda rest: dict(body=struct.pack(">BQH", 0, now(), 0) + rest)
+    for what, more, reason in (
+            ("a clock behind", dict(ts=-45), late), ("a clock ahead", dict(ts=45), early), ("a response", dict(kind=1), "unexpected header type"),
+            ("no body", dict(body=b""), "invalid header length"), ("no address", body(b"\7abcdefgh"), "invalid address")):
+        d = Packets(door)
+        d.send((T4, 7), b"x", **more)
+        ok("RP-19", d.get(0.3) is None, f"udp, {what}: silence")
+        says(f"udp, {what}", "RP-19", "dropped packet", reason)
+    d = Packets(door)
+    for what, data, reason in ("ten bytes", os.urandom(10), "truncated header"), ("noise", os.urandom(500), "authentication failed"):
+        d.s.sendto(data, door)
+        says(f"udp, {what}", "RP-19", "dropped packet", reason)
+    ok("RP-19", d.ask((T4, 7), b"x")[1] == b"x" and not log.new(), "one that is right: no line")
+    d.s.sendto(d.last, door)
+    says("udp, twice the same", "RP-19", "dropped packet", "packet ID already used or too old")
+
+    # somebody fills the log with one reason, and somebody else has another
+    for i in range(300):
+        s = tcp("device", door)
+        s.sendall(os.urandom(100))
+        if i == 200:
+            Client((T4, 7), b"x", server=door, ts=-45)
+            how_it_ends(Client((T4, 7), b"x", server=(HOME4, 10011)).s)
+    got = [re.sub(r"\d+(\.\d+){3}:\d+", "X", l) for l in log.new(4)]
+    noise = [l for l in got if l == "server door: refused connection from X: authentication failed"]
+    ok("RP-20", 1 <= len(noise) <= 3 and sorted(got) == sorted(noise + [
+        "server next: refused connection from X: authentication failed",
+        next((l for l in got if "behind" in l), "the line of the clock behind")]), f"300 times noise, once a wrong clock, once another server: {got}")
+    stop(p)
+
+    # the record is that of a server that has taken a request just now
+    p = run_ours(conf, log="reasons", ports=(10010,))
+    kept = wire.request(KEY, (T4, 7), b"x")[0]
+    s = tcp("device", door)
+    s.sendall(kept)
+    taken = s.recv(100)
+    stop(p)
+    p = run_ours(conf, log="reasons", ports=(10010,), keep=True)
+    log = Lines(p)
+    s = tcp("device", door)
+    s.sendall(kept)
+    ok("RP-19", taken and how_it_ends(s) == (b"", "reset"), "started again, a request from before: reset")
+    says("started again, a request from before", "RP-19", "refused connection", "timestamp predates replay history by 1 s")
+    time.sleep(1)
+    ok("RP-19", Client((T4, 7), b"x", server=door).want(1) == b"x" and not log.new(), "a new one is taken, no line")
+
+    stop(p)
+
+
 # ---- server, UDP ----
 
 class Packets:
@@ -715,6 +820,7 @@ def client_tcp():
         exactly(tcp("lan", TO), 2)
         pads.add(fake.got[-1][2])
     ok("TC-03", len(pads) > 5, f"padding varies: {sorted(pads)}")
+    log = Lines(ours)
     hows = {
         "TC-04": {"answer to another request": dict(to=bytes(32))},
         "TC-05": {"type 0": dict(kind=0), "late": dict(ts=-32), "early": dict(ts=32)},
@@ -733,6 +839,11 @@ def client_tcp():
     s = tcp("lan", TO)
     s.sendall(b"x")
     ok("TC-05", how_it_ends(s) == (b"", "reset"), "noise")
+    want = ("response to another request", "unexpected header type", "timestamp is behind local clock by 3[23] s",
+            "timestamp is ahead of local clock by 3[12] s", "truncated header", "authentication failed")
+    lines = log.new(len(want))
+    ok("TC-10", len(lines) == len(want) and all(re.fullmatch(rf"client fake: rejected response from \[{FAKE}\]:8444: {w}", l) for w, l in zip(want, lines)),
+       f"each says from where and why: {lines}")
 
     def pieces(s, salt, p):
         data, a = wire.answer(FAKEKEY, salt, b"one")
@@ -809,9 +920,13 @@ def client_udp():
     s.sendto(b"x", TO)
     ok("UC-05", [s.recvfrom(100)[0][0] for _ in range(20)] == list(range(20)), "out of order")
     mine[1] += 200
+    log = Lines(ours)
     for name, what, more in (("UC-04", "for another session", dict(client=1)), ("UC-05", "type 0", dict(kind=0)), ("UC-05", "late", dict(ts=-40))):
         how["f"] = lambda session, n, to, p: [answer(session, to, b"evil", **more)]
         ok(name, ask(b"x") is None, what)
+    lines, want = log.new(3), ("unknown client session ID", "unexpected header type", "timestamp is behind local clock by 4[01] s")
+    ok("UC-09", len(lines) == 3 and all(re.fullmatch(rf"client fake: dropped response from \[{FAKE}\]:8444: {w}", l) for w, l in zip(want, lines)),
+       f"each says from where and why: {lines}")
     old = list(mine)
     mine[:] = [random.getrandbits(64), 0]
     how["f"] = lambda session, n, to, p: [answer(session, to, b"new")]

@@ -216,10 +216,11 @@ static void test_header(void)
 
 		n = request_make(&k, &a, &t, data, i, salt, out);
 		aead_close(&a);
-		good &= !request_first(&k, out, &r) &&
+		good &= !request_first(&k, out, &r).reason &&
 			n == REQUEST_FIRST + r.rest + TAG &&
 			!request_second(&r, out + REQUEST_FIRST, &got, &payload,
-					&len) &&
+					&len)
+				 .reason &&
 			len == i && !strcmp(got.name, t.name) &&
 			got.addr.sin6_port == t.addr.sin6_port;
 		aead_close(&r.aead);
@@ -322,7 +323,7 @@ int clock_gettime(clockid_t which, struct timespec *ts)
 	return 0;
 }
 
-static bool taken(time_t made)
+static struct refusal ask(time_t made)
 {
 	static uint8_t p[REQUEST_MAX + 1];
 	const struct key key = { 0 };
@@ -331,7 +332,7 @@ static bool taken(time_t made)
 	uint8_t salt[SALT];
 	struct request r = {};
 	struct aead a = {};
-	refusal why;
+	struct refusal why;
 
 	to.addr.sin6_family = AF_INET6;
 	to.addr.sin6_port = htons(7);
@@ -341,7 +342,19 @@ static bool taken(time_t made)
 	why = request_first(&key, p, &r);
 	aead_close(&a);
 	aead_close(&r.aead);
-	return !why;
+	return why;
+}
+
+static bool taken(time_t made)
+{
+	return !ask(made).reason;
+}
+
+static bool refused(time_t made, enum refusal_reason reason, uint64_t by)
+{
+	struct refusal why = ask(made);
+
+	return why.reason == reason && why.by == by;
 }
 
 /* A process that starts, with what the one before has left. */
@@ -417,6 +430,70 @@ static void test_start(void)
 	up = 0;
 }
 
+/* Which of the reasons it is, and by how much. */
+static void test_time_reasons(void)
+{
+	const time_t now = 1800000000;
+	bool good = true;
+	int i;
+
+	real = now;
+	up = 1000;
+	start(now - 100);
+	ok("RP-17",
+	   taken(now) && taken(now - 30) && taken(now + 30) &&
+		   refused(now - 31, REFUSAL_BEHIND, 31) &&
+		   refused(now + 31, REFUSAL_AHEAD, 31),
+	   "30 seconds are in time, 31 are not");
+	ok("RP-17",
+	   refused(0, REFUSAL_BEHIND, now) &&
+		   refused(-1, REFUSAL_AHEAD, UINT64_MAX - now),
+	   "the first and the last time there is");
+	start(now - 10);
+	ok("RP-17",
+	   refused(now - 10, REFUSAL_BEFORE_HISTORY, 1) &&
+		   refused(now - 30, REFUSAL_BEFORE_HISTORY, 21) &&
+		   taken(now - 9),
+	   "in time, and not newer than what was taken before the start");
+	start(now + 10);
+	ok("RP-17", refused(now, REFUSAL_BEFORE_HISTORY, 11),
+	   "nor is that of a clock behind the one of another device");
+	start(now - 10);
+	ok("RP-17", refused(now - 40, REFUSAL_BEHIND, 40),
+	   "both: what does not go away by itself is named");
+	for (i = 0; i < 10000; i++) {
+		time_t last = now + random() % 100 - 50;
+		time_t made = now + random() % 100 - 50;
+
+		start(last);
+		good &= taken(made) == (labs(made - now) <= 30 && made > last);
+	}
+	ok("RP-17", good, "none is taken that a rule of its own would refuse");
+	up = 0;
+}
+
+static void test_refusals(void)
+{
+	char a[REFUSAL_TEXT], b[REFUSAL_TEXT];
+	struct refusal x = {}, y = {};
+	bool good = true;
+
+	for (x.reason = 1; x.reason < REFUSAL_MAX; x.reason++) {
+		good &= refusal_str(x, a) && *refusal_str(x, a);
+		/* the network cannot bring about a warning */
+		good &= x.reason == REFUSAL_NO_MEMORY ||
+			refusal_level(x) >= LOG_NOTICE;
+		for (y.reason = 1; y.reason < x.reason; y.reason++)
+			good &= !!strcmp(refusal_str(x, a), refusal_str(y, b));
+	}
+	ok("RP-18", good, "each reason has words of its own and a level");
+	x = (struct refusal){ REFUSAL_AHEAD, UINT64_MAX };
+	ok("RP-18",
+	   !strcmp(refusal_str(x, a),
+		   "timestamp is ahead of local clock by 18446744073709551615 s"),
+	   "the longest is whole");
+}
+
 static void fire(struct timer *t);
 static struct timers queue = { .ms = 30, .fire = fire };
 static struct timer timers[4];
@@ -460,6 +537,8 @@ int main(void)
 	test_header();
 	test_dns();
 	test_start();
+	test_time_reasons();
+	test_refusals();
 	test_timers();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
 	       failed);

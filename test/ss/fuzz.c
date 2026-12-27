@@ -74,7 +74,7 @@ static void fuzz_first(const uint8_t *data, size_t size)
 	aead_open(&a, &key, salt, SALT, true);
 	seal(&a, p + SALT, REQUEST_FIXED);
 	aead_close(&a);
-	check(request_first(&key, p, &r) || r.rest <= CHUNK_MAX);
+	check(request_first(&key, p, &r).reason || r.rest <= CHUNK_MAX);
 	aead_close(&r.aead);
 }
 
@@ -87,7 +87,7 @@ static void fuzz_second(const uint8_t *data, size_t size)
 
 	seals.n = r.aead.n = 1;
 	seal(&seals, p, size);
-	if (!request_second(&r, p, &t, &payload, &len)) {
+	if (!request_second(&r, p, &t, &payload, &len).reason) {
 		check(payload >= p && payload + len == p + size);
 		check_target(&t);
 	}
@@ -104,8 +104,8 @@ static void fuzz_packet(const uint8_t *data, size_t size, bool answer)
 	if (size > 9 && data[0] < 2)
 		put_time(p + BLOCK + 1);
 	seal_with(&seals, head + 4, p + BLOCK, size);
-	check(!packet_head(&key, p, BLOCK + size + TAG, &k));
-	if (!packet_body(&opens, answer, p, BLOCK + size + TAG, &k)) {
+	check(!packet_head(&key, p, BLOCK + size + TAG, &k).reason);
+	if (!packet_body(&opens, answer, p, BLOCK + size + TAG, &k).reason) {
 		check(k.payload + k.len == p + BLOCK + size);
 		check_target(&k.target);
 	}
@@ -127,7 +127,8 @@ static void fuzz_response(const uint8_t *data, size_t size)
 	aead_open(&a, &key, salt, SALT, true);
 	seal(&a, p + SALT, RESPONSE_FIXED);
 	aead_close(&a);
-	check(response_first(&key, salt, &a, p, &next) || next <= CHUNK_MAX);
+	check(response_first(&key, salt, &a, p, &next).reason ||
+	      next <= CHUNK_MAX);
 	aead_close(&a);
 }
 

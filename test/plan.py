@@ -8,8 +8,8 @@ where the plan says.
 doc/monitor.md has the fields that the tests hold every event against.
 
 doc/log.md and the source say the same: every line that the program can log
-has an example there, with its level, and every example has a place in the
-source.
+and every reason that it can give has an example there, with its level, and
+every example has a place in the source.
 """
 import pathlib, re, sys
 
@@ -62,23 +62,33 @@ def pattern(literal):
     """What a format, with macros in it, can come to."""
     out = ""
     for string, macro in re.findall(r'"([^"]*)"|(\w+)', literal):
-        for part in re.findall(r"%[-.*#0-9]*(?:zu|[a-z])|[^%]+", string) if string else [macro]:
+        for part in re.findall(r"%[-.*#0-9]*(?:zu|[a-z])|[^%]+", string) if not macro else [macro]:
             out += re.escape(part) if string and part[0] != "%" else r"\d+" if part[-1] in "du" and part != macro else ".*"
     return out
 
 
+sources = [path for sub in ("src", "src/lib", "src/ss") for path in sorted((root / sub).glob("*.[ch]"))]
+# server_log() and the like: what they put before the format
+objects = {name: before for path in sources if path.suffix == ".h"
+           for name, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*"([^"]*)" fmt', path.read_text(), re.M)}
+calls = re.compile(rf"^\t+(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
 said = []
-for path in sorted((root / "src").glob("*.c")) + sorted((root / "src/ss").glob("*.c")):
+for path in sources:
     text = path.read_text()
     prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
-    if path.parent.name == "ss":
-        prefix = "shadowsocks: " + prefix
-    for call in re.finditer(r"^\t+(?:pr_(err|warn|notice|info|debug|ratelimited)|log_line|log_ratelimited)(?=\()", text, re.M):
-        literal = next(a for a in arguments(text[call.end():]) if '"' in a).strip()
-        own = call[1] or literal.startswith("pr_fmt(")
-        level = re.match(r"\(\s*LOG_(\w+)", text[call.end():]) if call[1] == "ratelimited" else None
-        said.append((level[1].lower() if level else LEVELS.get(call[1]), re.compile(re.escape(prefix if own else "") + pattern(literal.removeprefix("pr_fmt("))),
+    own = "shadowsocks: " if path.parent.name == "ss" else ""
+    for call in calls.finditer(text):
+        args = arguments(text[call.end():])
+        literal = next((a.strip() for a in args if '"' in a), None)
+        if not literal:     # the module itself
+            continue
+        level = next((m[1].lower() for a in args[:2] if (m := re.fullmatch(r"\s*\(?\s*LOG_(\w+)\s*", a))), None)
+        before = objects[call[2]] if call[2] in objects else prefix if call[1] or literal.startswith("pr_fmt(") else ""
+        said.append((level or LEVELS.get(call[1]), re.compile(pattern(f'"{own}{before}"') + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
+    # the tables of reasons
+    for level, reason in re.findall(r'\bX\(\w+, LOG_(\w+),[\s\\]*"([^"]*)"\)', text):
+        said.append((level.lower(), re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
 found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]
 wrong += [f"doc/log.md: {line}: not in the source at this level" for (_, line), at in zip(shown, found) if not at]

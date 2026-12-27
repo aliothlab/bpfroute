@@ -3,9 +3,15 @@
 #define CONF_H
 
 #include "dns.h"
+#include "lib/log.h"
 #include "proto.h"
 
 #define NAME 32
+
+/* What repeats for one server or client, each with a limit of its own. */
+struct limits {
+	struct ratelimit refused[REFUSAL_MAX];
+};
 
 /* both: of IPv6 and of IPv4, which :: alone is not */
 struct listening {
@@ -19,6 +25,7 @@ struct server {
 	int nlisten;
 	bool has_key;
 	struct key key;
+	struct limits *limits;
 };
 
 /* host: the name that its server has in the DNS, or empty. server: where it was
@@ -33,6 +40,7 @@ struct client {
 	struct place *place;
 	bool has_key;
 	struct key key;
+	struct limits *limits;
 };
 
 struct conf {
@@ -44,6 +52,18 @@ struct conf {
 };
 
 extern struct conf conf;
+
+/* A line about a server or a client, like netdev_info() in the kernel. */
+#define server_log(level, s, fmt, ...) \
+	log_line(level, "server %s: " fmt, (s)->name, ##__VA_ARGS__)
+#define client_log(level, c, fmt, ...) \
+	log_line(level, "client %s: " fmt, (c)->name, ##__VA_ARGS__)
+#define server_log_ratelimited(limit, level, s, fmt, ...) \
+	log_ratelimited(limit, level, "server %s: " fmt,  \
+			(s)->name, ##__VA_ARGS__)
+#define client_log_ratelimited(limit, level, c, fmt, ...) \
+	log_ratelimited(limit, level, "client %s: " fmt,  \
+			(c)->name, ##__VA_ARGS__)
 
 /* Ends the program if something is wrong. */
 void conf_read(const char *path);

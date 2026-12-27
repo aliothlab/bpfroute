@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <netinet/in.h>
 #include "crypto.h"
+#include "refusal.h"
 
 #define NAME_MAX_LEN 253
 #define CHUNK_MAX 0xffff
@@ -49,9 +50,6 @@ struct packet {
 	size_t len;
 };
 
-/* Why something was refused, for the log; NULL if it was not. */
-typedef const char *refusal;
-
 /* How long to know a salt. Two seconds more than it can be in time: that is
  * counted in whole ones, and a clock set back by less than one goes unnoticed.
  */
@@ -68,10 +66,11 @@ size_t addr_put(uint8_t *p, const struct target *t);
 size_t addr_get(const uint8_t *p, size_t n, struct target *t);
 
 /* p holds REQUEST_FIRST bytes. */
-refusal request_first(const struct key *key, uint8_t *p, struct request *r);
+struct refusal request_first(const struct key *key, uint8_t *p,
+			     struct request *r);
 /* p holds r->rest bytes and their tag. */
-refusal request_second(struct request *r, uint8_t *p, struct target *t,
-		       uint8_t **payload, size_t *len);
+struct refusal request_second(struct request *r, uint8_t *p, struct target *t,
+			      uint8_t **payload, size_t *len);
 /* The payload is copied; it has to be at most REQUEST_PAYLOAD_MAX. Returns the
  * length, 0 if there is no memory.
  */
@@ -81,8 +80,9 @@ size_t request_make(const struct key *key, struct aead *a,
 		    uint8_t salt[SALT], uint8_t *out);
 
 /* p holds RESPONSE_FIRST bytes. */
-refusal response_first(const struct key *key, const uint8_t request[SALT],
-		       struct aead *a, uint8_t *p, size_t *next);
+struct refusal response_first(const struct key *key,
+			      const uint8_t request[SALT], struct aead *a,
+			      uint8_t *p, size_t *next);
 /* The header for a chunk of len bytes, RESPONSE_FIRST bytes long. */
 bool response_make(const struct key *key, const uint8_t request[SALT],
 		   struct aead *a, size_t len, uint8_t *out);
@@ -90,10 +90,10 @@ bool response_make(const struct key *key, const uint8_t request[SALT],
 /* A packet is opened in three steps, so that a session that is known already
  * does not need new keys: head, then the body with an aead, then its fields.
  */
-refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
-		    struct packet *k);
-refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
-		    struct packet *k);
+struct refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
+			   struct packet *k);
+struct refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
+			   struct packet *k);
 /* Writes what stands before the payload at p, which has PACKET_HEAD_MAX bytes
  * of room before it and TAG behind, and encrypts. Returns where it begins.
  */

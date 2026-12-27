@@ -147,10 +147,15 @@ static void reset(struct conn *c)
 	finish(c);
 }
 
-static void refuse(struct conn *c, refusal why)
+static void refuse(struct conn *c, struct refusal why)
 {
-	pr_ratelimited(LOG_INFO, "server %s: refused %s: %s", c->server->name,
-		       show(&c->peer), why);
+	const struct server *s = c->server;
+	char text[REFUSAL_TEXT];
+
+	server_log_ratelimited(&s->limits->refused[why.reason],
+			       refusal_level(why), s,
+			       "refused connection from %s: %s", show(&c->peer),
+			       refusal_str(why, text));
 	reset(c);
 }
 
@@ -390,7 +395,10 @@ static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
 static bool pump_open(struct conn *c)
 {
 	struct flow *f = &c->open;
+	const struct client *cl = c->client;
 	size_t held = f->in.n, next = 0;
+	char text[REFUSAL_TEXT];
+	struct refusal why;
 	ssize_t r;
 
 	/* behind the room for what is held */
@@ -407,12 +415,20 @@ static bool pump_open(struct conn *c)
 	if (f->started)
 		return open_chunks(c, scratch, r);
 	/* client: everything up to here comes in one piece, SIP022 3.1.3 */
-	if (r < RESPONSE_FIRST || !c->seal.started ||
-	    response_first(&c->client->key, c->request.salt, &f->aead, scratch,
-			   &next)) {
-		pr_ratelimited(LOG_INFO,
-			       "client %s: %s does not answer as it should",
-			       c->client->name, show(&c->client->server));
+	if (r < RESPONSE_FIRST)
+		why = REFUSED(TRUNCATED);
+	else if (!c->seal.started)
+		why = REFUSED(UNSOLICITED);
+	else
+		why = response_first(&cl->key, c->request.salt, &f->aead,
+				     scratch, &next);
+	if (why.reason) {
+		/* nothing works through this server */
+		client_log_ratelimited(&cl->limits->refused[why.reason],
+				       LOG_WARNING, cl,
+				       "rejected response from %s: %s",
+				       show(&cl->server),
+				       refusal_str(why, text));
 		return false;
 	}
 	f->started = true;
@@ -521,7 +537,7 @@ static void try_next(struct conn *c)
 	while (c->tried < c->naddrs) {
 		to.sin6_addr = c->addrs[c->tried++];
 		if (net_inside(&to.sin6_addr)) {
-			refuse(c, "asked for an address of this machine's own");
+			refuse(c, REFUSED(LOCAL_DESTINATION));
 			return;
 		}
 		if (dial(c, &to)) {
@@ -568,7 +584,7 @@ static void second(struct conn *c, uint8_t *p, size_t n)
 	size_t whole = c->request.rest + TAG;
 	struct iovec v = { p, n };
 	uint8_t *payload;
-	refusal why;
+	struct refusal why;
 	size_t len;
 
 	if (n < whole) {
@@ -577,7 +593,7 @@ static void second(struct conn *c, uint8_t *p, size_t n)
 		return;
 	}
 	why = request_second(&c->request, p, &c->target, &payload, &len);
-	if (why) {
+	if (why.reason) {
 		refuse(c, why);
 		return;
 	}
@@ -625,26 +641,26 @@ static void forget(struct timer *t)
 	free(s);
 }
 
-static refusal remember(const uint8_t salt[SALT])
+static struct refusal remember(const uint8_t salt[SALT])
 {
 	struct salt **slot = salt_slot(salt), *s;
 
 	for (s = *slot; s; s = s->chain)
 		if (!memcmp(s->salt, salt, SALT))
-			return "seen before";
+			return REFUSED(SALT_USED);
 	s = calloc(1, sizeof(*s));
 	if (!s)
-		return "no memory";
+		return REFUSED(NO_MEMORY);
 	memcpy(s->salt, salt, SALT);
 	s->chain = *slot;
 	*slot = s;
 	timer_set(&salts, &s->timer);
-	return NULL;
+	return ACCEPTED;
 }
 
 static void first(struct conn *c)
 {
-	refusal why = "not Shadowsocks";
+	struct refusal why = REFUSED(TRUNCATED);
 	ssize_t n;
 
 	/* one read, and it is all there or it is nothing, SIP022 3.1.3 */
@@ -657,9 +673,9 @@ static void first(struct conn *c)
 	}
 	if (n >= REQUEST_FIRST)
 		why = request_first(&c->server->key, scratch, &c->request);
-	if (!why)
+	if (!why.reason)
 		why = remember(c->request.salt);
-	if (why)
+	if (why.reason)
 		refuse(c, why);
 	else
 		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);

@@ -42,7 +42,7 @@ OUTS = ["direct: direct, resolvers: 127.0.0.53:53", f"main: {TYPE}, port 34684, 
         "proton: tproxy, port 34686, resolvers: 10.2.0.1:53, [2a07:b944::2:1]:53"]
 READY = ("info", "ready")
 PAGE = ("info", "monitor: listening on http://127.0.0.1:7799")
-BESIDE = [("info", f"shadowsocks: ready, servers: {n}, clients: {2 - n}") for n in (0, 2) if OWN]
+BESIDE = [("info", "shadowsocks: client ready: main, hk"), ("info", "shadowsocks: server ready: main, proton")] if OWN else []
 
 
 def taken():
@@ -310,7 +310,7 @@ def tests_log():
     stop()
     got = sh("timeout -s INT 12 bpfroute run 2>&1 >/dev/null").splitlines()
     check("in a terminal the service says the same, without levels",
-          all(l.startswith(("bpfroute: ", "shadowsocks: ready, ")) for l in got) and "bpfroute: ready" in got
+          all(l.startswith(("bpfroute: ", "shadowsocks: server ready: ", "shadowsocks: client ready: ")) for l in got) and "bpfroute: ready" in got
           and "bpfroute: received SIGINT, shutting down" in got and got[-1] == "bpfroute: load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0", got[-6:])
     afresh()
     rig.relay = find_relay()

@@ -75,11 +75,15 @@ void fresh_init(int record)
 	before = *newest;
 }
 
-static bool fresh(uint64_t ts)
+static struct refusal check_clock(uint64_t ts)
 {
 	uint64_t now = wall();
 
-	return (ts > now ? ts - now : now - ts) <= TS_MAX;
+	if (now > ts && now - ts > TS_MAX)
+		return (struct refusal){ REFUSAL_BEHIND, now - ts };
+	if (ts > now && ts - now > TS_MAX)
+		return (struct refusal){ REFUSAL_AHEAD, ts - now };
+	return ACCEPTED;
 }
 
 /* What was seen is known for as long as it could be in time, REMEMBER_MS, unless
@@ -88,19 +92,25 @@ static bool fresh(uint64_t ts)
  * 8446 8.2. If nothing was taken since the machine started, it is what may have
  * been taken before that, with a time of at most TS_MAX later.
  */
-static bool fresh_request(uint64_t ts)
+static struct refusal check_request_time(uint64_t ts)
 {
 	int64_t boot = clock_ns(CLOCK_REALTIME) - clock_ns(CLOCK_BOOTTIME);
+	struct refusal why = check_clock(ts);
+	uint64_t last;
 
 	if (boot < booted - NS)
 		before = *newest;
 	if (boot < booted - NS || boot > booted)
 		booted = boot;
-	if (!fresh(ts) || ts <= (before ?: (uint64_t)(boot / NS) + TS_MAX))
-		return false;
+	if (why.reason)
+		return why;
+	last = before ?: (uint64_t)(boot / NS) + TS_MAX;
+	if (ts <= last)
+		return (struct refusal){ REFUSAL_BEFORE_HISTORY,
+					 last - ts + 1 };
 	if (ts > *newest)
 		*newest = ts;
-	return true;
+	return ACCEPTED;
 }
 
 size_t addr_put(uint8_t *p, const struct target *t)
@@ -217,42 +227,46 @@ static uint16_t padding(size_t len)
 
 /* ---- streams ---- */
 
-refusal request_first(const struct key *key, uint8_t *p, struct request *r)
+struct refusal request_first(const struct key *key, uint8_t *p,
+			     struct request *r)
 {
+	struct refusal why;
+
 	r->aead.ctx = NULL;
 	memcpy(r->salt, p, SALT);
 	p += SALT;
 	if (!aead_open(&r->aead, key, r->salt, SALT, false))
-		return "no memory";
+		return REFUSED(NO_MEMORY);
 	if (!unseal(&r->aead, p, REQUEST_FIXED))
-		return "wrong key";
+		return REFUSED(NOT_AUTHENTIC);
 	if (p[0] != TO_SERVER)
-		return "not a request";
-	if (!fresh_request(get64(p + 1)))
-		return "wrong time";
+		return REFUSED(HEADER_TYPE);
+	why = check_request_time(get64(p + 1));
+	if (why.reason)
+		return why;
 	r->rest = get16(p + 9);
-	return NULL;
+	return ACCEPTED;
 }
 
-refusal request_second(struct request *r, uint8_t *p, struct target *t,
-		       uint8_t **payload, size_t *len)
+struct refusal request_second(struct request *r, uint8_t *p, struct target *t,
+			      uint8_t **payload, size_t *len)
 {
 	size_t n = r->rest, at, pad;
 
 	if (!unseal(&r->aead, p, n))
-		return "damaged";
+		return REFUSED(HEADER_NOT_AUTHENTIC);
 	at = addr_get(p, n, t);
 	if (!at)
-		return "bad address";
+		return REFUSED(ADDRESS);
 	if (n - at < 2)
-		return "bad header";
+		return REFUSED(HEADER_LENGTH);
 	pad = get16(p + at);
 	at += 2;
 	if (n - at < pad)
-		return "bad header";
+		return REFUSED(HEADER_LENGTH);
 	*payload = p + at + pad;
 	*len = n - at - pad;
-	return pad || *len ? NULL : "neither payload nor padding";
+	return pad || *len ? ACCEPTED : REFUSED(NO_PADDING);
 }
 
 size_t request_make(const struct key *key, struct aead *a,
@@ -286,22 +300,26 @@ size_t request_make(const struct key *key, struct aead *a,
 	return p + n + TAG - out;
 }
 
-refusal response_first(const struct key *key, const uint8_t request[SALT],
-		       struct aead *a, uint8_t *p, size_t *next)
+struct refusal response_first(const struct key *key,
+			      const uint8_t request[SALT], struct aead *a,
+			      uint8_t *p, size_t *next)
 {
+	struct refusal why;
+
 	if (!aead_open(a, key, p, SALT, false))
-		return "no memory";
+		return REFUSED(NO_MEMORY);
 	p += SALT;
 	if (!unseal(a, p, RESPONSE_FIXED))
-		return "wrong key";
+		return REFUSED(NOT_AUTHENTIC);
 	if (p[0] != TO_CLIENT)
-		return "not a response";
-	if (!fresh(get64(p + 1)))
-		return "wrong time";
+		return REFUSED(HEADER_TYPE);
+	why = check_clock(get64(p + 1));
+	if (why.reason)
+		return why;
 	if (memcmp(p + 9, request, SALT))
-		return "answers another request";
+		return REFUSED(OTHER_REQUEST);
 	*next = get16(p + 9 + SALT);
-	return NULL;
+	return ACCEPTED;
 }
 
 bool response_make(const struct key *key, const uint8_t request[SALT],
@@ -321,32 +339,34 @@ bool response_make(const struct key *key, const uint8_t request[SALT],
 
 /* ---- packets ---- */
 
-refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
-		    struct packet *k)
+struct refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
+			   struct packet *k)
 {
 	if (n < BLOCK + TAG)
-		return "too short";
+		return REFUSED(TRUNCATED);
 	key_block(key->decrypt, p, k->head);
 	k->session = get64(k->head);
 	k->id = get64(k->head + 8);
-	return NULL;
+	return ACCEPTED;
 }
 
-refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
-		    struct packet *k)
+struct refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
+			   struct packet *k)
 {
 	size_t at = 1 + 8, pad;
+	struct refusal why;
 
 	p += BLOCK;
 	n -= BLOCK + TAG;
 	if (!unseal_with(a, k->head + 4, p, n))
-		return "wrong key";
+		return REFUSED(NOT_AUTHENTIC);
 	if (n < at + (answer ? 8 : 0) + 2)
-		return "bad header";
+		return REFUSED(HEADER_LENGTH);
 	if (p[0] != (answer ? TO_CLIENT : TO_SERVER))
-		return "wrong direction";
-	if (!(answer ? fresh : fresh_request)(get64(p + 1)))
-		return "wrong time";
+		return REFUSED(HEADER_TYPE);
+	why = (answer ? check_clock : check_request_time)(get64(p + 1));
+	if (why.reason)
+		return why;
 	if (answer) {
 		k->client = get64(p + at);
 		at += 8;
@@ -354,15 +374,15 @@ refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
 	pad = get16(p + at);
 	at += 2;
 	if (n - at < pad)
-		return "bad header";
+		return REFUSED(HEADER_LENGTH);
 	at += pad;
 	pad = addr_get(p + at, n - at, &k->target);
 	if (!pad)
-		return "bad address";
+		return REFUSED(ADDRESS);
 	at += pad;
 	k->payload = p + at;
 	k->len = n - at;
-	return NULL;
+	return ACCEPTED;
 }
 
 uint8_t *packet_make(const struct key *key, struct aead *a, bool answer,

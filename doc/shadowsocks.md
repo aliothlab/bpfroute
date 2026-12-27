@@ -135,10 +135,11 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_OUTBOUND, name, OUT_NAME);
 
 | 文件 | |
 | --- | --- |
-| `main.c` `conf.c` `log.c` `loop.c` `net.c` | 启动；配置；日志；epoll 和定时器；监听、地址检查、辅助进程 |
+| `main.c` `conf.c` `loop.c` `net.c` | 启动；配置；epoll 和定时器；监听、地址检查、辅助进程。日志用 `src/lib/log.c`，和守护进程同一份 |
 | `confine.c` | 沙箱 |
 | `tcp.c` `udp.c` | 服务端和客户端 |
 | `proto.c` | 报文的格式：只处理内存，不碰套接字，模糊测试测它 |
+| `refusal.c` | 不接受的每一种原因：一张表，写着名字、级别和文字 |
 | `crypto.c` `blake3.c` | AES-256-GCM 用 libcrypto。BLAKE3 只用来导出密钥，输入不超过一个块，约 60 行，用作者公布的测试向量检查；Arch 的 libblake3 会带进 oneTBB 和 C++ 运行库 |
 | `dns.c` | 查询域名：`getaddrinfo()` 会阻塞，也不能在发送之前声明 |
 | `where.c` | 客户端：服务器在哪里，什么时候再问 |
