@@ -799,8 +799,10 @@ static void listen_to(struct listener *l, const struct server *s,
 void udp_init(void)
 {
 	int i, j, n = conf.nclients;
-	/* they stay */
-	static struct listener *all;
+	/* they stay, and only the kernel has the way to them: this is for the
+	 * leak sanitizer, and the compiler sees no use of it
+	 */
+	static struct listener *all __attribute__((used));
 	struct listener *l;
 
 	timers_add(&sessions);
