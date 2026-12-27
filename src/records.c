@@ -21,11 +21,14 @@
 #include <string.h>
 #include <sys/random.h>
 #include <bpf/bpf.h>
-#include "daemon.h"
+#include "address.h"
+#include "conf.h"
 #include "entry.h"
 #include "publish.h"
 #include "records.h"
 #include "vcalloc.h"
+#include "lib/container_of.h"
+#include "lib/log.h"
 
 struct link {
 	struct link *prev, *next;

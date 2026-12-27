@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -25,12 +26,16 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <bpf/bpf.h>
+#include "address.h"
 #include "cache.h"
 #include "child.h"
-#include "daemon.h"
+#include "conf.h"
+#include "dns.h"
 #include "entry.h"
 #include "records.h"
 #include "stats.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
  * many queries come from others.
@@ -322,6 +327,15 @@ static void tell_monitor(const struct ip *client,
 /* `bpfroute route` asks for a name to say what would become of it for others. It
  * goes nowhere with the answer, so to it the addresses stand for nothing.
  */
+static const char *own_proc(void)
+{
+	static char path[PATH_MAX];
+
+	if (!path[0] && readlink("/proc/self/exe", path, sizeof(path) - 1) < 0)
+		die("/proc/self/exe: %s", strerror(errno));
+	return basename(path);
+}
+
 static bool asked_by_us(const struct dns_query_src *query)
 {
 	return !from_device(query) &&

@@ -122,10 +122,12 @@ src/lib/   两个程序共用
   log.c    日志，说什么见 log.md
 src/
   main.c   命令、信号，按什么次序启动
-  load.c   装入、替换、撤下
-  net.c    netlink：接口、地址、路由规则
+  load.c   装入、替换、撤下的次序，每一步一个文件：
+           fill.c 配置在表里的样子  place.c 出站的位置  hooks.c 内核的钩子是不是认识的
+           link.c 挂载点  map.c 写表  pin.c 钉住的名字  sockets.c units.c 先有的套接字和 cgroup
+  net.c    接口、地址、路由规则  nl.c netlink 请求
   exits.c  从指定接口出去的出站：它们的规则和表，断开它们的套接字
-  units.c  hooks.c show.c util.c
+  show.c   问内核里有什么的命令  address.c 地址和它的写法
   child.c  子进程：谁结束了告诉谁，哪些再启动、隔多久
   state.c  守护进程不在时留下的：钉住的表和链接、改过的系统设置
   entry.c  读内核里的程序写的哈希表  publish.c  写守护进程自己的

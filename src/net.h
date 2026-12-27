@@ -1,35 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/* The interfaces, the addresses and the routing of this host: see net.c. */
 #ifndef NET_H
 #define NET_H
 
-#include "bpf/config.h"
 #include "state.h"
-
-/* seconds until what has failed is tried again */
-#define NET_RETRY 5
 
 /* the routing rule and the routes as they are to be */
 extern struct routing routing;
 
-/* A line about an interface, like netdev_info() in the kernel. */
-#define iface_log(level, name, fmt, ...) \
-	log_line(level, pr_fmt("%s: " fmt), name, ##__VA_ARGS__)
-
+/* those of a configuration before */
 void net_remove_routing(const struct routing *a);
+/* From now on what changes is seen to, and what others remove is restored. */
 void net_watch(void);
+/* what is there now: the addresses, and the interfaces with the programs on them */
 void net_addrs(void);
 void net_links(void);
-void net_ask(const struct neighbour *who);
-
-struct nlmsghdr;
-
-int nl_open(int protocol, __u32 groups);
-void nl_put(struct nlmsghdr *h, int type, const void *data, size_t len);
-/* 0 or what the kernel had against it */
-int nl_request(int protocol, struct nlmsghdr *h);
-/* Whether that says only that there was nothing to do, or that this kernel does
- * without IPv6.
- */
-bool nl_absent(int err, int family);
 
 #endif

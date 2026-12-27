@@ -11,7 +11,11 @@
 #include <string.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include "load.h"
+#include "conf.h"
+#include "link.h"
+#include "map.h"
+#include "units.h"
+#include "lib/log.h"
 
 static unsigned int noted;
 
@@ -96,8 +100,8 @@ void units_find(int cgroup)
 	char path[sizeof(CGROUP) + CGROUP_PATH] = CGROUP;
 	__u32 n = 0;
 
-	prog_attach(skel->progs.cgroup_mkdir, AT_TRACE, 0, "cgroup_mkdir");
-	prog_attach(skel->progs.cgroup_rmdir, AT_TRACE, 0, "cgroup_rmdir");
+	link_attach(skel->progs.cgroup_mkdir, AT_TRACE, 0, "cgroup_mkdir");
+	link_attach(skel->progs.cgroup_rmdir, AT_TRACE, 0, "cgroup_rmdir");
 	if (bpf_prog_query(cgroup, BPF_CGROUP_INET_SOCK_CREATE, 0, NULL, NULL,
 			   &n))
 		die(CGROUP ": %s", strerror(errno));

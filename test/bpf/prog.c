@@ -30,8 +30,10 @@
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
-#include "../../src/daemon.h"
+#include "../../src/address.h"
+#include "../../src/bpf/config.h"
 #include "../../src/bpf/event.h"
+#include "../../src/lib/log.h"
 #include "../../src/entry.h"
 #include "../../src/publish.h"
 #include "../../src/bpfroute.skel.h"

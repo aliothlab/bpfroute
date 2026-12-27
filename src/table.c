@@ -4,8 +4,9 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
-#include "daemon.h"
+#include "address.h"
 #include "table.h"
+#include "lib/log.h"
 
 #define MAPPED htonl(0xffff)
 

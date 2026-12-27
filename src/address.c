@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What is said of addresses in more than one file. */
-#define _GNU_SOURCE
-#include <arpa/inet.h>
-#include <errno.h>
-#include <limits.h>
+/* Addresses, and how they are written: see address.h. */
 #include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-#include "daemon.h"
+#include <arpa/inet.h>
+#include "address.h"
 
 bool is_v4(const struct ip *ip)
 {
@@ -46,13 +41,4 @@ const char *device_str(__u64 number)
 		snprintf(buf, sizeof(buf), "%s/64", ip_str(&ip));
 	}
 	return buf;
-}
-
-const char *own_proc(void)
-{
-	static char path[PATH_MAX];
-
-	if (!path[0] && readlink("/proc/self/exe", path, sizeof(path) - 1) < 0)
-		die("/proc/self/exe: %s", strerror(errno));
-	return basename(path);
 }

@@ -37,14 +37,20 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "address.h"
 #include "child.h"
-#include "daemon.h"
+#include "conf.h"
+#include "dns.h"
 #include "entry.h"
+#include "monitor.h"
+#include "pin.h"
 #include "publish.h"
 #include "records.h"
 #include "stats.h"
+#include "units.h"
 #include "vcalloc.h"
 #include "bpf/event.h"
+#include "lib/log.h"
 
 #define VERSION_OF_EVENTS 1
 

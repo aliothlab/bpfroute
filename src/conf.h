@@ -192,7 +192,11 @@ struct conf {
 	int ndns;
 };
 
+/* the one in use */
+extern struct conf conf;
+
 bool conf_not_ready_reject(const char *path);
+
 /* A line about an outbound, like netdev_info() in the kernel. */
 #define outbound_log(level, name, fmt, ...)                      \
 	log_line(level, pr_fmt("outbound %.*s: " fmt), OUT_NAME, \

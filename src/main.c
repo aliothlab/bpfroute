@@ -14,9 +14,19 @@
 #include <sys/utsname.h>
 #include <systemd/sd-daemon.h>
 #include "child.h"
+#include "conf.h"
+#include "dns.h"
 #include "load.h"
+#include "map.h"
+#include "monitor.h"
 #include "net.h"
+#include "shadowsocks.h"
+#include "show.h"
+#include "sockets.h"
+#include "state.h"
 #include "sweep.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 /* Room of this size and more is a mapping of its own, which is gone once it is
  * freed. Unless it is set, glibc takes ever larger pieces from the heap instead
@@ -50,7 +60,7 @@ static bool start_monitor(struct supervised *s)
 		return false;
 	/* the first hears of them as the programs are attached */
 	if (before)
-		prog_find_listeners();
+		sockets_tell_listeners();
 	before = true;
 	return true;
 }
@@ -126,7 +136,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	prog_load(config);
 	loop_tick();
 	net_watch();
-	prog_watch_wakeups();
+	sockets_watch();
 	prog_attach_all();
 	dns_share_port();
 	/* only now: until here the rules of the last run hold, and what they send

@@ -9,28 +9,6 @@ struct conf conf;
 static int failed;
 static __u8 m[65536];
 
-bool is_v4(const struct ip *ip)
-{
-	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;
-}
-
-const char *ip_str(const struct ip *ip)
-{
-	(void)ip;
-	return "";
-}
-
-const char *device_str(__u64 number)
-{
-	(void)number;
-	return "";
-}
-
-const char *own_proc(void)
-{
-	return "bpfroute";
-}
-
 __u64 conf_domain_bits(const struct conf *c, const char *name)
 {
 	(void)c;

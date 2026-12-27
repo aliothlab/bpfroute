@@ -4,12 +4,9 @@
 #define LOOP_H
 
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <sys/epoll.h>
-
-#define container_of(ptr, type, member) \
-	((type *)((char *)(ptr) - offsetof(type, member)))
+#include "container_of.h"
 
 /* A descriptor that is waited for as long as events is not 0. Level-triggered.
  */

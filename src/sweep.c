@@ -22,10 +22,13 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <bpf/bpf.h>
-#include "daemon.h"
+#include "address.h"
 #include "entry.h"
-#include "net.h"
+#include "nl.h"
+#include "pin.h"
 #include "sweep.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 /* as long as net/netfilter/nf_conntrack_proto_tcp.c gives a connection */
 #define TCP_IDLE 432000
@@ -211,7 +214,7 @@ static void ask_neighbours(struct pass *p)
 	for (i = 0; i < p->nsilences && asked < ASK_MAX; i++) {
 		if (!q[i].via.ifindex || (i && !by_neighbour(&q[i], &q[i - 1])))
 			continue;
-		net_ask(&q[i].via);
+		nl_ask_neighbour(&q[i].via);
 		asked++;
 	}
 }

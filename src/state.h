@@ -5,7 +5,7 @@
 
 #include <limits.h>
 #include <net/if.h>
-#include "daemon.h"
+#include "conf.h"
 
 enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
 

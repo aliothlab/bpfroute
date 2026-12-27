@@ -13,16 +13,25 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <linux/fib_rules.h>
-#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include "address.h"
+#include "conf.h"
 #include "exits.h"
-#include "load.h"
+#include "link.h"
+#include "map.h"
 #include "net.h"
+#include "nl.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 #define MAX_IFACES 256
+
+/* A line about an interface, like netdev_info() in the kernel. */
+#define iface_log(level, name, fmt, ...) \
+	log_line(level, pr_fmt("%s: " fmt), name, ##__VA_ARGS__)
 
 enum {
 	WARNED_FAILED = 1,
@@ -57,71 +66,6 @@ static struct timers retries = { .ms = NET_RETRY * 1000, .fire = retry };
 static struct timers settled = { .ms = 0, .fire = restore };
 static struct timer again, lost;
 static bool routing_failed;
-
-int nl_open(int protocol, __u32 groups)
-{
-	struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = groups };
-	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol);
-
-	if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)))
-		die("netlink: %s", strerror(errno));
-	return fd;
-}
-
-void nl_put(struct nlmsghdr *h, int type, const void *data, size_t len)
-{
-	struct rtattr *a = (void *)((char *)h + NLMSG_ALIGN(h->nlmsg_len));
-
-	a->rta_type = type;
-	a->rta_len = RTA_LENGTH(len);
-	memcpy(RTA_DATA(a), data, len);
-	h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
-}
-
-int nl_request(int protocol, struct nlmsghdr *h)
-{
-	struct nlmsghdr *reply;
-	char buf[4096];
-	int fd = nl_open(protocol, 0), err = EIO;
-	ssize_t n;
-
-	h->nlmsg_flags |= NLM_F_REQUEST | NLM_F_ACK;
-	if (send(fd, h, h->nlmsg_len, 0) == (ssize_t)h->nlmsg_len) {
-		n = recv(fd, buf, sizeof(buf), 0);
-		reply = (struct nlmsghdr *)buf;
-		if (n >= (ssize_t)NLMSG_LENGTH(sizeof(struct nlmsgerr)) &&
-		    reply->nlmsg_type == NLMSG_ERROR)
-			err = -((struct nlmsgerr *)NLMSG_DATA(reply))->error;
-	}
-	close(fd);
-	return err;
-}
-
-/* The kernel asks a neighbour whether it is there, by ARP or neighbour discovery,
- * unless it heard from it just now. That one has gone, or that there is no room
- * for it, is nothing to tell.
- */
-void net_ask(const struct neighbour *who)
-{
-	struct {
-		struct nlmsghdr h;
-		struct ndmsg n;
-		char attrs[32];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.n)),
-		       .nlmsg_type = RTM_NEWNEIGH,
-		       .nlmsg_flags = NLM_F_CREATE },
-		.n = { .ndm_family = is_v4(&who->ip) ? AF_INET : AF_INET6,
-		       .ndm_ifindex = (int)who->ifindex,
-		       .ndm_flags = NTF_USE },
-	};
-
-	if (is_v4(&who->ip))
-		nl_put(&req.h, NDA_DST, &who->ip.a[3], 4);
-	else
-		nl_put(&req.h, NDA_DST, &who->ip, sizeof(who->ip));
-	nl_request(NETLINK_ROUTE, &req.h);
-}
 
 /* The rule and the routes that hand a marked packet to this host, where
  * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
@@ -171,13 +115,6 @@ static int local_route(int type, int family, const struct routing *a)
 	nl_put(&req.h, RTA_TABLE, &a->table, sizeof(__u32));
 	nl_put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
 	return nl_request(NETLINK_ROUTE, &req.h);
-}
-
-bool nl_absent(int err, int family)
-{
-	return err == ENOENT || err == ESRCH || err == EEXIST ||
-	       (family == AF_INET6 &&
-		(err == EAFNOSUPPORT || err == EOPNOTSUPP));
 }
 
 /* Asks for one thing and says what became of it, in the words of ip(8). */
@@ -330,8 +267,8 @@ static void clear_warned(__u32 index)
 
 static void drop_lan_links(__u32 index)
 {
-	prog_detach("lan_ingress_%u", index);
-	prog_detach("lan_egress_%u", index);
+	link_detach("lan_ingress_%u", index);
+	link_detach("lan_egress_%u", index);
 }
 
 static void leave_lan(__u32 index)
@@ -353,7 +290,7 @@ static void forget_iface(struct iface *ifc)
 
 static void drop_iface(struct iface *ifc)
 {
-	prog_detach("uplink_egress_%u", ifc->index);
+	link_detach("uplink_egress_%u", ifc->index);
 	drop_lan_links(ifc->index);
 	forget_iface(ifc);
 }
@@ -409,7 +346,7 @@ static void on_link(struct nlmsghdr *h)
 	if (ifc)
 		ifc->seen = true;
 	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
-		prog_detach("uplink_egress_%u", m->ifi_index);
+		link_detach("uplink_egress_%u", m->ifi_index);
 		drop_lan_links(m->ifi_index);
 		clear_warned(m->ifi_index);
 	}
@@ -447,14 +384,14 @@ static void on_link(struct nlmsghdr *h)
 	if (ifc->lan)
 		ok = ok &&
 		     map_set(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
-		     prog_attach(skel->progs.lan_ingress, AT_TCX, ifc->index,
+		     link_attach(skel->progs.lan_ingress, AT_TCX, ifc->index,
 				 "lan_ingress_%u", ifc->index) &&
-		     prog_attach(skel->progs.lan_egress, AT_TCX, ifc->index,
+		     link_attach(skel->progs.lan_egress, AT_TCX, ifc->index,
 				 "lan_egress_%u", ifc->index);
 	else
 		leave_lan(ifc->index);
 	ok = ok &&
-	     prog_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
+	     link_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
 			 "uplink_egress_%u", ifc->index) &&
 	     map_set(skel->maps.uplinks, &ifc->index, &how);
 	err = errno;

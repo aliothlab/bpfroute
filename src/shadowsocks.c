@@ -23,9 +23,14 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include "address.h"
 #include "child.h"
-#include "daemon.h"
+#include "conf.h"
 #include "hosts.h"
+#include "pin.h"
+#include "shadowsocks.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 #define RECORD RUN_DIR "/newest-request"
 

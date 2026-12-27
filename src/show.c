@@ -16,30 +16,16 @@
 #include <linux/netlink.h>
 #include <linux/sock_diag.h>
 #include <bpf/bpf.h>
-#include "daemon.h"
+#include "address.h"
+#include "conf.h"
 #include "entry.h"
+#include "pin.h"
 #include "publish.h"
 #include "records.h"
 #include "state.h"
+#include "show.h"
 #include "stats.h"
-
-int pin_open(const char *name)
-{
-	char path[64];
-	int fd;
-
-	if (access(PIN_DIR, F_OK)) {
-		if (errno == ENOENT)
-			die("bpfroute is not running");
-		die(PIN_DIR ": %s%s", strerror(errno),
-		    geteuid() ? " (you must be root)" : "");
-	}
-	snprintf(path, sizeof(path), PIN_DIR "/%s", name);
-	fd = bpf_obj_get(path);
-	if (fd < 0)
-		die("%s: %s", path, strerror(errno));
-	return fd;
-}
+#include "lib/log.h"
 
 /* From here on nothing counts that was recorded or that the relay kept. */
 void show_flush(void)

@@ -23,13 +23,15 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <systemd/sd-daemon.h>
+#include "pin.h"
 #include "state.h"
+#include "units.h"
+#include "lib/log.h"
 
 #define STATE RUN_DIR "/state"
 #define NEW RUN_DIR "/new"
 #define PINS "bpfroute"
 #define FD_NAME "bpf"
-#define CGROUPS "/sys/fs/cgroup"
 
 /* the root of the file system for pins */
 static int pins = -1;
@@ -143,8 +145,7 @@ static bool others_in(char *cgroup, const char *own)
 	while (dir && !found && (e = readdir(dir))) {
 		if (e->d_type != DT_DIR || e->d_name[0] == '.' ||
 		    len + strlen(e->d_name) + 2 > PATH_MAX ||
-		    (len == strlen(CGROUPS) &&
-		     !strcmp(e->d_name, "init.scope")))
+		    (len == strlen(CGROUP) && !strcmp(e->d_name, "init.scope")))
 			continue;
 		sprintf(cgroup + len, "/%s", e->d_name);
 		if (strlen(e->d_name) == first &&
@@ -173,7 +174,7 @@ void state_outlast(void)
 	fclose(f);
 	own[strcspn(own, "\n")] = '\0';
 	for (;;) {
-		strcpy(cgroup, CGROUPS);
+		strcpy(cgroup, CGROUP);
 		if (!others_in(cgroup, own + 4))
 			return;
 		usleep(20000);

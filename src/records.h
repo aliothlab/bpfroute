@@ -6,6 +6,12 @@
 #include <stdbool.h>
 #include "bpf/abi.h"
 
+/* not of this host: from a LAN host, or a device that came through an inbound */
+static inline bool from_device(const struct dns_query_src *query)
+{
+	return query->ifindex || query->device;
+}
+
 /* the descriptors of the tables that maps.h has under these names */
 struct record_maps {
 	int domains;

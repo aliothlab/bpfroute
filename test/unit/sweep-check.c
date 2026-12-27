@@ -9,9 +9,11 @@
 #include <string.h>
 #include <bpf/bpf.h>
 #define pr_fmt(fmt) "sweep: " fmt
-#include "../../src/daemon.h"
+#include "../../src/address.h"
+#include "../../src/lib/log.h"
+#include "../../src/lib/loop.h"
 #include "../../src/entry.h"
-#include "../../src/net.h"
+#include "../../src/nl.h"
 
 #define NOW 1000000
 #define LOCAL 7
@@ -83,7 +85,7 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 	return 0;
 }
 
-void net_ask(const struct neighbour *who)
+void nl_ask_neighbour(const struct neighbour *who)
 {
 	neighbours[who->ip.a[0]]++;
 }

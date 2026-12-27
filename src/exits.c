@@ -26,9 +26,13 @@
 #include <linux/sock_diag.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include "address.h"
+#include "conf.h"
 #include "exits.h"
-#include "load.h"
-#include "net.h"
+#include "map.h"
+#include "nl.h"
+#include "lib/log.h"
+#include "lib/loop.h"
 
 #define LANS_MAX 256
 #define PREFIXES_MAX 64

@@ -9,7 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <bpf/btf.h>
-#include "load.h"
+#include "hooks.h"
+#include "lib/log.h"
 
 #define ACTIVE_LSMS "/sys/kernel/security/lsm"
 

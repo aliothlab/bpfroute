@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* What is noted of sockets that the programs do not see being made: see
+ * sockets.h.
+ */
+#define pr_fmt(fmt) "load: " fmt
+#include <errno.h>
+#include <string.h>
+#include <unistd.h>
+#include "map.h"
+#include "sockets.h"
+#include "sweep.h"
+#include "lib/log.h"
+#include "lib/loop.h"
+
+static struct ring_buffer *wakeups;
+static struct bpf_link *udp_iter;
+static bool bound, full;
+
+static bool run(struct bpf_link *iter)
+{
+	int fd = iter ? bpf_iter_create(bpf_link__fd(iter)) : -1;
+	char buf[64];
+
+	if (fd < 0) {
+		pr_ratelimited(LOG_WARNING,
+			       "failed to iterate over sockets: %s",
+			       strerror(errno));
+		return false;
+	}
+	while (read(fd, buf, sizeof(buf)) > 0)
+		;
+	close(fd);
+	return true;
+}
+
+/* Once. map: whose sockets it goes through, if it does not go through all. */
+static bool run_once(struct bpf_program *prog, struct bpf_map *map)
+{
+	union bpf_iter_link_info info = {};
+	LIBBPF_OPTS(bpf_iter_attach_opts, opts);
+	struct bpf_link *iter;
+	bool ran;
+
+	if (map) {
+		info.map.map_fd = bpf_map__fd(map);
+		opts.link_info = &info;
+		opts.link_info_len = sizeof(info);
+	}
+	iter = bpf_program__attach_iter(prog, &opts);
+	ran = run(iter);
+	bpf_link__destroy(iter);
+	return ran;
+}
+
+static int on_wakeup(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	if (size < sizeof(__u32))
+		return 0;
+	if (*(__u32 *)data == WAKE_FULL)
+		full = true;
+	else
+		bound = true;
+	return 0;
+}
+
+static void on_wakeups(struct watch *w, uint32_t events)
+{
+	(void)w;
+	(void)events;
+	ring_buffer__consume(wakeups);
+	if (bound)
+		run(udp_iter);
+	if (full)
+		sweep(true);
+	bound = false;
+	full = false;
+}
+
+bool sockets_tell_listeners(void)
+{
+	return run_once(skel->progs.listeners, skel->maps.sock_info);
+}
+
+void sockets_find(void)
+{
+	if (!udp_iter)
+		udp_iter =
+			bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
+	if (!run_once(skel->progs.socket_files, NULL) ||
+	    !run_once(skel->progs.socket_owners, skel->maps.found) ||
+	    !run(udp_iter) || !run_once(skel->progs.tcp_sockets, NULL) ||
+	    !sockets_tell_listeners())
+		die("failed to iterate over sockets: %s", strerror(errno));
+}
+
+void sockets_watch(void)
+{
+	static struct watch woken = { .fd = -1, .ready = on_wakeups };
+
+	wakeups = ring_buffer__new(bpf_map__fd(skel->maps.wakeups), on_wakeup,
+				   NULL, NULL);
+	if (!wakeups)
+		die("ring buffer: %s", strerror(errno));
+	woken.fd = ring_buffer__epoll_fd(wakeups);
+	if (!watch_set(&woken, EPOLLIN))
+		die("ring buffer: %s", strerror(errno));
+}
+
+void sockets_release(void)
+{
+	ring_buffer__free(wakeups);
+	bpf_link__destroy(udp_iter);
+}

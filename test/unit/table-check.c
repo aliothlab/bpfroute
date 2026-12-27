@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../src/daemon.h"
+#include "../../src/address.h"
 #include "../../src/table.h"
 
 static bool within(const struct net *net, const struct ip *ip)

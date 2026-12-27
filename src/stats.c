@@ -9,8 +9,8 @@
 #include <sys/mman.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
-#include "daemon.h"
 #include "stats.h"
+#include "lib/log.h"
 
 static __u64 *relay;
 
