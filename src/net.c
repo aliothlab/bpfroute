@@ -368,16 +368,6 @@ static __u8 framing(unsigned short type)
 	return 0;
 }
 
-bool net_in_lan(const char *name)
-{
-	size_t i;
-
-	for (i = 0; i < conf.nlans; i++)
-		if (!strcmp(conf.lans[i], name))
-			return true;
-	return false;
-}
-
 static void on_link(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);
@@ -387,7 +377,6 @@ static void on_link(struct nlmsghdr *h)
 	__u32 how = framing(m->ifi_type);
 	struct rtattr *a;
 	bool renamed, ok;
-	size_t i;
 	int err;
 
 	if (m->ifi_family != AF_UNSPEC)
@@ -418,7 +407,7 @@ static void on_link(struct nlmsghdr *h)
 	}
 	if (h->nlmsg_type == RTM_DELLINK || !name || (ifc && !renamed))
 		return;
-	if (how != UPLINK_ETHER && net_in_lan(name) &&
+	if (how != UPLINK_ETHER && conf_in_lan(&conf, name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
 		pr_warn("%s (%d): non-Ethernet device in lan=, not routing its traffic",
 			name, m->ifi_index);
@@ -440,11 +429,8 @@ static void on_link(struct nlmsghdr *h)
 	ifc->index = m->ifi_index;
 	ifc->seen = true;
 	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
-	ifc->bits = 0;
-	for (i = 0; i < conf.nifs; i++)
-		if (!strcmp(conf.ifs[i].name, name))
-			ifc->bits = conf.ifs[i].bits;
-	ifc->lan = how == UPLINK_ETHER && net_in_lan(name);
+	ifc->bits = conf_ifname_bits(&conf, name);
+	ifc->lan = how == UPLINK_ETHER && conf_in_lan(&conf, name);
 	nl_dump(RTM_GETADDR);
 	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)

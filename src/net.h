@@ -13,7 +13,6 @@ void net_watch(void);
 void net_addrs(void);
 void net_links(void);
 bool net_repair(void);
-bool net_in_lan(const char *name);
 void net_ask(const struct neighbour *who);
 
 struct nlmsghdr;

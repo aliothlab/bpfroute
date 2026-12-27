@@ -192,6 +192,9 @@ struct conf {
 bool conf_not_ready_reject(const char *path);
 int conf_log_level(const char *path);
 void conf_read(const char *path, struct conf *c);
+bool conf_in_lan(const struct conf *c, const char *ifname);
+/* the conditions iifname() that an interface of this name meets */
+__u64 conf_ifname_bits(const struct conf *c, const char *ifname);
 __u64 conf_domain_bits(const struct conf *c, const char *name);
 /* What stands in the file of a key, which nobody but root may read. false and what
  * is wrong, never the key. Whoever calls it wipes it.

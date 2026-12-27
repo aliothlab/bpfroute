@@ -270,7 +270,7 @@ static void on_link(void *ctx, struct nlmsghdr *h)
 		if (a->rta_type != IFLA_IFNAME)
 			continue;
 		if (m->ifi_type == ARPHRD_ETHER && nlan_links < LANS_MAX &&
-		    net_in_lan(RTA_DATA(a)))
+		    conf_in_lan(&conf, RTA_DATA(a)))
 			lan_links[nlan_links++] = m->ifi_index;
 		for (i = 0; i < OUT_MAX; i++) {
 			if (!exits[i].mark ||
@@ -1249,7 +1249,7 @@ void exits_noted(struct nlmsghdr *h)
 		for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 			if (a->rta_type != IFLA_IFNAME)
 				continue;
-			changed |= net_in_lan(RTA_DATA(a)) !=
+			changed |= conf_in_lan(&conf, RTA_DATA(a)) !=
 				   in_lans(link->ifi_index);
 			for (i = 0; i < OUT_MAX; i++)
 				changed |=
