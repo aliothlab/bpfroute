@@ -1,7 +1,7 @@
 #!/bin/bash
-# conf.sh COMMAND...: the command accepts every ok-*.conf and refuses every
-# bad-*.conf with the message its first line names, at a line of the file.
-# Their names say to which case of the plan they belong.
+# conf.sh COMMAND...: the command accepts every conf/ok-*.conf, and refuses every
+# case of bad.conf with the message and the line that are written there. V=1
+# shows what it says of each.
 D=$(cd "$(dirname "$0")/conf" && pwd)
 T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
@@ -11,36 +11,61 @@ echo $key > "$T/good"; printf %s $key > "$T/no-newline"
 cp "$T/good" "$T/open"; chmod 640 "$T/open"
 printf '%s\n\n' $key > "$T/two-lines"; echo $key:$key > "$T/two-keys"; : > "$T/empty"
 echo ${key%8=}9= > "$T/more-bits"; echo AAECAwQFBgcICQoLDA0ODw== > "$T/short"
+
+# every bad.conf/N, and in bad.list: N PLAN NAME LINE MESSAGE
+mkdir "$T/bad"
+awk -v T="$T" '
+function begin() { file = T "/bad/" ++n; line = 0; outbound = route = 0; want = "" }
+function end() {
+	if (!alone && !outbound) printf "outbound {\n\tdirect {\n\t\ttype = direct\n\t\tdns = none\n\t}\n}\n" > file
+	if (!alone && !route) printf "route {\n\tfinal -> direct\n}\n" > file
+	close(file)
+	print n, plan, name, at, want
+}
+/^### / { if (n) end(); begin(); plan = $2; name = $3; alone = $4; next }
+!n || !length { next }
+{ line++ }
+i = index($0, "\t#! ") { want = substr($0, i + 4); at = line; $0 = substr($0, 1, i - 1) }
+!length { next }
+/^outbound \{/ { outbound = 1 }
+/^route \{/ { route = 1 }
+{ print > file }
+END { end() }' "$D/../bad.conf" | sed "s|DIR/|$D/|g; s|KEYS/|$T/|g" > "$T/bad.list"
+sed -i "s|DIR/|$D/|g; s|KEYS/|$T/|g" "$T"/bad/*
+
 declare -A passed failed
-for f in "$D"/*.conf; do
+# judge PLAN NAME OK OUT
+judge() {
+	local ok=$3
+	grep -qF AAECAw <<<"$4" && ok=0 && echo "# FAIL $2: says a key"
+	if [ "$ok" = 1 ]; then passed[$1]=$((passed[$1] + 1)); else failed[$1]=$((failed[$1] + 1)); printf '# FAIL %s: %s\n' "$2" "$4"; fi
+	[ "$V" ] && printf '%-34s %s\n' "$2" "$4"
+}
+while read -r n plan name line want; do
+	out=$("$@" "$T/bad/$n" 2>&1) && ok=0 || ok=$(($? == 1))
+	case $want in "$D"/*) ;; *) want="$T/bad/$n:$line: $want" ;; esac
+	grep -qxF -- "bpfroute: config: $want" <<<"$out" || ok=0
+	judge "$plan" "$name" $ok "$out"
+done < "$T/bad.list"
+for f in "$D"/ok-*.conf; do
 	n=$(basename "$f")
 	sed "s|DIR/|$D/|g; s|KEYS/|$T/|g" "$f" > "$T/$n"
-	out=$("$@" "$T/$n" 2>&1); rc=$?
+	out=$("$@" "$T/$n" 2>&1) && ok=1 || ok=0
 	case $n in
-	ok-*) [ $rc = 0 ] && ok=1 || ok=0 ;;
-	bad-*) want=$(sed -n '1s/^# error: //p' "$f")
-		[ $rc = 1 ] && grep -qF -- "$want" <<<"$out" && grep -qE '^bpfroute: config: /[^ ]*:[0-9]+: ' <<<"$out" && ok=1 || ok=0 ;;
+	*-oifname*) plan="[CONF-14]" ;;
+	*-listen.conf) plan="[CONF-09]" ;;
+	*-monitor*) plan="[CONF-10]" ;;
+	ok-inbound-*) plan="[CONF-13]" ;;
+	*) plan="[CONF-01]" ;;
 	esac
-	case $n in
-	*-oifname*) id="[CONF-14]" ;;
-	*-listen.conf) id="[CONF-09]" ;;
-	bad-inbound-port-* | bad-inbound-address-* | bad-inbound-no-port.conf) id="[CONF-08]" ;;
-	*-monitor*) id="[CONF-10]" ;;
-	bad-inbound-covered-*) id="[CONF-11]" ;;
-	bad-inbound-conflict-*) id="[CONF-12]" ;;
-	ok-inbound-*) id="[CONF-13]" ;;
-	*) id="[CONF-01]" ;;
-	esac
-	grep -qF AAECAw <<<"$out" && ok=0 && echo "# FAIL $n: says a key"
-	if [ $ok = 1 ]; then passed[$id]=$((passed[$id] + 1)); else failed[$id]=$((failed[$id] + 1)); printf '# FAIL %s: rc=%s %s\n' "$n" "$rc" "$out"; fi
-	[ "$V" ] && printf '%-34s %s\n' "$n" "$out"
+	judge "$plan" "$n" $ok "$out"
 done
 { printf 'outbound {\n\tdirect {\n\t\ttype = direct\n\t\tdns = none\n\t}\n}\nroute {\n'
   for i in $(seq 65); do printf '\tdport(%s) -> direct\n' $i; done
   printf '\tfinal -> direct\n}\n'; } > "$T/many.conf"
 out=$("$@" "$T/many.conf" 2>&1)
-rc=$? id="[CONF-01]"
-if [ $rc = 1 ] && grep -q "more than 64" <<<"$out"; then passed[$id]=$((passed[$id] + 1)); else failed[$id]=$((failed[$id] + 1)); echo "# FAIL 65 conditions: $out"; fi
+[ $? = 1 ] && grep -q "more than 64" <<<"$out" && ok=1 || ok=0
+judge "[CONF-01]" "65 conditions" $ok "$out"
 bad=0
 for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]"; do
 	[ "${passed[$id]:-0}" -gt 0 ] && [ -z "${failed[$id]}" ] && ok=ok || ok="not ok"
