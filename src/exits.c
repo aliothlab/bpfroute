@@ -281,7 +281,7 @@ static void on_link(void *ctx, struct nlmsghdr *h)
 		if (a->rta_type != IFLA_IFNAME)
 			continue;
 		if (m->ifi_type == ARPHRD_ETHER && nlan_links < LANS_MAX &&
-		    conf_in_lan(&conf, RTA_DATA(a)))
+		    conf_in_lan(conf, RTA_DATA(a)))
 			lan_links[nlan_links++] = m->ifi_index;
 		for (i = 0; i < OUT_MAX; i++) {
 			if (!exits[i].mark ||
@@ -1163,7 +1163,7 @@ static void log_exit(int i)
 	}
 	l->said = *is;
 	l->told = IN_USE;
-	if (conf.nlans && !l->told_filter && strict_filter(e->oifname)) {
+	if (conf->nlans && !l->told_filter && strict_filter(e->oifname)) {
 		outbound_log(
 			LOG_WARNING, e->name,
 			"rp_filter of %s is 1, replies to LAN hosts will be dropped",
@@ -1279,7 +1279,7 @@ static bool concerns_exits(struct nlmsghdr *h)
 		for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 			if (a->rta_type != IFLA_IFNAME)
 				continue;
-			changed |= conf_in_lan(&conf, RTA_DATA(a)) !=
+			changed |= conf_in_lan(conf, RTA_DATA(a)) !=
 				   in_lans(link->ifi_index);
 			for (i = 0; i < OUT_MAX; i++)
 				changed |=

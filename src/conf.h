@@ -192,8 +192,11 @@ struct conf {
 	int ndns;
 };
 
-/* the one in use */
-extern struct conf conf;
+/* The one in use, which nobody changes: whoever reads it points here once it is
+ * read. What is yet to be done to it until the kernel has it is done by those
+ * who are given it as an argument, see load.h.
+ */
+extern const struct conf *conf;
 
 bool conf_not_ready_reject(const char *path);
 

@@ -125,7 +125,7 @@ static void note_exits(void)
 	memcpy(was, state.exits, sizeof(was));
 	for (i = 0; i < OUT_MAX; i++) {
 		any |= state.exits_before[i].mark;
-		state.exits[i] = exit_routing(&conf.outs[i]);
+		state.exits[i] = exit_routing(&conf->outs[i]);
 		if (state.exits[i].mark)
 			state.exits[i].gen = outs[i].gen;
 	}
@@ -229,7 +229,7 @@ void prog_release(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-void prog_load(const char *config)
+void prog_load(struct conf *c, const char *config)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -251,8 +251,8 @@ void prog_load(const char *config)
 	if (!skel)
 		die("failed to load object: %s", strerror(errno));
 	drop_stale_pins();
-	place_outbounds(state.exits, outs);
-	fill_load();
+	place_outbounds(c, state.exits, outs);
+	fill_load(c);
 	records_init(&(struct record_maps){
 		.domains = bpf_map__fd(skel->maps.domains),
 		.records = bpf_map__fd(skel->maps.records),
@@ -263,24 +263,24 @@ void prog_load(const char *config)
 
 	cfg = &skel->bss->cfg;
 	cfg->netns = netns;
-	cfg->tcp_bits = conf.tcp_bits;
-	cfg->udp_bits = conf.udp_bits;
-	cfg->saddr_mask = conf.saddr_mask;
-	cfg->daddr_mask = conf.daddr_mask;
-	cfg->mark_tproxy = conf.mark_tproxy;
-	cfg->mark_direct = conf.mark_direct;
-	cfg->mark_hijack = conf.mark_hijack;
-	cfg->server_uid = conf.server_uid;
-	cfg->client_uid = conf.client_uid;
-	cfg->monitor = conf.monitor.port != 0;
-	cfg->nroutes = conf.nroutes;
-	cfg->ndns = conf.ndns;
+	cfg->tcp_bits = conf->tcp_bits;
+	cfg->udp_bits = conf->udp_bits;
+	cfg->saddr_mask = conf->saddr_mask;
+	cfg->daddr_mask = conf->daddr_mask;
+	cfg->mark_tproxy = conf->mark_tproxy;
+	cfg->mark_direct = conf->mark_direct;
+	cfg->mark_hijack = conf->mark_hijack;
+	cfg->server_uid = conf->server_uid;
+	cfg->client_uid = conf->client_uid;
+	cfg->monitor = conf->monitor.port != 0;
+	cfg->nroutes = conf->nroutes;
+	cfg->ndns = conf->ndns;
 	while (!cfg->id)
 		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
 			die("getrandom: %s", strerror(errno));
 	for (i = 0; i < OUT_MAX; i++) {
 		memset(name, 0, sizeof(name));
-		memcpy(name, conf.outs[i].name, OUT_NAME);
+		memcpy(name, conf->outs[i].name, OUT_NAME);
 		map_set(skel->maps.outbound_names, &i, name);
 		map_set(skel->maps.outbounds, &i, &outs[i]);
 		port = outs[i].port;
@@ -293,7 +293,7 @@ void prog_load(const char *config)
 		}
 	}
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
-	if (conf.hijacks) {
+	if (conf->hijacks) {
 		dns_in_child(prog_release);
 		cfg->relay_port =
 			dns_start(attached ? state.relay_port : 0,
@@ -302,16 +302,16 @@ void prog_load(const char *config)
 				  bpf_map__fd(skel->maps.flushes));
 	}
 
-	routing.mark = conf.mark_tproxy;
-	routing.priority = conf.rule_priority;
-	routing.table = conf.rule_table;
-	if (conf.mark_tproxy)
+	routing.mark = conf->mark_tproxy;
+	routing.priority = conf->rule_priority;
+	routing.table = conf->rule_table;
+	if (conf->mark_tproxy)
 		state.accept_local = accept_local();
 	note_routing();
 	note_exits();
 	state.abi = ABI;
 	state.relay_port = cfg->relay_port;
-	state.digest = conf.digest;
+	state.digest = conf->digest;
 	if (!realpath(config, state.config))
 		die("%s: %s", config, strerror(errno));
 	state_write(&state);
@@ -335,7 +335,7 @@ void prog_attach_all(void)
 	 * once more afterwards for what was bound, and what was being made,
 	 * meanwhile
 	 */
-	if (conf.nunits)
+	if (conf->nunits)
 		units_find(cgroup);
 	link_attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
 	sockets_find();

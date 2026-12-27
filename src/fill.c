@@ -15,16 +15,16 @@
 
 #define PORTS (1 << 16)
 
-static struct table *build_prefixes(void)
+static struct table *build_prefixes(struct conf *c)
 {
 	struct table *t = calloc(1, sizeof(*t));
 
 	if (!t)
 		die("out of memory");
-	table_build(conf.nets, conf.nnets, t);
-	free(conf.nets);
-	conf.nets = NULL;
-	conf.nnets = 0;
+	table_build(c->nets, c->nnets, t);
+	free(c->nets);
+	c->nets = NULL;
+	c->nnets = 0;
 	return t;
 }
 
@@ -34,9 +34,9 @@ static __u32 build_ports(__u64 *ports)
 	__u32 p, n = 0;
 	size_t i;
 
-	for (i = 0; i < conf.nports; i++)
-		for (p = conf.ports[i].lo; p <= conf.ports[i].hi; p++)
-			ports[p] |= conf.ports[i].bits;
+	for (i = 0; i < conf->nports; i++)
+		for (p = conf->ports[i].lo; p <= conf->ports[i].hi; p++)
+			ports[p] |= conf->ports[i].bits;
 	for (p = 0; p < PORTS; p++)
 		n += ports[p] != 0;
 	return n;
@@ -54,20 +54,20 @@ static void size_tables(const struct table *t, __u32 nports)
 {
 	__u32 i, nexits = 0;
 
-	for (i = 0; i < (__u32)conf.nouts; i++)
-		nexits += conf.outs[i].mark != 0;
+	for (i = 0; i < (__u32)conf->nouts; i++)
+		nexits += conf->outs[i].mark != 0;
 
 	set_size(skel->maps.flow_events,
-		 conf.monitor.port ? EVENT_RING : getpagesize());
-	set_size(skel->maps.by_uid, conf.nuids);
-	set_size(skel->maps.by_gid, conf.ngids);
-	set_size(skel->maps.by_proc, conf.nprocs);
-	set_size(skel->maps.by_unix, conf.nunixes);
-	set_size(skel->maps.by_unit, conf.nunits);
-	set_size(skel->maps.by_cgroup, conf.nunits ? CGROUPS_MAX : 0);
-	set_size(skel->maps.by_mac, conf.nmacs);
-	set_size(skel->maps.by_inbound, conf.nins);
-	set_size(skel->maps.server_ports, conf.nins);
+		 conf->monitor.port ? EVENT_RING : getpagesize());
+	set_size(skel->maps.by_uid, conf->nuids);
+	set_size(skel->maps.by_gid, conf->ngids);
+	set_size(skel->maps.by_proc, conf->nprocs);
+	set_size(skel->maps.by_unix, conf->nunixes);
+	set_size(skel->maps.by_unit, conf->nunits);
+	set_size(skel->maps.by_cgroup, conf->nunits ? CGROUPS_MAX : 0);
+	set_size(skel->maps.by_mac, conf->nmacs);
+	set_size(skel->maps.by_inbound, conf->nins);
+	set_size(skel->maps.server_ports, conf->nins);
 	set_size(skel->maps.exits, nexits ? OUT_MAX : 0);
 	set_size(skel->maps.exit_marks, nexits);
 	set_size(skel->maps.exit_links, nexits);
@@ -83,15 +83,15 @@ static void size_tables(const struct table *t, __u32 nports)
  */
 static void choose_programs(void)
 {
-	bpf_program__set_autoload(skel->progs.sock_release, conf.monitor.port);
-	bpf_program__set_autoload(skel->progs.unix_connect, conf.nunixes);
+	bpf_program__set_autoload(skel->progs.sock_release, conf->monitor.port);
+	bpf_program__set_autoload(skel->progs.unix_connect, conf->nunixes);
 	bpf_program__set_autoload(skel->progs.take_option,
-				  conf.nins || conf.resolves);
-	bpf_program__set_autoload(skel->progs.cgroup_mkdir, conf.nunits);
-	bpf_program__set_autoload(skel->progs.cgroup_rmdir, conf.nunits);
-	if (conf.nunixes)
+				  conf->nins || conf->resolves);
+	bpf_program__set_autoload(skel->progs.cgroup_mkdir, conf->nunits);
+	bpf_program__set_autoload(skel->progs.cgroup_rmdir, conf->nunits);
+	if (conf->nunixes)
 		hooks_check_connect();
-	if (conf.nunits)
+	if (conf->nunits)
 		hooks_check_cgroup();
 }
 
@@ -114,37 +114,37 @@ static void fill_conditions(const __u64 *ports)
 	__u16 port;
 	size_t i;
 
-	for (i = 0; i < conf.nuids; i++)
-		map_set(skel->maps.by_uid, &conf.uids[i].id,
-			&conf.uids[i].bits);
-	for (i = 0; i < conf.ngids; i++)
-		map_set(skel->maps.by_gid, &conf.gids[i].id,
-			&conf.gids[i].bits);
-	for (i = 0; i < conf.nprocs; i++)
-		map_set(skel->maps.by_proc, &conf.procs[i].name,
-			&conf.procs[i].bits);
-	for (i = 0; i < conf.nunits; i++)
-		map_set(skel->maps.by_unit, &conf.units[i].name,
-			&conf.units[i].bits);
-	for (i = 0; i < conf.nmacs; i++)
-		map_set(skel->maps.by_mac, &conf.macs[i].mac,
-			&conf.macs[i].bits);
-	for (i = 0; i < (size_t)conf.nins; i++) {
-		map_set(skel->maps.by_inbound, &conf.ins[i].name,
-			&conf.ins[i].bits);
-		map_set(skel->maps.server_ports, &conf.ins[i].port, &one);
+	for (i = 0; i < conf->nuids; i++)
+		map_set(skel->maps.by_uid, &conf->uids[i].id,
+			&conf->uids[i].bits);
+	for (i = 0; i < conf->ngids; i++)
+		map_set(skel->maps.by_gid, &conf->gids[i].id,
+			&conf->gids[i].bits);
+	for (i = 0; i < conf->nprocs; i++)
+		map_set(skel->maps.by_proc, &conf->procs[i].name,
+			&conf->procs[i].bits);
+	for (i = 0; i < conf->nunits; i++)
+		map_set(skel->maps.by_unit, &conf->units[i].name,
+			&conf->units[i].bits);
+	for (i = 0; i < conf->nmacs; i++)
+		map_set(skel->maps.by_mac, &conf->macs[i].mac,
+			&conf->macs[i].bits);
+	for (i = 0; i < (size_t)conf->nins; i++) {
+		map_set(skel->maps.by_inbound, &conf->ins[i].name,
+			&conf->ins[i].bits);
+		map_set(skel->maps.server_ports, &conf->ins[i].port, &one);
 	}
-	for (i = 0; i < conf.nunixes; i++)
-		map_set(skel->maps.by_unix, &conf.unixes[i].path,
-			&conf.unixes[i].bits);
+	for (i = 0; i < conf->nunixes; i++)
+		map_set(skel->maps.by_unix, &conf->unixes[i].path,
+			&conf->unixes[i].bits);
 	for (p = 0; p < PORTS; p++) {
 		port = p;
 		if (ports[p])
 			map_set(skel->maps.by_port, &port, &ports[p]);
 	}
-	for (i = 0; i < (size_t)conf.nouts; i++)
-		if (conf.outs[i].owned)
-			map_set(skel->maps.proxy_uids, &conf.outs[i].owner,
+	for (i = 0; i < (size_t)conf->nouts; i++)
+		if (conf->outs[i].owned)
+			map_set(skel->maps.proxy_uids, &conf->outs[i].owner,
 				&one);
 }
 
@@ -170,10 +170,10 @@ static void fill_prefixes(const struct table *t)
 	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
 }
 
-void fill_load(void)
+void fill_load(struct conf *c)
 {
 	__u64 *ports = calloc(PORTS, sizeof(*ports));
-	struct table *t = build_prefixes();
+	struct table *t = build_prefixes(c);
 
 	if (!ports)
 		die("out of memory");
@@ -182,8 +182,8 @@ void fill_load(void)
 	load_programs();
 	fill_conditions(ports);
 	fill_prefixes(t);
-	memcpy(skel->bss->routes, conf.routes, sizeof(conf.routes));
-	memcpy(skel->bss->dns_rules, conf.dns, sizeof(conf.dns));
+	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
+	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
 	free(t->lpm4_pages);
 	free(t->lpm4);
 	free(t->lpm6);

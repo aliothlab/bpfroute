@@ -352,7 +352,7 @@ static void on_link(struct nlmsghdr *h)
 	}
 	if (h->nlmsg_type == RTM_DELLINK || !name || (ifc && !renamed))
 		return;
-	if (how != UPLINK_ETHER && conf_in_lan(&conf, name) &&
+	if (how != UPLINK_ETHER && conf_in_lan(conf, name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
 		iface_log(
 			LOG_WARNING, name,
@@ -377,8 +377,8 @@ static void on_link(struct nlmsghdr *h)
 	ifc->index = m->ifi_index;
 	ifc->seen = true;
 	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
-	ifc->bits = conf_ifname_bits(&conf, name);
-	ifc->lan = how == UPLINK_ETHER && conf_in_lan(&conf, name);
+	ifc->bits = conf_ifname_bits(conf, name);
+	ifc->lan = how == UPLINK_ETHER && conf_in_lan(conf, name);
 	nl_dump(RTM_GETADDR);
 	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 	if (ifc->lan)
@@ -684,11 +684,11 @@ void net_links(void)
 	links = if_nameindex();
 	if (!links)
 		return; /* nothing depends on what is said here */
-	for (i = 0; i < conf.nlans; i++)
-		await_link(links, conf.lans[i]);
+	for (i = 0; i < conf->nlans; i++)
+		await_link(links, conf->lans[i]);
 	for (i = 0; i < OUT_MAX; i++)
-		if (conf.outs[i].oifname[0])
-			await_link(links, conf.outs[i].oifname);
+		if (conf->outs[i].oifname[0])
+			await_link(links, conf->outs[i].oifname);
 	if_freenameindex(links);
 }
 

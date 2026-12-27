@@ -98,7 +98,7 @@ static void put_servers(int fd)
 	int i;
 
 	dprintf(fd, "origin = yes\n");
-	for (in = conf.ins; in < conf.ins + conf.nins; in++) {
+	for (in = conf->ins; in < conf->ins + conf->nins; in++) {
 		dprintf(fd, "server %s {\n", in->name.s);
 		if (!in->naddrs)
 			dprintf(fd, "listen = %u\n", in->port);
@@ -113,14 +113,14 @@ static void put_clients(int fd)
 	const struct conf_out *o, *r;
 	int i;
 
-	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
+	for (o = conf->outs; o < conf->outs + conf->nouts; o++) {
 		if (!o->shadowsocks)
 			continue;
 		dprintf(fd, "client %.*s {\nport = %u\n", OUT_NAME, o->name,
 			o->port);
 		put_address(fd, "server", &o->server.ip, ntohs(o->server.port));
 		if (o->host && o->resolver[0]) {
-			r = conf.outs;
+			r = conf->outs;
 			while (strcmp(r->name, o->resolver))
 				r++;
 			dprintf(fd, "name = %s\noutbound = %s\n", o->host,
@@ -261,7 +261,7 @@ static void note_servers(void)
 	const struct conf_out *o;
 	struct server *s;
 
-	for (o = conf.outs; o < conf.outs + conf.nouts; o++) {
+	for (o = conf->outs; o < conf->outs + conf->nouts; o++) {
 		if (!o->shadowsocks)
 			continue;
 		s = &servers[nservers++];
@@ -318,7 +318,7 @@ static void prepare(struct role *r, uid_t uid)
 	if (r->conf < 0)
 		die("memfd_create: %s", strerror(errno));
 	dprintf(r->conf, "log-level = %s\n",
-		log_levels[conf.log_level - LOG_ERR]);
+		log_levels[conf->log_level - LOG_ERR]);
 	r->put(r->conf);
 	if (fcntl(r->conf, F_ADD_SEALS,
 		  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE))
@@ -346,17 +346,17 @@ void shadowsocks_init(void)
 	struct __user_cap_data_struct caps[2];
 	struct role *r;
 
-	if (conf.server_uid) {
+	if (conf->server_uid) {
 		open_record();
-		prepare(&roles[0], conf.server_uid);
+		prepare(&roles[0], conf->server_uid);
 	}
-	if (conf.client_uid) {
+	if (conf->client_uid) {
 		note_servers();
 		watch_hosts();
-		prepare(&roles[1], conf.client_uid);
+		prepare(&roles[1], conf->client_uid);
 	}
 	/* the monitor has a user of its own too */
-	if (conf.monitor.port)
+	if (conf->monitor.port)
 		unused &= ~CAPS_USER;
 	for (r = roles; r < end; r++)
 		if (r->uid)

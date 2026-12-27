@@ -197,7 +197,8 @@ static void fake_free(void *p)
 #undef reallocarray
 #undef free
 
-struct conf conf;
+static struct conf given;
+const struct conf *conf = &given;
 static int failed;
 
 static void check(const char *what, bool ok)
@@ -242,7 +243,7 @@ static void configure(__u64 factor, __u64 must)
 
 	for (i = 0; i < DNS_NAME; i++)
 		meets[i] = i * factor;
-	conf.must = must;
+	given.must = must;
 }
 
 static const struct record_maps fds = { DOMAINS,  RECORDS,  STRINGS,
@@ -512,7 +513,7 @@ static void pushed_out(void)
 	__u32 i;
 
 	reset(256);
-	conf.must = 3;
+	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&a, 1, plain);
 	check("must stays under a later name", BY(PROCESS, &a, 1) == 5);
@@ -524,7 +525,7 @@ static void pushed_out(void)
 	check("no name is left", BY(PROCESS, &a, 1) == -1);
 
 	reset(256);
-	conf.must = 3;
+	given.must = 3;
 	answer(&a, 1, must1);
 	check("a later name conflicts with the one with must",
 	      conflicts(&a, 1, plain, must1));
@@ -534,7 +535,7 @@ static void pushed_out(void)
 	      conflicts(&a, 1, must1, plain));
 
 	reset(256);
-	conf.must = 3;
+	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&a, 1, must2);
 	answer(&a, 1, plain);
@@ -545,7 +546,7 @@ static void pushed_out(void)
 	      BY(PROCESS, &a, 1) == 6 && must_names(&key) == 4);
 
 	reset(256);
-	conf.must = 3;
+	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&b, 1, plain);
 	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
@@ -667,9 +668,9 @@ static bool agrees(const struct model *m)
 				continue;
 			latest = m->asks[j].length;
 			all |= bit_of(latest);
-			if (meets[latest] & conf.must)
+			if (meets[latest] & conf->must)
 				stay |= bit_of(latest);
-			bits |= meets[latest] & conf.must;
+			bits |= meets[latest] & conf->must;
 		}
 		bits |= meets[latest];
 		key = key_by(ask->kind, &ask->who, ask->addr);
@@ -695,7 +696,7 @@ static void reconfigure(void)
 
 	for (i = 1; i <= LENGTHS; i++)
 		meets[i * LETTERS] = random() & random() & 0xff;
-	conf.must = random() & random() & 0xff;
+	given.must = random() & random() & 0xff;
 }
 
 /* It may be killed while it starts, any number of times. */

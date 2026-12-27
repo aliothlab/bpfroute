@@ -537,9 +537,9 @@ static void enter(struct entry *e, const struct domain_key *key,
 	e->program = NULL;
 	e->bits = bits;
 	e->next = 0;
-	if (bits & conf.must) {
+	if (bits & conf->must) {
 		link_add(&e->in_must, d->must.next);
-		d->must_bits |= bits & conf.must;
+		d->must_bits |= bits & conf->must;
 		e->next = must_after(&e->in_must, d);
 	}
 }
@@ -560,7 +560,7 @@ static void leave_must(struct entry *e)
 	for (l = d->must.next; l != &d->must && bits != d->must_bits;
 	     l = l->next)
 		bits |= container_of(l, struct entry, in_must)->bits &
-			conf.must;
+			conf->must;
 	d->must_bits = bits;
 }
 
@@ -606,7 +606,7 @@ static struct text *other_name(const struct domain *d, __u64 bits)
 
 	for (l = d->must.next; l != &d->must; l = l->next) {
 		e = container_of(l, struct entry, in_must);
-		if (e->bits & conf.must & ~bits)
+		if (e->bits & conf->must & ~bits)
 			return e->name;
 	}
 	return container_of(d->names.prev, struct entry, in_names)->name;
@@ -691,7 +691,7 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
 		 const char *asked, char other[DNS_NAME])
 {
-	__u64 bits = domain_bits(&conf, asked);
+	__u64 bits = domain_bits(conf, asked);
 	struct domain_key key = { .ip = *ip };
 	struct text *name;
 	bool conflict;
@@ -777,7 +777,7 @@ static void load_record(__u32 place)
 	key.ip = r.ip;
 	key.who = r.who;
 	key.kind = r.kind;
-	enter(e, &key, name, domain_bits(&conf, name->s));
+	enter(e, &key, name, domain_bits(conf, name->s));
 	e->program = program;
 	e->order = last = r.order;
 	own(e);

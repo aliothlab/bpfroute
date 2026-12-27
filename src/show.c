@@ -438,14 +438,16 @@ static void route_address(const struct ip *dst, __u64 bits, int indent)
  */
 static void read_conf(void)
 {
+	static struct conf c;
 	struct state state;
 
 	close(pin_open("config/route"));
 	state = state_read();
 	if (state.abi != ABI)
 		die("the bpfroute that runs is of another version, restart it");
-	conf_read(state.config, &conf);
-	if (conf.digest != state.digest)
+	conf_read(state.config, &c);
+	conf = &c;
+	if (conf->digest != state.digest)
 		die("%s or a list it names has changed, restart bpfroute first",
 		    state.config);
 }
@@ -462,13 +464,15 @@ static void route_name(const char *name)
 	int i, error, nseen = 0;
 	__u64 bits;
 
-	if (!conf.nouts)
+	if (!conf)
 		read_conf();
-	bits = domain_bits(&conf, name);
-	for (i = 0; (bits & conf.routes[i].match) != conf.routes[i].match; i++)
+	bits = domain_bits(conf, name);
+	for (i = 0; (bits & conf->routes[i].match) != conf->routes[i].match;
+	     i++)
 		;
-	o = conf.routes[i].out < conf.nouts ? &conf.outs[conf.routes[i].out] :
-					      NULL;
+	o = conf->routes[i].out < conf->nouts ?
+		    &conf->outs[conf->routes[i].out] :
+		    NULL;
 	printf("%s -> %s\n  dns  ", name, o ? o->name : "reject");
 	if (!o || !o->ndns) {
 		printf("refused\n");

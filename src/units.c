@@ -23,9 +23,9 @@ static __u64 unit_bits(const char *name)
 {
 	size_t i;
 
-	for (i = 0; i < conf.nunits; i++)
-		if (!strcmp(conf.units[i].name.s, name))
-			return conf.units[i].bits;
+	for (i = 0; i < conf->nunits; i++)
+		if (!strcmp(conf->units[i].name.s, name))
+			return conf->units[i].bits;
 	return 0;
 }
 
@@ -106,5 +106,5 @@ void units_find(int cgroup)
 			   &n))
 		die(CGROUP ": %s", strerror(errno));
 	find_cgroups(path, 0);
-	pr_info("found %u cgroups of %zu units", noted, conf.nunits);
+	pr_info("found %u cgroups of %zu units", noted, conf->nunits);
 }

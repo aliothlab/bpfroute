@@ -18,7 +18,7 @@ struct exit_routing exit_routing(const struct conf_out *o)
 		return e;
 	memcpy(e.name, o->name, sizeof(e.name));
 	strcpy(e.oifname, o->oifname);
-	e.priority = conf.rule_priority;
+	e.priority = conf->rule_priority;
 	e.mark = o->mark;
 	e.table = o->table;
 	return e;
@@ -37,7 +37,8 @@ static bool same_exit(const struct exit_routing *were,
 	return !o->mark;
 }
 
-void place_outbounds(const struct exit_routing *were, struct outbound *outs)
+void place_outbounds(struct conf *c, const struct exit_routing *were,
+		     struct outbound *outs)
 {
 	int names = bpf_obj_get(CONFIG_DIR "/outbound_names");
 	int outbounds = bpf_obj_get(CONFIG_DIR "/outbounds");
@@ -58,8 +59,8 @@ void place_outbounds(const struct exit_routing *were, struct outbound *outs)
 	if (outbounds >= 0)
 		close(outbounds);
 
-	for (i = 0; i < (__u32)conf.nouts; i++) {
-		o = &conf.outs[i];
+	for (i = 0; i < (__u32)c->nouts; i++) {
+		o = &c->outs[i];
 		for (j = 0; j < OUT_MAX; j++)
 			if (!strncmp(was_names[j], o->name, OUT_NAME) &&
 			    was[j].port == o->port &&
@@ -71,13 +72,13 @@ void place_outbounds(const struct exit_routing *were, struct outbound *outs)
 		if (j < OUT_MAX)
 			placed[j] = *o;
 	}
-	for (i = 0; i < (__u32)conf.nouts; i++) {
+	for (i = 0; i < (__u32)c->nouts; i++) {
 		if (to[i] < OUT_MAX)
 			continue;
 		for (j = 0; placed[j].name[0]; j++)
 			;
 		to[i] = j;
-		placed[j] = conf.outs[i];
+		placed[j] = c->outs[i];
 		new_place[j] = true;
 	}
 	for (i = 0; i < OUT_MAX; i++) {
@@ -94,9 +95,9 @@ void place_outbounds(const struct exit_routing *were, struct outbound *outs)
 			.mark = placed[i].mark,
 		};
 	}
-	for (i = 0; i < (__u32)conf.nroutes; i++)
-		if (conf.routes[i].out < OUT_MAX)
-			conf.routes[i].out = to[conf.routes[i].out];
-	memcpy(conf.outs, placed, sizeof(placed));
-	conf.nouts = OUT_MAX;
+	for (i = 0; i < (__u32)c->nroutes; i++)
+		if (c->routes[i].out < OUT_MAX)
+			c->routes[i].out = to[c->routes[i].out];
+	memcpy(c->outs, placed, sizeof(placed));
+	c->nouts = OUT_MAX;
 }

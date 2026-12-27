@@ -11,11 +11,12 @@
 #include "conf.h"
 #include "state.h"
 
-/* Puts the outbounds of the configuration in their places, and what refers to
+/* Puts the outbounds of c in their places, and what refers to
  * them; outs is what the programs are to know. were: the interfaces that the
  * ones before have for themselves.
  */
-void place_outbounds(const struct exit_routing *were, struct outbound *outs);
+void place_outbounds(struct conf *c, const struct exit_routing *were,
+		     struct outbound *outs);
 
 /* what the outbound needs to have an interface for itself, zeros if nothing */
 struct exit_routing exit_routing(const struct conf_out *o);

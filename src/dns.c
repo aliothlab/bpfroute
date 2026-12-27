@@ -147,15 +147,15 @@ static __u8 decide(__u64 matched)
 {
 	int i;
 
-	for (i = 0; i < conf.nroutes; i++)
-		if ((matched & conf.routes[i].match) == conf.routes[i].match)
-			return conf.routes[i].out;
+	for (i = 0; i < conf->nroutes; i++)
+		if ((matched & conf->routes[i].match) == conf->routes[i].match)
+			return conf->routes[i].out;
 	return OUT_REJECT;
 }
 
 static bool answered_here(__u8 out)
 {
-	return out < conf.nouts && conf.outs[out].ndns;
+	return out < conf->nouts && conf->outs[out].ndns;
 }
 
 /* turns the query into the answer that it is refused */
@@ -428,7 +428,7 @@ static int not_connected(int fd)
 /* the resolver of an outbound that is asked next */
 static const struct endpoint *resolver(__u8 out)
 {
-	const struct conf_out *o = &conf.outs[out];
+	const struct conf_out *o = &conf->outs[out];
 
 	return &o->dns[resolver_at[out] % o->ndns];
 }
@@ -473,7 +473,7 @@ static int connect_to(const struct endpoint *e, __u8 out, int type)
  */
 static int upstream(__u8 out, int type)
 {
-	unsigned int left = conf.outs[out].ndns;
+	unsigned int left = conf->outs[out].ndns;
 	int fd = -1;
 
 	while (left-- && (fd = connect_to(resolver(out), out, type)) < 0)
@@ -633,14 +633,14 @@ static void on_query(struct watch *src, uint32_t events)
 	end = question(msg, n, name);
 	if (!end)
 		return;
-	out = decide(query.bits | domain_bits(&conf, name));
+	out = decide(query.bits | domain_bits(conf, name));
 	if (!answered_here(out)) {
 		end = refuse(msg, end);
 		record_message(&client, &query, out, end, false);
 		answer(&client, &info, end);
 		return;
 	}
-	if (conf.dns_cache && !caches_itself(resolver(out))) {
+	if (conf->dns_cache && !caches_itself(resolver(out))) {
 		forget_if_told();
 		key_len = cache_key(msg, n, end, key, &flags, &room);
 	}
@@ -823,7 +823,7 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 		end = question(msg + 2, n, name);
 		if (!end)
 			break;
-		out = decide(query->bits | domain_bits(&conf, name));
+		out = decide(query->bits | domain_bits(conf, name));
 		if (!answered_here(out))
 			out = OUT_REJECT;
 		if (first == OUT_LOCAL) {
@@ -1003,8 +1003,8 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 	sock_info_fd = sock_info;
 	dns_query_src_fd = dns_query_src;
 	flushes_fd = flushes;
-	if (conf.dns_cache) {
-		cache_init(conf.dns_cache);
+	if (conf->dns_cache) {
+		cache_init(conf->dns_cache);
 		bpf_map_lookup_elem(flushes_fd, &(__u32){ 0 }, &flushes_seen);
 	}
 	for (i = 0; i < MAX_PENDING; i++)
@@ -1040,7 +1040,7 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 			    !watch_set(&tcp, EPOLLIN))
 				die("relay: %s", strerror(errno));
 			pr_info("listening on port %u, UDP and TCP, cache size %u",
-				ntohs(a.sin6_port), conf.dns_cache);
+				ntohs(a.sin6_port), conf->dns_cache);
 			return ntohs(a.sin6_port);
 		}
 		close(udp.fd);

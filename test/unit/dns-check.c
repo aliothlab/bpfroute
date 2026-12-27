@@ -5,7 +5,8 @@
 #include "../../src/dns.c"
 #include <stdio.h>
 
-struct conf conf;
+static const struct conf given;
+const struct conf *conf = &given;
 static int failed;
 static __u8 m[65536];
 

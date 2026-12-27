@@ -1075,7 +1075,8 @@ static uint32_t next_id = 1;
 static bool find_name(const struct domain_key *key, uint32_t rule,
 		      struct asked *a)
 {
-	__u64 must = rule < RULE_MAX ? conf.routes[rule].match & conf.must : 0;
+	__u64 must = rule < RULE_MAX ? conf->routes[rule].match & conf->must :
+				       0;
 	struct asked with_must;
 	struct known_domain known;
 	uint32_t flushed, zero = 0, at;
@@ -1084,12 +1085,12 @@ static bool find_name(const struct domain_key *key, uint32_t rule,
 	    !published(maps.domains, key, &known) || known.flushed != flushed ||
 	    !record_read(&maps, key, known.last, a))
 		return false;
-	if (domain_bits(&conf, a->name) & must)
+	if (domain_bits(conf, a->name) & must)
 		return true;
 	for (at = must ? known.must : 0;
 	     at && record_read(&maps, key, at - 1, &with_must);
 	     at = with_must.next) {
-		if (domain_bits(&conf, with_must.name) & must) {
+		if (domain_bits(conf, with_must.name) & must) {
 			*a = with_must;
 			break;
 		}
@@ -1238,9 +1239,9 @@ static void end_socket(uint64_t cookie)
 /* a rule of the dns section lets it pass as it is */
 static bool resolver(const struct flow_event *s)
 {
-	for (int i = 0; i < conf.ndns; i++) {
-		if (conf.dns[i].out == DNS_PASS && conf.dns[i].match &&
-		    (s->bits & conf.dns[i].match) == conf.dns[i].match)
+	for (int i = 0; i < conf->ndns; i++) {
+		if (conf->dns[i].out == DNS_PASS && conf->dns[i].match &&
+		    (s->bits & conf->dns[i].match) == conf->dns[i].match)
 			return true;
 	}
 	return false;
@@ -1277,7 +1278,8 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jwho(&j, dir, who, &src);
 	jnum(&j, "out", !in, s->out);
 	jtext(&j, "rule",
-	      !in && s->rule < conf.nroutes ? conf.route_text[s->rule] : NULL);
+	      !in && s->rule < conf->nroutes ? conf->route_text[s->rule] :
+					       NULL);
 	jtext(&j, "name", in ? NULL : name_of(s));
 	jbool(&j, "proxy", s->flags & EVENT_PROXY);
 	jbool(&j, "relay", s->flags & EVENT_FORCED);
@@ -1577,9 +1579,9 @@ static void tick(void)
 		expire();
 		tell_lost();
 	}
-	if (conf.geoip[0] && t - last_geo > 60) {
+	if (conf->geoip[0] && t - last_geo > 60) {
 		last_geo = t;
-		mm_open(&geo, conf.geoip);
+		mm_open(&geo, conf->geoip);
 	}
 }
 
@@ -1587,10 +1589,10 @@ static void tick(void)
 static void listen_address(char *buf, size_t n)
 {
 	char ip[INET6_ADDRSTRLEN];
-	struct addr a = addr_of(&conf.monitor.ip);
+	struct addr a = addr_of(&conf->monitor.ip);
 
 	snprintf(buf, n, a.fam == 4 ? "%s:%u" : "[%s]:%u", addr_str(&a, ip),
-		 ntohs(conf.monitor.port));
+		 ntohs(conf->monitor.port));
 }
 
 /* A page of another site cannot name this one as its host. */
@@ -1605,7 +1607,7 @@ static bool host_allowed(const char *request)
 	len = strcspn(host, "\r\n");
 	listen_address(want[0], sizeof(want[0]));
 	snprintf(want[1], sizeof(want[1]), "localhost:%u",
-		 ntohs(conf.monitor.port));
+		 ntohs(conf->monitor.port));
 	for (int i = 0; i < 2; i++) {
 		if (strlen(want[i]) == len && !strncmp(host, want[i], len))
 			return true;
@@ -1636,13 +1638,13 @@ static void hello(struct client *c)
 	jtext(&j, "version", VERSION);
 	jtext(&j, "host", host);
 	jraw(&j, ",\"outs\":{");
-	for (int i = 0; i < conf.nouts; i++) {
-		if (!conf.outs[i].name[0])
+	for (int i = 0; i < conf->nouts; i++) {
+		if (!conf->outs[i].name[0])
 			continue;
 		jraw(&j, "\"%d\":{\"name\":", i);
-		jstr(&j, conf.outs[i].name);
+		jstr(&j, conf->outs[i].name);
 		jraw(&j, ",\"type\":\"%s\"},",
-		     conf.outs[i].port ? "proxy" : "direct");
+		     conf->outs[i].port ? "proxy" : "direct");
 	}
 	jraw(&j, "\"%d\":{\"name\":\"reject\",\"type\":\"reject\"}}}\n\n",
 	     OUT_REJECT);
@@ -1764,11 +1766,11 @@ static bool client_alive(struct client *c, const struct pollfd *pf)
 
 static int http_listen(void)
 {
-	const struct ip *ip = &conf.monitor.ip;
+	const struct ip *ip = &conf->monitor.ip;
 	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
-				   .sin6_port = conf.monitor.port };
+				   .sin6_port = conf->monitor.port };
 	struct sockaddr_in a4 = { .sin_family = AF_INET,
-				  .sin_port = conf.monitor.port,
+				  .sin_port = conf->monitor.port,
 				  .sin_addr.s_addr = ip->a[3] };
 	bool v4 = addr_of(ip).fam == 4;
 	int fd = socket(v4 ? AF_INET : AF_INET6,
@@ -1819,10 +1821,10 @@ static void allow(int ruleset, const char *path, __u64 access)
  */
 static void become_user(void)
 {
-	const struct passwd *pw = getpwuid(conf.monitor_uid);
+	const struct passwd *pw = getpwuid(conf->monitor_uid);
 
 	if (!pw)
-		die("no user %u", conf.monitor_uid);
+		die("no user %u", conf->monitor_uid);
 	if (setgroups(0, NULL) ||
 	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
 	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid))
@@ -1851,7 +1853,7 @@ static void confine(void)
 			  LANDLOCK_SCOPE_SIGNAL,
 	};
 	__u64 read = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-	char dir[sizeof(conf.geoip)], *slash;
+	char dir[sizeof(conf->geoip)], *slash;
 	int ruleset;
 
 	ruleset = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
@@ -1860,7 +1862,7 @@ static void confine(void)
 		die("landlock: %s", strerror(errno));
 	allow(ruleset, "/run/dbus", read | LANDLOCK_ACCESS_FS_RESOLVE_UNIX);
 	allow(ruleset, CGROUP, LANDLOCK_ACCESS_FS_READ_DIR);
-	snprintf(dir, sizeof(dir), "%s", conf.geoip);
+	snprintf(dir, sizeof(dir), "%s", conf->geoip);
 	slash = strrchr(dir, '/');
 	if (slash && slash > dir) {
 		*slash = '\0';
@@ -1913,11 +1915,11 @@ static void serve(int seen, int parent, void (*release)(void))
 	if (!ring || ls < 0)
 		die("%s", strerror(errno));
 	become_user();
-	if (conf.geoip[0]) {
-		mm_open(&geo, conf.geoip);
+	if (conf->geoip[0]) {
+		mm_open(&geo, conf->geoip);
 		if (!geo.p)
 			pr_warn("failed to open %s: %s, GeoIP data unavailable",
-				conf.geoip, strerror(errno));
+				conf->geoip, strerror(errno));
 	}
 	confine();
 	listen_address(at, sizeof(at));

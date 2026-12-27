@@ -38,7 +38,7 @@
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
 	" route ADDRESS|NAME|URL...]"
 
-struct conf conf;
+const struct conf *conf;
 
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
@@ -118,6 +118,7 @@ static void watch_signals(void)
 
 static void __attribute__((noreturn)) run(const char *config)
 {
+	static struct conf c;
 	struct utsname os;
 
 	mallopt(M_MMAP_THRESHOLD, MAPPED_FROM);
@@ -130,10 +131,11 @@ static void __attribute__((noreturn)) run(const char *config)
 	watch_signals();
 	prog_recover();
 	prog_block_until_ready(config);
-	conf_read(config, &conf);
-	log_set_level(conf.log_level);
+	conf_read(config, &c);
+	conf = &c;
+	log_set_level(conf->log_level);
 	shadowsocks_init();
-	prog_load(config);
+	prog_load(&c, config);
 	loop_tick();
 	net_watch();
 	sockets_watch();
@@ -149,7 +151,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	pr_info("ready");
 	sd_notify(0, "READY=1");
 
-	if (conf.monitor.port)
+	if (conf->monitor.port)
 		supervise(&monitor);
 	sweep_start();
 	loop_run();
@@ -159,6 +161,7 @@ int main(int argc, char **argv)
 {
 	const char *command = argc > 1 ? argv[1] : "run";
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
+	static struct conf checked;
 	int i;
 
 	/* a command says what went wrong, the service also what it does */
@@ -174,7 +177,7 @@ int main(int argc, char **argv)
 	} else if (!strcmp(command, "run") && argc <= 3) {
 		run(config);
 	} else if (!strcmp(command, "check") && argc <= 3) {
-		conf_read(config, &conf);
+		conf_read(config, &checked);
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
 	} else if (!strcmp(command, "flush") && argc == 2) {
