@@ -722,6 +722,18 @@ static __noinline int note_redirect(struct bpf_sock_ops *ops,
 	return 0;
 }
 
+/* The interface that a connection came in on. The kernel has it with the route
+ * back, from before the connection is established:
+ * net/ipv4/tcp_ipv4.c, tcp_v4_syn_recv_sock(), inet_sk_rx_dst_set(). It is 0 if
+ * that route was gone by then.
+ */
+static __always_inline __u32 came_in_on(struct bpf_sock *sk)
+{
+	struct tcp_sock *tp = bpf_skc_to_tcp_sock(sk);
+
+	return tp ? tp->inet_conn.icsk_inet.sk.sk_rx_dst_ifindex : 0;
+}
+
 SEC("sockops")
 int tcp_sockops(struct bpf_sock_ops *ops)
 {
@@ -806,6 +818,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		peer.proto = IPPROTO_TCP;
 		event->cookie = bpf_get_socket_cookie(ops);
 		event->key = peer;
+		event_set_interface(event, came_in_on(sk));
 		event_submit(event);
 		break;
 	case BPF_SOCK_OPS_TCP_CONNECT_CB:

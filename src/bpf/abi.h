@@ -508,10 +508,12 @@ enum {
 #define EVENT_FORCED 1
 #define EVENT_PROXY 2
 #define EVENT_DEVICE 4
+#define EVENT_FROM_LAN 8
 
 /* What the monitor is told: a flow and the rule that decided it, a flow or a
  * socket that is over, who listens on an address and port. An address the kernel
- * has not chosen yet is zero.
+ * has not chosen yet is zero. ifindex: the interface that what came in for this
+ * host did so on, one of lan if EVENT_FROM_LAN; 0 if there is none to tell of.
  */
 #define EVENT_RING (1 << 18)
 #define EVENT_WAKE_NS 20000000
@@ -529,7 +531,8 @@ struct flow_event {
 	__u8 out;
 	struct mac mac;
 	__u16 flags;
-	__u16 pad[3];
+	__u16 pad;
+	__u32 ifindex;
 };
 
 #endif

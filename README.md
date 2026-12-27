@@ -500,7 +500,7 @@ sudo systemctl stop bpfroute
 | | 用到的 | 内核升级时 |
 | --- | --- | --- |
 | 给用户态的稳定接口 | 挂载点（cgroup 的套接字钩子、tcx、sk_lookup、sockops、迭代器（`tcp` `udp` `task_file` `bpf_sk_storage_map`）、LSM、tracepoint）、helper、表的类型、`struct sockaddr_un` | 不变 |
-| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy` `cgroups`；`css_set.dfl_cgrp`；`cgroup.kn`；`kernfs_node.id`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket` 的 `file` `sk`；`sock` 的 `sk_socket` `sk_type`；`sock_common` 的地址、端口、族、状态、网络命名空间；`bpf_sock_addr_kern.uaddr`；迭代器上下文的 `udp_sk` `sk_common` `uid` `task` `file` `sk` `value` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
+| 按名字找的内核字段 | `task_struct` 的 `tgid` `group_leader` `start_boottime` `cred` `mm` `nsproxy` `cgroups`；`css_set.dfl_cgrp`；`cgroup.kn`；`kernfs_node.id`；`cred` 的 `fsuid` `fsgid`；`mm_struct.exe_file`；`file` 的 `f_path` `f_cred`；`dentry.d_name`；`nsproxy.net_ns`；`net.net_cookie`；`socket` 的 `file` `sk`；`sock` 的 `sk_socket` `sk_type` `sk_rx_dst_ifindex`；`tcp_sock.inet_conn`；`inet_connection_sock.icsk_inet`；`inet_sock.sk`；`sock_common` 的地址、端口、族、状态、网络命名空间；`bpf_sock_addr_kern.uaddr`；迭代器上下文的 `udp_sk` `sk_common` `uid` `task` `file` `sk` `value` | 字段挪位置不需要重新编译（加载时按名字定位）；字段改名或删掉时加载失败，程序报错退出 |
 | tracepoint `cgroup_mkdir` `cgroup_rmdir` 的参数；`cgroup` 的 `kn` `root`，`kernfs_node.id`，`cgroup_root.hierarchy_id` | `(struct cgroup *, const char *)`。只在写了 `unit()` 时用 | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 | LSM 钩子 `socket_connect` 的参数 | `(struct socket *, struct sockaddr *, int)` | 加载前对照运行中内核的类型信息检查，不一致就报错退出 |
 

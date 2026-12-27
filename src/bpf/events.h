@@ -59,4 +59,12 @@ static __always_inline void event_set_sock(struct flow_event *event,
 	info->watched = 1;
 }
 
+static __always_inline void event_set_interface(struct flow_event *event,
+						__u32 ifindex)
+{
+	event->ifindex = ifindex;
+	if (bpf_map_lookup_elem(&by_iif, &ifindex))
+		event->flags |= EVENT_FROM_LAN;
+}
+
 #endif

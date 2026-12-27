@@ -315,6 +315,7 @@ int host_ingress(struct __sk_buff *skb)
 			event_set_sock(event, info, identity_bits(info));
 			event->cookie = bpf_get_socket_cookie(skb);
 			event->key = p.key;
+			event_set_interface(event, skb->ifindex);
 			event_submit(event);
 		}
 	}

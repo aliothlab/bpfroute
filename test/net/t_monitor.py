@@ -258,6 +258,113 @@ def tests_away():
     check("every event is as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:5])
 
 
+def serve_early(port, w):
+    """A TCP service that takes data with the SYN (TCP Fast Open)."""
+    s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 16); s.bind(("::", port)); s.listen(16); os.write(w, b"-")
+    while True:
+        c, _ = s.accept(); c.sendall(b"pong"); c.close()
+
+
+def serve_multipath(port, w):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM, 262); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("::", port)); s.listen(16); os.write(w, b"-")
+    while True:
+        c, _ = s.accept(); c.sendall(b"pong"); c.close()
+
+
+def speaks_early(dst, port):
+    # a timeout of Python's would make it one that does not wait for the connection
+    s = socket.socket(fam(dst)); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, struct.pack("ll", T, 0))
+    try:
+        s.sendto(b"q", socket.MSG_FASTOPEN, (dst, port)); return s.recv(300).decode() or "closed"
+    except OSError as e:
+        return "ERR " + name(e)
+
+
+def tests_interface():
+    section("interface: where what comes in for this host came in")
+    st = Stream(); st.read(1)
+    came = lambda e: e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5203
+    def shown(what, src, ask, dst, want, *args):
+        """The client is told of once, with this interface."""
+        got = at(src, ask, dst, 5203, *args); rows = [e for e in st.read(1, lambda rows: any(map(came, rows))) if came(e)]
+        check(what, got.startswith("pong") and len(rows) == 1 and all(rows[0][k] == v for k, v in want.items()) and rows[0]["src"], (got, rows[:3]))
+        return rows[0] if rows else {}
+
+    vz = sh("ip -4 -o addr show vz-nspawn | awk '$4 ~ /^192/ {print $4}' | cut -d/ -f1")
+    uplink = {"if": "eth0", "if_lan": False, "machine": None}; vz_nspawn, wlan0 = ({"if": i, "if_lan": True} for i in ("vz-nspawn", "wlan0"))
+    # the firewall lets a container go beyond this host, not to it
+    rule = re.search(r"handle (\d+)", sh('nft -ae insert rule inet KILLSWITCH input iifname { vz-nspawn, new0, other0 } meta l4proto { tcp, udp } th dport 5203 accept')).group(1)
+    case("MON-18")
+    with server_on("::", 5203):
+        for proto, ask in (("tcp", tcp), ("udp", udp)):
+            for v in (4, 6):
+                for who, src, want in (("a machine beyond the uplink", PHONE, uplink), ("a container", C1, vz_nspawn), ("the hotspot's device", G, wlan0)):
+                    shown(f"{who}, {proto} to {HOST[v]}", src, ask, HOST[v], want)
+            shown(f"a container, {proto} to the address of its own network", C1, ask, vz, vz_nspawn)
+        for v in (4, 6):
+            at(HOST_DEFAULT, tcp, HOST[v], 5203); at(HOST_DEFAULT, udp, HOST[v], 5203)
+        for dst in ("127.0.0.1", "127.0.0.2", "::1"):
+            at(HOST_DEFAULT, tcp, dst, 5203); at(HOST_DEFAULT, udp, dst, 5203)
+        rows = [e for e in st.read(1) if came(e)]
+        check("this host itself, by each of its addresses and those of the loopback: not told", not rows, rows[:3])
+
+    case("MON-19")
+    leader = subprocess.Popen(["systemd-run", "--scope", "--quiet", "--unit=bpfroute-test-c1in", "ip", "netns", "exec", "c1", "sleep", "300"])
+    until(lambda: sh("systemctl is-active bpfroute-test-c1in.scope"), "active", 20)
+    sh(f"busctl call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager RegisterMachine "
+       f"sayssus c1in 0 bpfroute-test container {leader.pid} /")
+    time.sleep(6)       # what the monitor knows of an address that it does not know is at most 5 seconds old
+    with server_on("::", 5203):
+        for proto, ask in (("tcp", tcp), ("udp", udp)):
+            for v in (4, 6):
+                shown(f"a registered container, {proto} over IPv{v}: by its name", C1, ask, HOST[v], {**vz_nspawn, "machine": "c1in"})
+        shown("another one, that is not: none", C2, tcp, HOST[4], {**vz_nspawn, "machine": None})
+    sh("machinectl terminate c1in"); leader.kill(); leader.wait()
+
+    case("MON-20")
+    pid, r = forked(HOST_DEFAULT, serve_early, 5203)
+    kept = {k: sh(f"sysctl -n net.ipv4.{k}") for k in ("tcp_syncookies", "tcp_fastopen")}
+    counted = lambda name_: int((re.search(rf"^{name_}\s+(\d+)", sh("nstat -asz " + name_), re.M) or [0, 0])[1])
+    sh("sysctl -qw net.ipv4.tcp_syncookies=2"); was = counted("TcpExtSyncookiesRecv")
+    for v in (4, 6):
+        shown(f"a SYN cookie, IPv{v}: there was no request to remember it", PHONE, tcp, HOST[v], uplink)
+    check("cookies were what it went by", counted("TcpExtSyncookiesRecv") >= was + 2, (was, counted("TcpExtSyncookiesRecv")))
+    sh(f"sysctl -qw net.ipv4.tcp_syncookies={kept['tcp_syncookies']} net.ipv4.tcp_fastopen=3"); was = counted("TcpExtTCPFastOpenPassive")
+    for v in (4, 6):
+        for n in ("asks for its cookie", "sends data with the SYN"):
+            shown(f"TCP Fast Open, IPv{v}: the client {n}", PHONE, speaks_early, HOST[v], uplink)
+    check("connections began with the SYN", counted("TcpExtTCPFastOpenPassive") >= was + 2, (was, counted("TcpExtTCPFastOpenPassive")))
+    sh(f"sysctl -qw net.ipv4.tcp_fastopen={kept['tcp_fastopen']}")
+    os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
+    pid, r = forked(HOST_DEFAULT, serve_multipath, 5203)
+    for v in (4, 6):
+        shown(f"MPTCP, IPv{v}", PHONE, tcp_other, HOST[v], uplink, fam(HOST[v]), 262)
+    os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
+
+    case("MON-21")
+    sh("ip netns add gone; ip link add new0 type veth peer name new0 netns gone; ip addr add 10.98.0.1/24 dev new0; ip link set new0 up; "
+       "ip -n gone addr add 10.98.0.2/24 dev new0; ip -n gone link set new0 up")
+    try:
+        until(lambda: "1 received" in sh("ip netns exec gone ping -c1 -W1 10.98.0.1"), True, 20); time.sleep(1)
+        with server_on("::", 5203):
+            shown("an interface that has come since", ("gone", None), tcp, "10.98.0.1", {"if": "new0", "if_lan": False})
+            sh("ip link set new0 name other0")
+            shown("it has another name now", ("gone", None), udp, "10.98.0.1", {"if": "other0", "if_lan": False})
+            child = int(monitors()[0]); os.kill(child, signal.SIGSTOP)
+            got = [at(("gone", None), ask, "10.98.0.1", 5203) for ask in (tcp, udp)]
+            sh("ip link del other0"); os.kill(child, signal.SIGCONT)
+            rows = [e for e in st.read(1, lambda rows: sum(map(came, rows)) >= 2) if came(e)]
+            check("it had gone before the monitor came to look: told all the same, without a name",
+                  got == ["pong", "pong"] and [(e["if"], e["if_lan"], e["src"]) for e in rows] == [(None, None, "10.98.0.2")] * 2, (got, rows))
+    finally:
+        sh("ip link del new0; ip link del other0; ip netns del gone")
+        sh(f"nft delete rule inet KILLSWITCH input handle {rule}")
+    check("every event is as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:5])
+    st.s.close()
+
+
 PROXIES = *map(client_of, ("main", "hk", "proton")), *map(server_of, ("main", "proton"))
 
 

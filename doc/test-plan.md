@@ -473,6 +473,10 @@
 | MON-08 | 配置里没有 `monitor` | 没有监听、没有子进程、没有关闭套接字时的程序 | W2 W5 |
 | MON-09 | 服务先于本程序启动；服务重启；本程序重启 | 三种情况都报出客户端，写着服务的进程 | W5 |
 | MON-10 | 两个程序在同一个端口上，一个只听一个地址；400 个客户端的 UDP 服务：沉默，从同一个端口再来，服务停止 | 客户端归到内核交给的那一个；每个客户端一个 `begin`，都是同一个进程；120 秒内还在，之后全部 `end`；再来的是新的 `begin`；服务停止时立刻 `end`（1.5 秒内） | `net/ipv4/inet_hashtables.c:compute_score`；W5 |
+| MON-18 | 连到本机服务的客户端，TCP、UDP，两个地址族：从上联来的、容器、热点设备；容器连到网桥自己的地址；本机连自己的每个地址和环回地址 | 各报一次，`if` 是包进来的接口：`eth0`、网桥 `vz-nspawn`（不是它下面的 veth）、`wlan0`；`if_lan` 依次是 `false`、`true`、`true`；从上联来的没有 `machine`；本机连自己的不报 | [监测](monitor.md)；TCP：`net/ipv4/tcp_ipv4.c:tcp_v4_syn_recv_sock`、`net/ipv6/tcp_ipv6.c:tcp_v6_syn_recv_sock` 先记下 `sk_rx_dst_ifindex`，再由 `net/ipv4/tcp_input.c:tcp_init_transfer` 报出建立；UDP：`__sk_buff.ifindex`；两者都是 `net/core/dev.c:__netif_receive_skb_core` 定的 `skb_iif` |
+| MON-19 | 登记过名字的容器连进本机，TCP、UDP，两个地址族；旁边一个没有登记的 | 带着登记的名字；没有登记的是 `null` | [监测](monitor.md)；`org.freedesktop.machine1(5)` |
+| MON-20 | 建立连接的别的几条路：每个 SYN 都用 cookie；TCP Fast Open，要 cookie 的那次和 SYN 里带数据的那次；MPTCP。两个地址族，内核的计数证明走的就是这条路 | 和普通的一样，各报一次，`if` 是 `eth0`；MPTCP 的第一条子流算一条连接 | `net/ipv4/syncookies.c:cookie_v4_check`、`net/ipv6/syncookies.c:cookie_v6_check`；`net/ipv4/tcp_fastopen.c:tcp_fastopen_create_child`；`net/mptcp/subflow.c:subflow_syn_recv_sock` |
+| MON-21 | 运行中多出一个接口；它改名；监测停住时连进来，接口随后删掉，监测再继续 | 写新接口的名字，`if_lan` 是 `false`；写新名字；照样各报一次，来源地址还在，`if` 和 `if_lan` 都是 `null` | [监测](monitor.md)；`if_indextoname(3)` |
 | MON-15 | 两个 ssserver 各自的客户端；服务里的程序连出去、问名字；不在服务里的程序；服务套服务，服务在自己的 cgroup 里又建一层；60 层深的 cgroup 里的，旁边还有一万个 | 写着是哪个服务；最里面的那个；不在服务里的没有；太深的没有，但照样 3 秒内报出来（没有规范可依，旧测试就是这个数） | `fs/kernfs/dir.c:kernfs_fop_readdir` 给的 inode 号就是 cgroup 的编号；`systemd.resource-control(5)` 的 `DelegateSubgroup=`；W5 W7 |
 | MON-16 | 有 GeoIP 数据库，24、28、32 位的三种，两个地址族；不在里面的地址；运行中换一个；换成一个坏的 | 名称、编号、国家和数据库里的一样，不在里面的是 `null`；一分钟之内用上新的；坏的就都是 `null`，监测照常；内核不在它上面预读 | [监测](monitor.md)；MaxMind DB 格式 2.0；`mm/filemap.c:do_sync_mmap_readahead` |
 | MON-11 | 以上全部事件 | 每一条的字段和文档写的完全一样，没有多的、少的、种类不对的；没有一个 `id` 开始或结束两次 | [监测](monitor.md) |

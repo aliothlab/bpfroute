@@ -124,8 +124,8 @@ class Told:
 
 
 def numbered(e):
-    """What has a MAC is that device."""
-    return {**e, "device": e["device"] or e["mac"]}
+    """What has a MAC is that device; a LAN host comes in over an interface of lan, and unless told so nobody else does."""
+    return {**e, "device": e["device"] or e["mac"], "if_lan": None if e["if"] is None else e.get("if_lan", e["dir"] == "lan")}
 
 
 def label(stream, out):

@@ -781,9 +781,9 @@ static const char *const words[] = {
 	",\"pid\":",
 	",\"unit\":",
 	".service\"",
-	",\"if\":null,\"mac\":null,\"device\":null,\"inbound\":null,\"machine\":null",
+	",\"if\":null,\"if_lan\":null,\"mac\":null,\"device\":null,\"inbound\":null,\"machine\":null",
 	",\"if\":\"",
-	"\",\"mac\":\"",
+	"\",\"if_lan\":true,\"mac\":\"",
 	"\",\"inbound\":null,\"machine\":",
 	",\"out\":",
 	",\"rule\":\"",
@@ -1027,10 +1027,12 @@ struct listener {
 };
 
 /* A process, or a device by its number: inbound is what that came through, empty
- * if it is on an interface.
+ * if it is on an interface. ifindex: what came in, from a device or for a process,
+ * did so there; lan: that is one of the configuration's.
  */
 struct who {
 	uint32_t pid, ifindex;
+	bool lan;
 	uint64_t device;
 	char inbound[INBOUND_NAME];
 	struct program program;
@@ -1127,16 +1129,21 @@ static void jwho(struct js *j, enum dir dir, const struct who *w,
 	char dev[IF_NAMESIZE] = "";
 	bool lan = dir == DIR_LAN;
 
+	/* one that has gone since has no name */
 	if (w->ifindex)
 		if_indextoname(w->ifindex, dev);
 	jtext(j, "proc", lan ? NULL : w->program.proc);
 	jnum(j, "pid", !lan && w->pid, w->pid);
 	jtext(j, "unit", lan ? NULL : service_of(w->program.cgroup));
 	jtext(j, "if", dev);
+	if (dev[0])
+		jbool(j, "if_lan", w->lan);
+	else
+		jtext(j, "if_lan", NULL);
 	jtext(j, "mac", mac ? device_str(w->device) : NULL);
 	jtext(j, "device", w->device ? device_str(w->device) : NULL);
 	jtext(j, "inbound", w->inbound);
-	jtext(j, "machine", lan && w->ifindex ? machine_of(src) : NULL);
+	jtext(j, "machine", w->lan ? machine_of(src) : NULL);
 }
 
 static void count(struct tab *t, const void *key, int by)
@@ -1273,7 +1280,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 
 static struct who who_of(const struct flow_event *s)
 {
-	struct who who = { .ifindex = s->key.ifindex };
+	struct who who = { .ifindex = s->key.ifindex, .lan = s->key.ifindex };
 
 	if (s->flags & EVENT_DEVICE) {
 		who.device = s->process;
@@ -1344,6 +1351,11 @@ static void inbound(const struct flow_event *s)
 			who.program = l->program;
 		}
 	}
+	/* what comes to a socket that serves a device came for that device */
+	if (!(s->flags & EVENT_DEVICE)) {
+		who.ifindex = s->ifindex;
+		who.lan = s->flags & EVENT_FROM_LAN;
+	}
 	send_begin(s, DIR_IN, &who);
 }
 
@@ -1388,7 +1400,8 @@ static int on_event(void *ctx, void *data, size_t size)
 static void on_note(struct dns_note *n)
 {
 	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
-	struct who who = { .ifindex = n->query.ifindex };
+	struct who who = { .ifindex = n->query.ifindex,
+			   .lan = n->query.ifindex };
 	bool lan = from_device(&n->query);
 	struct js j = { .n = 0 };
 	char buf[INET6_ADDRSTRLEN];

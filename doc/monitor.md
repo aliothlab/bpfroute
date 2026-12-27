@@ -48,11 +48,12 @@
 | `proc` | 本机这一头的进程的可执行文件名：`out` 是发起的，`in` 是在听的。程序加载那一刻不在任何进程手里的是 `null`；`lan` 总是 `null` |
 | `pid` | 它的进程号 |
 | `unit` | 它建这个套接字时所在的服务，systemd 单元的全名，比如 `sshd.service`：从它的 cgroup 往上，第一层名字以 `.service` 结尾的。不在任何服务里、cgroup 在看它之前已经没了、cgroup 太深（25 层以上）或者太多（找了 8192 个还没找到）时是 `null`；`lan` 总是 `null` |
-| `if` | `lan` 从哪个接口进来；经过 `inbound` 的是 `null` |
+| `if` | `lan` 和 `in` 从哪个接口进来：容器连到网桥上的是网桥，VLAN 的是 VLAN 接口。经过 `inbound` 的和 `out` 是 `null`。`in` 还有两种情况是 `null`：内核建立连接时已经没有回去的路由，监测来看时这个接口已经不在 |
+| `if_lan` | `if` 是不是配置里 `lan` 写的接口。`if` 是 `null` 时它也是 `null`，别的时候一定有 |
 | `inbound` | `lan` 从哪个 `inbound` 进来；经过接口的是 `null` |
 | `mac` | `lan` 的网卡地址。一台设备不管用哪个地址都是它。经过 `inbound`、又不在本机所连的网络上的是 `null` |
 | `device` | `lan` 是哪一台设备：有 `mac` 时就是它；没有时是它的 IPv4 地址，或者 IPv6 地址的前 64 位（`2001:db8::/64`）：同一台设备会换后 64 位 |
-| `machine` | `lan` 是容器或虚拟机时，systemd-machined 登记的名字 |
+| `machine` | 从 `lan` 的接口来的（`if_lan` 是 `true`，`lan` 和 `in` 都算）是容器或虚拟机时，systemd-machined 登记的名字。从别的接口来的不去问，是 `null` |
 | `out` | 出站的编号，在 `hello.outs` 里；`in` 是 `null` |
 | `rule` | 定下它的那条规则，启动时读到的配置文件里的原文 |
 | `name` | 转发器替它解析出 `dst` 的那个名字；本机的这个进程没问过时，是同一个程序最近一次问出这个地址的名字；都没有问过就是 `null`。定下它的规则写了 `must` 时，是符合这条规则的那个名字，不一定是最近问的。和 `domain()` 判定用的是同一条记录 |
@@ -75,7 +76,7 @@
 | --- | --- |
 | `ts` | 答的时刻 |
 | `dir` | 谁问的：`out` 本机的进程，`lan` LAN 主机，或者经过 `inbound` 的设备 |
-| `src` `proc` `pid` `unit` `if` `inbound` `mac` `device` `machine` | 同 `begin` |
+| `src` `proc` `pid` `unit` `if` `if_lan` `inbound` `mac` `device` `machine` | 同 `begin` |
 | `name` `qtype` | 问的名字，根是 `.`；类型的编号（1 是 A，28 是 AAAA） |
 | `rcode` | 0 是成功，其余见 IANA 的 DNS RCODE |
 | `ips` | 答案里的地址，从小到大，至多前 6 个。服务器每次给的次序不同，同一组地址在这里总是一样 |

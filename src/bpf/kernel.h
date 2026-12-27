@@ -124,6 +124,7 @@ struct sock_common {
 struct sock {
 	struct sock_common __sk_common;
 	struct socket *sk_socket;
+	int sk_rx_dst_ifindex;
 	__u16 sk_type;
 };
 
@@ -133,6 +134,14 @@ struct inet_sock {
 
 struct udp_sock {
 	struct inet_sock inet;
+};
+
+struct inet_connection_sock {
+	struct inet_sock icsk_inet;
+};
+
+struct tcp_sock {
+	struct inet_connection_sock inet_conn;
 };
 
 struct bpf_sock_addr_kern {
