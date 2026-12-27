@@ -11,6 +11,8 @@
 /* What repeats for one server or client, each with a limit of its own. */
 struct limits {
 	struct ratelimit refused[REFUSAL_MAX];
+	struct ratelimit connect;
+	struct ratelimit spoof;
 };
 
 /* both: of IPv6 and of IPv4, which :: alone is not */

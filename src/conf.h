@@ -193,6 +193,11 @@ struct conf {
 };
 
 bool conf_not_ready_reject(const char *path);
+/* A line about an outbound, like netdev_info() in the kernel. */
+#define outbound_log(level, name, fmt, ...)                      \
+	log_line(level, pr_fmt("outbound %.*s: " fmt), OUT_NAME, \
+		 name, ##__VA_ARGS__)
+
 int conf_log_level(const char *path);
 void conf_read(const char *path, struct conf *c);
 /* Whether a name that lan or iifname() has stands for this interface. Between

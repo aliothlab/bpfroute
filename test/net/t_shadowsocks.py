@@ -504,7 +504,7 @@ def tests_services():
         sh(f"kill -KILL {pids[u]}")
     ok, pids = settled(last=pids)
     check("killed: started again", ok, pids)
-    want = {("warning", f"shadowsocks: {w} terminated by signal SIGKILL, restarting in 1s") for w in ("server", "client")}
+    want = {("warning", f"shadowsocks: {w} terminated by signal SIGKILL, restarting in 1 s") for w in ("server", "client")}
     check("the log says so", log.until(lambda _: want <= set(log.proxies)), log.proxies)
     reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     away(CLIENT_USER)
@@ -611,7 +611,7 @@ def named(kept):
         there = settled(); pids = daemon(), there[1]
         check("by a name: both are there", *there)
         got = opened(); check("check reads it", got == "1", got)
-        check("the log says what it stands for", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} is {VPS[4]}") in log.proxies), log.proxies)
+        check("the log says what it stands for", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} resolved to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
         check("the client has the pipe, the server has not", (len(of_pipe(pid_of(CLIENT_USER))), len(of_pipe(pid_of(SERVER_USER)))) == (1, 0), fds(pid_of(CLIENT_USER)))
         flows = {f"{who} {kind} ipv{v}": (Flow(src, kind, FOREIGN[v]), v) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for kind in ("tcp", "udp") for v in (4, 6)}
         for k, (f, v) in flows.items():
@@ -620,7 +620,7 @@ def named(kept):
         for how, write, new in (("rewritten, IPv6 first", in_place, 6), ("replaced as sed -i and editors do, IPv4 alone", renamed, 4), ("replaced, IPv6 alone", renamed, 6)):
             log = Journal()
             write(lines(VPS[6], VPS[4]) if "first" in how else lines(VPS[new]))
-            check(f"{how}: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} is {VPS[new]} now") in log.proxies), log.proxies)
+            check(f"{how}: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[new]} by {HOSTS}") in log.proxies), log.proxies)
             got = until(lambda: leads("u"), {VPS[new]}, 5); check("UDP leads there", got == {VPS[new]}, got)
             for k, (f, v) in flows.items():
                 got = f.again(); check(f"what was open goes on: {k} to {FOREIGN[v]}", f"src={EXIT['main'][v]}" in got, got)
@@ -632,7 +632,7 @@ def named(kept):
             reach("another outbound: host", HOST_HK, FOREIGN[4], 80, "hk")
         check("nobody was started again", (daemon(), settled()[1]) == pids, pids)
         log = Journal()
-        gone = ("warning", f"shadowsocks: outbound main: {name} is not in {HOSTS} any more, its server stays {VPS[6]}")
+        gone = ("warning", f"shadowsocks: outbound main: server {name} no longer in {HOSTS}, keeping {VPS[6]}")
         in_place(before + f"# {VPS[4]} {name}\n")
         check("the name is gone: a warning", log.until(lambda _: gone in log.proxies), log.proxies)
         renamed(before)
@@ -641,10 +641,10 @@ def named(kept):
         got = sh("bpfroute check 2>&1; echo $?")
         check("check says that there is no such name", got.endswith("\n1") and f"outbound main: {name} is not in {HOSTS} and there is no server_resolver" in got, got)
         in_place(lines(VPS[4]))
-        check("it is there again: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} is {VPS[4]} now") in log.proxies), log.proxies)
+        check("it is there again: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
         check("until then there was one warning, for two changes", log.proxies.count(gone) == 1, log.proxies)
         renamed(lines(VPS[6]))      # it was at the other when the daemon started
-        check("and at the other address again", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} is {VPS[6]} now")) == 1), log.proxies)
+        check("and at the other address again", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} changed to {VPS[6]} by {HOSTS}")) == 1), log.proxies)
         away_and_back(name, lines, in_place, renamed)
         renew(CLIENT_USER)
         reach("the client was killed: host", HOST_DEFAULT, FOREIGN[6], 80, "main")
@@ -660,8 +660,8 @@ def named(kept):
 
 def away_and_back(name, lines, in_place, renamed):
     """The file itself goes, and comes back by a name that is given to one that is there already. From IPv6 to IPv6."""
-    gone = ("warning", f"shadowsocks: outbound main: {name} is not in {HOSTS} any more, its server stays")
-    now_at = lambda v: ("info", f"shadowsocks: outbound main: server {name} is {VPS[v]} now")
+    gone = ("warning", f"shadowsocks: outbound main: server {name} no longer in {HOSTS}, keeping")
+    now_at = lambda v: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[v]} by {HOSTS}")
     other = HOSTS + ".other"
     v = 6
     for how, go, come in (("deleted, then a hard link", lambda: os.unlink(HOSTS), lambda: os.link(other, HOSTS)),
@@ -706,8 +706,8 @@ def by_domain(kept):
     daemon = lambda: sh("systemctl show -P MainPID bpfroute")
     sockets = lambda: sum(os.readlink(f"/proc/{daemon()}/fd/{f}").startswith("socket:") for f in os.listdir(f"/proc/{daemon()}/fd"))
     leads = lambda kind="u": leads_of(pid_of(CLIENT_USER), kind)
-    asks = lambda name, of: ("info", f"shadowsocks: outbound main: server {name} is not in {HOSTS}, the client asks the dns of {of}")
-    at_by_dns = lambda name, *v: ("info", f"shadowsocks: client main: server {name} is {' and '.join(VPS[x] for x in v)}, by DNS")
+    asks = lambda name, of: ("info", f"shadowsocks: outbound main: server {name} not in {HOSTS}, client resolves it through {of}")
+    at_by_dns = lambda name, *v: ("info", f"shadowsocks: client main: server {name} resolved to {', '.join(VPS[x] for x in v)}")
 
     def known(**names):
         """What the resolvers of the world say from now on: v4, v6 and for how long; none: there is no such name."""
@@ -772,7 +772,7 @@ def by_domain(kept):
         for f, _ in flows.values():
             f.read()
         got = leads(); check("only IPv6 is known", got == {VPS[6]}, got)
-        log = Journal(); now = ("info", f"shadowsocks: outbound main: server vps4.example.net is {VPS[4]} now"); began = time.time()
+        log = Journal(); now = ("info", f"shadowsocks: outbound main: server vps4.example.net changed to {VPS[4]} by {HOSTS}"); began = time.time()
         with open(HOSTS, "a") as f:
             f.write(f"{VPS[4]} vps4.example.net\n")
         check(f"written into {HOSTS}: the log says so", log.until(lambda _: now in log.proxies), log.proxies)
@@ -784,7 +784,7 @@ def by_domain(kept):
         log = Journal(); began = time.time(); known(vps4=[30, None, VPS[6]])
         with open(HOSTS, "w") as f:
             f.write(before)
-        gone = ("info", f"shadowsocks: outbound main: server vps4.example.net is not in {HOSTS} now, the client asks the dns of asking")
+        gone = ("info", f"shadowsocks: outbound main: server vps4.example.net no longer in {HOSTS}, client resolves it through asking")
         check("not there any more: the log says that, and what the answer is", log.until(lambda _: [gone, at_by_dns("vps4.example.net", 6)] == log.proxies), log.proxies)
         in_time("in time", log.when.get(at_by_dns("vps4.example.net", 6), 0) - began, 3)
         got = until(leads, {VPS[6]}, 5); check("UDP leads there", got == {VPS[6]}, got)
@@ -838,7 +838,7 @@ def by_domain(kept):
         case("SSS-15")
         log = Journal(); began = time.time(); reconfigured(conf("none.example.net", "asking", THIRD)); check("there is no such name: both are there", *settled())
         refused("no such name: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False)
-        warning = ("warning", "shadowsocks: client main: no address of none.example.net: there is no such name")
+        warning = ("warning", "shadowsocks: client main: failed to resolve server none.example.net: no such name")
         check("a warning says why", log.until(lambda _: warning in log.proxies, 60), log.proxies)
         took = log.when.get(warning, 0) - began
         check("after half a minute, not at once", 30 <= took <= 40, took)

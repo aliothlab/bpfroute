@@ -398,7 +398,7 @@ def tests_oif_eth():
                 # what the kernel says for a route of type unreachable: fib_props in net/ipv4/fib_semantics.c, ip6_rt_type_to_error()
                 at_once(f"no router: {fn.__name__} {OUT[v]}", HOST_DEFAULT, fn, OUT[v], 80, want="ERR EHOSTUNREACH")
             got = at(C1, tcp, OUT[v], 80); check(f"no router: c1 {OUT[v]}", got.startswith("ERR"), got)
-        want = [("warning", f"net: outbound proton: no {f} default route by eth1") for f in ("IPv4", "IPv6")]
+        want = [("warning", f"net: outbound proton: no {f} default route through eth1") for f in ("IPv4", "IPv6")]
         check("that is said", log.until(lambda l: all(l.count(w) == 1 for w in want)), log.lines)
         eth.route("add", 3); since = time.time()
         for v in (4, 6):
@@ -443,8 +443,7 @@ def tests_oif_stacked():
 
 
 def using(v6=True, dev="wg0"):
-    index = socket.if_nametoindex(dev)
-    return ("info", f"net: outbound proton: using {dev} ({index}), {WG[4]}, {WG[6] if v6 else 'no IPv6 address'}")
+    return ("info", f"net: outbound proton: using {dev}, {WG[4]}, {WG[6] if v6 else 'no IPv6 address'}")
 
 
 def tests_oif_link():
@@ -453,7 +452,7 @@ def tests_oif_link():
     log = Journal()
     with Vpn(begin=False) as vpn, Tunnels("p", HOST[4], 10000, (OUT[4], 80), (OUT[6], 80)) as t:
         lines = log.read()
-        check("there is no wg0: that is said, once", lines.count(("info", "net: wg0: no such interface, waiting for it")) == 1 and ("info", "ready") in lines, lines)
+        check("there is no wg0: that is said, once", lines.count(("info", "net: wg0: not present, waiting for it")) == 1 and ("info", "ready") in lines, lines)
         fails_everywhere("no wg0 yet", vpn, t)
         vpn.up(); since = time.time()
         for v in (4, 6):
@@ -463,7 +462,7 @@ def tests_oif_link():
 
         case("OIF-11")
         sh("ip link set wg0 down")
-        check("down: that is said, as a warning", log.until(lambda l: ("warning", "net: outbound proton: wg0 is down, rejecting its connections") in l), log.new())
+        check("down: that is said, as a warning", log.until(lambda l: ("warning", "net: outbound proton: wg0 is down, rejecting connections") in l), log.new())
         fails_everywhere("down", vpn, t)
         sh(f"ip link set wg0 up; ip addr replace {WG[6]}/128 dev wg0 nodad"); since = time.time()
         for v in (4, 6):

@@ -14,6 +14,7 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <systemd/sd-daemon.h>
+#include "child.h"
 #include "load.h"
 #include "net.h"
 #include "sweep.h"
@@ -47,19 +48,15 @@ static int libbpf_print(enum libbpf_print_level level, const char *fmt,
 static void on_monitor_exited(int status)
 {
 	bool again = now() - watching >= 10;
-	const char *then = again ? "restarting in 5s" : "not restarting";
-	int level = again ? LOG_WARNING : LOG_ERR;
+	char text[CHILD_STATUS];
 
 	dns_notes(-1);
 	watcher = 0;
 	if (again)
 		watch_again = now() + 5;
-	if (WIFSIGNALED(status))
-		log_line(level, "monitor: terminated by signal SIG%s, %s",
-			 sigabbrev_np(WTERMSIG(status)), then);
-	else
-		log_line(level, "monitor: exited with exit status %d, %s",
-			 WEXITSTATUS(status), then);
+	log_line(again ? LOG_WARNING : LOG_ERR, "monitor: %s, %s",
+		 child_status_str(status, text),
+		 again ? "restarting in 5 s" : "not restarting");
 }
 
 static void on_signal(struct source *src)

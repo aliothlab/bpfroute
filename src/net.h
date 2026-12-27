@@ -5,8 +5,15 @@
 #include "bpf/abi.h"
 #include "state.h"
 
+/* seconds until what has failed is tried again */
+#define NET_RETRY 5
+
 /* the routing rule and the routes as they are to be */
 extern struct routing routing;
+
+/* A line about an interface, like netdev_info() in the kernel. */
+#define iface_log(level, name, fmt, ...) \
+	log_line(level, pr_fmt("%s: " fmt), name, ##__VA_ARGS__)
 
 void net_remove_routing(const struct routing *a);
 void net_watch(void);

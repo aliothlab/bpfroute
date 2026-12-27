@@ -323,7 +323,7 @@ static void add_lan(const struct prefix *p)
 	else
 		pr_ratelimited(
 			LOG_WARNING,
-			"too many networks in lan, only first %d are known",
+			"more than %d networks in lan, ignoring the rest",
 			PREFIXES_MAX);
 }
 
@@ -423,7 +423,7 @@ static bool add_rule(struct selectors *all, const struct selector *s)
 {
 	if (all->n == RULES_MAX) {
 		pr_ratelimited(LOG_WARNING,
-			       "too many rules, only first %d are known",
+			       "more than %d routing rules, ignoring the rest",
 			       RULES_MAX);
 		return false;
 	}
@@ -548,10 +548,17 @@ static bool log_changed(const char *what, int err, int family, bool add,
 
 	if (nl_absent(err, family))
 		return true;
+	if (err && add) {
+		log_line(
+			failed ? LOG_DEBUG : LOG_WARNING,
+			pr_fmt("%s %s: failed to add: %s, retrying every %d s"),
+			ip, what, strerror(err), NET_RETRY);
+		return false;
+	}
 	if (err) {
 		log_line(failed ? LOG_DEBUG : LOG_WARNING,
-			 pr_fmt("%s %s: failed to %s: %s"), ip, what,
-			 add ? "add" : "remove", strerror(err));
+			 pr_fmt("%s %s: failed to remove: %s"), ip, what,
+			 strerror(err));
 		return false;
 	}
 	if (level == LOG_NOTICE)
@@ -699,7 +706,7 @@ static bool add_way(struct ways *all, const struct way *w)
 	if (all->n == ROUTES_MAX) {
 		pr_ratelimited(
 			LOG_WARNING,
-			"too many routes of an outbound, only first %d are used",
+			"more than %d routes of an outbound, ignoring the rest",
 			ROUTES_MAX);
 		return false;
 	}
@@ -925,8 +932,9 @@ static void look_for_router(int i, int family, const struct ways *want)
 	if (l->told_router[f] || now() - l->no_router[f] < ROUTER_DELAY)
 		return;
 	l->told_router[f] = true;
-	pr_warn("outbound %.*s: no %s default route by %s", OUT_NAME,
-		exits[i].name, name_of(family), exits[i].oifname);
+	outbound_log(LOG_WARNING, exits[i].name,
+		     "no %s default route through %s", name_of(family),
+		     exits[i].oifname);
 }
 
 /* A router must be there before what goes by it. */
@@ -1111,8 +1119,10 @@ static void log_exit(int i)
 	if (!is->ifindex) {
 		if (l->told == IN_USE || (starting && l->index)) {
 			if (l->told != MISSED)
-				pr_warn("outbound %.*s: %s is down, rejecting its connections",
-					OUT_NAME, e->name, e->oifname);
+				outbound_log(
+					LOG_WARNING, e->name,
+					"%s is down, rejecting connections",
+					e->oifname);
 			l->told = MISSED;
 		}
 		l->said = *is;
@@ -1129,14 +1139,16 @@ static void log_exit(int i)
 		snprintf(v6, sizeof(v6), "%s",
 			 is_zero(&is->v6) ? "no IPv6 address" :
 					    ip_str(&is->v6));
-		pr_info("outbound %.*s: using %s (%u), %s, %s", OUT_NAME,
-			e->name, e->oifname, is->ifindex, v4, v6);
+		outbound_log(LOG_INFO, e->name, "using %s, %s, %s", e->oifname,
+			     v4, v6);
 	}
 	l->said = *is;
 	l->told = IN_USE;
 	if (conf.nlans && !l->told_filter && strict_filter(e->oifname)) {
-		pr_warn("outbound %.*s: rp_filter of %s is 1, answers to LAN hosts will be dropped",
-			OUT_NAME, e->name, e->oifname);
+		outbound_log(
+			LOG_WARNING, e->name,
+			"rp_filter of %s is 1, replies to LAN hosts will be dropped",
+			e->oifname);
 		l->told_filter = true;
 	}
 }
@@ -1422,12 +1434,13 @@ static void close_sockets(const struct exit_routing *e)
 		req.r.sdiag_protocol = d.protocol = protocols[i % 2];
 		if (!ask(NETLINK_SOCK_DIAG, &req.h,
 			 &(struct list){ NULL, on_socket, &d }))
-			pr_warn("outbound %.*s: failed to list its sockets: %s",
-				OUT_NAME, e->name, strerror(errno));
+			outbound_log(LOG_WARNING, e->name,
+				     "failed to list sockets: %s",
+				     strerror(errno));
 	}
 	if (d.closed)
-		pr_info("outbound %.*s: closed %d connection%s", OUT_NAME,
-			e->name, d.closed, d.closed == 1 ? "" : "s");
+		outbound_log(LOG_INFO, e->name, "closed %d connection%s",
+			     d.closed, d.closed == 1 ? "" : "s");
 }
 
 /* whether what goes by the one goes by the other just the same */

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define pr_fmt(fmt) fmt
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdio.h>
@@ -91,7 +90,7 @@ static bool now_at(struct place *p, const struct in6_addr now[KINDS])
 	return true;
 }
 
-static void failed(struct place *p, const char *why)
+static void failed(struct place *p, enum dns_error why)
 {
 	const struct client *c = p->client;
 	char s[INET6_ADDRSTRLEN];
@@ -99,13 +98,11 @@ static void failed(struct place *p, const char *why)
 	p->failed = loop_now();
 	if (!p->warned && p->failed - p->failing >= QUIET_MS) {
 		p->warned = true;
-		if (where_known(c))
-			pr_warn("client %s: no address of %s: %s, its server stays %s",
-				c->name, c->host, why,
-				text(&c->server.sin6_addr, s));
-		else
-			pr_warn("client %s: no address of %s: %s", c->name,
-				c->host, why);
+		client_log(LOG_WARNING, c,
+			   "failed to resolve server %s: %s%s%s", c->host,
+			   dns_error_str(why),
+			   where_known(c) ? ", keeping " : "",
+			   where_known(c) ? text(&c->server.sin6_addr, s) : "");
 	}
 	/* one that was hurried does not put off the next one */
 	if (p->next <= p->failed) {
@@ -157,16 +154,17 @@ static void answered(void *of, const struct found *f)
 		if (f->got[i])
 			any |= choose(f, i, &now[i]);
 	if (!any) {
-		failed(p, f->n ? "none that it has can be one" : f->why);
+		failed(p, f->n ? DNS_ERROR_NOT_USABLE : f->why);
 		return;
 	}
 	moved = now_at(p, now);
 	if (moved || p->warned)
-		pr_info("client %s: server %s is %s%s%s, by DNS", c->name,
-			c->host, text(there(&now[V6]) ? &now[V6] : &now[V4], a),
-			there(&now[V6]) && there(&now[V4]) ? " and " : "",
-			there(&now[V6]) && there(&now[V4]) ? text(&now[V4], b) :
-							     "");
+		client_log(LOG_INFO, c, "server %s resolved to %s%s%s", c->host,
+			   text(there(&now[V6]) ? &now[V6] : &now[V4], a),
+			   there(&now[V6]) && there(&now[V4]) ? ", " : "",
+			   there(&now[V6]) && there(&now[V4]) ?
+				   text(&now[V4], b) :
+				   "");
 	p->warned = false;
 	p->pause = AGAIN_MIN;
 	p->failing = p->failed = p->next = 0;
@@ -187,7 +185,7 @@ static void ask(struct timer *t)
 	p->lookup = dns_ask(p->client->host, NULL, &p->client->resolvers,
 			    answered, p);
 	if (!p->lookup)
-		failed(p, "no resolver can be reached");
+		failed(p, DNS_ERROR_UNREACHABLE);
 }
 
 /* Now, but at least a moment after the last time that it was in vain. */
@@ -277,7 +275,7 @@ void where_init(void)
 		/* it stays */
 		p = calloc(1, sizeof(*p));
 		if (!p)
-			die("no memory");
+			die("out of memory");
 		p->client = &conf.clients[i];
 		p->client->place = p;
 		p->clock.fire = ask;

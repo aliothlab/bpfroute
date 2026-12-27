@@ -24,6 +24,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include "child.h"
 #include "daemon.h"
 #include "hosts.h"
 
@@ -147,18 +148,23 @@ static void tell_client(void)
 	while (read(roles[1].given, old, n) > 0)
 		;
 	if (write(addresses, ips, n) != (ssize_t)n)
-		pr_warn("cannot tell the client: %s", strerror(errno));
+		pr_warn("failed to pass server addresses to client: %s",
+			strerror(errno));
 }
 
-static void log_server(const struct conf_out *o, const char *now)
+static void log_server(const struct conf_out *o, bool changed)
 {
 	if (is_zero(&o->server.ip))
-		pr_info("outbound %s: server %s is not in " HOSTS_PATH
-			"%s, the client asks the dns of %s",
-			o->name, o->host, now, o->resolver);
+		outbound_log(LOG_INFO, o->name,
+			     "server %s %s in " HOSTS_PATH
+			     ", client resolves it through %s",
+			     o->host, changed ? "no longer" : "not",
+			     o->resolver);
 	else
-		pr_info("outbound %s: server %s is %s%s", o->name, o->host,
-			ip_str(&o->server.ip), now);
+		outbound_log(LOG_INFO, o->name,
+			     "server %s %s to %s by " HOSTS_PATH, o->host,
+			     changed ? "changed" : "resolved",
+			     ip_str(&o->server.ip));
 }
 
 /* A server whose name has gone stays where it is if nobody can be asked. */
@@ -176,10 +182,11 @@ static void look_up(void)
 			continue;
 		if (!hosts_find(HOSTS_PATH, o->host, &ip) && !o->resolver[0]) {
 			if (!*lost)
-				pr_warn("outbound %s: %s is not in " HOSTS_PATH
-					" any more, its server stays %s",
-					o->name, o->host,
-					ip_str(&o->server.ip));
+				outbound_log(
+					LOG_WARNING, o->name,
+					"server %s no longer in " HOSTS_PATH
+					", keeping %s",
+					o->host, ip_str(&o->server.ip));
 			*lost = true;
 			continue;
 		}
@@ -188,7 +195,7 @@ static void look_up(void)
 			continue;
 		o->server.ip = ip;
 		changed = true;
-		log_server(o, " now");
+		log_server(o, true);
 	}
 	if (changed)
 		tell_client();
@@ -247,7 +254,7 @@ static void watch_hosts(void)
 	loop_add(&hosts);
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
 		if (o->host)
-			log_server(o, "");
+			log_server(o, false);
 	/* it may have changed since the configuration was read */
 	look_up();
 }
@@ -401,8 +408,9 @@ void shadowsocks_run(void)
 		if (!r->pid)
 			become(r, self);
 		if (r->pid < 0) {
-			pr_ratelimited(LOG_WARNING, "failed to fork: %s",
-				       strerror(errno));
+			pr_ratelimited(LOG_WARNING,
+				       "failed to fork %s: %s, retrying in 5 s",
+				       r->name, strerror(errno));
 			r->pid = 0;
 			r->again = now() + 5;
 		}
@@ -425,6 +433,7 @@ bool shadowsocks_waiting(void)
  */
 bool shadowsocks_exited(pid_t pid, int status)
 {
+	char text[CHILD_STATUS];
 	struct role *r;
 	int wait;
 
@@ -434,12 +443,8 @@ bool shadowsocks_exited(pid_t pid, int status)
 		wait = now() - r->since >= 10 ? 1 : 5;
 		r->pid = 0;
 		r->again = now() + wait;
-		if (WIFSIGNALED(status))
-			pr_warn("%s terminated by signal SIG%s, restarting in %ds",
-				r->name, sigabbrev_np(WTERMSIG(status)), wait);
-		else
-			pr_warn("%s exited with exit status %d, restarting in %ds",
-				r->name, WEXITSTATUS(status), wait);
+		pr_warn("%s %s, restarting in %d s", r->name,
+			child_status_str(status, text), wait);
 		return true;
 	}
 	return false;

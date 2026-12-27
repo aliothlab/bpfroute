@@ -3,7 +3,6 @@
  * the rest: it follows aliases, keeps answers and speaks TCP. Of an answer that
  * was cut short what is there is used.
  */
-#define pr_fmt(fmt) "dns: " fmt
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdio.h>
@@ -91,8 +90,8 @@ static void resolvers_read(void)
 	while (of_system.n < SYSTEM_MAX && fgets(line, sizeof(line), f))
 		if (sscanf(line, "nameserver %63s", addr) == 1 &&
 		    !resolver_add(addr))
-			pr_warn("%s: '%s' is not an address", resolv_conf,
-				addr);
+			pr_warn("%s: invalid nameserver address '%s', ignoring",
+				resolv_conf, addr);
 	fclose(f);
 out:
 	/* what resolv.conf(5) says of a file without any */
@@ -251,13 +250,13 @@ static void finish(struct lookup *l)
 			f.ttl = l->ttl[i];
 	}
 	if (failed(l, 0) || failed(l, 1))
-		f.why = "the resolver has failed";
+		f.why = DNS_ERROR_RESOLVER;
 	else if (!l->got[0] || !l->got[1])
-		f.why = "no answer";
+		f.why = DNS_ERROR_NO_ANSWER;
 	else if (l->rcode[0] || l->rcode[1])
-		f.why = "there is no such name";
+		f.why = DNS_ERROR_NO_NAME;
 	else
-		f.why = "the name has none";
+		f.why = DNS_ERROR_NO_ADDRESS;
 	remember(l, f.got[0] || f.got[1]);
 
 	/* IPv6 first if there is any, then in turn */
@@ -310,7 +309,8 @@ static bool ask(struct lookup *l)
 	watch_close(&l->w);
 	l->w.fd = net_socket(SOCK_DGRAM);
 	if (l->w.fd < 0) {
-		pr_ratelimited(LOG_WARNING, "socket: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to create DNS socket: %s",
+			       strerror(errno));
 		return false;
 	}
 	if ((l->declares && !origin_declare(l->w.fd, &l->origin)) ||
@@ -350,6 +350,17 @@ static void again(struct timer *t)
 		l->try--;
 		finish(l);
 	}
+}
+
+const char *dns_error_str(enum dns_error err)
+{
+	static const char *const text[] = {
+#define X(name, text) [DNS_ERROR_##name] = text,
+		DNS_ERRORS(X)
+#undef X
+	};
+
+	return text[err];
 }
 
 struct lookup *dns_ask(const char *name, const struct origin *o,

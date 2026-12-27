@@ -23,6 +23,23 @@ struct resolvers {
 	char outbound[OUT_NAME];
 };
 
+/* Why there is no address. */
+#define DNS_ERRORS(X)                             \
+	X(NO_ANSWER, "no answer")                 \
+	X(NO_NAME, "no such name")                \
+	X(NO_ADDRESS, "no address record")        \
+	X(RESOLVER, "resolver reported an error") \
+	X(NOT_USABLE, "no usable address")        \
+	X(UNREACHABLE, "no resolver reachable")
+
+enum dns_error {
+#define X(name, text) DNS_ERROR_##name,
+	DNS_ERRORS(X)
+#undef X
+};
+
+const char *dns_error_str(enum dns_error err);
+
 /* What came of it. got: there was an answer about IPv6, about IPv4. That there is
  * no address is one, that the resolver has failed is not. why: if n is 0. ttl: in
  * seconds, of the address that is good for the shortest time.
@@ -32,7 +49,7 @@ struct found {
 	int n;
 	bool got[2];
 	uint32_t ttl;
-	const char *why;
+	enum dns_error why;
 };
 
 struct lookup;

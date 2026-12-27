@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define pr_fmt(fmt) fmt
 #include <endian.h>
 #include <errno.h>
 #include <string.h>

@@ -2202,18 +2202,21 @@ static void log_summary(void)
 				      "%s%s", i ? ", " : "", text);
 		}
 		if (o->port)
-			pr_info("outbound %s: %s, port %u, resolvers: %s",
-				o->name, o->tproxy ? "tproxy" : "shadowsocks",
-				o->port, n ? resolvers : "none");
+			outbound_log(LOG_INFO, o->name,
+				     "%s, port %u, resolvers: %s",
+				     o->tproxy ? "tproxy" : "shadowsocks",
+				     o->port, n ? resolvers : "none");
 		else if (o->oifname[0])
-			pr_info("outbound %s: direct, oifname %s, mark %#x, table %u, resolvers: %s",
-				o->name, o->oifname, o->mark, o->table,
+			outbound_log(
+				LOG_INFO, o->name,
+				"direct, oifname %s, mark %#x, table %u, resolvers: %s",
+				o->oifname, o->mark, o->table,
 				n ? resolvers : "none");
 		else
-			pr_info("outbound %s: direct, resolvers: %s", o->name,
-				n ? resolvers : "none");
+			outbound_log(LOG_INFO, o->name, "direct, resolvers: %s",
+				     n ? resolvers : "none");
 	}
-	pr_info("%s: %d outbounds, %d rules for connections, %d for DNS, %zu prefixes, %zu domains",
+	pr_info("%s: %d outbounds, %d route rules, %d dns rules, %zu prefixes, %zu domains",
 		path, conf->nouts, conf->nroutes, conf->ndns, conf->nnets,
 		conf->ndomains);
 }

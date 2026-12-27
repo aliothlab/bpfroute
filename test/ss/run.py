@@ -721,7 +721,7 @@ def places():
     p = run_ours(server([f"{HOME4}:10010", "10.9.0.88:10010"]), log="places", ports=())
     time.sleep(2.5)
     text = open(p.log).read()
-    ok("LA-06", p.poll() is None and text.count("10.9.0.88:10010 is not an address of this machine, waiting for it") == 1 and "ready" not in text, f"one of two is not there yet: {text!r}")
+    ok("LA-06", p.poll() is None and text.count("failed to listen on 10.9.0.88:10010: Cannot assign requested address, retrying every 1 s") == 1 and "ready" not in text, f"one of two is not there yet: {text!r}")
     sh("ip -n home addr add 10.9.0.88/24 dev device")
     time.sleep(4)
     got = reached(10010, (HOME4, "10.9.0.88"))
@@ -1060,7 +1060,7 @@ def moving():
     until(lambda: not leads("u", 8443) and open_ - fds() == 51)
     text = open(ours.log).read()
     gone = open_ - fds()
-    ok("MV-06", not leads("u", 8443) and gone == 51 and "cannot reach [fe80::1]:8443" in text and fails(lambda: u.sendto(b"x", (T4, 7)) and u.recvfrom(100)),
+    ok("MV-06", not leads("u", 8443) and gone == 51 and "failed to connect to [fe80::1]:8443" in text and fails(lambda: u.sendto(b"x", (T4, 7)) and u.recvfrom(100)),
        f"no way to where it is now: {gone} of 51 sessions are closed, the log says why")
     ok("MV-06", fails(lambda: exactly(tcp("lan", (T4, 7), timeout=3), 1)) and ours.poll() is None, "a new connection is reset")
     at(FAR)
@@ -1161,7 +1161,7 @@ def whereabouts():
         """When it warns of each."""
         while slow.poll() is None:
             for l in open(slow.log):
-                if "no address" in l:
+                if "failed to resolve" in l:
                     warned.setdefault(l.split("client ")[1].split(":")[0], time.time())
             time.sleep(0.1)
     threading.Thread(target=watch, daemon=True).start()
@@ -1178,7 +1178,7 @@ def whereabouts():
     n.names["vps.test"] = [FAR, FAR6]
     begin(asks(), "where")
     good = until(lambda: n.times("vps.test") and n.times("vps.test", 28))
-    ok("WH-01", good and says(f"client far: server vps.test is {FAR6} and {FAR}, by DNS"), "nobody has told it where its server is: it asks, and says so")
+    ok("WH-01", good and says(f"client far: server vps.test resolved to {FAR6}, {FAR}"), "nobody has told it where its server is: it asks, and says so")
     u = udp("lan")
     ok("WH-01", held_to() == FAR6 and echo_udp(u, b"1") and goes_to("u") == {FAR6}, "to IPv6, tcp and udp")
     ok("WH-01", len(n.times("vps.test")) == len(n.times("vps.test", 28)) == 1, "one question for each kind")
@@ -1207,7 +1207,7 @@ def whereabouts():
     gaps = [b - a for a, b in zip(n.times("no.test"), n.times("no.test")[1:])]
     ok("WH-06", 4 <= len(gaps) <= 6 and min(gaps) >= 0.95, f"{tried} connections in 6 s, no address: asked every {min(gaps):.2f}s at the most, {len(gaps) + 1} times")
     begun = n.times("no.test")[0]
-    while "no address of no.test" not in open(ours.log).read() and time.time() < begun + 60:
+    while "failed to resolve server no.test" not in open(ours.log).read() and time.time() < begun + 60:
         knock()
         time.sleep(0.1)
     took, gaps = time.time() - begun, [b - a for a, b in zip(n.times("no.test"), n.times("no.test")[1:])]
@@ -1219,7 +1219,7 @@ def whereabouts():
     while time.time() < begun + 6:
         knock()
         time.sleep(0.02)
-    while "no address of no2.test" not in open(ours.log).read() and time.time() < begun + 60:
+    while "failed to resolve server no2.test" not in open(ours.log).read() and time.time() < begun + 60:
         time.sleep(0.1)
     took = time.time() - begun
     ok("WH-06", 30 <= took <= 33, f"nobody comes any more after 6 s: the warning comes after {took:.1f}s all the same")
@@ -1278,7 +1278,7 @@ def whereabouts():
     for bad in ["127.0.0.1", "169.254.1.1", "224.0.0.1", "0.0.0.0"], ["::1", "fe80::1", "ff02::1", "::"], ["::ffff:127.0.0.1"]:
         n.names["vps11.test"] = bad
         begin(asks("vps11.test"), "where-11")
-        ok("WH-11", through() == "reset" and "by DNS" not in open(ours.log).read(), f"nothing but {', '.join(bad)}: that is no address")
+        ok("WH-11", through() == "reset" and "resolved to" not in open(ours.log).read(), f"nothing but {', '.join(bad)}: that is no address")
     n.names["vps11.test"] = ["127.0.0.1", "fe80::1", "0.0.0.0", FAR_INSIDE]
     begin(asks("vps11.test"), "where-11")
     ok("WH-11", held_to() == FAR_INSIDE, "one of an inside network is good, those beside it are not")
@@ -1300,7 +1300,7 @@ def whereabouts():
     u.close()
     n.names["vps12.test"] = [FAR]
     tell_to_ask(theirs, mine)
-    ok("WH-12", until(lambda: goes_to("u") <= {FAR} and "is " + FAR + "," in open(ours.log).read()) and through() == "ok", "the right one again: all is well")
+    ok("WH-12", until(lambda: goes_to("u") <= {FAR} and "resolved to " + FAR + "\n" in open(ours.log).read()) and through() == "ok", "the right one again: all is well")
     other.close()
 
     # told, and not told
@@ -1405,7 +1405,7 @@ def whereabouts():
     goes_on(("WH-03", "both addresses are others"))
     before = leads("u", 8443)
     good = next_answer([FARS[1], FARS6[0]])
-    ok("WH-03", good and says(f"is {FARS6[0]} and {FARS[1]}, by DNS") and leads("u", 8443) == before and held_to() == FARS6[0], "only the one that is not used is another: nothing happens")
+    ok("WH-03", good and says(f"resolved to {FARS6[0]}, {FARS[1]}") and leads("u", 8443) == before and held_to() == FARS6[0], "only the one that is not used is another: nothing happens")
     good = next_answer([FARS[1], FARS6[1], FAR6, FARS6[0]])
     ok("WH-10", good and leads("u", 8443) == before and held_to() == FARS6[0], "it is one of three now, and not the first: it stays")
     good = next_answer([FARS[1], FAR6, FARS6[1]])
@@ -1432,13 +1432,13 @@ def whereabouts():
     for name, (_, _, wanted) in SLOW.items():
         good, gaps = in_steps(n.times(name), wanted)
         ok("WH-02" if name.startswith("ttl") else "WH-05", good, f"{name}: asked again after {gaps} s")
-    for name, why in ("absent", "there is no such name"), ("failure", "the resolver has failed"), ("mute", "no answer"):
-        lines = [l for l in open(slow.log) if f"client {name}: no address" in l]
+    for name, why in ("absent", "no such name"), ("failure", "resolver reported an error"), ("mute", "no answer"):
+        lines = [l for l in open(slow.log) if f"client {name}: failed to resolve" in l]
         after = warned.get(name, 0) - n.times(name + ".test")[0]
         ok("WH-05", len(lines) == 1 and why in lines[0] and 30 <= after < 55, f"{name}: one warning after {after:.0f}s: {''.join(lines).strip()}")
     for name in "absent.test", "failure.test", "mute.test":
         n.names[name] = [FAR]
-    ok("WH-05", until(lambda: open(slow.log).read().count(f".test is {FAR}, by DNS") == 7, 45), "they are found: the log says so")
+    ok("WH-05", until(lambda: open(slow.log).read().count(f".test resolved to {FAR}\n") == 7, 45), "they are found: the log says so")
     stop(slow)
     stop(there)
     os.close(theirs)
@@ -1804,7 +1804,7 @@ def life():
         p = run_ours(f"server late {{\nlisten = {at}\nkey = {wire.b64(KEY)}\n}}\n", log="late", ports=())
         time.sleep(2.5)
         text = open(p.log).read()
-        ok("LF-08", p.poll() is None and text.count("waiting for it") == 1 and "ready" not in text, f"{a} is not an address of this machine yet: {text!r}")
+        ok("LF-08", p.poll() is None and text.count("retrying every 1 s") == 1 and "ready" not in text, f"{a} is not an address of this machine yet: {text!r}")
         sh(f"ip -n home addr add {a}/{n} dev device")
         time.sleep(4)
         ok("LF-08", "ready" in open(p.log).read() and Client((T4, 7), b"x", server=(a, 10007)).want(1) == b"x", "now it is")

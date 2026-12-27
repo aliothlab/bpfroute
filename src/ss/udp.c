@@ -3,7 +3,6 @@
  * client one towards its server for each socket of a program: it sends from
  * there to anyone, and anyone's answers come back to it.
  */
-#define pr_fmt(fmt) "udp: " fmt
 #define _GNU_SOURCE
 #include <endian.h>
 #include <errno.h>
@@ -295,8 +294,8 @@ static struct session *session_new(const struct listener *from,
 
 	if (nsessions == SESSIONS_MAX) {
 		pr_ratelimited(LOG_WARNING,
-			       "%d sessions are open, no more are taken",
-			       nsessions);
+			       "more than %d UDP sessions, refusing new ones",
+			       SESSIONS_MAX);
 		return NULL;
 	}
 	s = calloc(1, sizeof(*s));
@@ -309,7 +308,7 @@ static struct session *session_new(const struct listener *from,
 	s->w = (struct watch){ .fd = net_socket(SOCK_DGRAM), .ready = ready };
 	if (s->w.fd < 0 ||
 	    !aead_open(&s->aead, key, salt, sizeof(salt), true)) {
-		pr_ratelimited(LOG_WARNING, "no new session: %s",
+		pr_ratelimited(LOG_WARNING, "failed to create UDP session: %s",
 			       strerror(errno));
 		watch_close(&s->w);
 		free(s);
@@ -597,7 +596,7 @@ static void spoof_idle(struct timer *t)
 }
 
 /* It is never read: bpfroute hands what is sent there to the listener. */
-static int spoof_get(const struct sockaddr_in6 *from)
+static int spoof_get(const struct client *c, const struct sockaddr_in6 *from)
 {
 	struct spoof **slot = spoof_slot(from), *s;
 
@@ -616,8 +615,9 @@ static int spoof_get(const struct sockaddr_in6 *from)
 	s->at.sin6_scope_id = 0;
 	s->fd = helper_socket(&s->at);
 	if (s->fd < 0) {
-		pr_ratelimited(LOG_WARNING, "cannot answer from %s: %s",
-			       show(from), strerror(errno));
+		client_log_ratelimited(&c->limits->spoof, LOG_WARNING, c,
+				       "failed to bind source address %s: %s",
+				       show(from), strerror(errno));
 		free(s);
 		return -1;
 	}
@@ -697,7 +697,7 @@ static void from_server(struct watch *w, uint32_t events)
 			continue;
 		}
 		timer_set(&sessions, &s->timer);
-		fd = spoof_get(&k.target.addr);
+		fd = spoof_get(c, &k.target.addr);
 		if (fd >= 0)
 			out_add(fd, &s->peer, NULL, k.payload, k.len);
 	}
@@ -711,8 +711,9 @@ static bool to_server(struct session *s)
 
 	if (where_connect(c, s->w.fd, &s->server))
 		return true;
-	pr_ratelimited(LOG_WARNING, "client %s: cannot reach %s: %s", c->name,
-		       show(&c->server), strerror(errno));
+	client_log_ratelimited(&c->limits->connect, LOG_WARNING, c,
+			       "failed to connect to %s: %s", show(&c->server),
+			       strerror(errno));
 	return false;
 }
 
@@ -804,7 +805,7 @@ static void listen_to(struct listener *l, const struct server *s,
 		set(l->w.fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, 1);
 	}
 	if (!watch_set(&l->w, EPOLLIN))
-		die("no memory");
+		die("out of memory");
 }
 
 void udp_init(void)
@@ -822,7 +823,7 @@ void udp_init(void)
 		n += conf.servers[i].nlisten;
 	l = all = calloc(n, sizeof(*l));
 	if (!l)
-		die("no memory");
+		die("out of memory");
 	for (i = 0; i < conf.nservers; i++)
 		for (j = 0; j < conf.servers[i].nlisten; j++)
 			listen_to(l++, &conf.servers[i], NULL,

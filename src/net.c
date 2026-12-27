@@ -23,7 +23,6 @@
 #include "net.h"
 
 #define MAX_IFACES 256
-#define RETRY 5
 
 enum {
 	WARNED_FAILED = 1,
@@ -198,10 +197,15 @@ static bool request(int type, int family, const struct routing *a)
 		pr_debug("%s %s: %s", ip, what, strerror(err));
 		return true;
 	}
+	if (err && add) {
+		log_line(
+			routing_failed ? LOG_DEBUG : LOG_WARNING,
+			pr_fmt("%s %s: failed to add: %s, retrying every %d s"),
+			ip, what, strerror(err), NET_RETRY);
+		return false;
+	}
 	if (err) {
-		log_line(add && routing_failed ? LOG_DEBUG : LOG_WARNING,
-			 pr_fmt("%s %s: failed to %s: %s"), ip, what,
-			 add ? "add" : "remove", strerror(err));
+		pr_warn("%s %s: failed to remove: %s", ip, what, strerror(err));
 		return false;
 	}
 	if (starting || !add)
@@ -224,7 +228,7 @@ static void ensure_routing(void)
 		ok &= request(RTM_NEWRULE, families[i], &routing) &&
 		      request(RTM_NEWROUTE, families[i], &routing);
 	if (!ok)
-		retry = now() + RETRY;
+		retry = now() + NET_RETRY;
 	routing_failed = !ok;
 }
 
@@ -388,7 +392,7 @@ static void on_link(struct nlmsghdr *h)
 		if (a->rta_type == IFLA_IFNAME)
 			name = RTA_DATA(a);
 	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name)) {
-		pr_info("%s (%d): removed", ifc->name, m->ifi_index);
+		iface_log(LOG_INFO, ifc->name, "removed");
 		drop_iface(ifc);
 		ifc = NULL;
 	}
@@ -397,8 +401,7 @@ static void on_link(struct nlmsghdr *h)
 	 */
 	renamed = ifc && strcmp(name, ifc->name);
 	if (renamed)
-		pr_info("%s (%d): renamed from %s", name, m->ifi_index,
-			ifc->name);
+		iface_log(LOG_INFO, name, "renamed from %s", ifc->name);
 	if (ifc)
 		ifc->seen = true;
 	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
@@ -410,21 +413,24 @@ static void on_link(struct nlmsghdr *h)
 		return;
 	if (how != UPLINK_ETHER && conf_in_lan(&conf, name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
-		pr_warn("%s (%d): non-Ethernet device in lan=, not routing its traffic",
-			name, m->ifi_index);
+		iface_log(
+			LOG_WARNING, name,
+			"in lan but not an Ethernet device, not routing its traffic");
 	if (!how) {
 		if (m->ifi_type != ARPHRD_LOOPBACK &&
 		    warn_once(m->ifi_index, WARNED_UNKNOWN))
-			pr_info("%s (%d): unsupported interface type %u, ignoring",
-				name, m->ifi_index, m->ifi_type);
+			iface_log(LOG_INFO, name,
+				  "unsupported link type %u, ignoring",
+				  m->ifi_type);
 		return;
 	}
 	if (!renamed)
 		ifc = find_iface(0);
 	if (!ifc) {
 		if (warn_once(m->ifi_index, WARNED_FULL))
-			pr_warn("%s (%d): too many interfaces, only first %d are used",
-				name, m->ifi_index, MAX_IFACES);
+			iface_log(LOG_WARNING, name,
+				  "more than %d interfaces, ignoring",
+				  MAX_IFACES);
 		return;
 	}
 	ifc->index = m->ifi_index;
@@ -449,18 +455,19 @@ static void on_link(struct nlmsghdr *h)
 	     map_set(skel->maps.uplinks, &ifc->index, &how);
 	err = errno;
 	if (ok) {
-		pr_info("%s (%d): attached%s%s", name, m->ifi_index,
-			ifc->lan ? " (lan)" : "",
-			how == UPLINK_IP ? " (layer 3)" : "");
+		iface_log(LOG_INFO, name, "attached as %s",
+			  ifc->lan	   ? "LAN interface" :
+			  how == UPLINK_IP ? "layer 3 uplink" :
+					     "uplink");
 		clear_warned(m->ifi_index);
 		return;
 	}
 	forget_iface(ifc);
-	retry = now() + RETRY;
-	log_line(warn_once(m->ifi_index, WARNED_FAILED) ? LOG_WARNING :
-							  LOG_DEBUG,
-		 pr_fmt("%s (%d): failed to attach: %s, retrying every %ds"),
-		 name, m->ifi_index, strerror(err), RETRY);
+	retry = now() + NET_RETRY;
+	iface_log(warn_once(m->ifi_index, WARNED_FAILED) ? LOG_WARNING :
+							   LOG_DEBUG,
+		  name, "failed to attach: %s, retrying every %d s",
+		  strerror(err), NET_RETRY);
 }
 
 /* This host's addresses, as they are in the kernel's table as well. */
@@ -481,7 +488,7 @@ static void add_addr(const struct ip *ip)
 		if (nown == ADDRS_MAX) {
 			pr_ratelimited(
 				LOG_WARNING,
-				"too many addresses, only first %d are known",
+				"more than %d local addresses, ignoring the rest",
 				ADDRS_MAX);
 			return;
 		}
@@ -523,8 +530,7 @@ static void resync_links(void)
 	nl_dump(RTM_GETLINK);
 	for (i = 0; i < MAX_IFACES; i++)
 		if (ifaces[i].index && !ifaces[i].seen) {
-			pr_info("%s (%u): removed", ifaces[i].name,
-				ifaces[i].index);
+			iface_log(LOG_INFO, ifaces[i].name, "removed");
 			drop_iface(&ifaces[i]);
 		}
 }
@@ -628,7 +634,7 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 	if (n < 0 && errno == ENOBUFS) {
 		pr_ratelimited(
 			LOG_NOTICE,
-			"netlink receive buffer overrun, re-reading everything");
+			"netlink receive buffer overrun, reading everything again");
 		resync_addrs();
 		resync_links();
 		routing_lost = true;
@@ -706,7 +712,7 @@ static struct source changes = { on_netlink_ready, -1 };
 static void update_exits(void)
 {
 	if (!exits_update())
-		retry = now() + RETRY;
+		retry = now() + NET_RETRY;
 }
 
 void net_watch(void)
@@ -727,7 +733,7 @@ static void await_link(const struct if_nameindex *links, const char *pattern)
 	for (; links->if_index; links++)
 		if (conf_ifname_matches(pattern, links->if_name))
 			return;
-	pr_info("%s: no such interface, waiting for it", pattern);
+	iface_log(LOG_INFO, pattern, "not present, waiting for it");
 }
 
 void net_links(void)

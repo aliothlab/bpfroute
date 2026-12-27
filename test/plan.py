@@ -69,26 +69,27 @@ def pattern(literal):
 
 sources = [path for sub in ("src", "src/lib", "src/ss") for path in sorted((root / sub).glob("*.[ch]"))]
 # server_log() and the like: what they put before the format
-objects = {name: before for path in sources if path.suffix == ".h"
-           for name, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*"([^"]*)" fmt', path.read_text(), re.M)}
+objects = {name: (named, before) for path in sources if path.suffix == ".h"
+           for name, named, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*?(pr_fmt\()?"([^"]*)" fmt', path.read_text(), re.M)}
 calls = re.compile(rf"^\t+(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
 said = []
 for path in sources:
     text = path.read_text()
     prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
     own = "shadowsocks: " if path.parent.name == "ss" else ""
-    for call in calls.finditer(text):
+    for call in calls.finditer(text) if path.suffix == ".c" else ():
         args = arguments(text[call.end():])
         literal = next((a.strip() for a in args if '"' in a), None)
         if not literal:     # the module itself
             continue
         level = next((m[1].lower() for a in args[:2] if (m := re.fullmatch(r"\s*\(?\s*LOG_(\w+)\s*", a))), None)
-        before = objects[call[2]] if call[2] in objects else prefix if call[1] or literal.startswith("pr_fmt(") else ""
+        named, before = objects.get(call[2], (call[1] or literal.startswith("pr_fmt("), ""))
+        before = (prefix if named else "") + before
         said.append((level or LEVELS.get(call[1]), re.compile(pattern(f'"{own}{before}"') + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
     # the tables of reasons
-    for level, reason in re.findall(r'\bX\(\w+, LOG_(\w+),[\s\\]*"([^"]*)"\)', text):
-        said.append((level.lower(), re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
+    for level, reason in re.findall(r'\bX\(\w+,(?: LOG_(\w+),)?[\s\\]*"([^"]*)"\)', text):
+        said.append((level.lower() or None, re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
 found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]
 wrong += [f"doc/log.md: {line}: not in the source at this level" for (_, line), at in zip(shown, found) if not at]

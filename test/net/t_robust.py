@@ -708,7 +708,7 @@ def tests_full():
     case("EXP-06")
     flows = {(who, proto): Flow(src, proto, FOREIGN[4]) for who, src in (("host", HOST_DEFAULT), ("c2", C2), ("hotspot", G)) for proto in ("tcp", "udp")}
     was = {what: f.read() for what, f in flows.items()}
-    dropped = lambda: [int(n) for n in re.findall(r"table lan_flows full, dropped (\d+) oldest", sh(f"journalctl -u {rig.daemon} -b --no-pager"))]
+    dropped = lambda: [int(n) for n in re.findall(r"map lan_flows: full, evicted (\d+) oldest", sh(f"journalctl -u {rig.daemon} -b --no-pager"))]
     before = len(dropped()); began = time.time(); at(C1, many_flows, 100000); took = time.time() - began
     size = len(json.loads(sh("bpftool -j map dump name lan_flows")))
     check(f"100000 flows of a container in {took:.0f} s: the table takes 65536 at the most", 0 < size <= 65536, size)

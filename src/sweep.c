@@ -171,8 +171,11 @@ static void take_out_all(struct pass *p)
 		run.data_in = &p->queries[at];
 		run.data_size_in = n * sizeof(*p->queries);
 		if (bpf_prog_test_run_opts(expire, &run))
-			pr_ratelimited(LOG_WARNING, "%s: %s",
-				       tables[p->table].name, strerror(errno));
+			pr_ratelimited(
+				LOG_WARNING,
+				"map %s: failed to delete entries: %s, retrying in %d s",
+				tables[p->table].name, strerror(errno),
+				SWEEP_EVERY);
 		else
 			p->taken += run.retval;
 	}
@@ -230,8 +233,11 @@ static void find_silent(struct pass *p)
 		      run.retval != n			    ? EIO :
 							      0;
 		if (err) {
-			pr_ratelimited(LOG_WARNING, "%s: %s",
-				       tables[p->table].name, strerror(err));
+			pr_ratelimited(
+				LOG_WARNING,
+				"map %s: failed to look for silent connections: %s, retrying in %d s",
+				tables[p->table].name, strerror(err),
+				SWEEP_EVERY);
 			return;
 		}
 	}
@@ -403,12 +409,14 @@ static void sweep_table(__u32 table, bool full)
 		ok = entries_each(fds[table], key, value, each_over, &p);
 		take_out_all(&p);
 		pr_ratelimited(LOG_NOTICE,
-			       "table %s full, dropped %u oldest entries",
+			       "map %s: full, evicted %u oldest entries",
 			       tables[table].name, p.taken);
 	}
 	if (!ok)
-		pr_ratelimited(LOG_WARNING, "%s: %s", tables[table].name,
-			       strerror(errno));
+		pr_ratelimited(LOG_WARNING,
+			       "map %s: failed to read: %s, retrying in %d s",
+			       tables[table].name, strerror(errno),
+			       SWEEP_EVERY);
 	find_silent(&p);
 	free(p.silences);
 	free(p.queries);

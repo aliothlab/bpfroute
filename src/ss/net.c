@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define pr_fmt(fmt) "net: " fmt
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -37,7 +36,8 @@ const char *show(const struct sockaddr_in6 *a)
 void set(int fd, int level, int option, int value)
 {
 	if (setsockopt(fd, level, option, &value, sizeof(value)))
-		pr_ratelimited(LOG_WARNING, "setsockopt %d %d: %s", level,
+		pr_ratelimited(LOG_WARNING,
+			       "failed to set socket option %d/%d: %s", level,
 			       option, strerror(errno));
 }
 
@@ -59,8 +59,8 @@ static bool absent(const char *what, const char *name,
 	if (errno != EADDRNOTAVAIL)
 		return false;
 	if (!*said)
-		pr_warn("%s '%s': %s is not an address of this machine, waiting for it",
-			what, name, show(at));
+		pr_warn("%s %s: failed to listen on %s: %s, retrying every 1 s",
+			what, name, show(at), strerror(EADDRNOTAVAIL));
 	*said = true;
 	if (poll(&gone, 1, 1000) > 0)
 		exit(0);
@@ -76,7 +76,8 @@ int net_listen(const struct listening *place, int type, bool transparent,
 	int on = 1;
 
 	if (fd < 0)
-		die("%s '%s': socket: %s", what, name, strerror(errno));
+		die("%s %s: failed to create socket: %s", what, name,
+		    strerror(errno));
 	if (!place->both && !IN6_IS_ADDR_V4MAPPED(&at->sin6_addr))
 		set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
 	/* A connection may still be on its way out. A client answers from other
@@ -87,13 +88,13 @@ int net_listen(const struct listening *place, int type, bool transparent,
 	/* this one is for IPv6 too: both are the same bit */
 	if (transparent &&
 	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)))
-		die("%s '%s': IPV6_TRANSPARENT: %s, it needs CAP_NET_RAW", what,
-		    name, strerror(errno));
+		die("%s %s: failed to set IPV6_TRANSPARENT: %s, CAP_NET_RAW needed",
+		    what, name, strerror(errno));
 	while (bind(fd, (const void *)at, sizeof(*at)) ||
 	       (type == SOCK_STREAM && listen(fd, SOMAXCONN)))
 		if (!absent(what, name, at, &said))
-			die("%s '%s': %s %s: %s", what, name,
-			    type == SOCK_STREAM ? "tcp" : "udp", show(at),
+			die("%s %s: failed to listen on %s, %s: %s", what, name,
+			    show(at), type == SOCK_STREAM ? "TCP" : "UDP",
 			    strerror(errno));
 	return fd;
 }

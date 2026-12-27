@@ -8,7 +8,6 @@
  * of its own only for a chunk that has not come whole, and for what the other
  * side does not take yet; then nothing more is read until it does.
  */
-#define pr_fmt(fmt) "tcp: " fmt
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdlib.h>
@@ -73,6 +72,7 @@ struct conn {
 	struct waiter waiter; /* client */
 	struct in6_addr addrs[DNS_ADDRS];
 	int naddrs, tried;
+	int err; /* of the last one that was tried */
 };
 
 struct listener {
@@ -480,9 +480,9 @@ static void settle(struct conn *c, bool ok)
 
 static void no_server(struct conn *c, int err)
 {
-	pr_ratelimited(LOG_WARNING, "client %s: cannot reach %s: %s",
-		       c->client->name, show(&c->client->server),
-		       strerror(err));
+	client_log_ratelimited(&c->client->limits->connect, LOG_WARNING,
+			       c->client, "failed to connect to %s: %s",
+			       show(&c->client->server), strerror(err));
 	reset(c);
 }
 
@@ -500,6 +500,7 @@ static void connected(struct conn *c)
 		return;
 	}
 	if (err) {
+		c->err = err;
 		watch_close(w);
 		try_next(c);
 		return;
@@ -516,7 +517,8 @@ static bool dial(struct conn *c, const struct sockaddr_in6 *to)
 
 	w->fd = net_socket(SOCK_STREAM);
 	if (w->fd < 0) {
-		pr_ratelimited(LOG_WARNING, "socket: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to create TCP socket: %s",
+			       strerror(errno));
 		return false;
 	}
 	setup(w->fd);
@@ -546,10 +548,12 @@ static void try_next(struct conn *c)
 			settle(c, true);
 			return;
 		}
+		c->err = errno;
 		watch_close(&c->plain);
 	}
-	pr_debug("server %s: cannot reach %s", c->server->name,
-		 c->target.name[0] ? c->target.name : show(&c->target.addr));
+	server_log(LOG_DEBUG, c->server, "failed to connect to %s: %s",
+		   c->target.name[0] ? c->target.name : show(&c->target.addr),
+		   strerror(c->err));
 	reset(c);
 }
 
@@ -558,6 +562,12 @@ static void resolved(void *of, const struct found *found)
 	struct conn *c = of;
 
 	c->lookup = NULL;
+	if (!found->n) {
+		server_log(LOG_DEBUG, c->server, "failed to resolve %s: %s",
+			   c->target.name, dns_error_str(found->why));
+		reset(c);
+		return;
+	}
 	memcpy(c->addrs, found->addrs, sizeof(c->addrs));
 	c->naddrs = found->n;
 	try_next(c);
@@ -750,6 +760,7 @@ static void expired(struct timer *t)
 		no_server(c, ETIMEDOUT);
 		return;
 	}
+	c->err = ETIMEDOUT;
 	watch_close(&c->plain);
 	try_next(c);
 }
@@ -853,8 +864,10 @@ static void accept_ready(struct watch *w, uint32_t events)
 		}
 		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
 		    errno == ENOMEM) {
-			pr_ratelimited(LOG_WARNING, "accept4: %s",
-				       strerror(errno));
+			pr_ratelimited(
+				LOG_WARNING,
+				"failed to accept connection: %s, retrying in 1 s",
+				strerror(errno));
 			watch_set(w, 0);
 			timer_set(&full, &l->timer);
 		}
@@ -871,7 +884,7 @@ static void listen_to(struct listener *l, const struct server *s,
 	l->w.fd = net_listen(at, SOCK_STREAM, c, s ? "server" : "client",
 			     s ? s->name : c->name);
 	if (!watch_set(&l->w, EPOLLIN))
-		die("no memory");
+		die("out of memory");
 }
 
 void tcp_init(void)
@@ -893,7 +906,7 @@ void tcp_init(void)
 		n += conf.servers[i].nlisten;
 	l = all = calloc(n, sizeof(*l));
 	if (!l)
-		die("no memory");
+		die("out of memory");
 	for (i = 0; i < conf.nservers; i++)
 		for (j = 0; j < conf.servers[i].nlisten; j++)
 			listen_to(l++, &conf.servers[i], NULL,

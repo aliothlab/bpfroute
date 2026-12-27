@@ -1,31 +1,51 @@
 # 日志
 
-守护进程说自己做了什么：读了什么配置、装入了什么、改了系统的哪些地方、挂上了哪些接口、什么时候停。一条连接、一个查询走了哪个出站不写在这里，那是[监测](../README.md#监测)和 `bpfroute route` 的事；只有两个域名在同一个地址上碰上了，会写出是哪两个。
+程序说自己做了什么：读了什么配置、装入了什么、改了系统的哪些地方、挂上了哪些接口、拒绝了谁、什么时候停。一条连接、一个查询走了哪个出站不写在这里，那是[监测](../README.md#监测)和 `bpfroute route` 的事。
 
 ```bash
-journalctl -t bpfroute            # 全部
-journalctl -t bpfroute -p warning # 只看出了问题的
-journalctl -t bpfroute -g '^net:' # 只看接口和路由
+journalctl -t bpfroute                       # 全部
+journalctl -t bpfroute -p warning            # 只看出了问题的
+journalctl -t bpfroute -g '^net:'            # 只看接口和路由
+journalctl -t bpfroute -g 'server main:'     # 只看一个服务端
+journalctl -t bpfroute -g 'timestamp'        # 只看一种原因
 ```
 
 `-u bpfroute` 还带上 systemd 自己关于这个服务的话。
 
-## 规则
+## 一行的样子
 
-- 一件事一行。行首是模块：`config` 配置，`load` 内核里的程序和表，`net` 接口、路由规则和路由，`units` 单元的 cgroup，`dns` 转发器，`monitor` 监测。没有模块的是守护进程本身。
-- 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
-- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，同一个对象、同一个原因半分钟内至多三行，下一行的末尾说略去了多少：`…, 8 similar messages suppressed`。一个原因刷屏时，别的原因照样写得出来。
-- 来自外面的文字里，小于空格的字节和 DEL 写成 `?`：一行不会变成两行，也不能控制终端。
-- 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`。
-- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`stat`、`route`、`flush` 要 root；不是 root 时说的是没有权限，只有真的没在运行才说 `bpfroute is not running`。
+```
+[子系统: ][对象: ]事件[: 原因][, 怎样处理][, N similar messages suppressed]
 
-| 级别 | 意思 |
+net:         eth0:        attached as uplink
+net:         eth9:        failed to attach: Numerical result out of range, retrying every 5 s
+shadowsocks: server main: refused connection from 192.0.2.7:62222: timestamp is behind local clock by 45 s
+```
+
+| 部分 | 规则 |
 | --- | --- |
-| `err` | 有东西停了，不会自己好。守护进程的最后一行如果是它，就是退出的原因 |
-| `warning` | 有东西现在不工作，要么在重试，要么要改配置 |
-| `notice` | 不该常有，但已经处理好了 |
-| `info` | 正常的启动、停止和改动 |
-| `debug` | 每一步的细节。平时不写 |
+| 子系统 | `config` 配置，`load` 内核里的程序和表，`net` 接口、路由规则和路由，`units` 单元的 cgroup，`dns` 转发器，`sweep` 清理，`monitor` 监测，`shadowsocks` 自带的服务端和客户端。没有的是守护进程本身 |
+| 对象 | 配置或系统里的名字：`eth0`、`outbound hk`、`server main`、`client hk`。编号不写 |
+| 事件 | 过去式说发生了什么：`attached`、`refused`；没做成的一律 `failed to 动词 对象` |
+| 原因 | 系统调用失败时是 `strerror()` 的原文；别的取自一张表。只说看到了什么，不说推测：写 `authentication failed`，不写“密钥错了”，因为随机的数据也是这样 |
+| 怎样处理 | 还会再试写 `retrying`，沿用旧的写 `keeping`，不管它写 `ignoring` |
+
+- 一件事一行，英文，结尾没有句号，数字和单位之间有空格。
+- 改动系统的，只在真的改了的时候写。
+- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。
+- 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样，只写 `warning` 和更严重的。
+
+## 级别
+
+| 级别 | 意思 | 要不要去管 |
+| --- | --- | --- |
+| `err` | 有东西停了，不会自己好。守护进程的最后一行如果是它，就是退出的原因 | 要 |
+| `warning` | 有东西现在不工作，要么在重试，要么要改配置 | 要 |
+| `notice` | 不该常有，但已经处理好了 | 常有时看一看 |
+| `info` | 正常的启动、停止和改动；预料之中的拒绝 | 不用 |
+| `debug` | 每一步的细节。平时不写 | |
+
+**来自网络的内容最高只能是 `notice`。** 否则谁都能让这台机器的日志里出现 `warning`，把真正的问题埋掉。其中不知道密钥也能造成的是 `info`，要知道密钥、或者重放录下的数据才能造成的是 `notice`。本机自己去连、没有连成的不算在内。
 
 写到哪一级为止，在配置文件的 `global` 里指定，重启服务后生效。不写是 `info`：
 
@@ -35,15 +55,31 @@ global {
 }
 ```
 
-自带的服务端和客户端用同一个级别。写 `warning` 时，正常的启动和停止一行都没有；`err` 是最少的一级，不能再少：服务为什么停了总会写出来。守护进程写第一行之前就先看了这一项，所以它也管读配置之前的那几行，而且配置的别处写错时照样算数；这一项自己写错时按 `info`。
+自带的服务端和客户端用同一个级别。写 `warning` 时，正常的启动和停止一行都没有；`err` 是最少的一级：服务为什么停了总会写出来。守护进程写第一行之前就先看了这一项，所以配置的别处写错时照样算数；这一项自己写错时按 `info`。
 
-命令不看这一项，只写 `warning` 和更严重的。
+单元里没有写 `LogLevelMax=`（`systemd.exec(5)`）：它会在 journald 那里把配置文件要的 `debug` 再滤掉。
 
-systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`systemd.exec(5)`）。单元里没有写这一项：它会在 journald 那里把配置文件要的 `debug` 再滤掉。
+## 限速
+
+别人发来什么就写什么的，都限速。限速按**对象和原因**算：同一个服务端因为同一个原因，30 秒内至多三行，下一行的末尾带上中间略去了多少。一个原因刷屏时，别的原因、别的服务端照样写得出来。
+
+## 模块
+
+| 文件 | 管什么 |
+| --- | --- |
+| `src/lib/log.c` | 怎样写出去：级别、前缀、换掉控制字符、限速。不知道任何一件具体的事。守护进程和 `shadowsocks` 用同一份 |
+| 各处的 `pr_info()` 等 | 只发生在一个地方的事，格式就写在那里，编译器检查参数，`grep` 找得到出处 |
+| 对象的宏：`server_log()`、`client_log()`、`outbound_log()`、`iface_log()` | 对象怎样称呼。和内核的 `netdev_info()` 一样，每种对象只写一次 |
+| 原因的表：`src/ss/refusal.h` 的 `REFUSALS(X)`、`src/ss/dns.h` 的 `DNS_ERRORS(X)` | 一个原因的名字、级别、文字。协议代码只返回名字，不写日志 |
+| `child_status_str()` | 一个子进程是怎样结束的：监测、服务端、客户端、TCP 查询的进程都用它 |
+
+写出去之前，小于空格的字节和 DEL 换成 `?`，所以来自外面的名字不能另起一行，也不能控制终端。DNS 名字里其余不能直接显示的字节照 RFC 1035 5.1 写成 `\DDD`。
+
+内核里的程序不写日志。出了错加一个计数（[stat.md](stat.md)），要守护进程马上做事的叫醒它，由它来写。
 
 ## 每一种情况
 
-`make check-plan` 拿这几张表和源码比对：源码里每一处日志、每一个原因在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
+`make check-plan` 拿这几张表和源码比对：源码里每一处日志、表里每一个原因在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
 
 ### 启动
 
@@ -53,18 +89,18 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `load: recovered links from previous run, programs still attached` | 内核里有上一次留下的程序 |
 | `info` | `load: rejecting outgoing connections until startup is finished` | 内核里什么都没有，配置写了 `not-ready = reject` |
 | `info` | `load: still rejecting outgoing connections until startup is finished` | 上一次没能启动完，本机还关着 |
-| `info` | `load: not-ready= is not set, connections are not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
+| `info` | `load: not-ready not configured, outgoing connections not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
 | `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
 | `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站，没有写 `address` |
 | `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 写了 `address`，每个地址都列出 |
 | `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |
 | `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出站 |
 | `info` | `config: outbound proton: direct, oifname wg0, mark 0x8, table 101, resolvers: 10.2.0.1:53` | 写了 `oifname` 的 |
-| `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 rules for connections, 4 for DNS, 7482 prefixes, 7 domains` | 配置读完，没有错 |
-| `notice` | `load: couldn't reuse pinned maps: layout mismatch, flushing flows and addresses` | 升级后表的结构变了 |
-| `info` | `load: outbound hk changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者、接口、标记、表变了 |
+| `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 route rules, 4 dns rules, 7482 prefixes, 7 domains` | 配置读完，没有错 |
+| `notice` | `load: failed to reuse pinned maps: layout changed, flushing flows and addresses` | 升级后表的结构变了 |
+| `info` | `load: outbound hk: changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者、接口、标记、表变了 |
 | `info` | `load: loaded 28 programs` | 全部通过校验器 |
-| `info` | `dns: listening on port 42306 (UDP and TCP), cache size 4096` | 配置接管 DNS 查询 |
+| `info` | `dns: listening on port 42306, UDP and TCP, cache size 4096` | 配置接管 DNS 查询 |
 | `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 原来不是 1 |
 | `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 原来没有这条规则。路由同样；换了编号时旧的写 `removed` |
 | `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 原来就有，没有动它 |
@@ -78,69 +114,81 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
 | `info` | `shadowsocks: server ready: main, proton` | 列出的服务端都在监听。在 `ready` 前后 |
 | `info` | `shadowsocks: client ready: main, hk` | 客户端同上。它和服务端是两个独立的进程，各写一行 |
-| `info` | `shadowsocks: outbound hk: server vps-hk is 203.0.113.1` | `server` 写的是名字，`/etc/hosts` 里是这个地址 |
-| `info` | `shadowsocks: outbound hk: server vps.example.com is not in /etc/hosts, the client asks the dns of direct` | 那里没有，由客户端去问 `server_resolver` 那个出站的 `dns` |
-| `info` | `shadowsocks: client hk: server vps.example.com is 2001:db8::1 and 203.0.113.1, by DNS` | 问到了。启动后第一次问到、地址变了、警告过之后又问到时写 |
-| `warning` | `shadowsocks: net: server 'phone': 192.0.2.7:10000 is not an address of this machine, waiting for it` | `inbound` 写的地址还没有。每秒再试 |
+| `info` | `shadowsocks: outbound hk: server vps-hk resolved to 203.0.113.1 by /etc/hosts` | `server` 写的是名字，`/etc/hosts` 里有 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com not in /etc/hosts, client resolves it through direct` | 那里没有，由客户端去问 `server_resolver` 那个出站的 `dns` |
+| `info` | `shadowsocks: client hk: server vps.example.com resolved to 2001:db8::1, 203.0.113.1` | 启动后第一次问到、地址变了、警告过之后又问到时写 |
+| `warning` | `shadowsocks: server phone: failed to listen on 192.0.2.7:10000: Cannot assign requested address, retrying every 1 s` | `inbound` 写的地址还没有 |
 | `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
 | `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
 | `warning` | `monitor: failed to open /var/lib/bpfroute/ipinfo_lite.mmdb: No such file or directory, GeoIP data unavailable` | `geoip` 写了，文件没有或者不对 |
 
-启动中任何一步失败，最后一行是 `err`，写着是哪一步、内核怎么说，然后退出。配置的错误带着文件和行号：`config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tproxy`。
+启动中任何一步失败，最后一行是 `err`，写着是哪一步、内核怎么说，然后退出。配置的错误带着文件和行号：`config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tproxy, shadowsocks`。
 
 ### 接口
 
-括号里是接口的编号。
-
 | 级别 | 日志 | 什么时候 |
 | --- | --- | --- |
-| `info` | `net: eth0 (2): attached` | 启动时已经有的，或者新出现的 |
-| `info` | `net: wlan0 (6): attached (lan)` | 它在 `lan` 里 |
-| `info` | `net: wg0 (10): attached (layer 3)` | WireGuard、ipip 这一类 |
-| `info` | `net: wlan0: no such interface, waiting for it` | 启动时 `lan` 或 `oifname` 里的接口还没有；写的是 `ve-*` 这样的，一个相符的都没有 |
-| `info` | `net: eth77 (8): renamed from eth7` | 改名。程序一直留在上面，下一行起按新名字管 |
-| `info` | `net: eth7 (8): removed` | 接口没了 |
-| `info` | `net: vcan0 (9): unsupported interface type 280, ignoring` | 不认识的链路类型，每个接口一次 |
-| `warning` | `net: wg0 (10): non-Ethernet device in lan=, not routing its traffic` | 每个接口一次 |
-| `warning` | `net: eth9 (300): too many interfaces, only first 256 are used` | 每个接口一次 |
-| `warning` | `net: eth9 (12): failed to attach: Numerical result out of range, retrying every 5s` | 内核不让挂。第一次是 `warning`，之后的重试是 `debug` |
-| `info` | `net: outbound proton: using wg0 (10), 10.2.0.2, 2a07:b944::2:2` | `oifname` 的接口可以用了，或者地址变了。没有的那一族写 `no IPv6 address` |
-| `warning` | `net: outbound proton: wg0 is down, rejecting its connections` | 用着的接口停了、没了、改名了，或者启动时就停着。只写一次，直到恢复 |
-| `warning` | `net: outbound proton: no IPv4 default route by eth1` | 以太网接口，`main` 表里过了 2 秒还没有经它的默认路由。只写一次，直到有了 |
-| `warning` | `net: outbound proton: rp_filter of wg0 is 1, answers to LAN hosts will be dropped` | 有 `lan`，而那个接口的反向路径检查是严格的 |
+| `info` | `net: eth0: attached as uplink` | 启动时已经有的，或者新出现的 |
+| `info` | `net: wlan0: attached as LAN interface` | 它在 `lan` 里 |
+| `info` | `net: wg0: attached as layer 3 uplink` | WireGuard、ipip 这一类，没有链路层首部 |
+| `info` | `net: wlan0: not present, waiting for it` | 启动时 `lan` 或 `oifname` 里的接口还没有；写的是 `ve-*` 这样的，一个相符的都没有 |
+| `info` | `net: eth77: renamed from eth7` | 改名。程序一直留在上面，下一行起按新名字管 |
+| `info` | `net: eth7: removed` | 接口没了 |
+| `info` | `net: vcan0: unsupported link type 280, ignoring` | 不认识的链路类型，每个接口一次 |
+| `warning` | `net: wg0: in lan but not an Ethernet device, not routing its traffic` | 每个接口一次 |
+| `warning` | `net: eth9: more than 256 interfaces, ignoring` | 每个接口一次 |
+| `warning` | `net: eth9: failed to attach: Numerical result out of range, retrying every 5 s` | 内核不让挂。第一次是 `warning`，之后的重试是 `debug` |
+| `info` | `net: outbound proton: using wg0, 10.2.0.2, 2a07:b944::2:2` | `oifname` 的接口可以用了，或者地址变了。没有的那一族写 `no IPv6 address` |
+| `warning` | `net: outbound proton: wg0 is down, rejecting connections` | 用着的接口停了、没了、改名了，或者启动时就停着。只写一次，直到恢复 |
+| `warning` | `net: outbound proton: no IPv4 default route through eth1` | 以太网接口，`main` 表里过了 2 秒还没有经它的默认路由。只写一次，直到有了 |
+| `warning` | `net: outbound proton: rp_filter of wg0 is 1, replies to LAN hosts will be dropped` | 有 `lan`，而那个接口的反向路径检查是严格的 |
 | `info` | `net: outbound proton: closed 2 connections` | 换配置或者停止时，断开了经它走的套接字 |
+| `warning` | `net: outbound proton: failed to list sockets: Cannot allocate memory` | 经它走的套接字没有断开；它们的包仍然出不去 |
 
 ### 运行中
 
 | 级别 | 日志 | 什么时候 |
 | --- | --- | --- |
-| `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由被别的程序删掉，已经补回 |
-| `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down` | 补不回去，5 秒后再试；重试时是 `debug` |
-| `notice` | `net: netlink receive buffer overrun, re-reading everything` | 短时间里接口和地址变化太多 |
-| `notice` | `sweep: table lan_flows full, dropped 32768 oldest entries` | 一张表到了 65536 条，占得最多的让出了最旧的 |
-| `warning` | `sweep: lan_flows: Operation not permitted` | 内核不让看或者不让删这张表里的记录，60 秒后再试 |
-| `warning` | `net: too many addresses, only first 4096 are known` | 本机的地址太多，后面的不认作本机的 |
-| `warning` | `net: too many networks in lan, only first 64 are known` | 从后面这些网段访问 `oifname` 接口的地址，得不到答复 |
-| `warning` | `net: too many rules, only first 512 are known` | 路由规则太多，或者 `oifname` 接口的地址太多 |
-| `warning` | `net: too many routes of an outbound, only first 256 are used` | `main` 表里经那个以太网接口的路由太多 |
-| `warning` | `net: outbound proton: failed to list its sockets: Cannot allocate memory` | 经它走的套接字没有断开；它们的包仍然出不去 |
-| `warning` | `load: map uplinks: Cannot allocate memory` | 内核没有内存 |
-| `warning` | `load: socket iterator: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
+| `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由没了，已经补回 |
+| `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down, retrying every 5 s` | 补不回去；重试时是 `debug` |
+| `notice` | `net: netlink receive buffer overrun, reading everything again` | 短时间里接口和地址变化太多 |
+| `warning` | `net: IPv4 route any/0 router none metric 0 table 101: failed to remove: Device or resource busy` | 撤不掉 |
+| `warning` | `net: more than 4096 local addresses, ignoring the rest` | 后面的不认作本机的 |
+| `warning` | `net: more than 64 networks in lan, ignoring the rest` | 从后面这些网段访问 `oifname` 接口的地址，得不到答复 |
+| `warning` | `net: more than 512 routing rules, ignoring the rest` | 路由规则太多，或者 `oifname` 接口的地址太多 |
+| `warning` | `net: more than 256 routes of an outbound, ignoring the rest` | `main` 表里经那个以太网接口的路由太多 |
+| `notice` | `sweep: map lan_flows: full, evicted 32768 oldest entries` | 一张表到了 65536 条，占得最多的让出了最旧的 |
+| `warning` | `sweep: map lan_flows: failed to read: Operation not permitted, retrying in 60 s` | 内核不让看这张表 |
+| `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 不让删里面的记录 |
+| `warning` | `sweep: map lan_flows: failed to look for silent connections: Operation not permitted, retrying in 60 s` | 没能找出哪些连接沉默了 |
+| `warning` | `load: map uplinks: failed to update: Cannot allocate memory` | 内核没有内存 |
+| `warning` | `load: failed to iterate over sockets: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
 | `warning` | `dns: failed to record address: Cannot allocate memory` | `domain()` 对这个地址不成立 |
-| `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, asked by firefox` | 两个域名共用一个地址，`domain()` 条件不同，同一个来源都问过。前一个是刚问的；后一个是这个地址原来算作的：写了 `must` 的，或者上一次问的。一个答案一行，和 `domain_conflict` 一起涨。LAN 主机问的写它的 MAC 或地址。名字里的控制字符写成 `?` |
+| `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, queried by firefox` | 两个域名共用一个地址，`domain()` 条件不同，同一个来源都问过。前一个是刚问的；后一个是这个地址原来算作的：写了 `must` 的，或者上一次问的。一个答案一行，和 `domain_conflict` 一起涨。LAN 主机问的写它的 MAC 或地址 |
 | `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 这个 TCP 查询没有回答 |
 | `warning` | `dns: TCP worker terminated by signal SIGSYS` | 同上 |
-| `warning` | `monitor: terminated by signal SIGKILL, restarting in 5s` | 分流不受影响 |
-| `err` | `monitor: exited with exit status 1, not restarting` | 启动不到 10 秒就停了 |
-| `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
-| `warning` | `shadowsocks: client exited with exit status 1, restarting in 5s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
-| `info` | `shadowsocks: outbound hk: server vps-hk is 2001:db8::1 now` | `/etc/hosts` 改了，从现在起用这个地址 |
-| `info` | `shadowsocks: outbound hk: server vps.example.com is not in /etc/hosts now, the client asks the dns of direct` | 从 `/etc/hosts` 里拿掉了，改问 DNS；问到之前留在原来的地址 |
-| `warning` | `shadowsocks: outbound hk: vps-hk is not in /etc/hosts any more, its server stays 203.0.113.1` | 名字没有了，或者整个文件没有了。只写一次，直到它又有了 |
-| `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer` | 问了 30 秒也没有问到，走它的连接都失败。原因还有 `there is no such name`、`the name has none`、`the resolver has failed`、`none that it has can be one`（只有回环这样的地址）、`no resolver can be reached`（没有网络）。只写一次，直到问到。会一直试 |
-| `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer, its server stays 203.0.113.1` | 同上，原来的地址接着用 |
-| `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
-| `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
+| `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 分流不受影响 |
+| `err` | `monitor: exited with status 1, not restarting` | 启动不到 10 秒就停了 |
+| `warning` | `shadowsocks: server terminated by signal SIGKILL, restarting in 1 s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
+| `warning` | `shadowsocks: client exited with status 1, restarting in 5 s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
+| `warning` | `shadowsocks: failed to fork client: Resource temporarily unavailable, retrying in 5 s` | 服务端同样 |
+| `info` | `shadowsocks: outbound hk: server vps-hk changed to 2001:db8::1 by /etc/hosts` | `/etc/hosts` 改了，从现在起用这个地址 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com no longer in /etc/hosts, client resolves it through direct` | 问到之前留在原来的地址 |
+| `warning` | `shadowsocks: outbound hk: server vps-hk no longer in /etc/hosts, keeping 203.0.113.1` | 名字没有了，或者整个文件没有了。只写一次，直到它又有了 |
+| `warning` | `shadowsocks: failed to pass server addresses to client: Resource temporarily unavailable` | 客户端还用原来的 |
+| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no answer` | 问了 30 秒也没有问到，走它的连接都失败。只写一次，直到问到。会一直试 |
+| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no such name, keeping 203.0.113.1` | 同上，原来的地址接着用 |
+
+解析失败的原因：
+
+| 级别 | 原因 | 什么时候 |
+| --- | --- | --- |
+| `warning` | `no answer` | 每个解析器都没有回答 |
+| `warning` | `no such name` | 名字不存在（NXDOMAIN） |
+| `warning` | `no address record` | 名字存在，没有 A 和 AAAA |
+| `warning` | `resolver reported an error` | SERVFAIL、REFUSED 等 |
+| `warning` | `no usable address` | 只有回环这样的地址 |
+| `warning` | `no resolver reachable` | 没有网络 |
 
 ### 服务端拒绝了谁
 
@@ -180,20 +228,20 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `response to another request` | 应答里的盐不是这个请求的 |
 | `info` | `unknown client session ID` | 同上，UDP |
 | `info` | `more than two server sessions` | 服务器一分钟内重启了两次，SIP022 3.2.4 |
-| `warning` | `shadowsocks: tcp: client main: cannot reach 203.0.113.9:8443: Connection refused` | 连不上远端服务器。程序的连接被复位 |
-| `warning` | `shadowsocks: udp: client main: cannot reach 203.0.113.9:8443: Network is unreachable` | UDP 同上 |
-| `debug` | `shadowsocks: tcp: server phone: cannot reach www.example.com` | 设备要的地址连不上，每个都写 |
-| `warning` | `shadowsocks: udp: cannot answer from 8.8.8.8:53: Permission denied` | 没能从这个地址把应答发给程序 |
-| `warning` | `shadowsocks: udp: 16384 sessions are open, no more are taken` | UDP 会话太多 |
-| `warning` | `shadowsocks: udp: no new session: Too many open files` | 描述符或内存不够 |
-| `warning` | `shadowsocks: tcp: accept4: Too many open files` | 同上，1 秒后再收新的连接 |
-| `warning` | `shadowsocks: tcp: socket: Too many open files` | 同上 |
-| `warning` | `shadowsocks: dns: socket: Too many open files` | 同上 |
-| `warning` | `shadowsocks: loop: epoll_ctl: No space left on device` | 同上 |
-| `warning` | `shadowsocks: dns: /etc/resolv.conf: 'localhost' is not an address` | 这一行不用 |
-| `warning` | `shadowsocks: origin: not taken: Operation not permitted` | 内核没有收下设备或者出站的声明，这条流量没有发出 |
-| `warning` | `shadowsocks: neigh: recv: No buffer space available` | 没问到设备的网卡地址，这一次按 IP 地址认它 |
-| `warning` | `shadowsocks: net: setsockopt 6 1: Invalid argument` | 内核不认识一个选项 |
+| `warning` | `shadowsocks: client main: failed to connect to 203.0.113.9:8443: Connection refused` | 连不上远端服务器。程序的连接被复位 |
+| `debug` | `shadowsocks: server phone: failed to connect to www.example.com: Connection refused` | 设备要的地址连不上，每个都写 |
+| `debug` | `shadowsocks: server phone: failed to resolve www.example.com: no such name` | 设备要的名字问不到 |
+| `warning` | `shadowsocks: client main: failed to bind source address 8.8.8.8:53: Permission denied` | 没能从这个地址把应答发给程序 |
+| `warning` | `shadowsocks: more than 16384 UDP sessions, refusing new ones` | |
+| `warning` | `shadowsocks: failed to create UDP session: Too many open files` | 描述符或内存不够 |
+| `warning` | `shadowsocks: failed to accept connection: Too many open files, retrying in 1 s` | 同上 |
+| `warning` | `shadowsocks: failed to create TCP socket: Too many open files` | 同上 |
+| `warning` | `shadowsocks: failed to create DNS socket: Too many open files` | 同上 |
+| `warning` | `shadowsocks: failed to watch descriptor: No space left on device` | `epoll` 的上限 |
+| `warning` | `shadowsocks: /etc/resolv.conf: invalid nameserver address 'localhost', ignoring` | |
+| `warning` | `shadowsocks: failed to declare origin: Operation not permitted` | 内核没有收下设备或者出站的声明，这条流量没有发出 |
+| `warning` | `shadowsocks: failed to look up neighbour: No buffer space available` | 没问到设备的网卡地址，这一次按 IP 地址认它 |
+| `warning` | `shadowsocks: failed to set socket option 6/1: Invalid argument` | 内核不认识一个选项 |
 
 ### 停止
 
@@ -202,22 +250,29 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `received SIGTERM, shutting down, programs still attached` | `systemctl restart`、关机 |
 | `info` | `received SIGINT, shutting down` | `systemctl stop` |
 | `info` | `load: detached 28 links` | 紧接着上一行。后面是删掉的每条规则和路由，和改回去的 `accept_local` |
-| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: Permission denied` | 改不回去 |
+| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: failed to set to 0: Permission denied` | 改不回去 |
 
-## 为什么这样写
+## 为什么是标准错误
 
-写到标准错误，行首带 `<级别>`（`sd-daemon(3)`），不用 journald 的原生协议。原生协议能带结构化字段，但 journald 是按发送者的进程号去 `/proc` 查它属于哪个服务的（`src/journal/journald-context.c`）；一个进程写完退出的原因就结束，查的时候它可能已经不在了，最要紧的那一行就不在 `journalctl -u bpfroute` 里。标准错误是 systemd 替这个服务打开的，journald 事先知道它是谁的。
+写到标准错误，行首带 `<级别>`（`sd-daemon(3)`），不用 journald 的原生协议，也就没有自定义的结构化字段。
 
-[honk](https://github.com/daeuniverse/honk)（读的是 `c0c9de7`）的日志也看过：
+- **最后一行会丢归属。** 用原生协议时，journald 263 收到一条消息后，按发送者的进程号去 `/proc` 查它属于哪个服务（`src/journal/journald-native.c`、`journald-context.c`）。一个进程写完退出的原因就结束，查的时候它可能已经不在了，最要紧的那一行就不在 `journalctl -u bpfroute` 里。标准错误是 systemd 替这个服务打开的，属于谁事先就知道；换了进程写，journald 也会逐条更新 `_PID`、`_UID`（`journald-stream.c`），所以子进程的行照样分得清是哪个进程写的。
+- **沙箱要多开一个口。** 服务端和客户端的系统调用过滤只准创建 IPv6 套接字，landlock 也不准连接 unix 套接字（`src/ss/confine.c`）。为了日志放开它，不值得。
+- **换来的不多。** 字段的用处是筛选，固定的格式加上 `-g` 已经够用。
 
-| honk 的做法 | 这里 |
-| --- | --- |
-| 第一行写版本和配置路径，就绪时写一行 | 一样 |
-| 逐项写装入、挂接、改的 sysctl | 一样，但只在真的改了时写 |
-| 接口的每种状态有固定的一句话和级别；挂不上的第一次 `warn`，之后 `debug` | 一样 |
-| 接连发生的告警限速 | 一样，再加上略去了多少行 |
-| 按源码模块分层 | 一样，分成六个模块 |
-| `lan` 里的接口还没出现时 `warn` | 用 `info`：本程序排在网络之前启动，开机时接口还没有是正常的 |
-| `debug` 里记逐条连接 | 不记 |
-| `log_level` 配置项 | 一样，写作 `log-level` |
-| 自己的日志文件、轮转、时间戳 | 不做：journald 已经有了 |
+systemd 正在改成按 pidfd 认发送者（264 的开发版，要内核 6.17 以上），第一条理由那时会消失。264 进入 Arch 之后再看一次，剩下的两条还在就不改。
+
+## 看过的做法
+
+| 项目 | 学来的 | 没有照做的 |
+| --- | --- | --- |
+| Linux | `pr_fmt()` 的前缀，`netdev_info()` 这样按对象写日志的宏，`include/net/dropreason-core.h` 用一张表生成原因的枚举和文字，限速后说略去多少，括号里不写编号 | 限速按调用的位置算，不同的原因共用一处时会互相盖掉，这里按对象和原因算 |
+| WireGuard | 对象在前，事件在中间，对端在后 | 对端发来的不对一律是 `debug`。这里是 `info` 和 `notice`：使用者要看得见自己的设备为什么连不上 |
+| systemd | 函数分成写日志的和不写日志的，一个错误只写一次；没做成但继续时说明 `ignoring` | 结构化字段，消息编号，运行中经 D-Bus 改级别 |
+| OpenSSH | 限速是一个有名字的对象，放在它所限的东西里；略去的行数会写出来 | 迟滞和衰减：三个数就够了 |
+| nginx | 错误属于哪一级集中在一个函数里判断，不散在各处 | 自动补上“正在做什么”的一大段上下文 |
+| HAProxy | 连接失败的原因是一个枚举，每个有短名和一句说明 | |
+| FRR | | 每条日志一个编号，另有一份对照表写着原因和建议。两份文字要一起维护，这里由本文和 `check-plan` 担任 |
+| shadowsocks-rust | 时间戳不对时写出相差多少 | 不区分是早于启动还是时钟不同 |
+
+把全部日志的文字集中到一个文件也想过，没有这样做：编译器不再能在写日志的地方检查参数；从日志找到代码要多跳一次；每加一条日志都要改那个共用的文件，改动更大。上面这些项目都没有这样做。集中的只是会重复的部分：对象的称呼和原因。

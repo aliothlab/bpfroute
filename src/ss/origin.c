@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define pr_fmt(fmt) "origin: " fmt
 #include <errno.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -24,7 +23,8 @@ static bool declare(int fd, int option, const void *value, socklen_t n)
 {
 	if (!setsockopt(fd, SOL_BPFROUTE, option, value, n))
 		return true;
-	pr_ratelimited(LOG_WARNING, "not taken: %s", strerror(errno));
+	pr_ratelimited(LOG_WARNING, "failed to declare origin: %s",
+		       strerror(errno));
 	return false;
 }
 

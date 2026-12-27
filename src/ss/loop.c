@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#define pr_fmt(fmt) "loop: " fmt
 #include <errno.h>
 #include <malloc.h>
 #include <stdlib.h>
@@ -64,7 +63,8 @@ bool watch_set(struct watch *w, uint32_t events)
 	     w->events ? EPOLL_CTL_MOD :
 			 EPOLL_CTL_ADD;
 	if (epoll_ctl(epoll, op, w->fd, &ev)) {
-		pr_ratelimited(LOG_WARNING, "epoll_ctl: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to watch descriptor: %s",
+			       strerror(errno));
 		return false;
 	}
 	w->events = events;

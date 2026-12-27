@@ -26,6 +26,7 @@
 #include <linux/seccomp.h>
 #include <bpf/bpf.h>
 #include "cache.h"
+#include "child.h"
 #include "daemon.h"
 #include "entry.h"
 #include "records.h"
@@ -353,7 +354,7 @@ static void tell_conflict(const struct dns_query_src *query, const char *asked,
 		who = printable(proc);
 	}
 	pr_ratelimited(LOG_NOTICE,
-		       "domain conflict: %s and %s share %s, asked by %s",
+		       "domain conflict: %s and %s share %s, queried by %s",
 		       printable(name), printable(other), at, who);
 }
 
@@ -945,14 +946,14 @@ out:
 
 void dns_child_exited(pid_t pid, int status)
 {
+	char text[CHILD_STATUS];
 	int i;
 
 	if (WIFSIGNALED(status)) {
 		stats_count(WTERMSIG(status) == SIGALRM ? STAT_RELAY_TIMEOUT :
 							  STAT_RELAY_FAILED);
-		pr_ratelimited(LOG_WARNING,
-			       "TCP worker terminated by signal SIG%s",
-			       sigabbrev_np(WTERMSIG(status)));
+		pr_ratelimited(LOG_WARNING, "TCP worker %s",
+			       child_status_str(status, text));
 	}
 	for (i = 0; i < MAX_CHILDREN; i++)
 		if (children[i].pid == pid) {
@@ -1037,7 +1038,7 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 		    !listen(tcp.fd, 64)) {
 			loop_add(&udp);
 			loop_add(&tcp);
-			pr_info("listening on port %u (UDP and TCP), cache size %u",
+			pr_info("listening on port %u, UDP and TCP, cache size %u",
 				ntohs(a.sin6_port), conf.dns_cache);
 			return ntohs(a.sin6_port);
 		}

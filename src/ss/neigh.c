@@ -2,7 +2,6 @@
 /* Two questions to the kernel, rtnetlink(7): over which link is it answered,
  * and who has that address there. Neither needs a privilege.
  */
-#define pr_fmt(fmt) "neigh: " fmt
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -31,7 +30,7 @@ void neigh_init(void)
 	nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
 	if (nl < 0 || setsockopt(nl, SOL_NETLINK, NETLINK_GET_STRICT_CHK, &on,
 				 sizeof(on)))
-		die("%s", strerror(errno));
+		die("failed to open netlink socket: %s", strerror(errno));
 }
 
 /* Asks about address type is, and leaves the answer in m. The kernel answers
@@ -54,7 +53,8 @@ static bool ask(struct message *m, size_t body, unsigned short type,
 	do {
 		n = recv(nl, m, sizeof(*m), MSG_DONTWAIT);
 		if (n < 0) {
-			pr_ratelimited(LOG_WARNING, "recv: %s",
+			pr_ratelimited(LOG_WARNING,
+				       "failed to look up neighbour: %s",
 				       strerror(errno));
 			return false;
 		}

@@ -49,8 +49,8 @@ static bool map_written(const struct bpf_map *map, bool ok)
 		return true;
 	if (starting)
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
-	pr_ratelimited(LOG_WARNING, "map %s: %s", bpf_map__name(map),
-		       strerror(errno));
+	pr_ratelimited(LOG_WARNING, "map %s: failed to update: %s",
+		       bpf_map__name(map), strerror(errno));
 	return false;
 }
 
@@ -97,7 +97,7 @@ static void drop_stale_pins(void)
 	drop_config(CONFIG_DIR);
 	if (unpin_all(PIN_DIR))
 		pr_notice(
-			"couldn't reuse pinned maps: layout mismatch, flushing flows and addresses");
+			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
 }
 
 /* The kernel lets go of an unpinned link only later; detaching is immediate. */
@@ -292,8 +292,9 @@ static void place_outbounds(void)
 	for (i = 0; i < OUT_MAX; i++) {
 		new_place[i] |= was_names[i][0] && !placed[i].name[0];
 		if (was_names[i][0] && new_place[i])
-			pr_info("outbound %.*s changed, resetting forwarded connections",
-				OUT_NAME, was_names[i]);
+			outbound_log(
+				LOG_INFO, was_names[i],
+				"changed, resetting forwarded connections");
 		outs[i] = (struct outbound){
 			.port = placed[i].port,
 			.owned = placed[i].owned,
@@ -406,7 +407,8 @@ static void write_accept_local(char value)
 	int fd = open(ACCEPT_LOCAL, O_WRONLY | O_CLOEXEC);
 
 	if (fd < 0 || write(fd, &value, 1) != 1)
-		pr_warn(ACCEPT_LOCAL ": %s", strerror(errno));
+		pr_warn(ACCEPT_LOCAL ": failed to set to %c: %s", value,
+			strerror(errno));
 	else
 		pr_info(ACCEPT_LOCAL ": set to %c", value);
 	if (fd >= 0)
@@ -474,7 +476,7 @@ void prog_block_until_ready(const char *config)
 		block_host();
 		pr_info("rejecting outgoing connections until startup is finished");
 	} else {
-		pr_info("not-ready= is not set, connections are not routed until startup is finished");
+		pr_info("not-ready not configured, outgoing connections not routed until startup is finished");
 	}
 }
 
@@ -709,7 +711,8 @@ static bool run(struct bpf_link *iter)
 	char buf[64];
 
 	if (fd < 0) {
-		pr_ratelimited(LOG_WARNING, "socket iterator: %s",
+		pr_ratelimited(LOG_WARNING,
+			       "failed to iterate over sockets: %s",
 			       strerror(errno));
 		return false;
 	}
@@ -780,7 +783,7 @@ static void find_sockets(void)
 	    !run_once(skel->progs.socket_owners, skel->maps.found) ||
 	    !run(udp_iter) || !run_once(skel->progs.tcp_sockets, NULL) ||
 	    !prog_find_listeners())
-		die("socket iterator: %s", strerror(errno));
+		die("failed to iterate over sockets: %s", strerror(errno));
 }
 
 void prog_attach_all(void)

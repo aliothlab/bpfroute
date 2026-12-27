@@ -14,8 +14,8 @@ def index(name):
 def attached():
     """the lines about the interfaces that the test host has, in the order of their numbers"""
     names = sorted(os.listdir("/sys/class/net"), key=index)
-    return [("info", f"net: {n} ({index(n)}): attached" + (" (lan)" if n in ("wlan0", "vz-nspawn") else "")
-             + ("" if open(f"/sys/class/net/{n}/type").read() == "1\n" else " (layer 3)"))
+    return [("info", f"net: {n}: attached as " + ("LAN interface" if n in ("wlan0", "vz-nspawn") else
+             "uplink" if open(f"/sys/class/net/{n}/type").read() == "1\n" else "layer 3 uplink"))
             for n in names if n != "lo"]
 
 
@@ -33,7 +33,7 @@ def config(outs):
             ("info", "config: domain cn: 1 lines from /var/lib/bpfroute/cn.domain"),
             *[("info", f"config: inbound {n}: shadowsocks, port {p}") for n, p in (("main", 10000), ("proton", 10001)) if OWN],
             *[("info", f"config: outbound {re.escape(o)}") for o in outs],
-            ("info", rf"config: {CONF}: {len(outs)} outbounds, \d+ rules for connections, \d+ for DNS, \d+ prefixes, 7 domains")]
+            ("info", rf"config: {CONF}: {len(outs)} outbounds, \d+ route rules, \d+ dns rules, \d+ prefixes, 7 domains")]
 
 
 TYPE = "shadowsocks" if OWN else "tproxy"
@@ -46,7 +46,7 @@ BESIDE = [("info", "shadowsocks: client ready: main, hk"), ("info", "shadowsocks
 
 
 def taken():
-    return ("info", "dns: listening on port \\d+ \\(UDP and TCP\\), cache size 4096")
+    return ("info", "dns: listening on port \\d+, UDP and TCP, cache size 4096")
 
 
 def said(what, log, want, exact=(), quiet=0.5, beside=()):
@@ -114,8 +114,8 @@ def tests_log():
             .replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late0")
             .replace("proc(probe-proc)", "unit(systemd-journald.service) -> direct\n\tproc(probe-proc)")
             .replace("port    = 7799", "port    = 7799\n\t\tgeoip   = none.mmdb"))
-    wants = (("info", "load: outbound hk changed, resetting forwarded connections"),
-                 ("info", "net: late0: no such interface, waiting for it"),
+    wants = (("info", "load: outbound hk: changed, resetting forwarded connections"),
+                 ("info", "net: late0: not present, waiting for it"),
                  ("info", "units: found 1 cgroups of 1 units"),
                  ("warning", "monitor: failed to open /var/lib/bpfroute/none.mmdb: No such file or directory, GeoIP data unavailable"),
                  *routing("removed"), *[(l, m.replace("100: ", "101: ")) for l, m in routing("added")])
@@ -130,27 +130,25 @@ def tests_log():
     check("and no page", not [g for g in got if g[1].startswith("monitor")], got)
     stop(); log.new()
     changed(lambda t: t.replace("not-ready = reject", "")); log.until(lambda got: READY in got); got = log.new()
-    check("without not-ready: it says that", got[1] == ("info", "load: not-ready= is not set, connections are not routed until startup is finished"), got[:3])
+    check("without not-ready: it says that", got[1] == ("info", "load: not-ready not configured, outgoing connections not routed until startup is finished"), got[:3])
     open(CONF, "w").write(kept); afresh()
 
     case("LOG-05")
     sh("ip link add wg7 type wireguard; ip link add late7 type dummy")
-    wg, late = index("wg7"), index("late7")
     said("interfaces that appear", log, [None],
-         [[("info", f"net: wg7 ({wg}): attached (layer 3)"), ("info", f"net: late7 ({late}): attached")]])
+         [[("info", f"net: wg7: attached as layer 3 uplink"), ("info", f"net: late7: attached as uplink")]])
     sh("ip link set late7 name late8; ip link set late8 up; ip link set late8 down")
     said("one that is renamed; that it goes up and down is nothing to say", log, [None],
-         [[("info", f"net: late8 ({late}): renamed from late7"), ("info", f"net: late8 ({late}): attached")]])
+         [[("info", f"net: late8: renamed from late7"), ("info", f"net: late8: attached as uplink")]])
     sh("ip link del late8; ip link del wg7")
-    said("and go", log, [None], [[("info", f"net: late8 ({late}): removed"), ("info", f"net: wg7 ({wg}): removed")]])
+    said("and go", log, [None], [[("info", f"net: late8: removed"), ("info", f"net: wg7: removed")]])
     changed(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late7, wg7")); log.until(all_there); log.new()
     sh("ip link add late7 type dummy; ip link add wg7 type wireguard; ip link add vcan7 type vcan")
-    wg, late, can = index("wg7"), index("late7"), index("vcan7")
     said("in lan: one it can serve and one it cannot; and one of a type it does not know", log, [None],
-         [[("info", f"net: late7 ({late}): attached (lan)"),
-           ("warning", f"net: wg7 ({wg}): non-Ethernet device in lan=, not routing its traffic"),
-           ("info", f"net: wg7 ({wg}): attached (layer 3)"),
-           ("info", f"net: vcan7 ({can}): unsupported interface type 280, ignoring")]])
+         [[("info", f"net: late7: attached as LAN interface"),
+           ("warning", f"net: wg7: in lan but not an Ethernet device, not routing its traffic"),
+           ("info", f"net: wg7: attached as layer 3 uplink"),
+           ("info", f"net: vcan7: unsupported link type 280, ignoring")]])
     sh("for i in 1 2 3; do ip link set vcan7 up; ip link set vcan7 down; done")
     said("which is said once", log, [])
     sh("ip link del late7; ip link del wg7; ip link del vcan7")
@@ -165,7 +163,7 @@ def tests_log():
     until(lambda: all("local default dev lo" in sh(f"ip {v} route show table 100") for v in ("-4", "-6")), True, 20); time.sleep(1)
     got = log.new()
     check("lo goes down and comes back: what could not be put back is said once, and that it is there again",
-          got and all(g in routing("was removed, restored", "notice") + routing("failed to add: Network is down", "warning") for g in got)
+          got and all(g in routing("was removed, restored", "notice") + routing("failed to add: Network is down, retrying every 5 s", "warning") for g in got)
           and len(got) == len(set(got)), got)
     routes = [sh(f"ip {v} route show table 100") for v in ("-4", "-6")]
     check("and the routes are there", all("local default dev lo" in r for r in routes), routes)
@@ -180,14 +178,14 @@ def tests_log():
 
     case("LOG-07")
     sh("ip link add full0 type dummy")
-    full = index("full0"); first = ("info", f"net: full0 ({full}): attached")
+    full = index("full0"); first = ("info", f"net: full0: attached as uplink")
     log.until(lambda got: first in got); held = fill_egress(full); got = log.new()
     print(f"#   {len(held)} programs hold full0")
     check("an interface with room for this program", first in got, got)
     stop(); held += fill_egress(full); log.new()
     restart(); time.sleep(12)
     got = [g for g in log.new() if "full0" in g[1]]
-    failing = f"net: full0 ({full}): failed to attach: Numerical result out of range, retrying every 5s"
+    failing = f"net: full0: failed to attach: Numerical result out of range, retrying every 5 s"
     check("one that is full: a warning, once, through two more tries", got == [("warning", failing)], got)
     began = time.time()
     for fd in held:
@@ -219,7 +217,7 @@ def tests_log():
     case("LOG-09")
     time.sleep(10); began = time.time()
     sh(f"kill -9 {monitors()[0]}")
-    said("the monitor is killed", log, [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5s"), PAGE]])
+    said("the monitor is killed", log, [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5 s"), PAGE]])
     in_time("and the page is there again after five seconds", log.when.get(PAGE, 0) - began, 7, least=4)
     sh(f"kill -9 {monitors()[0]}")
     said("and again, soon after", log, [None], [[("err", "monitor: terminated by signal SIGKILL, not restarting")]], quiet=7)
@@ -227,7 +225,7 @@ def tests_log():
 
     case("LOG-10")
     level = lambda name: changed(lambda t: re.sub(r"(\tlog-level = .*\n)?\tnot-ready", f"\tlog-level = {name}\n\tnot-ready", t))
-    unreachable = [("debug", f"shadowsocks: tcp: server main: cannot reach {FOREIGN[4]}:853")] if OWN else []
+    unreachable = [("debug", f"shadowsocks: server main: failed to connect to {FOREIGN[4]}:853: Connection refused")] if OWN else []
 
     def refused_to_phone(want):
         got = at(PHONE, tcp, "127.0.0.1", 7003, b"\n"); check("a device asks the server for what is refused", "src=" not in got, got)
@@ -270,7 +268,7 @@ def tests_log():
     said("started again: not a word, not even before the configuration is read", log, [], quiet=3)
     time.sleep(8); sh(f"kill -9 {monitors()[0]}")
     said("the monitor is killed: that is said, and not that it is back", log, [None],
-         [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5s")]], quiet=8)
+         [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5 s")]], quiet=8)
     check("it is back", len(monitors()) == 1, monitors())
     stop(); said("stopped: not a word", log, [])
     level("err"); said("log-level = err, the first start: not a word", log, [], quiet=3)
@@ -294,10 +292,10 @@ def tests_log():
         ruled, plain = unique("reddit.com"), unique("shared.example.com")
         for qname in (ruled, plain):
             at(src, dns, server, qname)
-        log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: {plain} and {ruled} share {LEARNED[4]}, asked by {who}")]
+        log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: {plain} and {ruled} share {LEARNED[4]}, queried by {who}")]
         check(f"two names with one address: which, which address, asked by {who}", got == want, got)
     at(C1, dns, server, "a\n<3>b.reddit.com")
-    log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: a?<3>b.reddit.com and {plain} share {LEARNED[4]}, asked by {mac}")]
+    log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: a?<3>b.reddit.com and {plain} share {LEARNED[4]}, queried by {mac}")]
     check("a name that holds the end of a line begins no other", got == want, got)
     at(C1, dns, server, plain); time.sleep(0.5)
     got = log.new(), int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1)) - was
@@ -348,17 +346,16 @@ def tests_wildcard():
         log.until(lambda got: PAGE in got and len(log.proxies) >= len(BESIDE)); return log.new()
 
     got = waits(begun(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late*, wg7*, ve-*", 1)))
-    check("none of them is there: each is said once, as it is written", got == [f"net: {n}: no such interface, waiting for it" for n in ("late*", "wg7*", "ve-*")], got)
+    check("none of them is there: each is said once, as it is written", got == [f"net: {n}: not present, waiting for it" for n in ("late*", "wg7*", "ve-*")], got)
     sh("ip link add late7 type dummy; ip link add wg71 type wireguard; ip link add late8 type dummy")
-    late, wg, other = index("late7"), index("wg71"), index("late8")
     said("they appear: what is said is said of the interface", log, [None],
-         [[("info", f"net: late7 ({late}): attached (lan)"),
-           ("warning", f"net: wg71 ({wg}): non-Ethernet device in lan=, not routing its traffic"),
-           ("info", f"net: wg71 ({wg}): attached (layer 3)"), ("info", f"net: late8 ({other}): attached (lan)")]])
+         [[("info", f"net: late7: attached as LAN interface"),
+           ("warning", f"net: wg71: in lan but not an Ethernet device, not routing its traffic"),
+           ("info", f"net: wg71: attached as layer 3 uplink"), ("info", f"net: late8: attached as LAN interface")]])
     sh("for i in 1 2 3; do ip link set late7 up; ip link set wg71 up; ip link set late7 down; ip link set wg71 down; done; ip link property add dev late8 altname ve-late8")
     said("up and down, and another name beside its own: nothing", log, [])
     got = waits(begun(lambda t: t))
-    check("started again: only the one is waited for that no interface has as its name", got == ["net: ve-*: no such interface, waiting for it"], got)
+    check("started again: only the one is waited for that no interface has as its name", got == ["net: ve-*: not present, waiting for it"], got)
     sh("ip link del late8; ip link del wg71; ip link del late7")
-    said("and go", log, [None], [[("info", f"net: {n} ({i}): removed") for n, i in (("late8", other), ("wg71", wg), ("late7", late))]])
+    said("and go", log, [None], [[("info", f"net: {n}: removed") for n in ("late8", "wg71", "late7")]])
     reconfigured(kept)

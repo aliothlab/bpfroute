@@ -47,7 +47,7 @@ static EVP_CIPHER_CTX *block_cipher(const uint8_t key[KEY], bool encrypt)
 
 	if (!ctx || !EVP_CipherInit_ex2(ctx, ecb, key, NULL, encrypt, NULL) ||
 	    !EVP_CIPHER_CTX_set_padding(ctx, 0))
-		die("no memory");
+		die("out of memory");
 	return ctx;
 }
 

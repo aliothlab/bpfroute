@@ -36,7 +36,7 @@ static void *grow(void *p, int n, size_t size)
 {
 	p = realloc(p, (n + 1) * size);
 	if (!p)
-		die("config: no memory");
+		die("config: out of memory");
 	memset((char *)p + n * size, 0, size);
 	return p;
 }
