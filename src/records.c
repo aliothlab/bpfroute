@@ -592,18 +592,37 @@ static void lose_one(struct side *side)
 	drop(container_of(o->entries.next, struct entry, link));
 }
 
-/* Returns whether to who asked the address stood for other conditions. program:
- * NULL for a LAN host.
+/* The name that gives the address conditions besides these: one with must, which
+ * stays, or else the last. There is one if the known bits are not these.
+ */
+static struct text *other_name(const struct domain *d, __u64 bits)
+{
+	const struct entry *e;
+	struct link *l;
+
+	for (l = d->must.next; l != &d->must; l = l->next) {
+		e = container_of(l, struct entry, in_must);
+		if (e->bits & conf.must & ~bits)
+			return e->name;
+	}
+	return container_of(d->names.prev, struct entry, in_names)->name;
+}
+
+/* Returns whether to who asked the address stood for other conditions; other: by
+ * which name. program: NULL for a LAN host.
  */
 static bool put(const struct domain_key *key, struct text *name,
-		struct text *program, __u64 bits)
+		struct text *program, __u64 bits, char other[DNS_NAME])
 {
 	struct side *asking = key->kind == ASKED_BY_LAN ? &lan : &host;
 	struct side *beside = asking == &lan ? &host : &lan;
 	struct domain *d = find_domain(key, hash_of(key, sizeof(*key), seed));
-	bool other = d && d->known.bits != bits;
 	struct entry *e = d ? find_entry(d, name) : NULL;
+	bool conflict = d && d->known.bits != bits;
 
+	/* now: it may be what makes room */
+	if (conflict)
+		strcpy(other, other_name(d, bits)->s);
 	if (e) {
 		link_move(&e->in_names, &d->names);
 	} else {
@@ -625,7 +644,7 @@ static bool put(const struct domain_key *key, struct text *name,
 		drop(e);
 		return false;
 	}
-	return other;
+	return conflict;
 }
 
 static __u32 times_flushed(void)
@@ -638,11 +657,11 @@ static __u32 times_flushed(void)
 }
 
 static bool put_host(const struct dns_query_src *query, struct domain_key *key,
-		     struct text *name, __u64 bits)
+		     struct text *name, __u64 bits, char other[DNS_NAME])
 {
 	struct text *program =
 		text_get(&query->program, sizeof(query->program), true);
-	bool other = false;
+	bool conflict = false;
 
 	if (!program) {
 		pr_warn_ratelimited("failed to record address: %s",
@@ -652,13 +671,13 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 	key->kind = ASKED_BY_PROCESS;
 	key->who = query->noted.source;
 	if (key->who)
-		other |= put(key, name, program, bits);
+		conflict |= put(key, name, program, bits, other);
 	key->kind = ASKED_BY_PROGRAM;
 	key->who = program->number;
 	if (query->program.proc[0])
-		other |= put(key, name, program, bits);
+		conflict |= put(key, name, program, bits, other);
 	text_put(program);
-	return other;
+	return conflict;
 }
 
 /* To who asked, the address stands for the name asked last, besides those with
@@ -666,12 +685,12 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
  * is what is returned.
  */
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
-		 const char *asked)
+		 const char *asked, char other[DNS_NAME])
 {
 	__u64 bits = conf_domain_bits(&conf, asked);
 	struct domain_key key = { .ip = *ip };
 	struct text *name;
-	bool other;
+	bool conflict;
 
 	if (times_flushed() != flushed) {
 		while (host.n)
@@ -689,12 +708,12 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 	if (from_device(query)) {
 		key.kind = ASKED_BY_LAN;
 		key.who = query->noted.source;
-		other = put(&key, name, NULL, bits);
+		conflict = put(&key, name, NULL, bits, other);
 	} else {
-		other = put_host(query, &key, name, bits);
+		conflict = put_host(query, &key, name, bits, other);
 	}
 	text_put(name);
-	return other;
+	return conflict;
 }
 
 struct aged {

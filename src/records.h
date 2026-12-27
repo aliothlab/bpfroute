@@ -17,8 +17,9 @@ struct record_maps {
 };
 
 void records_init(const struct record_maps *maps);
+/* Whether the address stood for other conditions; other: by which name. */
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
-		 const char *name);
+		 const char *name, char other[DNS_NAME]);
 
 /* A record as a string. next: as in struct record; program: of no meaning if a
  * LAN host asked.

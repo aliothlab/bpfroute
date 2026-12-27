@@ -318,20 +318,55 @@ static bool asked_by_us(const struct dns_query_src *query)
 	       !strncmp(query->program.proc, own_proc(), PROC_NAME - 1);
 }
 
+/* A name may hold any byte, and one that ends a line would begin another in the
+ * journal.
+ */
+static const char *printable(char *s)
+{
+	char *c;
+
+	for (c = s; *c; c++)
+		if ((__u8)*c < ' ' || *c == 0x7f)
+			*c = '?';
+	return s;
+}
+
+static void tell_conflict(const struct dns_query_src *query, const char *asked,
+			  char *other, const struct ip *ip)
+{
+	char name[DNS_NAME], proc[PROC_NAME], at[INET6_ADDRSTRLEN];
+	const char *who = "an unknown program";
+
+	stats_count(STAT_DOMAIN_CONFLICT);
+	strcpy(name, asked);
+	strcpy(at, ip_str(ip));
+	if (from_device(query)) {
+		who = device_str(query->noted.source);
+	} else if (query->program.proc[0]) {
+		strcpy(proc, query->program.proc);
+		who = printable(proc);
+	}
+	pr_notice_ratelimited(
+		"domain conflict: %s and %s share %s, asked by %s",
+		printable(name), printable(other), at, who);
+}
+
 /* Before who asked has the answer, its addresses stand for the name asked. The
  * monitor hears of every answer, the refusals too.
  */
 static void record(const struct ip *client, const struct dns_query_src *query,
 		   const struct answer *a)
 {
-	bool conflict = false;
+	const struct ip *shared = NULL;
+	char other[DNS_NAME];
 	int i;
 
 	for (i = 0; i < a->n && !asked_by_us(query); i++)
-		if (global_unicast(&a->ips[i]))
-			conflict |= records_put(query, &a->ips[i], a->name);
-	if (conflict)
-		stats_count(STAT_DOMAIN_CONFLICT);
+		if (global_unicast(&a->ips[i]) &&
+		    records_put(query, &a->ips[i], a->name, other))
+			shared = &a->ips[i];
+	if (shared)
+		tell_conflict(query, a->name, other, shared);
 	if (notes_fd >= 0)
 		tell_monitor(client, query, a);
 }

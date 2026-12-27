@@ -291,11 +291,21 @@ static struct ip address(__u32 addr)
 	return (struct ip){ .a[3] = addr };
 }
 
+static char other[DNS_NAME];
+
 static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 {
 	struct ip ip = address(addr);
 
-	return records_put(q, &ip, name);
+	return records_put(q, &ip, name, other);
+}
+
+/* It is a conflict, and with this name. */
+static bool conflicts(const struct dns_query_src *q, __u32 addr,
+		      const char *name, const char *with)
+{
+	strcpy(other, "nothing was said");
+	return answer(q, addr, name) && !strcmp(other, with);
 }
 
 static struct domain_key key_by(int kind, const struct dns_query_src *q,
@@ -338,9 +348,9 @@ static void who_asked(void)
 	reset(128);
 	check("the first answer is no conflict", !answer(&a, 1, "x"));
 	check("nor is the same again", !answer(&a, 1, "y"));
-	check("another domain is", answer(&a, 1, "xy"));
+	check("another domain is", conflicts(&a, 1, "xy", "y"));
 	check("so it is when another process of the program asks",
-	      answer(&b, 1, "x"));
+	      conflicts(&b, 1, "x", "xy"));
 	check("but not when another program does", !answer(&c, 1, "xyz"));
 	check("each process has its own",
 	      BY(PROCESS, &a, 1) == 2 && BY(PROCESS, &b, 1) == 1);
@@ -511,6 +521,16 @@ static void pushed_out(void)
 	for (; BY(PROCESS, &a, 1) == 4 && i < 1000; i++)
 		answer(&a, i, plain);
 	check("no name is left", BY(PROCESS, &a, 1) == -1);
+
+	reset(256);
+	conf.must = 3;
+	answer(&a, 1, must1);
+	check("a later name conflicts with the one with must",
+	      conflicts(&a, 1, plain, must1));
+	check("and does again, though it was the last itself",
+	      conflicts(&a, 1, plain, must1));
+	check("the one with must conflicts with the later one",
+	      conflicts(&a, 1, must1, plain));
 
 	reset(256);
 	conf.must = 3;

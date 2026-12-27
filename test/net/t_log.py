@@ -252,6 +252,24 @@ def tests_log():
     said("connections and queries of every kind, at debug level: not a word", log.new(), [])
     sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); time.sleep(1)
 
+    case("LOG-14")
+    mac = sh("ip -n c1 link show host0 | awk '/ether/ {print $2}'")
+    proc = os.path.basename(os.path.realpath(sys.executable))
+    was = int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
+    sh("bpfroute flush"); log.new()
+    for src, server, who in ((HOST_DEFAULT, "127.0.0.1", proc), (C1, rig.gateway["c1"][4], mac)):
+        ruled, plain = unique("reddit.com"), unique("shared.example.com")
+        for qname in (ruled, plain):
+            at(src, dns, server, qname)
+        got = log.new(); want = [("notice", f"dns: domain conflict: {plain} and {ruled} share {LEARNED[4]}, asked by {who}")]
+        check(f"two names with one address: which, which address, asked by {who}", got == want, got)
+    at(C1, dns, server, "a\n<3>b.reddit.com")
+    got = log.new(); want = [("notice", f"dns: domain conflict: a?<3>b.reddit.com and {plain} share {LEARNED[4]}, asked by {mac}")]
+    check("a name that holds the end of a line begins no other", got == want, got)
+    at(C1, dns, server, plain)
+    got = log.new(), int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1)) - was
+    check("the fourth within half a minute is counted and not told", got == ([], 4), got)
+
     case("LOG-12")
     for command in ("check", "stat", "flush", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
