@@ -639,8 +639,8 @@ static bool put(const struct domain_key *key, struct text *name,
 	e->order = ++last;
 	own(e);
 	if (!write_record(e) || !tell(e->domain)) {
-		pr_warn_ratelimited("failed to record address: %s",
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to record address: %s",
+			       strerror(errno));
 		drop(e);
 		return false;
 	}
@@ -664,8 +664,8 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 	bool conflict = false;
 
 	if (!program) {
-		pr_warn_ratelimited("failed to record address: %s",
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to record address: %s",
+			       strerror(errno));
 		return false;
 	}
 	key->kind = ASKED_BY_PROCESS;
@@ -701,8 +701,8 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 	}
 	name = text_get(asked, strlen(asked) + 1, false);
 	if (!name) {
-		pr_warn_ratelimited("failed to record address: %s",
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to record address: %s",
+			       strerror(errno));
 		return false;
 	}
 	if (from_device(query)) {

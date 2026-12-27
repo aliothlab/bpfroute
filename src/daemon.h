@@ -8,7 +8,7 @@
 #include <time.h>
 #include <arpa/inet.h>
 #include "conf.h"
-#include "log.h"
+#include "lib/log.h"
 
 /* an IPv4 address is kept as an IPv4-mapped IPv6 one */
 #define MAPPED htonl(0xffff)

@@ -352,9 +352,9 @@ static void tell_conflict(const struct dns_query_src *query, const char *asked,
 		strcpy(proc, query->program.proc);
 		who = printable(proc);
 	}
-	pr_notice_ratelimited(
-		"domain conflict: %s and %s share %s, asked by %s",
-		printable(name), printable(other), at, who);
+	pr_ratelimited(LOG_NOTICE,
+		       "domain conflict: %s and %s share %s, asked by %s",
+		       printable(name), printable(other), at, who);
 }
 
 /* Before who asked has the answer, its addresses stand for the name asked. The
@@ -930,8 +930,8 @@ static void on_connection(struct source *src)
 		serve(client, pair[1], &query);
 	close(pair[1]);
 	if (c->pid < 0) {
-		pr_warn_ratelimited("failed to fork TCP worker: %s",
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "failed to fork TCP worker: %s",
+			       strerror(errno));
 		not_connected(pair[0]);
 		c->pid = 0;
 		goto out;
@@ -950,8 +950,9 @@ void dns_child_exited(pid_t pid, int status)
 	if (WIFSIGNALED(status)) {
 		stats_count(WTERMSIG(status) == SIGALRM ? STAT_RELAY_TIMEOUT :
 							  STAT_RELAY_FAILED);
-		pr_warn_ratelimited("TCP worker terminated by signal SIG%s",
-				    sigabbrev_np(WTERMSIG(status)));
+		pr_ratelimited(LOG_WARNING,
+			       "TCP worker terminated by signal SIG%s",
+			       sigabbrev_np(WTERMSIG(status)));
 	}
 	for (i = 0; i < MAX_CHILDREN; i++)
 		if (children[i].pid == pid) {

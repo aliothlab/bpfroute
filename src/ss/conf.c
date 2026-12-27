@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "conf.h"
-#include "log.h"
+#include "lib/log.h"
 
 struct conf conf;
 

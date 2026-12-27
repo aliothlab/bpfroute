@@ -6,6 +6,7 @@
 #include <string.h>
 #include "../../src/conf.h"
 #include "../../src/hosts.h"
+#include "../../src/lib/log.h"
 
 /* In place of the one of libc: the users of the children may not be there
  * where this is built.
@@ -59,6 +60,7 @@ int main(int argc, char **argv)
 
 	if (argc < 2)
 		return 2;
+	log_init("bpfroute", false, LOG_WARNING);
 	/* as the daemon asks before it reads the file, whatever is wrong with it */
 	printf("ahead %d %d\n", conf_log_level(argv[1]),
 	       conf_not_ready_reject(argv[1]));

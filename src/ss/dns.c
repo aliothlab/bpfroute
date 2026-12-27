@@ -13,7 +13,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include "dns.h"
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 #include "net.h"
 #include "proto.h"
@@ -310,7 +310,7 @@ static bool ask(struct lookup *l)
 	watch_close(&l->w);
 	l->w.fd = net_socket(SOCK_DGRAM);
 	if (l->w.fd < 0) {
-		pr_warn_ratelimited("socket: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "socket: %s", strerror(errno));
 		return false;
 	}
 	if ((l->declares && !origin_declare(l->w.fd, &l->origin)) ||

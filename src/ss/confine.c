@@ -15,7 +15,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include "confine.h"
-#include "log.h"
+#include "lib/log.h"
 
 #if defined(__x86_64__)
 #define ARCH AUDIT_ARCH_X86_64

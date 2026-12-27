@@ -321,7 +321,8 @@ static void add_lan(const struct prefix *p)
 	if (nlans < PREFIXES_MAX)
 		lans[nlans++] = *p;
 	else
-		pr_warn_ratelimited(
+		pr_ratelimited(
+			LOG_WARNING,
 			"too many networks in lan, only first %d are known",
 			PREFIXES_MAX);
 }
@@ -421,8 +422,9 @@ static void begin_rules(void *ctx)
 static bool add_rule(struct selectors *all, const struct selector *s)
 {
 	if (all->n == RULES_MAX) {
-		pr_warn_ratelimited("too many rules, only first %d are known",
-				    RULES_MAX);
+		pr_ratelimited(LOG_WARNING,
+			       "too many rules, only first %d are known",
+			       RULES_MAX);
 		return false;
 	}
 	all->list[all->n++] = *s;
@@ -553,7 +555,8 @@ static bool log_changed(const char *what, int err, int family, bool add,
 		return false;
 	}
 	if (level == LOG_NOTICE)
-		pr_notice_ratelimited("%s %s: was removed, restored", ip, what);
+		pr_ratelimited(LOG_NOTICE, "%s %s: was removed, restored", ip,
+			       what);
 	else
 		log_line(level, pr_fmt("%s %s: %s"), ip, what,
 			 add ? "added" : "removed");
@@ -694,7 +697,8 @@ static void begin_ways(void *ctx)
 static bool add_way(struct ways *all, const struct way *w)
 {
 	if (all->n == ROUTES_MAX) {
-		pr_warn_ratelimited(
+		pr_ratelimited(
+			LOG_WARNING,
 			"too many routes of an outbound, only first %d are used",
 			ROUTES_MAX);
 		return false;

@@ -10,7 +10,7 @@
 #include "confine.h"
 #include "crypto.h"
 #include "dns.h"
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 #include "neigh.h"
 #include "net.h"
@@ -92,7 +92,8 @@ int main(int argc, char **argv)
 	}
 	if (!path || optind != argc)
 		usage();
-	log_init();
+	/* its lines are among those of the program that started it */
+	log_init("shadowsocks", false, LOG_INFO);
 	/* no trace and no dump of a process that has keys */
 	prctl(PR_SET_DUMPABLE, 0);
 	crypto_init();

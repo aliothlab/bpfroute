@@ -14,7 +14,7 @@
 #include <sys/syscall.h>
 #include "../../src/ss/blake3.h"
 #include "../../src/ss/dns.h"
-#include "../../src/ss/log.h"
+#include "../../src/lib/log.h"
 #include "../../src/ss/loop.h"
 #include "../../src/ss/proto.h"
 

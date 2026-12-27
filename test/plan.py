@@ -73,10 +73,11 @@ for path in sorted((root / "src").glob("*.c")) + sorted((root / "src/ss").glob("
     prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
     if path.parent.name == "ss":
         prefix = "shadowsocks: " + prefix
-    for call in re.finditer(r"^\t+(?:pr_(err|warn|notice|info|debug)(?:_ratelimited)?|log_line)(?=\()", text, re.M):
+    for call in re.finditer(r"^\t+(?:pr_(err|warn|notice|info|debug|ratelimited)|log_line|log_ratelimited)(?=\()", text, re.M):
         literal = next(a for a in arguments(text[call.end():]) if '"' in a).strip()
         own = call[1] or literal.startswith("pr_fmt(")
-        said.append((LEVELS.get(call[1]), re.compile(re.escape(prefix if own else "") + pattern(literal.removeprefix("pr_fmt("))),
+        level = re.match(r"\(\s*LOG_(\w+)", text[call.end():]) if call[1] == "ratelimited" else None
+        said.append((level[1].lower() if level else LEVELS.get(call[1]), re.compile(re.escape(prefix if own else "") + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
 found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]

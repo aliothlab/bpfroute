@@ -18,7 +18,7 @@
 #include <linux/rtnetlink.h>
 #include "conf.h"
 #include "hosts.h"
-#include "log.h"
+#include "lib/log.h"
 
 #define MAPPED htonl(0xffff)
 #define WORD_MAX 256

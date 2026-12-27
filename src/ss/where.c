@@ -8,7 +8,7 @@
 #include <time.h>
 #include <sys/socket.h>
 #include "dns.h"
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 #include "net.h"
 #include "where.h"

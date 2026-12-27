@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 
 static int epoll = -1;
@@ -64,7 +64,7 @@ bool watch_set(struct watch *w, uint32_t events)
 	     w->events ? EPOLL_CTL_MOD :
 			 EPOLL_CTL_ADD;
 	if (epoll_ctl(epoll, op, w->fd, &ev)) {
-		pr_warn_ratelimited("epoll_ctl: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "epoll_ctl: %s", strerror(errno));
 		return false;
 	}
 	w->events = events;

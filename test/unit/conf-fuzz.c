@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../../src/conf.h"
+#include "../../src/lib/log.h"
 
 #define TEXTS 1000
 #define KEY "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
@@ -113,6 +114,7 @@ int main(int argc, char **argv)
 	d = argc == 3 ? opendir(argv[1]) : NULL;
 	if (!d || fd < 0 || dprintf(k_fd, KEY "\n") < 0)
 		return 2;
+	log_init("bpfroute", false, LOG_WARNING);
 	while ((e = readdir(d)))
 		if (strstr(e->d_name, ".conf"))
 			take(argv[1], e->d_name);

@@ -13,7 +13,7 @@
 #include <sys/socket.h>
 #include "conf.h"
 #include "dns.h"
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 #include "net.h"
 #include "origin.h"
@@ -294,8 +294,9 @@ static struct session *session_new(const struct listener *from,
 	uint8_t salt[8];
 
 	if (nsessions == SESSIONS_MAX) {
-		pr_warn_ratelimited("%d sessions are open, no more are taken",
-				    nsessions);
+		pr_ratelimited(LOG_WARNING,
+			       "%d sessions are open, no more are taken",
+			       nsessions);
 		return NULL;
 	}
 	s = calloc(1, sizeof(*s));
@@ -308,7 +309,8 @@ static struct session *session_new(const struct listener *from,
 	s->w = (struct watch){ .fd = net_socket(SOCK_DGRAM), .ready = ready };
 	if (s->w.fd < 0 ||
 	    !aead_open(&s->aead, key, salt, sizeof(salt), true)) {
-		pr_warn_ratelimited("no new session: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "no new session: %s",
+			       strerror(errno));
 		watch_close(&s->w);
 		free(s);
 		return NULL;
@@ -563,9 +565,10 @@ static void server_ready(struct watch *w, uint32_t events)
 		why = server_take(l, in[i] + PACKET_HEAD_MAX, got.m[i].msg_len,
 				  &got.from[i], &here);
 		if (why)
-			pr_info_ratelimited(
-				"server %s: dropped one from %s: %s",
-				l->server->name, show(&got.from[i]), why);
+			pr_ratelimited(LOG_INFO,
+				       "server %s: dropped one from %s: %s",
+				       l->server->name, show(&got.from[i]),
+				       why);
 	}
 	out_flush();
 }
@@ -611,8 +614,8 @@ static int spoof_get(const struct sockaddr_in6 *from)
 	s->at.sin6_scope_id = 0;
 	s->fd = helper_socket(&s->at);
 	if (s->fd < 0) {
-		pr_warn_ratelimited("cannot answer from %s: %s", show(from),
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "cannot answer from %s: %s",
+			       show(from), strerror(errno));
 		free(s);
 		return -1;
 	}
@@ -681,8 +684,9 @@ static void from_server(struct watch *w, uint32_t events)
 		why = answer_open(s, in[i] + PACKET_HEAD_MAX, got.m[i].msg_len,
 				  &k);
 		if (why) {
-			pr_info_ratelimited("client %s: dropped an answer: %s",
-					    s->from->client->name, why);
+			pr_ratelimited(LOG_INFO,
+				       "client %s: dropped an answer: %s",
+				       s->from->client->name, why);
 			continue;
 		}
 		timer_set(&sessions, &s->timer);
@@ -700,8 +704,8 @@ static bool to_server(struct session *s)
 
 	if (where_connect(c, s->w.fd, &s->server))
 		return true;
-	pr_warn_ratelimited("client %s: cannot reach %s: %s", c->name,
-			    show(&c->server), strerror(errno));
+	pr_ratelimited(LOG_WARNING, "client %s: cannot reach %s: %s", c->name,
+		       show(&c->server), strerror(errno));
 	return false;
 }
 

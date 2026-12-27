@@ -40,7 +40,7 @@ static int libbpf_print(enum libbpf_print_level level, const char *fmt,
 			va_list ap)
 {
 	if (level == LIBBPF_WARN)
-		log_text(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);
+		log_lines(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);
 	return 0;
 }
 
@@ -176,7 +176,9 @@ int main(int argc, char **argv)
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
 	int i;
 
-	log_init(!strcmp(command, "run"));
+	/* a command says what went wrong, the service also what it does */
+	log_init("bpfroute", true,
+		 strcmp(command, "run") ? LOG_WARNING : LOG_INFO);
 	libbpf_set_print(libbpf_print);
 	if (!strcmp(command, "route") && argc > 2) {
 		for (i = 2; i < argc; i++) {

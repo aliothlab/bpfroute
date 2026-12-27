@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/mman.h>
-#include "log.h"
+#include "lib/log.h"
 #include "proto.h"
 
 #define NS 1000000000ll

@@ -171,8 +171,8 @@ static void take_out_all(struct pass *p)
 		run.data_in = &p->queries[at];
 		run.data_size_in = n * sizeof(*p->queries);
 		if (bpf_prog_test_run_opts(expire, &run))
-			pr_warn_ratelimited("%s: %s", tables[p->table].name,
-					    strerror(errno));
+			pr_ratelimited(LOG_WARNING, "%s: %s",
+				       tables[p->table].name, strerror(errno));
 		else
 			p->taken += run.retval;
 	}
@@ -230,8 +230,8 @@ static void find_silent(struct pass *p)
 		      run.retval != n			    ? EIO :
 							      0;
 		if (err) {
-			pr_warn_ratelimited("%s: %s", tables[p->table].name,
-					    strerror(err));
+			pr_ratelimited(LOG_WARNING, "%s: %s",
+				       tables[p->table].name, strerror(err));
 			return;
 		}
 	}
@@ -402,13 +402,13 @@ static void sweep_table(__u32 table, bool full)
 		find_limits(&p);
 		ok = entries_each(fds[table], key, value, each_over, &p);
 		take_out_all(&p);
-		pr_notice_ratelimited(
-			"table %s full, dropped %u oldest entries",
-			tables[table].name, p.taken);
+		pr_ratelimited(LOG_NOTICE,
+			       "table %s full, dropped %u oldest entries",
+			       tables[table].name, p.taken);
 	}
 	if (!ok)
-		pr_warn_ratelimited("%s: %s", tables[table].name,
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "%s: %s", tables[table].name,
+			       strerror(errno));
 	find_silent(&p);
 	free(p.silences);
 	free(p.queries);

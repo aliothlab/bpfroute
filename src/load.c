@@ -49,7 +49,8 @@ static bool map_written(const struct bpf_map *map, bool ok)
 		return true;
 	if (starting)
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
-	pr_warn_ratelimited("map %s: %s", bpf_map__name(map), strerror(errno));
+	pr_ratelimited(LOG_WARNING, "map %s: %s", bpf_map__name(map),
+		       strerror(errno));
 	return false;
 }
 
@@ -708,7 +709,8 @@ static bool run(struct bpf_link *iter)
 	char buf[64];
 
 	if (fd < 0) {
-		pr_warn_ratelimited("socket iterator: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "socket iterator: %s",
+			       strerror(errno));
 		return false;
 	}
 	while (read(fd, buf, sizeof(buf)) > 0)

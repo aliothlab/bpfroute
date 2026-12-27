@@ -14,8 +14,9 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 
 - 一件事一行。行首是模块：`config` 配置，`load` 内核里的程序和表，`net` 接口、路由规则和路由，`units` 单元的 cgroup，`dns` 转发器，`monitor` 监测。没有模块的是守护进程本身。
 - 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
-- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行，级别和略去的一样。
-- 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`、`messages suppressed`。
+- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，同一个对象、同一个原因半分钟内至多三行，下一行的末尾说略去了多少：`…, 8 similar messages suppressed`。一个原因刷屏时，别的原因照样写得出来。
+- 来自外面的文字里，小于空格的字节和 DEL 写成 `?`：一行不会变成两行，也不能控制终端。
+- 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`。
 - 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`stat`、`route`、`flush` 要 root；不是 root 时说的是没有权限，只有真的没在运行才说 `bpfroute is not running`。
 
 | 级别 | 意思 |
@@ -139,7 +140,6 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer, its server stays 203.0.113.1` | 同上，原来的地址接着用 |
 | `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
 | `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
-| `warning` | `8 messages suppressed` | 上一次写同一句之后略去的行数。级别和那一句一样 |
 
 ### 服务端和客户端
 

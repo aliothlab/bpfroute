@@ -176,7 +176,7 @@ def tests_log():
     said("somebody removes the rule all the time: three lines", log, [None], [[again] * 3])
     check("and the rule is there", "lookup 100" in sh("ip rule show priority 900"), "")
     time.sleep(31); sh("ip rule del priority 900")
-    said("later: how many were left out", log, [("notice", r"\d messages suppressed"), None], [[again]])
+    said("later: how many were left out", log, [("notice", re.escape(again[1]) + r", \d similar messages suppressed")])
 
     case("LOG-07")
     sh("ip link add full0 type dummy")

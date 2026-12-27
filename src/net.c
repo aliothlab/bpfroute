@@ -207,7 +207,8 @@ static bool request(int type, int family, const struct routing *a)
 	if (starting || !add)
 		pr_info("%s %s: %s", ip, what, add ? "added" : "removed");
 	else
-		pr_notice_ratelimited("%s %s: was removed, restored", ip, what);
+		pr_ratelimited(LOG_NOTICE, "%s %s: was removed, restored", ip,
+			       what);
 	return true;
 }
 
@@ -478,7 +479,8 @@ static void add_addr(const struct ip *ip)
 		;
 	if (i == nown) {
 		if (nown == ADDRS_MAX) {
-			pr_warn_ratelimited(
+			pr_ratelimited(
+				LOG_WARNING,
 				"too many addresses, only first %d are known",
 				ADDRS_MAX);
 			return;
@@ -624,7 +626,8 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 	n = recvfrom(fd, buf, sizeof(buf), flags, (struct sockaddr *)&from,
 		     &len);
 	if (n < 0 && errno == ENOBUFS) {
-		pr_notice_ratelimited(
+		pr_ratelimited(
+			LOG_NOTICE,
 			"netlink receive buffer overrun, re-reading everything");
 		resync_addrs();
 		resync_links();

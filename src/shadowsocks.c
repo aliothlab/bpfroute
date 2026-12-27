@@ -401,8 +401,8 @@ void shadowsocks_run(void)
 		if (!r->pid)
 			become(r, self);
 		if (r->pid < 0) {
-			pr_warn_ratelimited("failed to fork: %s",
-					    strerror(errno));
+			pr_ratelimited(LOG_WARNING, "failed to fork: %s",
+				       strerror(errno));
 			r->pid = 0;
 			r->again = now() + 5;
 		}

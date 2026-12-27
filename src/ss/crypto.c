@@ -7,7 +7,7 @@
 #include <openssl/crypto.h>
 #include "blake3.h"
 #include "crypto.h"
-#include "log.h"
+#include "lib/log.h"
 
 static EVP_CIPHER *gcm, *ecb;
 static struct blake3_context subkey;

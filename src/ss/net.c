@@ -11,7 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include "confine.h"
-#include "log.h"
+#include "lib/log.h"
 #include "net.h"
 
 int starter = -1;
@@ -37,8 +37,8 @@ const char *show(const struct sockaddr_in6 *a)
 void set(int fd, int level, int option, int value)
 {
 	if (setsockopt(fd, level, option, &value, sizeof(value)))
-		pr_warn_ratelimited("setsockopt %d %d: %s", level, option,
-				    strerror(errno));
+		pr_ratelimited(LOG_WARNING, "setsockopt %d %d: %s", level,
+			       option, strerror(errno));
 }
 
 int net_socket(int type)

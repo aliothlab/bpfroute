@@ -19,7 +19,7 @@
 #include <sys/uio.h>
 #include "conf.h"
 #include "dns.h"
-#include "log.h"
+#include "lib/log.h"
 #include "loop.h"
 #include "net.h"
 #include "origin.h"
@@ -149,8 +149,8 @@ static void reset(struct conn *c)
 
 static void refuse(struct conn *c, refusal why)
 {
-	pr_info_ratelimited("server %s: refused %s: %s", c->server->name,
-			    show(&c->peer), why);
+	pr_ratelimited(LOG_INFO, "server %s: refused %s: %s", c->server->name,
+		       show(&c->peer), why);
 	reset(c);
 }
 
@@ -410,9 +410,9 @@ static bool pump_open(struct conn *c)
 	if (r < RESPONSE_FIRST || !c->seal.started ||
 	    response_first(&c->client->key, c->request.salt, &f->aead, scratch,
 			   &next)) {
-		pr_info_ratelimited(
-			"client %s: %s does not answer as it should",
-			c->client->name, show(&c->client->server));
+		pr_ratelimited(LOG_INFO,
+			       "client %s: %s does not answer as it should",
+			       c->client->name, show(&c->client->server));
 		return false;
 	}
 	f->started = true;
@@ -464,8 +464,9 @@ static void settle(struct conn *c, bool ok)
 
 static void no_server(struct conn *c, int err)
 {
-	pr_warn_ratelimited("client %s: cannot reach %s: %s", c->client->name,
-			    show(&c->client->server), strerror(err));
+	pr_ratelimited(LOG_WARNING, "client %s: cannot reach %s: %s",
+		       c->client->name, show(&c->client->server),
+		       strerror(err));
 	reset(c);
 }
 
@@ -499,7 +500,7 @@ static bool dial(struct conn *c, const struct sockaddr_in6 *to)
 
 	w->fd = net_socket(SOCK_STREAM);
 	if (w->fd < 0) {
-		pr_warn_ratelimited("socket: %s", strerror(errno));
+		pr_ratelimited(LOG_WARNING, "socket: %s", strerror(errno));
 		return false;
 	}
 	setup(w->fd);
@@ -836,7 +837,8 @@ static void accept_ready(struct watch *w, uint32_t events)
 		}
 		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
 		    errno == ENOMEM) {
-			pr_warn_ratelimited("accept4: %s", strerror(errno));
+			pr_ratelimited(LOG_WARNING, "accept4: %s",
+				       strerror(errno));
 			watch_set(w, 0);
 			timer_set(&full, &l->timer);
 		}

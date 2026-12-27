@@ -9,7 +9,7 @@
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 #include <sys/socket.h>
-#include "log.h"
+#include "lib/log.h"
 #include "neigh.h"
 
 static int nl = -1;
@@ -54,7 +54,8 @@ static bool ask(struct message *m, size_t body, unsigned short type,
 	do {
 		n = recv(nl, m, sizeof(*m), MSG_DONTWAIT);
 		if (n < 0) {
-			pr_warn_ratelimited("recv: %s", strerror(errno));
+			pr_ratelimited(LOG_WARNING, "recv: %s",
+				       strerror(errno));
 			return false;
 		}
 	} while (!NLMSG_OK(&m->h, n) || m->h.nlmsg_seq != seq);

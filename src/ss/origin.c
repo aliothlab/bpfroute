@@ -4,7 +4,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include "conf.h"
-#include "log.h"
+#include "lib/log.h"
 #include "neigh.h"
 #include "origin.h"
 
@@ -24,7 +24,7 @@ static bool declare(int fd, int option, const void *value, socklen_t n)
 {
 	if (!setsockopt(fd, SOL_BPFROUTE, option, value, n))
 		return true;
-	pr_warn_ratelimited("not taken: %s", strerror(errno));
+	pr_ratelimited(LOG_WARNING, "not taken: %s", strerror(errno));
 	return false;
 }
 

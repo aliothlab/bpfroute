@@ -9,12 +9,19 @@ LDFLAGS ?= -Wl,-z,relro,-z,now
 WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
        -Wold-style-definition -Wundef -Wvla
 
+INCLUDE = -iquote src
+ALL_CFLAGS = $(INCLUDE) $(CPPFLAGS) $(CFLAGS) $(WARN)
+
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
 
-SOURCES = $(wildcard src/*.c)
+# what both programs use
+LIB_SOURCES = $(wildcard src/lib/*.c)
+LIB_HEADERS = $(wildcard src/lib/*.h)
+
+SOURCES = $(wildcard src/*.c) $(LIB_SOURCES)
 HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) src/bpf/abi.h \
-	  src/bpf/origin.h
+	  src/bpf/origin.h $(LIB_HEADERS)
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
 BPF = data socket host lan proxy older unix unit query
 
@@ -22,17 +29,17 @@ all: bpfroute shadowsocks
 
 bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 	  src/monitor.html
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
+	$(CC) $(ALL_CFLAGS) -DVERSION='"$(VERSION)"' \
 		-DSHADOWSOCKS='"$(PREFIX)/lib/bpfroute/shadowsocks"' \
 		-fPIE $(SOURCES) -o $@ \
 		$(LDFLAGS) -pie -lbpf -lsystemd
 
 # a program of its own, which bpfroute runs as other users
-SS_SOURCES = $(wildcard src/ss/*.c)
-SS_HEADERS = $(wildcard src/ss/*.h) src/bpf/origin.h
+SS_SOURCES = $(wildcard src/ss/*.c) $(LIB_SOURCES)
+SS_HEADERS = $(wildcard src/ss/*.h) src/bpf/origin.h $(LIB_HEADERS)
 
 shadowsocks: $(SS_SOURCES) $(SS_HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DVERSION='"$(VERSION)"' \
+	$(CC) $(ALL_CFLAGS) -DVERSION='"$(VERSION)"' \
 		-fPIE $(SS_SOURCES) -o $@ $(LDFLAGS) -pie -lcrypto
 
 src/bpfroute.skel.h: $(BPF:%=src/bpf/%.o)
@@ -71,27 +78,27 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/ss/unit
 	test/ss/conf.sh ./shadowsocks
 
-test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/conf.c src/log.c
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/conf.c src/lib/log.c
 test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/hosts.c
-test/unit/hosts-check: src/hosts.c src/conf.c src/log.c
-test/unit/table-check: src/table.c src/log.c
+test/unit/hosts-check: src/hosts.c src/conf.c src/lib/log.c
+test/unit/table-check: src/table.c src/lib/log.c
 test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/cache.c src/log.c src/entry.c src/publish.c \
+test/unit/dns-check: src/cache.c src/lib/log.c src/entry.c src/publish.c \
 		      src/records.c src/stats.c
 test/unit/dns-check: LDLIBS = -lbpf
 
 # these include what they check
 test/unit/records-check: INCLUDED = src/records.c
 test/unit/dns-check: INCLUDED = src/dns.c
-test/unit/log-check: INCLUDED = src/log.c
+test/unit/log-check: INCLUDED = src/lib/log.c
 test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/records-check: src/records.c
 test/unit/dns-check: src/dns.c
-test/unit/log-check: src/log.c
+test/unit/log-check: src/lib/log.c
 test/unit/sweep-check: src/sweep.c
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
+	$(CC) $(ALL_CFLAGS) $(SANITIZE:%=-fsanitize=%) \
 		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
 
 SS_PARTS = $(filter-out $(addprefix src/ss/,main.c tcp.c udp.c where.c), \
@@ -100,19 +107,20 @@ SS_SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	 -fno-sanitize-recover=undefined
 
 test/ss/unit: test/ss/unit.c $(SS_PARTS) $(SS_HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(SANITIZE:%=-fsanitize=%) \
+	$(CC) $(ALL_CFLAGS) $(SANITIZE:%=-fsanitize=%) \
 		$< $(SS_PARTS) -o $@ $(LDFLAGS) -lcrypto
 
-test/ss/confine: test/ss/confine.c src/ss/confine.c src/ss/log.c $(SS_HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@ $(LDFLAGS)
+test/ss/confine: test/ss/confine.c src/ss/confine.c src/lib/log.c $(SS_HEADERS)
+	$(CC) $(ALL_CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS)
 
 test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
-	$(CLANG) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
+	$(CLANG) $(INCLUDE) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
 		-lcrypto
 
 # finds its own memory errors, and at SIGUSR1 what it has lost
 shadowsocks-san: $(SS_SOURCES) test/ss/leak.c $(SS_HEADERS)
-	$(CC) $(SS_SAN) $(WARN) -DSANITIZED -DVERSION='"$(VERSION)"' $(SS_SOURCES) \
+	$(CC) $(INCLUDE) $(SS_SAN) $(WARN) -DSANITIZED \
+		-DVERSION='"$(VERSION)"' $(SS_SOURCES) \
 		test/ss/leak.c -o $@ -lcrypto
 
 test/ss/origin.bpf.o: test/ss/origin.bpf.c src/bpf/origin.h
@@ -159,7 +167,7 @@ test/bpf/prog: test/bpf/prog.c src/table.c src/entry.c src/publish.c \
 	       src/stats.c \
 	       src/bpfroute.skel.h src/not_ready.skel.h test/bpf/race.skel.h \
 	       $(HEADERS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Wno-missing-field-initializers \
+	$(CC) $(ALL_CFLAGS) -Wno-missing-field-initializers \
 		$(filter %.c,$^) -o $@ $(LDFLAGS) -lbpf
 
 install: bpfroute shadowsocks
