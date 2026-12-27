@@ -598,6 +598,11 @@ static void second(struct conn *c, uint8_t *p, size_t n)
 
 /* ---- salts of the last minute, SIP022 3.1.4 ---- */
 
+/* A second more than that: times are counted in whole ones, so what is TS_MAX
+ * ahead when it comes is still in time in the last of them.
+ */
+#define SALT_MS ((2 * TS_MAX + 1) * 1000)
+
 struct salt {
 	struct timer timer;
 	struct salt *chain;
@@ -605,7 +610,7 @@ struct salt {
 };
 
 static void forget(struct timer *t);
-static struct timers salts = { .ms = 2 * TS_MAX * 1000, .fire = forget };
+static struct timers salts = { .ms = SALT_MS, .fire = forget };
 static struct salt *seen[4096];
 
 /* They are random, so any part of them is a hash. */

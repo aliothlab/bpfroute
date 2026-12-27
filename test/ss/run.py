@@ -394,6 +394,16 @@ def replay():
     b, late = tcp("device", SERVER), time.time() - taken
     b.sendall(early)
     ok("RP-05", first == b"x" and how_it_ends(b) == (b"", "reset") and late < 59, f"a request with the time of 29 s later, again {late:.1f} s after it")
+    # the first and the last moment that a time of whole seconds is in time
+    time.sleep(1.02 - time.time() % 1)
+    early, s, salt = wire.request(KEY, (T4, 7), b"x", ts=30)
+    a, taken = tcp("device", SERVER), time.time()
+    a.sendall(early)
+    first = a.recv(4096)
+    time.sleep(taken + 60.5 - time.time())
+    b, late = tcp("device", SERVER), time.time() - taken
+    b.sendall(early)
+    ok("RP-14", first and how_it_ends(b) == (b"", "reset") and late < 60.9, f"a request with the time of 30 s later, again {late:.1f} s after it")
 
 
 # ---- server, UDP ----
