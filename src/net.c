@@ -50,8 +50,12 @@ struct routing routing;
 static struct told told[MAX_IFACES];
 static struct iface ifaces[MAX_IFACES];
 static __u32 gen = 1;
-static time_t retry;
-static bool routing_lost;
+static void retry(struct timer *t);
+static void restore(struct timer *t);
+static struct timers retries = { .ms = NET_RETRY * 1000, .fire = retry };
+/* once, when all has been read that there is to read */
+static struct timers settled = { .ms = 0, .fire = restore };
+static struct timer again, lost;
 static bool routing_failed;
 
 int nl_open(int protocol, __u32 groups)
@@ -228,7 +232,7 @@ static void ensure_routing(void)
 		ok &= request(RTM_NEWRULE, families[i], &routing) &&
 		      request(RTM_NEWROUTE, families[i], &routing);
 	if (!ok)
-		retry = now() + NET_RETRY;
+		timer_set(&retries, &again);
 	routing_failed = !ok;
 }
 
@@ -261,7 +265,7 @@ static void on_rule(struct nlmsghdr *h)
 			memcpy(&mark, RTA_DATA(a), sizeof(mark));
 	}
 	if (priority == routing.priority && mark == routing.mark)
-		routing_lost = true;
+		timer_set(&settled, &lost);
 }
 
 static void on_route(struct nlmsghdr *h)
@@ -275,7 +279,7 @@ static void on_route(struct nlmsghdr *h)
 		if (a->rta_type == RTA_TABLE)
 			memcpy(&table, RTA_DATA(a), sizeof(table));
 	if (table == routing.table)
-		routing_lost = true;
+		timer_set(&settled, &lost);
 }
 
 static void nl_dump(int type);
@@ -387,7 +391,7 @@ static void on_link(struct nlmsghdr *h)
 	if (m->ifi_family != AF_UNSPEC)
 		return;
 	if (m->ifi_index == LOOPBACK_IFINDEX && !(h->nlmsg_flags & NLM_F_MULTI))
-		routing_lost = true;
+		timer_set(&settled, &lost);
 	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
 		if (a->rta_type == IFLA_IFNAME)
 			name = RTA_DATA(a);
@@ -463,7 +467,7 @@ static void on_link(struct nlmsghdr *h)
 		return;
 	}
 	forget_iface(ifc);
-	retry = now() + NET_RETRY;
+	timer_set(&retries, &again);
 	iface_log(warn_once(m->ifi_index, WARNED_FAILED) ? LOG_WARNING :
 							   LOG_DEBUG,
 		  name, "failed to attach: %s, retrying every %d s",
@@ -637,7 +641,7 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 			"netlink receive buffer overrun, reading everything again");
 		resync_addrs();
 		resync_links();
-		routing_lost = true;
+		timer_set(&settled, &lost);
 		exits_lost();
 		return true;
 	}
@@ -683,11 +687,12 @@ static void nl_dump(int type)
 	} while (interrupted && ++tries < 5);
 }
 
-static void on_netlink_ready(struct source *src)
+static void on_changes(struct watch *w, uint32_t events)
 {
 	bool interrupted;
 
-	nl_read(src->fd, MSG_DONTWAIT, &interrupted);
+	(void)events;
+	nl_read(w->fd, MSG_DONTWAIT, &interrupted);
 }
 
 static int nl_watch(void)
@@ -707,20 +712,17 @@ static int nl_watch(void)
 	return fd;
 }
 
-static struct source changes = { on_netlink_ready, -1 };
-
-static void update_exits(void)
-{
-	if (!exits_update())
-		retry = now() + NET_RETRY;
-}
+static struct watch changes = { .fd = -1, .ready = on_changes };
 
 void net_watch(void)
 {
+	timers_add(&retries);
+	timers_add(&settled);
 	changes.fd = nl_watch();
-	loop_add(&changes);
+	if (!watch_set(&changes, EPOLLIN))
+		die("netlink: %s", strerror(errno));
 	ensure_routing();
-	update_exits();
+	exits_start();
 }
 
 void net_addrs(void)
@@ -753,23 +755,15 @@ void net_links(void)
 	if_freenameindex(links);
 }
 
-/* What was not to be had at once is tried again; true while there is some. */
-bool net_repair(void)
+static void restore(struct timer *t)
 {
-	bool waiting;
+	(void)t;
+	ensure_routing();
+}
 
-	if (routing_lost) {
-		routing_lost = false;
-		ensure_routing();
-	}
-	if (retry && now() >= retry) {
-		retry = 0;
-		resync_links();
-		ensure_routing();
-		exits_lost();
-	}
-	waiting = exits_changed();
-	if (waiting)
-		update_exits();
-	return retry || waiting;
+static void retry(struct timer *t)
+{
+	(void)t;
+	resync_links();
+	ensure_routing();
 }

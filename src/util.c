@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The event loop of the daemon, and what is said of addresses in more than one
- * file.
- */
+/* What is said of addresses in more than one file. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -9,52 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/epoll.h>
 #include "daemon.h"
-
-static int epfd = -1;
-
-time_t now(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec;
-}
-
-void loop_init(void)
-{
-	epfd = epoll_create1(EPOLL_CLOEXEC);
-	if (epfd < 0)
-		die("epoll: %s", strerror(errno));
-}
-
-void loop_wait(int timeout)
-{
-	struct epoll_event events[16];
-	int i, n = epoll_wait(epfd, events, 16, timeout);
-
-	if (n < 0 && errno != EINTR)
-		die("epoll: %s", strerror(errno));
-	for (i = 0; i < n; i++) {
-		struct source *src = events[i].data.ptr;
-
-		src->ready(src);
-	}
-}
-
-void loop_add(struct source *src)
-{
-	struct epoll_event ev = { .events = EPOLLIN, .data.ptr = src };
-
-	if (epoll_ctl(epfd, EPOLL_CTL_ADD, src->fd, &ev))
-		die("epoll: %s", strerror(errno));
-}
-
-void loop_del(struct source *src)
-{
-	epoll_ctl(epfd, EPOLL_CTL_DEL, src->fd, NULL);
-}
 
 bool is_v4(const struct ip *ip)
 {

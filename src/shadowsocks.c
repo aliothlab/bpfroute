@@ -47,12 +47,14 @@ struct role {
 	uid_t uid;
 	gid_t gid;
 	pid_t pid;
-	time_t since;
-	time_t again;
+	int64_t since;
+	struct timers clock; /* as this one alone waits for differing times */
+	struct timer again;
 };
 
 static void put_servers(int fd);
 static void put_clients(int fd);
+static void start_again(struct timer *t);
 
 static struct role roles[] = {
 	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
@@ -129,8 +131,7 @@ static void put_clients(int fd)
  * This process has both ends of the pipe, the client that runs reads from it.
  */
 static int addresses = -1;
-static struct source hosts = { .fd = -1 };
-static time_t look_again;
+static struct watch hosts = { .fd = -1 };
 
 static void tell_client(void)
 {
@@ -201,21 +202,30 @@ static void look_up(void)
 		tell_client();
 }
 
+static void look_up_again(struct timer *t)
+{
+	(void)t;
+	look_up();
+}
+
 /* A file that has been written, or that has come whole. One that is made is
  * empty at first, and an editor may take the old one away before it writes the
  * new one: then a moment later is early enough.
  */
 #define COMPLETE (IN_CLOSE_WRITE | IN_MOVED_TO | IN_Q_OVERFLOW)
 #define UNDERWAY (IN_CREATE | IN_DELETE | IN_MOVED_FROM)
+static struct timers underway = { .ms = 1000, .fire = look_up_again };
+static struct timer look_again;
 
-static void on_hosts(struct source *src)
+static void on_hosts(struct watch *w, uint32_t events)
 {
 	char buf[4096] __attribute__((aligned(alignof(struct inotify_event))));
 	const struct inotify_event *e;
 	uint32_t what = 0;
 	ssize_t n, i;
 
-	while ((n = read(src->fd, buf, sizeof(buf))) > 0)
+	(void)events;
+	while ((n = read(w->fd, buf, sizeof(buf))) > 0)
 		for (i = 0; i < n; i += sizeof(*e) + e->len) {
 			e = (const void *)(buf + i);
 			if (e->mask & IN_Q_OVERFLOW ||
@@ -224,9 +234,8 @@ static void on_hosts(struct source *src)
 		}
 	if (what & COMPLETE)
 		look_up();
-	/* at least a second, by a clock of whole ones */
 	if (what & UNDERWAY)
-		look_again = now() + 2;
+		timer_set(&underway, &look_again);
 }
 
 /* An editor puts another file in the place of the old one, so it is the
@@ -245,13 +254,14 @@ static void watch_hosts(void)
 		die("pipe: %s", strerror(errno));
 	roles[1].given = fds[0];
 	addresses = fds[1];
-	hosts = (struct source){ on_hosts,
-				 inotify_init1(IN_CLOEXEC | IN_NONBLOCK) };
+	hosts = (struct watch){ .fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK),
+				.ready = on_hosts };
 	if (hosts.fd < 0 ||
 	    inotify_add_watch(hosts.fd, HOSTS_DIR,
-			      IN_CLOSE_WRITE | IN_MOVED_TO | UNDERWAY) < 0)
+			      IN_CLOSE_WRITE | IN_MOVED_TO | UNDERWAY) < 0 ||
+	    !watch_set(&hosts, EPOLLIN))
 		die("inotify: " HOSTS_DIR ": %s", strerror(errno));
-	loop_add(&hosts);
+	timers_add(&underway);
 	for (o = conf.outs; o < conf.outs + conf.nouts; o++)
 		if (o->host)
 			log_server(o, false);
@@ -279,7 +289,8 @@ static void prepare(struct role *r, uid_t uid)
 	if (fcntl(r->conf, F_ADD_SEALS,
 		  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE))
 		die("memfd: %s", strerror(errno));
-	r->again = now();
+	r->clock.fire = start_again;
+	timers_add(&r->clock);
 }
 
 /* How new the requests were that the servers have taken, src/ss/proto.c. It stays
@@ -384,48 +395,41 @@ static void __attribute__((noreturn)) become(const struct role *r, int self)
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
 
-/* Those that are to run and do not. */
-void shadowsocks_run(void)
+static void start(struct role *r)
 {
-	struct role *r;
-	int self;
+	int self = pidfd_open(getpid(), 0);
 
-	if (look_again && now() >= look_again) {
-		look_again = 0;
-		look_up();
+	if (self < 0)
+		die("pidfd_open: %s", strerror(errno));
+	if (r == &roles[1] && r->given >= 0)
+		tell_client();
+	r->since = loop_now();
+	r->pid = fork();
+	if (!r->pid)
+		become(r, self);
+	if (r->pid < 0) {
+		pr_ratelimited(LOG_WARNING,
+			       "failed to fork %s: %s, retrying in 5 s",
+			       r->name, strerror(errno));
+		r->pid = 0;
+		r->clock.ms = 5000;
+		timer_set(&r->clock, &r->again);
 	}
-	for (r = roles; r < end; r++) {
-		if (!r->again || now() < r->again)
-			continue;
-		self = pidfd_open(getpid(), 0);
-		if (self < 0)
-			die("pidfd_open: %s", strerror(errno));
-		if (r == &roles[1] && r->given >= 0)
-			tell_client();
-		r->since = now();
-		r->again = 0;
-		r->pid = fork();
-		if (!r->pid)
-			become(r, self);
-		if (r->pid < 0) {
-			pr_ratelimited(LOG_WARNING,
-				       "failed to fork %s: %s, retrying in 5 s",
-				       r->name, strerror(errno));
-			r->pid = 0;
-			r->again = now() + 5;
-		}
-		close(self);
-	}
+	close(self);
 }
 
-bool shadowsocks_waiting(void)
+static void start_again(struct timer *t)
+{
+	start(container_of(t, struct role, again));
+}
+
+void shadowsocks_run(void)
 {
 	struct role *r;
 
 	for (r = roles; r < end; r++)
-		if (r->again)
-			return true;
-	return look_again;
+		if (r->uid)
+			start(r);
 }
 
 /* Without a client what is meant for it is refused, so it is always started
@@ -440,9 +444,10 @@ bool shadowsocks_exited(pid_t pid, int status)
 	for (r = roles; r < end; r++) {
 		if (r->pid != pid)
 			continue;
-		wait = now() - r->since >= 10 ? 1 : 5;
+		wait = loop_now() - r->since >= 10000 ? 1 : 5;
 		r->pid = 0;
-		r->again = now() + wait;
+		r->clock.ms = wait * 1000;
+		timer_set(&r->clock, &r->again);
 		pr_warn("%s %s, restarting in %d s", r->name,
 			child_status_str(status, text), wait);
 		return true;

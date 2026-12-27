@@ -135,7 +135,7 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_OUTBOUND, name, OUT_NAME);
 
 | 文件 | |
 | --- | --- |
-| `main.c` `conf.c` `loop.c` `net.c` | 启动；配置；epoll 和定时器；监听、地址检查、辅助进程。日志用 `src/lib/log.c`，和守护进程同一份 |
+| `main.c` `conf.c` `net.c` | 启动；配置；监听、地址检查、辅助进程。日志和事件循环在 `src/lib/`，和守护进程同一份 |
 | `confine.c` | 沙箱 |
 | `tcp.c` `udp.c` | 服务端和客户端 |
 | `proto.c` | 报文的格式：只处理内存，不碰套接字，模糊测试测它 |

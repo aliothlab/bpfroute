@@ -131,9 +131,20 @@ bool entries_each(int fd, size_t key_size, size_t value_size,
 	return true;
 }
 
-time_t now(void)
+int64_t loop_now(void)
 {
-	return NOW;
+	return NOW * 1000;
+}
+
+void timers_add(struct timers *q)
+{
+	(void)q;
+}
+
+void timer_set(struct timers *q, struct timer *t)
+{
+	(void)q;
+	(void)t;
 }
 
 void log_die(const char *fmt, ...)

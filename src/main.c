@@ -31,8 +31,10 @@
 
 struct conf conf;
 static pid_t watcher;
-static time_t watching;
-static time_t watch_again;
+static int64_t watching;
+static void run_monitor(struct timer *t);
+static struct timers rest = { .ms = 5000, .fire = run_monitor };
+static struct timer watch_again;
 
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
@@ -47,24 +49,25 @@ static int libbpf_print(enum libbpf_print_level level, const char *fmt,
 
 static void on_monitor_exited(int status)
 {
-	bool again = now() - watching >= 10;
+	bool again = loop_now() - watching >= 10000;
 	char text[CHILD_STATUS];
 
 	dns_notes(-1);
 	watcher = 0;
 	if (again)
-		watch_again = now() + 5;
+		timer_set(&rest, &watch_again);
 	log_line(again ? LOG_WARNING : LOG_ERR, "monitor: %s, %s",
 		 child_status_str(status, text),
 		 again ? "restarting in 5 s" : "not restarting");
 }
 
-static void on_signal(struct source *src)
+static void on_signal(struct watch *w, uint32_t events)
 {
 	struct signalfd_siginfo si;
 	int status;
 
-	if (read(src->fd, &si, sizeof(si)) != sizeof(si))
+	(void)events;
+	if (read(w->fd, &si, sizeof(si)) != sizeof(si))
 		return;
 	if (si.ssi_signo == SIGINT) {
 		pr_info("received SIGINT, shutting down");
@@ -90,7 +93,7 @@ static void on_signal(struct source *src)
 
 static void watch_signals(void)
 {
-	static struct source signals = { on_signal, -1 };
+	static struct watch signals = { .fd = -1, .ready = on_signal };
 	sigset_t mask;
 
 	sigemptyset(&mask);
@@ -102,25 +105,23 @@ static void watch_signals(void)
 	signals.fd = signalfd(-1, &mask, SFD_CLOEXEC);
 	if (signals.fd < 0)
 		die("signalfd: %s", strerror(errno));
-	loop_add(&signals);
+	if (!watch_set(&signals, EPOLLIN))
+		die("signalfd: %s", strerror(errno));
 }
 
-static void run_monitor(void)
+static void run_monitor(struct timer *t)
 {
-	if (!watch_again || now() < watch_again)
-		return;
-	watch_again = 0;
+	(void)t;
 	watcher = monitor_start(bpf_map__fd(skel->maps.flow_events),
 				prog_release);
 	if (watching)
 		prog_find_listeners();
-	watching = now();
+	watching = loop_now();
 }
 
 static void __attribute__((noreturn)) run(const char *config)
 {
 	struct utsname os;
-	time_t swept;
 
 	mallopt(M_MMAP_THRESHOLD, MAPPED_FROM);
 	log_set_level(conf_log_level(config));
@@ -136,6 +137,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	log_set_level(conf.log_level);
 	shadowsocks_init();
 	prog_load(config);
+	loop_tick();
 	net_watch();
 	prog_watch_wakeups();
 	prog_attach_all();
@@ -143,28 +145,18 @@ static void __attribute__((noreturn)) run(const char *config)
 	/* only now: until here the rules of the last run hold, and what they send
 	 * to a port may not be what the client there takes now
 	 */
+	loop_tick();
 	shadowsocks_run();
 	malloc_trim(0);
 	starting = false;
-	watch_again = conf.monitor.port ? now() : 0;
 	pr_info("ready");
 	sd_notify(0, "READY=1");
 
-	swept = now();
-	for (;;) {
-		run_monitor();
-		shadowsocks_run();
-		loop_wait(net_repair() || dns_waiting() || watch_again ||
-					  shadowsocks_waiting() ?
-				  1000 :
-				  SWEEP_EVERY * 1000);
-		if (dns_waiting())
-			dns_expire();
-		if (now() - swept >= SWEEP_EVERY) {
-			sweep(false);
-			swept = now();
-		}
-	}
+	timers_add(&rest);
+	if (conf.monitor.port)
+		run_monitor(NULL);
+	sweep_start();
+	loop_run();
 }
 
 int main(int argc, char **argv)

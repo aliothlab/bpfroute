@@ -11,7 +11,7 @@
 #include "crypto.h"
 #include "dns.h"
 #include "lib/log.h"
-#include "loop.h"
+#include "lib/loop.h"
 #include "neigh.h"
 #include "net.h"
 #include "where.h"

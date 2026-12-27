@@ -5,10 +5,10 @@
 
 #include <stddef.h>
 #include <sys/types.h>
-#include <time.h>
 #include <arpa/inet.h>
 #include "conf.h"
 #include "lib/log.h"
+#include "lib/loop.h"
 
 /* an IPv4 address is kept as an IPv4-mapped IPv6 one */
 #define MAPPED htonl(0xffff)
@@ -19,21 +19,6 @@
 /* what belongs to the configuration in use alone */
 #define CONFIG_DIR PIN_DIR "/config"
 #define CGROUP "/sys/fs/cgroup"
-
-#define container_of(ptr, type, member) \
-	((type *)((char *)(ptr) - offsetof(type, member)))
-
-struct source {
-	void (*ready)(struct source *src);
-	int fd;
-};
-
-void loop_add(struct source *src);
-void loop_del(struct source *src);
-time_t now(void);
-
-void loop_init(void);
-void loop_wait(int timeout);
 
 bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
@@ -79,8 +64,6 @@ struct dns_note {
 
 __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes);
 void dns_share_port(void);
-bool dns_waiting(void);
-void dns_expire(void);
 void dns_child_exited(pid_t pid, int status);
 void dns_in_child(void (*release)(void));
 void dns_notes(int fd);
@@ -88,7 +71,6 @@ void dns_notes(int fd);
 /* the two processes beside this one, see shadowsocks.c */
 void shadowsocks_init(void);
 void shadowsocks_run(void);
-bool shadowsocks_waiting(void);
 bool shadowsocks_exited(pid_t pid, int status);
 
 pid_t monitor_start(int seen, void (*release)(void));

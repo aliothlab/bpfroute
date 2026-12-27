@@ -16,4 +16,7 @@ bool sweep_open(int local_addrs);
 /* full: a table that is full loses more than what has served its time. */
 void sweep(bool full);
 
+/* From now on, time and again. */
+void sweep_start(void);
+
 #endif

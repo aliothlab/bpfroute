@@ -398,7 +398,9 @@ static void each_over(void *ctx, const void *key, const void *value)
 
 static void sweep_table(__u32 table, bool full)
 {
-	struct pass p = { .table = table, .now = now(), .count = full };
+	struct pass p = { .table = table,
+			  .now = loop_now() / 1000,
+			  .count = full };
 	size_t key = tables[table].key_size, value = tables[table].value_size;
 	bool ok = entries_each(fds[table], key, value, each_use, &p);
 
@@ -422,6 +424,23 @@ static void sweep_table(__u32 table, bool full)
 	free(p.queries);
 	free(p.uses);
 	free(p.limits);
+}
+
+static void again(struct timer *t);
+static struct timers every = { .ms = SWEEP_EVERY * 1000, .fire = again };
+
+static void again(struct timer *t)
+{
+	sweep(false);
+	timer_set(&every, t);
+}
+
+void sweep_start(void)
+{
+	static struct timer next;
+
+	timers_add(&every);
+	timer_set(&every, &next);
 }
 
 void sweep(bool full)

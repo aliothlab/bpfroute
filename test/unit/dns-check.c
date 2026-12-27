@@ -9,21 +9,6 @@ struct conf conf;
 static int failed;
 static __u8 m[65536];
 
-void loop_add(struct source *src)
-{
-	(void)src;
-}
-
-void loop_del(struct source *src)
-{
-	(void)src;
-}
-
-time_t now(void)
-{
-	return 0;
-}
-
 bool is_v4(const struct ip *ip)
 {
 	return !ip->a[0] && !ip->a[1] && ip->a[2] == MAPPED;

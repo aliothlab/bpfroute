@@ -83,7 +83,7 @@ test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check: src/hosts.c
 test/unit/hosts-check: src/hosts.c src/conf.c src/lib/log.c
 test/unit/table-check: src/table.c src/lib/log.c
 test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/cache.c src/child.c src/lib/log.c src/entry.c src/publish.c \
+test/unit/dns-check: src/cache.c src/child.c src/lib/log.c src/lib/loop.c src/entry.c src/publish.c \
 		      src/records.c src/stats.c
 test/unit/dns-check: LDLIBS = -lbpf
 

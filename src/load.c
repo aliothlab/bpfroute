@@ -754,9 +754,10 @@ static int on_wakeup(void *ctx, void *data, size_t size)
 	return 0;
 }
 
-static void on_wakeups_ready(struct source *src)
+static void on_wakeups(struct watch *w, uint32_t events)
 {
-	(void)src;
+	(void)w;
+	(void)events;
 	ring_buffer__consume(wakeups);
 	if (bound)
 		run(udp_iter);
@@ -872,12 +873,13 @@ void prog_unload(void)
 /* The sockets that proxies bind from now on, and tables that are full. */
 void prog_watch_wakeups(void)
 {
-	static struct source woken = { on_wakeups_ready, -1 };
+	static struct watch woken = { .fd = -1, .ready = on_wakeups };
 
 	wakeups = ring_buffer__new(bpf_map__fd(skel->maps.wakeups), on_wakeup,
 				   NULL, NULL);
 	if (!wakeups)
 		die("ring buffer: %s", strerror(errno));
 	woken.fd = ring_buffer__epoll_fd(wakeups);
-	loop_add(&woken);
+	if (!watch_set(&woken, EPOLLIN))
+		die("ring buffer: %s", strerror(errno));
 }

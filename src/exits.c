@@ -104,7 +104,7 @@ struct link {
 	struct exit said;
 	int told;
 	bool told_filter;
-	time_t no_router[2];
+	struct timer no_router[2];
 	bool told_router[2];
 };
 
@@ -120,7 +120,14 @@ static struct owned {
 static size_t naddrs;
 static struct prefix lans[PREFIXES_MAX];
 static size_t nlans;
-static bool changed;
+static void adapt(struct timer *t);
+static void no_router(struct timer *t);
+/* once, when all has been read that rtnetlink had to tell */
+static struct timers changed = { .ms = 0, .fire = adapt };
+static struct timers retries = { .ms = NET_RETRY * 1000, .fire = adapt };
+/* a router may take its time to say that it is there */
+static struct timers routers = { .ms = ROUTER_DELAY * 1000, .fire = no_router };
+static struct timer change, retrying;
 /* that was said, and is not said again with every try */
 static bool failed;
 /* until then nothing is removed that the programs before may need */
@@ -923,18 +930,26 @@ static void look_for_router(int i, int family, const struct ways *want)
 	     n++)
 		;
 	if (n < want->n || !l->up || !has_address(l, family)) {
-		l->no_router[f] = 0;
+		timer_stop(&routers, &l->no_router[f]);
 		l->told_router[f] = false;
-		return;
+	} else if (!l->told_router[f] && !l->no_router[f].at) {
+		timer_set(&routers, &l->no_router[f]);
 	}
-	if (!l->no_router[f])
-		l->no_router[f] = now();
-	if (l->told_router[f] || now() - l->no_router[f] < ROUTER_DELAY)
-		return;
-	l->told_router[f] = true;
-	outbound_log(LOG_WARNING, exits[i].name,
-		     "no %s default route through %s", name_of(family),
-		     exits[i].oifname);
+}
+
+static void no_router(struct timer *t)
+{
+	int i, f;
+
+	for (i = 0; i < OUT_MAX; i++)
+		for (f = 0; f < 2; f++) {
+			if (t != &links[i].no_router[f])
+				continue;
+			links[i].told_router[f] = true;
+			outbound_log(LOG_WARNING, exits[i].name,
+				     "no %s default route through %s",
+				     name_of(families[f]), exits[i].oifname);
+		}
 }
 
 /* A router must be there before what goes by it. */
@@ -1217,40 +1232,35 @@ bool exits_any(void)
 	return false;
 }
 
-bool exits_update(void)
+static void adapt(struct timer *t)
 {
-	changed = false;
+	(void)t;
+	timer_stop(&changed, &change);
+	timer_stop(&retries, &retrying);
 	failed = exits_any() && !update_exits();
-	return !failed;
+	if (failed)
+		timer_set(&retries, &retrying);
 }
 
-/* for a router: whether to say so is seen every second */
-static bool exits_waiting(void)
+void exits_start(void)
 {
-	int i, f;
-
-	for (i = 0; i < OUT_MAX; i++)
-		for (f = 0; f < 2; f++)
-			if (links[i].no_router[f] && !links[i].told_router[f])
-				return true;
-	return false;
-}
-
-bool exits_changed(void)
-{
-	return changed || exits_waiting();
+	timers_add(&changed);
+	timers_add(&retries);
+	timers_add(&routers);
+	adapt(NULL);
 }
 
 void exits_lost(void)
 {
-	changed = true;
+	timer_set(&changed, &change);
 }
 
-void exits_noted(struct nlmsghdr *h)
+/* Whether what an exit goes by may be different now. */
+static bool concerns_exits(struct nlmsghdr *h)
 {
 	struct ifinfomsg *link = NLMSG_DATA(h);
 	struct rtmsg *r = NLMSG_DATA(h);
-	bool several = false;
+	bool several = false, changed = false;
 	__u32 table, index = 0;
 	struct rtattr *a;
 	int i, len;
@@ -1272,20 +1282,17 @@ void exits_noted(struct nlmsghdr *h)
 					exits[i].mark &&
 					!strcmp(exits[i].oifname, RTA_DATA(a));
 		}
-		return;
+		return changed;
 	case RTM_NEWADDR:
 	case RTM_DELADDR:
 		/* or one that an exit has had is with another now */
-		changed = true;
-		return;
 	case RTM_DELRULE:
-		changed = true;
-		return;
+		return true;
 	case RTM_NEWROUTE:
 	case RTM_DELROUTE:
 		break;
 	default:
-		return;
+		return false;
 	}
 	len = RTM_PAYLOAD(h);
 	table = r->rtm_table;
@@ -1305,6 +1312,13 @@ void exits_noted(struct nlmsghdr *h)
 		changed |= table == RT_TABLE_MAIN && links[i].ether &&
 			   (several || index == links[i].index);
 	}
+	return changed;
+}
+
+void exits_noted(struct nlmsghdr *h)
+{
+	if (concerns_exits(h))
+		exits_lost();
 }
 
 /* Taking away what an outbound before had. */
@@ -1471,7 +1485,7 @@ void exits_replaced(void)
 	take_away(before, exits, NULL);
 	memset(before, 0, sizeof(before));
 	replaced = true;
-	changed = true;
+	exits_lost();
 }
 
 void exits_forget(const struct exit_routing *were)

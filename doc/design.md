@@ -117,13 +117,15 @@ src/bpf/
   data.bpf.c   配置所在的全局变量
   socket.bpf.c host.bpf.c lan.bpf.c proxy.bpf.c older.bpf.c unix.bpf.c unit.bpf.c query.bpf.c
   not_ready.bpf.c   单独的一个对象：什么都没就绪时用
+src/lib/   两个程序共用
+  loop.c   一个线程等所有的描述符和定时器：没有事就睡着，没有一处定时来看
+  log.c    日志，说什么见 log.md
 src/
-  main.c   命令、信号、事件循环
+  main.c   命令、信号、子进程
   load.c   装入、替换、撤下
   net.c    netlink：接口、地址、路由规则
   exits.c  从指定接口出去的出站：它们的规则和表，断开它们的套接字
   units.c  hooks.c show.c util.c
-  log.c    日志，说什么见 log.md
   state.c  守护进程不在时留下的：钉住的表和链接、改过的系统设置
   entry.c  读内核里的程序写的哈希表  publish.c  写守护进程自己的
   sweep.c  删掉没有用了的记录，表满了让谁让位

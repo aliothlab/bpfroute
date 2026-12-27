@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+/* What a process of this project waits for: its descriptors and its timers. */
 #include <errno.h>
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "lib/log.h"
+#include "log.h"
 #include "loop.h"
 
 static int epoll = -1;
@@ -27,7 +28,7 @@ static void trim(struct timer *t)
 	malloc_trim(0);
 }
 
-static void tick(void)
+void loop_tick(void)
 {
 	struct timespec ts;
 
@@ -40,7 +41,7 @@ void loop_init(void)
 	epoll = epoll_create1(EPOLL_CLOEXEC);
 	if (epoll < 0)
 		die("epoll_create1: %s", strerror(errno));
-	tick();
+	loop_tick();
 	timers_add(&trims);
 }
 
@@ -132,7 +133,7 @@ void loop_once(int64_t ms)
 	n = epoll_wait(epoll, ev, 64, ms);
 	if (n < 0 && errno != EINTR)
 		die("epoll_wait: %s", strerror(errno));
-	tick();
+	loop_tick();
 	for (i = 0; i < n; i++) {
 		w = ev[i].data.ptr;
 		/* closed or stopped by one of those before it */

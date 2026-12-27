@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/* One thread waits for all that a process has to do, in both programs. */
 #ifndef LOOP_H
 #define LOOP_H
 
@@ -7,8 +8,8 @@
 #include <stdint.h>
 #include <sys/epoll.h>
 
-#define container_of(p, type, member) \
-	((type *)((char *)(p) - offsetof(type, member)))
+#define container_of(ptr, type, member) \
+	((type *)((char *)(ptr) - offsetof(type, member)))
 
 /* A descriptor that is waited for as long as events is not 0. Level-triggered.
  */
@@ -49,6 +50,8 @@ void loop_free(struct garbage *g, void *p);
 
 /* Milliseconds, as of the last time something happened. */
 int64_t loop_now(void);
+/* That was long ago: this process did something else before it came to wait. */
+void loop_tick(void);
 void timers_add(struct timers *q);
 /* From now on; one that is set already starts again. */
 void timer_set(struct timers *q, struct timer *t);

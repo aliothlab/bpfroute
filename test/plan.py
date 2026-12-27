@@ -81,7 +81,7 @@ said = []
 for path in sources:
     text = path.read_text()
     prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
-    own = "shadowsocks: " if path.parent.name == "ss" else ""
+    own = {"ss": "shadowsocks: ", "lib": "(?:shadowsocks: )?"}.get(path.parent.name, "")
     for call in calls.finditer(text) if path.suffix == ".c" else ():
         args = arguments(text[call.end():])
         literal = next((a.strip() for a in args if '"' in a), None)
@@ -90,7 +90,7 @@ for path in sources:
         level = next((m[1].lower() for a in args[:2] if (m := re.fullmatch(r"\s*\(?\s*LOG_(\w+)\s*", a))), None)
         named, before = objects.get(call[2], (call[1] or literal.startswith("pr_fmt("), ""))
         before = (prefix if named else "") + before
-        said.append((level or LEVELS.get(call[1]), re.compile(pattern(f'"{own}{before}"') + pattern(literal.removeprefix("pr_fmt("))),
+        said.append((level or LEVELS.get(call[1]), re.compile(own + pattern(f'"{before}"') + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
     # the tables of reasons
     for level, reason in re.findall(r'\bX\(\w+,(?: LOG_(\w+),)?[\s\\]*"([^"]*)"\)', text):

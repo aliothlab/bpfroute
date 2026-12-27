@@ -52,10 +52,10 @@ enum { TYPE_A = 1, TYPE_AAAA = 28, TYPE_SVCB = 64, TYPE_HTTPS = 65 };
 enum { SVCB_IPV4HINT = 4, SVCB_IPV6HINT = 6 };
 
 struct pending {
-	struct source src;
+	struct watch src;
+	struct timer timer;
 	struct sockaddr_in6 client;
 	struct in6_pktinfo local;
-	time_t deadline;
 	struct dns_query_src query;
 	size_t key_len;
 	__u8 key[CACHE_KEY];
@@ -80,23 +80,24 @@ struct answer {
 
 /* A child tells its answers through src before it passes them on. */
 struct child {
-	struct source src;
+	struct watch src;
 	pid_t pid;
 	struct ip client;
 	struct dns_query_src query;
 };
 
-static void on_query(struct source *src);
-static void on_connection(struct source *src);
+static void on_query(struct watch *src, uint32_t events);
+static void on_connection(struct watch *src, uint32_t events);
+static void expire(struct timer *t);
 
 static int sock_info_fd;
 static int dns_query_src_fd;
 static int flushes_fd;
 static __u32 flushes_seen;
-static struct source udp = { on_query, -1 };
-static struct source tcp = { on_connection, -1 };
+static struct watch udp = { .fd = -1, .ready = on_query };
+static struct watch tcp = { .fd = -1, .ready = on_connection };
 static struct pending pendings[MAX_PENDING];
-static int npending;
+static struct timers unanswered = { .ms = DNS_TIMEOUT * 1000, .fire = expire };
 static int nlan_pending;
 static struct child children[MAX_CHILDREN];
 static unsigned int resolver_at[OUT_MAX];
@@ -489,10 +490,8 @@ static void answer(const struct sockaddr_in6 *client,
 
 static void drop_pending(struct pending *p)
 {
-	loop_del(&p->src);
-	close(p->src.fd);
-	p->src.fd = -1;
-	npending--;
+	timer_stop(&unanswered, &p->timer);
+	watch_close(&p->src);
 	nlan_pending -= from_device(&p->query);
 }
 
@@ -534,11 +533,12 @@ static bool answers_to(const struct pending *p, size_t n)
 	       !memcmp(msg + end - sizeof(p->type), p->type, sizeof(p->type));
 }
 
-static void on_reply(struct source *src)
+static void on_reply(struct watch *src, uint32_t events)
 {
 	struct pending *p = container_of(src, struct pending, src);
 	ssize_t n = recv(src->fd, msg, sizeof(msg), MSG_DONTWAIT);
 
+	(void)events;
 	if (n < 0 && errno != EAGAIN) {
 		stats_count(STAT_RELAY_FAILED);
 		drop_pending(p);
@@ -573,7 +573,7 @@ static struct pending *place_for(__u8 out, const char *name, const __u8 *type,
 	return same < SAME_PENDING ? found : NULL;
 }
 
-static void on_query(struct source *src)
+static void on_query(struct watch *src, uint32_t events)
 {
 	char control[CMSG_SPACE(sizeof(struct in6_pktinfo)) +
 		     CMSG_SPACE(sizeof(__u32))];
@@ -598,6 +598,7 @@ static void on_query(struct source *src)
 	int fd;
 	__u8 out;
 
+	(void)events;
 	n = recvmsg(src->fd, &mh, MSG_DONTWAIT);
 	if (n < 12 || mh.msg_namelen != sizeof(client) || msg[2] & 0x80)
 		return;
@@ -651,10 +652,9 @@ static void on_query(struct source *src)
 		not_connected(fd);
 		return;
 	}
-	p->src = (struct source){ on_reply, fd };
+	p->src = (struct watch){ .fd = fd, .ready = on_reply };
 	p->client = client;
 	p->local = info;
-	p->deadline = now() + DNS_TIMEOUT;
 	p->query = query;
 	p->out = out;
 	p->key_len = key_len;
@@ -662,29 +662,20 @@ static void on_query(struct source *src)
 	memcpy(p->key, key, key_len);
 	memcpy(p->name, name, sizeof(name));
 	memcpy(p->type, msg + end - sizeof(p->type), sizeof(p->type));
-	npending++;
 	nlan_pending += lan;
-	loop_add(&p->src);
-}
-
-bool dns_waiting(void)
-{
-	return npending;
+	timer_set(&unanswered, &p->timer);
+	if (!watch_set(&p->src, EPOLLIN))
+		drop_pending(p);
 }
 
 /* A resolver that did not answer in time: the next query goes to the next. */
-void dns_expire(void)
+static void expire(struct timer *t)
 {
-	time_t t = now();
-	int i;
+	struct pending *p = container_of(t, struct pending, timer);
 
-	for (i = 0; i < MAX_PENDING; i++) {
-		if (pendings[i].src.fd < 0 || pendings[i].deadline >= t)
-			continue;
-		resolver_at[pendings[i].out]++;
-		stats_count(STAT_RELAY_TIMEOUT);
-		drop_pending(&pendings[i]);
-	}
+	resolver_at[p->out]++;
+	stats_count(STAT_RELAY_TIMEOUT);
+	drop_pending(p);
 }
 
 static bool read_all(int fd, __u8 *buf, size_t n)
@@ -852,31 +843,23 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 	_exit(0);
 }
 
-static void drop_child(struct child *c)
-{
-	if (c->src.fd < 0)
-		return;
-	loop_del(&c->src);
-	close(c->src.fd);
-	c->src.fd = -1;
-}
-
-static void on_child(struct source *src)
+static void on_child(struct watch *src, uint32_t events)
 {
 	struct child *c = container_of(src, struct child, src);
 	struct answer a;
 	ssize_t n = read(src->fd, &a, sizeof(a));
 
+	(void)events;
 	if (n < 0 && errno == EAGAIN)
 		return;
 	if (n != sizeof(a) || a.n < 0 || a.n > MAX_ANSWERS) {
-		drop_child(c);
+		watch_close(&c->src);
 		return;
 	}
 	a.name[sizeof(a.name) - 1] = '\0';
 	record(&c->client, &c->query, &a);
 	if (write(src->fd, "", 1) != 1)
-		drop_child(c);
+		watch_close(&c->src);
 }
 
 /* the connection's two ends and what its first packet began with */
@@ -898,7 +881,7 @@ static bool connected_by(int client, struct dns_query_key *key)
 	return true;
 }
 
-static void on_connection(struct source *src)
+static void on_connection(struct watch *src, uint32_t events)
 {
 	int client = accept4(src->fd, NULL, NULL, SOCK_CLOEXEC);
 	int i, pair[2], lan_children = 0;
@@ -906,6 +889,7 @@ static void on_connection(struct source *src)
 	struct dns_query_key key;
 	struct dns_query_src query;
 
+	(void)events;
 	if (client < 0)
 		return;
 	for (i = 0; i < MAX_CHILDREN; i++) {
@@ -937,9 +921,10 @@ static void on_connection(struct source *src)
 		c->pid = 0;
 		goto out;
 	}
-	c->src = (struct source){ on_child, pair[0] };
+	c->src = (struct watch){ .fd = pair[0], .ready = on_child };
 	fcntl(pair[0], F_SETFL, O_NONBLOCK);
-	loop_add(&c->src);
+	if (!watch_set(&c->src, EPOLLIN))
+		watch_close(&c->src);
 out:
 	close(client);
 }
@@ -957,7 +942,7 @@ void dns_child_exited(pid_t pid, int status)
 	}
 	for (i = 0; i < MAX_CHILDREN; i++)
 		if (children[i].pid == pid) {
-			drop_child(&children[i]);
+			watch_close(&children[i].src);
 			children[i].pid = 0;
 		}
 }
@@ -1036,8 +1021,10 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes)
 		    !getsockname(udp.fd, (struct sockaddr *)&a, &len) &&
 		    !bind(tcp.fd, (struct sockaddr *)&a, sizeof(a)) &&
 		    !listen(tcp.fd, 64)) {
-			loop_add(&udp);
-			loop_add(&tcp);
+			timers_add(&unanswered);
+			if (!watch_set(&udp, EPOLLIN) ||
+			    !watch_set(&tcp, EPOLLIN))
+				die("relay: %s", strerror(errno));
 			pr_info("listening on port %u, UDP and TCP, cache size %u",
 				ntohs(a.sin6_port), conf.dns_cache);
 			return ntohs(a.sin6_port);

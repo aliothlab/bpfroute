@@ -166,6 +166,7 @@ global {
 | `warning` | `dns: failed to record address: Cannot allocate memory` | `domain()` 对这个地址不成立 |
 | `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, queried by firefox` | 两个域名共用一个地址，`domain()` 条件不同，同一个来源都问过。前一个是刚问的；后一个是这个地址原来算作的：写了 `must` 的，或者上一次问的。一个答案一行，和 `domain_conflict` 一起涨。LAN 主机问的写它的 MAC 或地址 |
 | `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 这个 TCP 查询没有回答 |
+| `warning` | `failed to watch descriptor: No space left on device` | `epoll` 的上限。这个 DNS 查询没有回答 |
 | `warning` | `dns: TCP worker terminated by signal SIGSYS` | 同上 |
 | `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 分流不受影响 |
 | `err` | `monitor: exited with status 1, not restarting` | 启动不到 10 秒就停了 |

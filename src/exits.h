@@ -21,13 +21,10 @@ void exits_forget(const struct exit_routing *was);
 
 bool exits_any(void);
 bool exits_same(const struct exit_routing *a, const struct exit_routing *b);
+/* Everything as it has to be for what is there now, from now on. */
+void exits_start(void);
 /* a change that rtnetlink tells of */
 void exits_noted(struct nlmsghdr *h);
-/* What is there now, and everything as it has to be for that; false if some of
- * it is to be tried again.
- */
-bool exits_update(void);
-bool exits_changed(void);
 /* some of what rtnetlink told is lost */
 void exits_lost(void);
 

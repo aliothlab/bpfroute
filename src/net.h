@@ -19,7 +19,6 @@ void net_remove_routing(const struct routing *a);
 void net_watch(void);
 void net_addrs(void);
 void net_links(void);
-bool net_repair(void);
 void net_ask(const struct neighbour *who);
 
 struct nlmsghdr;

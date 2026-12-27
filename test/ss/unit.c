@@ -15,7 +15,7 @@
 #include "../../src/ss/blake3.h"
 #include "../../src/ss/dns.h"
 #include "../../src/lib/log.h"
-#include "../../src/ss/loop.h"
+#include "../../src/lib/loop.h"
 #include "../../src/ss/proto.h"
 
 static int count, failed;
@@ -527,6 +527,49 @@ static void test_timers(void)
 	   "timers fire in turn, once, not when stopped");
 }
 
+static int pipes[2][2], nread, nsettled;
+static void settle(struct timer *t);
+static struct timers settled = { .ms = 0, .fire = settle };
+static struct timer settling;
+
+static void settle(struct timer *t)
+{
+	(void)t;
+	nsettled += nread == 2;
+}
+
+static void on_byte(struct watch *w, uint32_t events)
+{
+	char c;
+
+	(void)events;
+	nread += read(w->fd, &c, 1) == 1;
+	timer_set(&settled, &settling);
+}
+
+static void test_settled(void)
+{
+	struct watch w[2];
+	bool good = true;
+	int i;
+
+	timers_add(&settled);
+	for (i = 0; i < 2; i++) {
+		good &= !pipe(pipes[i]) && write(pipes[i][1], "", 1) == 1;
+		w[i] = (struct watch){ .fd = pipes[i][0], .ready = on_byte };
+		good &= watch_set(&w[i], EPOLLIN);
+	}
+	loop_once(1000);
+	ok("LF-09", good && nread == 2 && nsettled == 1,
+	   "a timer of no time fires once, after all that has happened");
+	loop_once(20);
+	ok("LF-09", nsettled == 1, "and not again");
+	for (i = 0; i < 2; i++) {
+		watch_close(&w[i]);
+		close(pipes[i][1]);
+	}
+}
+
 int main(void)
 {
 	crypto_init();
@@ -540,6 +583,7 @@ int main(void)
 	test_time_reasons();
 	test_refusals();
 	test_timers();
+	test_settled();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
 	       failed);
 	return !!failed;
