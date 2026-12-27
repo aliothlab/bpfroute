@@ -539,6 +539,28 @@ def main():
         want = {"2001:db8::9", "224.0.0.1", "203.0.113.9", "198.51.100.1", "2001:db8::5", "tcp/443", "icmp", "domain(@x)", "dport(443)", "final", "198.51.100.7, 2001:db8::7"}
         check("addresses, ports and rules are in mono", want <= mono and not [x for x in other if all(address.fullmatch(w) for w in x.split(", "))], (want - mono, other))
         check("names are not", {"fox", "a.example", "b.example", "box:1", "here", "served", "web · here", "Net 1.2 · 日本", "NXDOMAIN", "eth0", "main", "拒绝", "—"} <= other, mono)
+    case("PAGE-22")
+    t = Told()
+    to = lambda n, org: t.begin("out", proc="fox", pid=1, name="cdn.example", dst=f"203.0.113.{n}", dst_geo={"org": org, "asn": None, "cc": "JP"})
+    stages, ids = [], []
+    for n, org in ((1, "Alphanet"), (1, "Alphanet"), (2, "Betanet"), (3, "Gammanet")):
+        ids.append(to(n, org)); stages.append(list(t.list))
+    for id in (ids[0], ids[3], ids[1]):
+        t.end(id); stages.append(list(t.list))
+    to(3, "Gammanet"); stages.append(list(t.list))
+    got = [show(s, ("tab", "active"), "hints", ("tab", "closed"), "hints") for s in stages]
+    says = lambda rows: [(r["name_"], r["owner"], r["conns"]) for r in rows]
+    check("open: the address of the last connection, how many others there are, and whose that one is", [says(g[0]) for g in got] ==
+          [[("203.0.113.1", "Alphanet · 日本", "1")], [("203.0.113.1", "Alphanet · 日本", "2")], [("203.0.113.2 +1", "Betanet · 日本", "3")], [("203.0.113.3 +2", "Gammanet · 日本", "4")],
+           [("203.0.113.3 +2", "Gammanet · 日本", "3")], [("203.0.113.2 +1", "Betanet · 日本", "2")], [("203.0.113.2", "Betanet · 日本", "1")], [("203.0.113.3 +1", "Gammanet · 日本", "2")]], [says(g[0]) for g in got])
+    check("pointed at, it says all of them, the last first", (got[3][1], got[6][1]) ==
+          ([["cdn.example", "203.0.113.3, 203.0.113.2, 203.0.113.1"]], [["cdn.example", "203.0.113.2"]]), (got[3][1], got[6][1]))
+    check("closed: those of the connections that are closed, the last one first", [says(g[2]) for g in got[3:7]] ==
+          [[], [("203.0.113.1", "Alphanet · 日本", "1")], [("203.0.113.3 +1", "Gammanet · 日本", "2")], [("203.0.113.1 +1", "Alphanet · 日本", "3")]] and
+          got[6][3] == [["cdn.example", "203.0.113.1, 203.0.113.3"]], [(says(g[2]), g[3]) for g in got[3:7]])
+    found = show(stages[6], *[x for words in ("203.0.113.3", "gammanet", "203.0.113.2", "betanet") for x in (("filter", words), "tabs")])[1::2]
+    check("the filter finds under each tab what it says there", [(x["active"], x["closed"]) for x in found] == [(0, 3), (0, 0), (1, 0), (1, 0)], found)
+
     case("PAGE-12")
     t = Told()
     for n in range(6500):

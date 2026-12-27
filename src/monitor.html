@@ -240,17 +240,18 @@ function sourceOf(e) {
 }
 function onBegin(e) {
   const from = sourceOf(e), toHere = e.dir === 'in', dst = toHere ? e.proc : e.name || e.dst, unit = toHere ? e.unit : null;
-  const key = JSON.stringify([from, dst, unit, e.proto, e.dport, e.out, e.rule]), geo = toHere ? e.src_geo : e.dst_geo;
+  const key = JSON.stringify([from, dst, unit, e.proto, e.dport, e.out, e.rule]);
   let r = rows.get(key);
-  if (!r) rows.set(key, r = {key, from, toHere, dst, unit, name: e.name, ips: new Set(), geo, proto: e.proto, dport: e.dport, out: e.out, rule: e.rule,
-    live: new Map(), closed: 0, ended: 0, last: 0, internal: true});
-  if (e.dst) r.ips.add(e.dst);
-  r.geo = geo || r.geo; r.last = e.ts; r.internal = r.internal && (e.proxy || e.relay || e.resolver);
-  r.live.set(e.id, e.ts); byId.set(e.id, r);
+  if (!r) rows.set(key, r = {key, from, toHere, dst, unit, name: e.name, proto: e.proto, dport: e.dport, out: e.out, rule: e.rule,
+    live: new Map(), gone: new Map(), closed: 0, ended: 0, last: 0, internal: true});
+  r.last = e.ts; r.internal = r.internal && (e.proxy || e.relay || e.resolver);
+  r.live.set(e.id, {ts: e.ts, ip: e.dst, geo: toHere ? e.src_geo : e.dst_geo}); byId.set(e.id, r);
 }
 function onEnd(e) {
   const r = byId.get(e.id);
   if (!r) return;
+  const {ip, geo} = r.live.get(e.id);
+  r.gone.delete(ip); r.gone.set(ip, geo);
   byId.delete(e.id); r.live.delete(e.id); r.closed++; r.ended = e.ts;
 }
 /* The one asked last stands last. Whether it came from the cache is said of the last time. */
@@ -302,6 +303,10 @@ function hostOf(x) {
   if (f.addr) return {id: there, kind: f.lan ? 'lan' : 'net', icon: f.lan ? 'isLan' : by ? 'isUp' : 'isNone', name: f.addr, sub: by, addrs};
   return {id: '', kind: 'here', icon: 'isHere', name: hostname, sub: '', addrs};
 }
+/* The addresses of the connections in a row that are open, or under closed of those that are closed, the last one first, each with whose it is.
+   There is room to write one of them; the AS is of that one. */
+const addrsOf = (r, which) => new Map((which === 'active' ? [...r.live.values()].map(c => [c.ip, c.geo]) : [...r.gone]).reverse());
+const geoOf = (x, which = tab) => x.live ? addrsOf(x, which).values().next().value : x.geo;
 const service = x => x.dport ? x.proto + '/' + x.dport : x.proto;
 const procOf = (x, h) => h.kind === 'here' ? x.from.proc || t.unknownProc : '';
 /* what a row is called: whom it goes to, or what was asked for */
@@ -314,19 +319,19 @@ const answerOf = q => q.rcode ? RCODE[q.rcode] || 'RCODE' + q.rcode : q.ips.join
 
 /* ---- which of it is shown */
 
-function textOf(x, h) {
-  const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(x.geo)];
-  return (x.live ? [...who, nameOf(x), x.unit, ...x.ips, service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
+function textOf(x, h, which) {
+  const who = [h.name, h.sub, ...h.addrs, procOf(x, h), rlabel(x.out), x.out != null && outs[x.out] ? outs[x.out].name : '', geoAll(geoOf(x, which))];
+  return (x.live ? [...who, nameOf(x), x.unit, ...addrsOf(x, which).keys(), service(x), x.rule] : [...who, x.name, typeOf(x), answerOf(x)]).join(' ').toLowerCase();
 }
 function candidates(which) {
   const all = which === 'dns' ? [...queries.values()] : [...rows.values()].filter(r => (which === 'active' ? r.live.size : r.closed) && (showInternal || !r.internal));
   return all.filter(x => (fOut == null || x.out === fOut) && (fRule == null || x.rule === fRule || !x.live)).map(x => ({x, h: hostOf(x), n: which === 'active' ? x.live.size : which === 'closed' ? x.closed : x.times}))
-    .filter(({x, h}) => { if (!words.length) return true; const text = textOf(x, h); return words.every(w => text.includes(w)); });
+    .filter(({x, h}) => { if (!words.length) return true; const text = textOf(x, h, which); return words.every(w => text.includes(w)); });
 }
 const sum = list => list.reduce((a, i) => a + i.n, 0);
-const timeOf = x => tab === 'active' ? x.live.values().next().value : tab === 'closed' ? x.ended : x.last;
+const timeOf = x => tab === 'active' ? x.live.values().next().value.ts : tab === 'closed' ? x.ended : x.last;
 const VALUE = {
-  name: i => nameOf(i.x), owner: i => geoText(i.x.geo), service: i => service(i.x), rule: i => ruleOf(i.x), type: i => typeOf(i.x), answer: i => answerOf(i.x),
+  name: i => nameOf(i.x), owner: i => geoText(geoOf(i.x)), service: i => service(i.x), rule: i => ruleOf(i.x), type: i => typeOf(i.x), answer: i => answerOf(i.x),
   out: i => rlabel(i.x.out), conns: i => i.n, times: i => i.n, time: i => timeOf(i.x),
 };
 const compare = (a, b) => typeof a === 'number' ? a - b : order(a, b);
@@ -360,12 +365,12 @@ const FLOWS = ['name', 'owner', 'service', 'rule', 'out', 'conns', 'time'], COLS
 const HEAD = {active: {time: 'age'}, closed: {time: 'ended'}, dns: {}};
 const CELL = {
   name({x}) {
-    const ips = [...x.ips], where = x.live && !x.toHere && !x.name && scope(ips[0] || '');
+    const ips = x.live ? [...addrsOf(x, tab).keys()] : [], where = x.live && !x.toHere && !x.name && scope(ips[0] || '');
     const more = !x.live ? '' : x.toHere ? [unitOf(x), hostname].filter(Boolean).join(' · ') : x.name ? few(ips, 1) : '';
     return cell('name', `<span class="p">${word(nameOf(x))}</span>${where ? ` <span class="tag">${t[where]}</span>` : ''}${more ? `<small${x.toHere ? '' : ' class="mono"'}>${esc(more)}</small>` : ''}`,
-      [nameOf(x), ...x.toHere ? [x.unit, hostname] : x.live ? [ips.join(', ')] : []].filter(Boolean).join('\n'));
+      [nameOf(x), ...x.toHere ? [x.unit, hostname] : [ips.join(', ')]].filter(Boolean).join('\n'));
   },
-  owner: ({x}) => text('owner wide', geoText(x.geo), x.geo ? [x.geo.asn, geoText(x.geo)].filter(Boolean).join(' · ') : ''),
+  owner: ({x}, geo = geoOf(x)) => text('owner wide', geoText(geo), geo ? [geo.asn, geoText(geo)].filter(Boolean).join(' · ') : ''),
   service: ({x}) => text('under mono second', service(x)),
   rule: ({x}) => cell('q wide mono', x.rule ? `<button class="rule" data-rule="${esc(x.rule)}">${esc(ruleOf(x))}</button>` : NONE, x.rule),
   type: ({x}) => text('wide', typeOf(x)),
@@ -378,7 +383,7 @@ const CELL = {
 const most = (list, says) => [...by(list, says)].filter(([k]) => k).sort((a, b) => sum(b[1]) - sum(a[1])).map(e => e[0]);
 const alike = (list, says, cls = 'wide') => { const all = most(list, says); return text(cls, few(all, 2), all.join('\n')); };
 const WHOLE = {
-  owner: list => alike(list, ({x}) => x.geo && (x.geo.org || geoText(x.geo)), 'owner wide'),
+  owner: list => alike(list, ({x}, geo = geoOf(x)) => geo && (geo.org || geoText(geo)), 'owner wide'),
   service: list => alike(list, VALUE.service, 'wide mono second'), rule: list => alike(list, VALUE.rule, 'wide mono'), type: list => alike(list, VALUE.type),
   answer(list) {
     const bad = most(list.filter(i => i.x.rcode), VALUE.answer);

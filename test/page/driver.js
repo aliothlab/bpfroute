@@ -74,6 +74,8 @@
     forget: () => { forget(); paint(); },
     /* how many devices, addresses and names of machines it holds */
     held: () => [devices.size, byAddr.size, machines.size],
+    /* what each open row says to one who points at its name */
+    hints: () => all('.c .name').map(td => td.title.split('\n')),
     /* what each icon says to one who cannot see it, and to one who points at its source */
     icons: () => all('.kind').map(k => [text(k.parentNode.querySelector('.p')), k.getAttribute('aria-label'), k.parentNode.title]),
     /* every text in the table and the bar: whether it is in mono, and its contrast to what is behind it (WCAG 2.2, 1.4.3) */
