@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "../../src/conf.h"
 
-#define TEXTS 200
+#define TEXTS 1000
 #define KEY "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
 static char key[] = "/tmp/conf-fuzz-key.XXXXXX";
@@ -20,7 +20,7 @@ static size_t ntexts;
 static void take(const char *dir, const char *file)
 {
 	char path[4096], line[1024], *text;
-	size_t len = 0, size = 0;
+	size_t size = 0;
 	FILE *f, *out;
 	char *at;
 
@@ -42,12 +42,15 @@ static void take(const char *dir, const char *file)
 				at + 4);
 		else
 			fputs(line, out);
-		len++;
 	}
 	fclose(f);
 	fclose(out);
-	if (len && ntexts < TEXTS)
+	if (ntexts == TEXTS)
+		abort();
+	if (size)
 		texts[ntexts++] = text;
+	else
+		free(text);
 }
 
 static size_t change(char *text, size_t n, size_t room)
