@@ -9,7 +9,7 @@ import argparse, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
 from lib import RUN, Log, find_relay, gateways, rig
-import t_dns, t_ipv6, t_leak, t_log, t_monitor, t_oifname, t_older, t_robust, t_route, t_shadowsocks, t_socket, t_stat, t_unit
+import t_dns, t_ipv6, t_lan, t_leak, t_log, t_monitor, t_oifname, t_older, t_robust, t_route, t_shadowsocks, t_socket, t_stat, t_unit
 
 SECTIONS = {
     "destination": t_route.tests_destination,
@@ -21,6 +21,7 @@ SECTIONS = {
     "constant": t_route.tests_constant,
     "server": t_route.tests_server,
     "lan": t_route.tests_lan,
+    "lan-rename": t_lan.tests_rename,
     "answer": t_route.tests_answer,
     "service": t_route.tests_service,
     "dns": t_dns.tests_dns,

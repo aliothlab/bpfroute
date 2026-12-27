@@ -325,6 +325,12 @@ static void drop_lan_links(__u32 index)
 	prog_detach("lan_egress_%u", index);
 }
 
+static void leave_lan(__u32 index)
+{
+	unpublish(bpf_map__fd(skel->maps.by_iif), &index);
+	drop_lan_links(index);
+}
+
 /* Without its entries an interface carries nothing that needs the programs on
  * it, whether they are still attached or not.
  */
@@ -380,8 +386,8 @@ static void on_link(struct nlmsghdr *h)
 	const char *name = NULL;
 	__u32 how = framing(m->ifi_type);
 	struct rtattr *a;
+	bool renamed, ok;
 	size_t i;
-	bool ok;
 	int err;
 
 	if (m->ifi_family != AF_UNSPEC)
@@ -391,16 +397,18 @@ static void on_link(struct nlmsghdr *h)
 	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
 		if (a->rta_type == IFLA_IFNAME)
 			name = RTA_DATA(a);
-	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name ||
-		    strcmp(name, ifc->name))) {
-		if (h->nlmsg_type == RTM_DELLINK || !name)
-			pr_info("%s (%d): removed", ifc->name, m->ifi_index);
-		else
-			pr_info("%s (%d): renamed from %s", name, m->ifi_index,
-				ifc->name);
+	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name)) {
+		pr_info("%s (%d): removed", ifc->name, m->ifi_index);
 		drop_iface(ifc);
 		ifc = NULL;
 	}
+	/* It stays as it is until it is changed below: without its entries the
+	 * packets of a LAN host would pass undecided.
+	 */
+	renamed = ifc && strcmp(name, ifc->name);
+	if (renamed)
+		pr_info("%s (%d): renamed from %s", name, m->ifi_index,
+			ifc->name);
 	if (ifc)
 		ifc->seen = true;
 	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
@@ -408,7 +416,7 @@ static void on_link(struct nlmsghdr *h)
 		drop_lan_links(m->ifi_index);
 		clear_warned(m->ifi_index);
 	}
-	if (h->nlmsg_type == RTM_DELLINK || ifc || !name)
+	if (h->nlmsg_type == RTM_DELLINK || !name || (ifc && !renamed))
 		return;
 	if (how != UPLINK_ETHER && net_in_lan(name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
@@ -421,7 +429,8 @@ static void on_link(struct nlmsghdr *h)
 				name, m->ifi_index, m->ifi_type);
 		return;
 	}
-	ifc = find_iface(0);
+	if (!renamed)
+		ifc = find_iface(0);
 	if (!ifc) {
 		if (warn_once(m->ifi_index, WARNED_FULL))
 			pr_warn("%s (%d): too many interfaces, only first %d are used",
@@ -431,6 +440,7 @@ static void on_link(struct nlmsghdr *h)
 	ifc->index = m->ifi_index;
 	ifc->seen = true;
 	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
+	ifc->bits = 0;
 	for (i = 0; i < conf.nifs; i++)
 		if (!strcmp(conf.ifs[i].name, name))
 			ifc->bits = conf.ifs[i].bits;
@@ -445,7 +455,7 @@ static void on_link(struct nlmsghdr *h)
 		     prog_attach(skel->progs.lan_egress, AT_TCX, ifc->index,
 				 "lan_egress_%u", ifc->index);
 	else
-		drop_lan_links(ifc->index);
+		leave_lan(ifc->index);
 	ok = ok &&
 	     prog_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
 			 "uplink_egress_%u", ifc->index) &&

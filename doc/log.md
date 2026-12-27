@@ -96,7 +96,7 @@ systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`sy
 | `info` | `net: wlan0 (6): attached (lan)` | 它在 `lan` 里 |
 | `info` | `net: wg0 (10): attached (layer 3)` | WireGuard、ipip 这一类 |
 | `info` | `net: wlan0: no such interface, waiting for it` | 启动时 `lan` 或 `oifname` 里的接口还没有 |
-| `info` | `net: eth77 (8): renamed from eth7` | 改名。之后按新名字重新挂 |
+| `info` | `net: eth77 (8): renamed from eth7` | 改名。程序一直留在上面，下一行起按新名字管 |
 | `info` | `net: eth7 (8): removed` | 接口没了 |
 | `info` | `net: vcan0 (9): unsupported interface type 280, ignoring` | 不认识的链路类型，每个接口一次 |
 | `warning` | `net: wg0 (10): non-Ethernet device in lan=, not routing its traffic` | 每个接口一次 |
