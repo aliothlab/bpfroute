@@ -49,9 +49,9 @@ static __always_inline bool noted_idle(const struct noted *n, __u32 now,
 			NULL;                                                 \
 	})
 
-/* The entry was of use now, and bits hold as well. If another CPU says so at the
- * same time, that will do. What is returned are the bits before, and NOTED_GONE
- * if it is too late.
+/* The entry was of use now, so it is not silent, and bits hold as well. If another
+ * CPU says so at the same time, that will do. What is returned are the bits
+ * before, and NOTED_GONE if it is too late.
  */
 static __always_inline __u32 noted_change(struct noted *n, __u32 now,
 					  __u32 bits)
@@ -64,7 +64,8 @@ static __always_inline __u32 noted_change(struct noted *n, __u32 now,
 	if (NOTED_SEEN(was) != now) {
 		was |= set;
 		found = __sync_val_compare_and_swap(
-			&n->state, was, NOTED_STATE(NOTED_BITS(was), now));
+			&n->state, was,
+			NOTED_STATE(NOTED_BITS(was) & ~FLOW_SILENT, now));
 		bits |= NOTED_BITS(found) & NOTED_GONE;
 	}
 	return bits;

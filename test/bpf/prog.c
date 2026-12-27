@@ -424,14 +424,19 @@ static bool same(const struct ip *a, const char *b)
 	return !memcmp(a, &want, sizeof(want));
 }
 
+static struct flow_key key_of(const struct pkt *p, __u32 ifindex)
+{
+	return (struct flow_key){ .saddr = ip(p->src),
+				  .daddr = ip(p->dst),
+				  .sport = htons(p->sport),
+				  .dport = htons(p->dport),
+				  .proto = p->proto,
+				  .ifindex = ifindex };
+}
+
 static struct flow *lan_flow(const struct pkt *p)
 {
-	struct flow_key k = { .saddr = ip(p->src),
-			      .daddr = ip(p->dst),
-			      .sport = htons(p->sport),
-			      .dport = htons(p->dport),
-			      .proto = p->proto,
-			      .ifindex = lan };
+	struct flow_key k = key_of(p, lan);
 	static struct flow f;
 
 	return noted_read(bpf_map__fd(skel->maps.lan_flows), &k, &f) ? &f :
@@ -441,12 +446,7 @@ static struct flow *lan_flow(const struct pkt *p)
 static void put_flow(struct bpf_map *map, const struct pkt *p, __u32 ifindex,
 		     struct flow f)
 {
-	struct flow_key k = { .saddr = ip(p->src),
-			      .daddr = ip(p->dst),
-			      .sport = htons(p->sport),
-			      .dport = htons(p->dport),
-			      .proto = p->proto,
-			      .ifindex = ifindex };
+	struct flow_key k = key_of(p, ifindex);
 
 	put(map, &k, &f);
 }
@@ -2610,6 +2610,174 @@ static void expired(void)
 	expired_at_once();
 }
 
+/* The kernel is asked about a LAN host's connection, seen in this state: the
+ * neighbour that it says to ask.
+ */
+static struct neighbour hushed(const struct pkt *p, __u64 state)
+{
+	struct silence_query query = { .key = key_of(p, lan), .state = state };
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
+		    .data_size_in = sizeof(query), .data_out = &query,
+		    .data_size_out = sizeof(query));
+
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.silence), &opts))
+		die("silence: %s", strerror(errno));
+	check(opts.retval == 1, "%u answers", opts.retval);
+	return query.via;
+}
+
+static bool is_silent(const struct pkt *p)
+{
+	struct flow *f = lan_flow(p);
+
+	return f && NOTED_BITS(f->noted.state) & FLOW_SILENT;
+}
+
+static void hushed_at_once(void)
+{
+	static struct silence_query queries[SILENCE_MAX];
+	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = queries,
+		    .data_size_in = sizeof(queries), .data_out = queries,
+		    .data_size_out = sizeof(queries));
+	int fd = bpf_map__fd(skel->maps.lan_flows), i, wrong = 0;
+	struct flow_key keys[SILENCE_MAX] = {};
+	__u32 now = seconds();
+	struct flow f = {};
+
+	for (i = 0; i < SILENCE_MAX; i++) {
+		keys[i] = (struct flow_key){ .saddr = ip("192.168.50.12"),
+					     .sport = i,
+					     .proto = 6,
+					     .ifindex = lan };
+		queries[i].key = keys[i];
+		queries[i].state = NOTED_STATE(FLOW_ANSWERED, now - 130);
+		f.noted.state = i & 1 ? NOTED_STATE(FLOW_ANSWERED, now) :
+					queries[i].state;
+		put(skel->maps.lan_flows, &keys[i], &f);
+	}
+	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.silence), &opts))
+		die("silence: %s", strerror(errno));
+	for (i = 0; i < SILENCE_MAX; i++) {
+		bpf_map_lookup_elem(fd, &keys[i], &f);
+		wrong += NOTED_BITS(f.noted.state) !=
+			 (FLOW_ANSWERED | (i & 1 ? 0 : FLOW_SILENT));
+		wrong += queries[i].via.ifindex != 0;
+	}
+	check(opts.retval == SILENCE_MAX && !wrong,
+	      "%d at once, every other of use since: %d wrong", opts.retval,
+	      wrong);
+	forget_flows();
+}
+
+/* 10 is there, 11 may be, 12 is not, 13 is not known, the address of 14 is
+ * another device's, 192.168.60.1 is behind 11 and 192.168.61.1 behind 12
+ */
+static void silenced(void)
+{
+	static const __u8 mac[] = { 2, 0, 0, 0, 0, 0x50 };
+	const struct {
+		const char *who;
+		const char *via;
+		__u32 idle;
+		__u32 bits;
+		bool silent;
+	} t[] = {
+		{ "192.168.50.10", "192.168.50.10", 60, 0, false },
+		{ "192.168.50.10", "192.168.50.10", 121, 0, false },
+		{ "192.168.50.10", "192.168.50.10", 7440, 0, false },
+		{ "192.168.50.10", NULL, 7442, 0, true },
+		{ "192.168.50.10", "192.168.50.10", 118, FLOW_FIN_ORIG, false },
+		{ "192.168.50.10", NULL, 122, FLOW_FIN_ORIG, true },
+		{ "192.168.50.10", NULL, 122, FLOW_FIN_REPLY, true },
+		{ "192.168.50.11", "192.168.50.11", 122, 0, false },
+		{ "192.168.50.12", "192.168.50.12", 118, 0, false },
+		{ "192.168.50.12", NULL, 122, 0, true },
+		{ "192.168.50.13", "192.168.50.13", 118, 0, false },
+		{ "192.168.50.13", NULL, 122, 0, true },
+		{ "192.168.50.14", "192.168.50.14", 118, 0, false },
+		{ "192.168.50.14", NULL, 122, 0, true },
+		{ "192.168.60.1", "192.168.50.11", 122, 0, false },
+		{ "192.168.60.1", NULL, 7442, 0, true },
+		{ "192.168.61.1", "192.168.50.12", 118, 0, false },
+		{ "192.168.61.1", NULL, 122, 0, true },
+		{ "10.99.0.7", NULL, 118, 0, false },
+		{ "10.99.0.7", NULL, 122, 0, true },
+		{ "fd50::10", "fd50::10", 7440, 0, false },
+		{ "fd50::11", "fd50::11", 122, 0, false },
+		{ "fd50::12", "fd50::12", 118, 0, false },
+		{ "fd50::12", NULL, 122, 0, true },
+		{ "fd50::13", NULL, 122, 0, true },
+		{ "fe80::10", NULL, 122, 0, false },
+		{ "fe80::10", NULL, 7442, 0, true },
+		{ "fd60::1", "fd50::11", 122, 0, false },
+		{ "fd61::1", NULL, 122, 0, true },
+	};
+	struct pkt p = { NULL, "8.8.8.8", 6, 5700, 443, TH_ACK }, in;
+	struct flow flow = { .noted.source = mac_id(mac) }, *f;
+	struct neighbour via;
+	struct result r;
+	int i;
+
+	begin("[EXP-07] a silent connection of a LAN host counts as over once the LAN host is gone, and goes on when it sends");
+	sh("n() { ip neigh replace $1 dev lan0 nud $2 ${3:+lladdr $3}; };"
+	   "for a in 192.168.50. fd50::; do"
+	   " n ${a}10 permanent 02:00:00:00:00:50;"
+	   " n ${a}11 stale 02:00:00:00:00:50;"
+	   " n ${a}12 failed; done;"
+	   "n 192.168.50.14 permanent 02:00:00:00:00:51;"
+	   "ip route add 192.168.60.0/24 via 192.168.50.11;"
+	   "ip route add 192.168.61.0/24 via 192.168.50.12;"
+	   "ip route add fd60::/64 via fd50::11;"
+	   "ip route add fd61::/64 via fd50::12");
+	forget_flows();
+	for (i = 0; i < NETS(t); i++) {
+		p.src = t[i].who;
+		p.dst = strchr(p.src, ':') ? "2001:4860:4860::8888" : "8.8.8.8";
+		flow.noted.state = NOTED_STATE(FLOW_ANSWERED | t[i].bits,
+					       seconds() - t[i].idle);
+		put_flow(skel->maps.lan_flows, &p, lan, flow);
+		via = hushed(&p, flow.noted.state);
+		check(is_silent(&p) == t[i].silent, "%s, %u s, %#x: %d",
+		      t[i].who, t[i].idle, t[i].bits, is_silent(&p));
+		check(t[i].via ? via.ifindex == lan && same(&via.ip, t[i].via) :
+				 !via.ifindex,
+		      "%s, %u s, %#x: asks %u %08x", t[i].who, t[i].idle,
+		      t[i].bits, via.ifindex, via.ip.a[3]);
+		forget_flows();
+	}
+
+	p = (struct pkt){ "192.168.50.12", "8.8.8.8", 6, 5701, 443, TH_SYN };
+	from_lan(&p);
+	flow = *lan_flow(&p);
+	flow.noted.state = NOTED_STATE(FLOW_ANSWERED, seconds() - 130);
+	put_flow(skel->maps.lan_flows, &p, lan, flow);
+	hushed(&p, NOTED_STATE(FLOW_ANSWERED, seconds() - 140));
+	check(!is_silent(&p), "it is, though it was of use since");
+	hushed(&p, flow.noted.state);
+	check(is_silent(&p), "it is not silent");
+	in = (struct pkt){ "8.8.8.8", "192.168.50.12", 6, 443,
+			   5701,      TH_FIN | TH_ACK };
+	run(skel->progs.lan_egress, &in, lan);
+	f = lan_flow(&p);
+	check(NOTED_BITS(f->noted.state) ==
+			      (FLOW_ANSWERED | FLOW_SILENT | FLOW_FIN_REPLY) &&
+		      seconds() - NOTED_SEEN(f->noted.state) >= 130,
+	      "what is sent to it changes that: %llx", f->noted.state);
+	p.flags = TH_ACK;
+	r = from_lan(&p);
+	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+	      "it does not go on: %d %u", r.verdict, r.mark);
+	f = lan_flow(&p);
+	check(NOTED_BITS(f->noted.state) == (FLOW_ANSWERED | FLOW_FIN_REPLY) &&
+		      seconds() - NOTED_SEEN(f->noted.state) <= 1,
+	      "it sends, and is still silent: %llx", f->noted.state);
+	forget_flows();
+	hushed_at_once();
+	sh("ip route del 192.168.60.0/24; ip route del 192.168.61.0/24;"
+	   "ip route del fd60::/64; ip route del fd61::/64;"
+	   "ip neigh flush dev lan0 nud all");
+}
+
 static void place(void)
 {
 	struct ifreq ifr = { .ifr_name = "lan0" };
@@ -2676,6 +2844,7 @@ int main(void)
 	grown();
 	filled();
 	expired();
+	silenced();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
 	       failures);

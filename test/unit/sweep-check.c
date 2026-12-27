@@ -11,6 +11,7 @@
 #define pr_fmt(fmt) "sweep: " fmt
 #include "../../src/daemon.h"
 #include "../../src/entry.h"
+#include "../../src/net.h"
 
 #define NOW 1000000
 #define LOCAL 7
@@ -28,10 +29,11 @@ static int nentries;
 static __u32 filled;
 static int failed;
 
+#define SILENCE 1
+
 static int fake_get(const char *path)
 {
-	(void)path;
-	return 0;
+	return strstr(path, "/silence") ? SILENCE : 0;
 }
 
 static int fake_close(int fd)
@@ -50,6 +52,41 @@ static int fake_lookup(int fd, const void *key, void *value)
 
 static __u32 asked;
 static bool reading;
+/* the entries that the kernel was asked to judge, and the neighbours it was made
+ * to ask; those of an odd number are not worth it
+ */
+static int judged[NOTED_MAX];
+static int neighbours[NOTED_MAX];
+
+static int fake_silence(struct bpf_test_run_opts *opts)
+{
+	struct silence_query *query = opts->data_out;
+	__u32 n = opts->data_size_in / sizeof(*query), k;
+	int i;
+
+	if (!n || n > SILENCE_MAX || reading ||
+	    opts->data_size_out != opts->data_size_in)
+		abort();
+	for (k = 0; k < n; k++) {
+		i = query[k].key.saddr.a[1];
+		if (filled != NOTED_LAN_FLOWS || table[i].gone ||
+		    table[i].flow.noted.state != query[k].state)
+			abort();
+		judged[i]++;
+		memset(&query[k], 0xff, sizeof(query[k]));
+		query[k].via = (struct neighbour){
+			.ifindex = i & 1 ? 0 : 1,
+			.ip.a[0] = table[i].flow.noted.source,
+		};
+	}
+	opts->retval = n;
+	return 0;
+}
+
+void net_ask(const struct neighbour *who)
+{
+	neighbours[who->ip.a[0]]++;
+}
 
 static int fake_run(int fd, struct bpf_test_run_opts *opts)
 {
@@ -57,7 +94,8 @@ static int fake_run(int fd, struct bpf_test_run_opts *opts)
 	__u32 n = opts->data_size_in / sizeof(*query);
 	int i;
 
-	(void)fd;
+	if (fd == SILENCE)
+		return fake_silence(opts);
 	if (!n || n > EXPIRE_MAX || reading)
 		abort();
 	opts->retval = n;
@@ -141,6 +179,8 @@ static void report(const char *what)
 static void begin(__u32 which)
 {
 	memset(table, 0, nentries * sizeof(table[0]));
+	memset(judged, 0, sizeof(judged));
+	memset(neighbours, 0, sizeof(neighbours));
 	nentries = 0;
 	filled = which;
 }
@@ -211,6 +251,76 @@ static void lifetimes(void)
 	asked = 0;
 	sweep(false);
 	check("every table is looked at", asked == (1 << NOTED_TABLES) - 1);
+}
+
+static void silent(void)
+{
+	static const struct {
+		const char *what;
+		__u32 table;
+		__u8 proto;
+		__u32 bits;
+		__u32 idle;
+		bool judged;
+	} t[] = {
+		{ "a connection, too early", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
+		  49, false },
+		{ "a connection, soon silent", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED, 50, true },
+		{ "a connection, silent", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
+		  121, true },
+		{ "a connection, silent for days", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED, 432000, true },
+		{ "one that is known to be", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | FLOW_SILENT, 121, false },
+		{ "one that one end has finished", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | FLOW_FIN_REPLY, 121, true },
+		{ "one that both have", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | FLOW_OVER, 100, false },
+		{ "no more than a SYN", NOTED_LAN_FLOWS, 6, 0, 100, false },
+		{ "one that is being taken out", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | NOTED_GONE, 121, false },
+		{ "one that is too old to stay", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED, 432001, false },
+		{ "seen a second from now", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
+		  -1, false },
+		{ "a datagram of a LAN host", NOTED_LAN_FLOWS, 17, 0, 100,
+		  false },
+		{ "a query's way back", NOTED_DNS_NAT, 6, FLOW_ANSWERED, 100,
+		  false },
+	};
+	int once = 0, k;
+	size_t i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		begin(t[i].table);
+		add(1, t[i].idle, t[i].proto, t[i].bits);
+		sweep(false);
+		check(t[i].what,
+		      judged[0] == t[i].judged && neighbours[1] == t[i].judged);
+	}
+
+	/* 700 LAN hosts with three each; of every other one the kernel says
+	 * that it is not worth asking, two of three times
+	 */
+	begin(NOTED_LAN_FLOWS);
+	for (k = 0; k < 2100; k++)
+		add(k / 3, 200, 6, FLOW_ANSWERED);
+	sweep(false);
+	for (k = 0; k < 700; k++)
+		once += neighbours[k] == 1;
+	check("each neighbour is asked once", once == 700);
+	for (k = 0, once = 0; k < 2100; k++)
+		once += judged[k] == 1;
+	check("for all that is silent", once == 2100);
+
+	begin(NOTED_LAN_FLOWS);
+	for (k = 0; k < 2 * 3000; k++)
+		add(k, 200, 6, FLOW_ANSWERED);
+	sweep(false);
+	for (k = 0, once = 0; k < nentries; k++)
+		once += neighbours[k];
+	check("no more than the kernel can know of", once == 1024);
 }
 
 /* the newest of a source are the ones that stay */
@@ -307,6 +417,8 @@ int main(void)
 	sweep_open(0);
 	lifetimes();
 	report("[EXP-02] how long what is noted stays, by what it is");
+	silent();
+	report("[EXP-08] which connections may be silent, and which LAN hosts are asked whether they are there");
 	full();
 	report("[EXP-03] when a table is full, whoever has the most in it gives way");
 	return failed != 0;

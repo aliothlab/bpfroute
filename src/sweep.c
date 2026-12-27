@@ -3,6 +3,10 @@
  * that are over or silent for too long, of queries nobody came for. The tables
  * are as large as what is in them, so what goes is given back.
  *
+ * A connection of a LAN host that is gone would stay for days: a phone that leaves
+ * says nothing. It is marked as silent here, for those who tell what is open, and
+ * goes on if the phone comes back.
+ *
  * An entry says itself when it was last of use. That may change until it is
  * gone, so a program in the kernel takes it out, and only as it was read here.
  *
@@ -20,12 +24,18 @@
 #include <bpf/bpf.h>
 #include "daemon.h"
 #include "entry.h"
+#include "net.h"
 #include "sweep.h"
 
 /* as long as net/netfilter/nf_conntrack_proto_tcp.c gives a connection */
 #define TCP_IDLE 432000
-/* one side has ended it, the other may go on: RFC 6146 3.5.2.2, RFC 5382 5 */
-#define TCP_HALF_IDLE 7440
+
+/* A LAN host is asked whether it is there before a connection of it has been
+ * silent for long enough to be judged, at least once.
+ */
+#define ASK_AFTER (UDP_IDLE - SWEEP_EVERY - 10)
+/* net.ipv4.neigh.default.gc_thresh3: the kernel knows no more of them at once */
+#define ASK_MAX 1024
 
 /* fewer than this many entries below NOTED_MAX, a table counts as full */
 #define FULL_WITHIN (NOTED_MAX / 16)
@@ -80,10 +90,13 @@ struct pass {
 	/* what is to be taken out once all is read */
 	struct expire_query *queries;
 	size_t nqueries;
+	struct silence_query *silences;
+	size_t nsilences;
 };
 
 static int fds[NOTED_TABLES] = { [0 ... NOTED_TABLES - 1] = -1 };
 static int expire = -1;
+static int silence = -1;
 static int local_addrs = -1;
 
 static bool open_pin(int *fd, bool config, const char *name)
@@ -100,7 +113,8 @@ static bool open_pin(int *fd, bool config, const char *name)
 
 bool sweep_open(int addrs)
 {
-	bool ok = open_pin(&expire, true, "expire");
+	bool ok = open_pin(&expire, true, "expire") &
+		  open_pin(&silence, true, "silence");
 	int i;
 
 	for (i = 0; i < NOTED_TABLES; i++)
@@ -120,7 +134,7 @@ static __u32 life(const struct pass *p, const void *key, const struct noted *n)
 	    ((const struct flow_key *)key)->proto != IPPROTO_TCP ||
 	    (bits & FLOW_OVER) == FLOW_OVER || !(bits & FLOW_ANSWERED))
 		return UDP_IDLE;
-	return bits & FLOW_OVER ? TCP_HALF_IDLE : TCP_IDLE;
+	return bits & FLOW_OVER ? TCP_QUIET : TCP_IDLE;
 }
 
 /* room for one more, which doubles when it is full */
@@ -165,6 +179,65 @@ static void take_out_all(struct pass *p)
 	p->nqueries = 0;
 }
 
+static bool may_be_silent(const struct pass *p, const struct flow_key *key,
+			  const struct noted *n)
+{
+	__u32 bits = NOTED_BITS(n->state);
+
+	return p->table == NOTED_LAN_FLOWS && key->proto == IPPROTO_TCP &&
+	       bits & FLOW_ANSWERED && !(bits & FLOW_SILENT) &&
+	       (bits & FLOW_OVER) != FLOW_OVER &&
+	       (__s32)(p->now - NOTED_SEEN(n->state)) >= ASK_AFTER;
+}
+
+static int by_neighbour(const void *a, const void *b)
+{
+	const struct silence_query *x = a, *y = b;
+
+	return memcmp(&x->via, &y->via, sizeof(x->via));
+}
+
+/* The kernel finds out which LAN hosts are there, and tells the next time. */
+static void ask_neighbours(struct pass *p)
+{
+	const struct silence_query *q = p->silences;
+	int asked = 0;
+	size_t i;
+
+	qsort(p->silences, p->nsilences, sizeof(*q), by_neighbour);
+	for (i = 0; i < p->nsilences && asked < ASK_MAX; i++) {
+		if (!q[i].via.ifindex || (i && !by_neighbour(&q[i], &q[i - 1])))
+			continue;
+		net_ask(&q[i].via);
+		asked++;
+	}
+}
+
+static void find_silent(struct pass *p)
+{
+	LIBBPF_OPTS(bpf_test_run_opts, run);
+	size_t at, n;
+	int err;
+
+	if (!p->nsilences)
+		return;
+	for (at = 0; at < p->nsilences; at += n) {
+		n = p->nsilences - at < SILENCE_MAX ? p->nsilences - at :
+						      SILENCE_MAX;
+		run.data_in = run.data_out = &p->silences[at];
+		run.data_size_in = run.data_size_out = n * sizeof(*p->silences);
+		err = bpf_prog_test_run_opts(silence, &run) ? errno :
+		      run.retval != n			    ? EIO :
+							      0;
+		if (err) {
+			pr_warn_ratelimited("%s: %s", tables[p->table].name,
+					    strerror(err));
+			return;
+		}
+	}
+	ask_neighbours(p);
+}
+
 /* What proxies send to LAN hosts comes from the addresses these spoke to, and
  * from a socket for each: it is all of one source.
  */
@@ -193,6 +266,14 @@ static void each_use(void *ctx, const void *key, const void *value)
 	if ((__s32)(p->now - seen) > (__s32)life(p, key, n)) {
 		take_out(p, key, n);
 		return;
+	}
+	if (may_be_silent(p, key, n)) {
+		p->silences = more_room(p->silences, p->nsilences,
+					sizeof(*p->silences));
+		p->silences[p->nsilences++] = (struct silence_query){
+			.key = *(const struct flow_key *)key,
+			.state = n->state,
+		};
 	}
 	if (!p->count)
 		return;
@@ -328,6 +409,8 @@ static void sweep_table(__u32 table, bool full)
 	if (!ok)
 		pr_warn_ratelimited("%s: %s", tables[table].name,
 				    strerror(errno));
+	find_silent(&p);
+	free(p.silences);
 	free(p.queries);
 	free(p.uses);
 	free(p.limits);

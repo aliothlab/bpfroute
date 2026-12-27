@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <linux/fib_rules.h>
+#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <bpf/bpf.h>
@@ -91,6 +92,32 @@ static int nl_request(struct nlmsghdr *h)
 	}
 	close(fd);
 	return err;
+}
+
+/* The kernel asks a neighbour whether it is there, by ARP or neighbour discovery,
+ * unless it heard from it just now. That one has gone, or that there is no room
+ * for it, is nothing to tell.
+ */
+void net_ask(const struct neighbour *who)
+{
+	struct {
+		struct nlmsghdr h;
+		struct ndmsg n;
+		char attrs[32];
+	} req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.n)),
+		       .nlmsg_type = RTM_NEWNEIGH,
+		       .nlmsg_flags = NLM_F_CREATE },
+		.n = { .ndm_family = is_v4(&who->ip) ? AF_INET : AF_INET6,
+		       .ndm_ifindex = (int)who->ifindex,
+		       .ndm_flags = NTF_USE },
+	};
+
+	if (is_v4(&who->ip))
+		put(&req.h, NDA_DST, &who->ip.a[3], 4);
+	else
+		put(&req.h, NDA_DST, &who->ip, sizeof(who->ip));
+	nl_request(&req.h);
 }
 
 /* The rule and the routes that hand a marked packet to this host, where

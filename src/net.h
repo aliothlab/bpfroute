@@ -2,6 +2,7 @@
 #ifndef NET_H
 #define NET_H
 
+#include "bpf/abi.h"
 #include "state.h"
 
 /* the routing rule and the routes as they are to be */
@@ -12,5 +13,6 @@ void net_watch(void);
 void net_addrs(void);
 void net_links(void);
 bool net_repair(void);
+void net_ask(const struct neighbour *who);
 
 #endif

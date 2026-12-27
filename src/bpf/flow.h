@@ -11,6 +11,15 @@
  */
 enum { FLOW_LOST, FLOW_THERE, FLOW_BEGUN };
 
+/* a LAN host by a number */
+static __always_inline __u64 sender(const struct mac *mac)
+{
+	__u64 id = 0;
+
+	__builtin_memcpy(&id, mac->a, ETH_ALEN);
+	return id;
+}
+
 static __always_inline struct flow *flow_find(void *map,
 					      const struct flow_key *key)
 {

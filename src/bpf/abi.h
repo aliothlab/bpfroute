@@ -37,19 +37,25 @@ enum { UPLINK_ETHER = 1, UPLINK_IP };
 enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
 enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND };
 /* A TCP flow of a LAN host: who has finished sending, a reset is both; whether
- * the LAN host has sent more than its SYN. Any entry: it is being deleted.
+ * the LAN host has sent more than its SYN; whether it counts as over until the
+ * LAN host sends again. Any entry: it is being deleted.
  */
 enum {
 	FLOW_FIN_ORIG = 1,
 	FLOW_FIN_REPLY = 2,
 	FLOW_OVER = 3,
 	FLOW_ANSWERED = 4,
-	NOTED_GONE = 8
+	NOTED_GONE = 8,
+	FLOW_SILENT = 16
 };
 enum { DNS_PASS, DNS_HIJACK, DNS_REJECT };
 
 /* seconds without a packet after which a UDP flow is decided afresh */
 #define UDP_IDLE 120
+/* after which a TCP connection need not be there any more, whatever its ends
+ * know: RFC 5382 5, RFC 6146 3.5.2.2 if one of them has finished
+ */
+#define TCP_QUIET 7440
 /* after which nobody waits for the rest of a packet: 30 for IPv4, 60 for IPv6 */
 #define FRAG_IDLE 60
 
@@ -417,6 +423,27 @@ struct expire_query {
 	__u32 pad;
 	__u64 state;
 	__u8 key[NOTED_KEY];
+};
+
+/* as many flows as are looked at at once, for the same reason */
+#define SILENCE_MAX 256
+
+struct neighbour {
+	__u32 ifindex;
+	struct ip ip;
+};
+
+/* A TCP flow of a LAN host that was silent for a while. The answer is in its
+ * place: the neighbour that packets for the LAN host go to, the LAN host itself
+ * or a router, if it is worth asking whether it is there; ifindex is 0 if not.
+ */
+struct silence_query {
+	union {
+		struct flow_key key;
+		struct neighbour via;
+		__u64 pad[NOTED_KEY / 8];
+	};
+	__u64 state;
 };
 
 /* What the daemon is woken for: a proxy's new UDP socket, a table that is full. */

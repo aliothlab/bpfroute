@@ -138,14 +138,6 @@ static __noinline __u64 lan_bits(__u32 ifindex, const struct mac *mac,
 	return bits;
 }
 
-static __always_inline __u64 sender(const struct mac *mac)
-{
-	__u64 id = 0;
-
-	__builtin_memcpy(&id, mac->a, ETH_ALEN);
-	return id;
-}
-
 static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
 {
 	struct udp_local_key key = {

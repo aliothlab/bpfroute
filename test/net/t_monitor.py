@@ -156,6 +156,83 @@ def tests_listing():
         got = sh(f"{NOT_ROOT} {rig.daemon} {command} 2>&1; echo $?")
         check(f"{command} by somebody who is not root: that is what it says", got == "bpfroute: /run/bpfroute/bpf: Permission denied (you must be root)\n1", got)
 
+class Gone:
+    """The hotspot's device is out of reach: nothing gets to it and nothing it sends is heard. On a radio of wifi.sh it is out of range."""
+    def __init__(self):
+        phy = sh("ip netns exec g iw dev wlan0 info 2>/dev/null | awk '/wiphy/ {print $2}'")
+        self.group = f"/sys/kernel/debug/ieee80211/phy{phy}/hwsim/group" if phy else None
+        if self.group:
+            open(self.group, "w").write("2")
+            return
+        rules = "".join(f"chain {hook} {{ type filter hook {hook} device wlan0 priority 0; policy drop; }}; " for hook in ("ingress", "egress"))
+        sh(f"ip netns exec g nft 'table netdev gone {{ {rules}}}'")
+
+    def back(self):
+        if self.group:
+            open(self.group, "w").write("1")
+        else:
+            sh("ip netns exec g nft delete table netdev gone")
+        # iwd looks for its network ever more seldom
+        scan = "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bpfroute-wifi/bus iwctl station wlan0 scan; " if self.group else ""
+        got = until(lambda: "1 received" in sh(f"{scan}ip netns exec g ping -c1 -W1 192.168.66.1"), True, 60)
+        check("the device is back", got, got)
+
+
+def tests_away():
+    section("away: a LAN host leaves without a word, and comes back")
+    st = Stream(); st.read(1)
+    def listed(dst):
+        return sh(f"{rig.daemon} route {dst}").split("connections")[-1]
+
+    case("MON-17")
+    flows = {(who, dst): Flow(src, "tcp", dst) for who, src in (("hotspot", G), ("c1", C1)) for dst in (*FOREIGN.values(), *CN.values())}
+    was = {k: f.read() for k, f in flows.items()}
+    half = Held(C1, FOREIGN[4], 80)
+    rows = [e for e in st.read(1.5) if e["t"] == "begin" and e["dir"] == "lan" and e["proto"] == "tcp"]
+    of = lambda rows, iface, port=7: {e["dst"]: e for e in rows if e["if"] == iface and e["dport"] == port}
+    phone, box, one = of(rows, "wlan0"), of(rows, "vz-nspawn"), of(rows, "vz-nspawn", 80)
+    check("open: four connections of the device, four of the container, one that one end has finished",
+          (len(phone), len(box), len(one)) == (4, 4, 1), rows)
+    away = Gone(); began = time.time(); got = sh("ip netns exec g ping -c1 -W1 192.168.66.1")
+    check("the device has gone", "0 received" in got, got)
+    rows = st.read(110); gone = {e["id"] for e in rows if e["t"] == "end"}; ids = lambda of: {e["id"] for e in of.values()}
+    check("less than two minutes ago: all are there", not gone & (ids(phone) | ids(box) | ids(one)), gone)
+    while time.time() < began + 215 and not ids(phone) | ids(one) <= gone:
+        gone |= {e["id"] for e in st.read(5) if e["t"] == "end"}
+    took = round(time.time() - began)
+    check("before four are over, those of the device have ended", ids(phone) <= gone, (took, gone))
+    check("and the one that one end has finished", ids(one) <= gone, (took, gone))
+    time.sleep(max(0, began + 200 - time.time())); gone |= {e["id"] for e in st.read(1) if e["t"] == "end"}
+    check("those of the container, as silent but there, have not", not gone & ids(box), gone)
+    for dst in phone:
+        got = listed(dst)
+        check(f"route {dst}: the container's connection, not the device's", "vz-nspawn" in got and "wlan0" not in got, got)
+    check("nothing was taken out of the kernel", noted("lan_flows") == 8, noted("lan_flows"))
+    late = Stream(); rows = late.read(2); late.s.close()
+    begun, over = ({e["id"]: e for e in rows if e["t"] == t} for t in ("begin", "end"))
+    left = {e["dst"] for i, e in begun.items() if i not in over and e["dir"] == "lan" and e["if"] == "wlan0" and e["proto"] == "tcp"}
+    check("a page that is opened now is told the same", not left and ids(box) <= begun.keys() - over.keys(), left)
+
+    away.back(); st.read(5)
+    rows = [e for e in st.read(5) if e["t"] == "begin" and e["if"] == "wlan0" and e["dport"] == 7]
+    check("it has said nothing on them: they stay ended", not rows, rows)
+    for dst, before in phone.items():
+        got = flows["hotspot", dst].again()
+        check(f"the connection to {dst} goes on as it was", got.split(" ")[0] == was["hotspot", dst].split(" ")[0] and "src=" in got, (was["hotspot", dst], got))
+    now = of([e for e in st.read(4) if e["t"] == "begin"], "wlan0")
+    less = lambda e: {k: v for k, v in e.items() if k != "id"}
+    check("and begins again, as it began then, by another number",
+          now.keys() == phone.keys() and all(less(now[d]) == less(phone[d]) and now[d]["id"] != phone[d]["id"] for d in now), now)
+    for dst in phone:
+        got = listed(dst)
+        check(f"route {dst}: both again", "vz-nspawn" in got and "wlan0" in got, got)
+    for f in flows.values():
+        f.close()
+    half.end(); gone = {e["id"] for e in st.read(4) if e["t"] == "end"}
+    check("closed: each ends once more, and only what is told as open", ids(now) | ids(box) <= gone and not gone & (ids(phone) | ids(one)), gone)
+    check("every event is as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:5])
+
+
 UNITS = " ".join([*map(local_unit, ("main", "hk", "proton")), *map(server_unit, ("main", "proton"))])
 
 

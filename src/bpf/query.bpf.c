@@ -80,4 +80,102 @@ int expire(struct __sk_buff *skb)
 	return e.taken;
 }
 
+/* Whether packets for the LAN host of a flow would still reach it, as far as the
+ * kernel knows: the neighbour they go to may be there, and no other device has
+ * the address now. via: that neighbour, if there is a way. The routing table does
+ * not tell where a link-local address is.
+ */
+static __noinline bool reaches(struct __sk_buff *skb,
+			       const struct flow_key *key __arg_nonnull,
+			       __u64 who, struct neighbour *via __arg_nonnull)
+{
+	struct bpf_fib_lookup fib = { .ifindex = key->ifindex };
+	const struct ip *ip = &key->saddr;
+	struct mac mac = {};
+	long ret;
+
+	if (link_local(ip))
+		return true;
+	if (is_v4(ip)) {
+		fib.family = AF_INET;
+		fib.ipv4_dst = ip->a[3];
+	} else {
+		fib.family = AF_INET6;
+		__builtin_memcpy(fib.ipv6_dst, ip, sizeof(*ip));
+	}
+	/* or the length of the questions is held against the MTU */
+	fib.tot_len = 1;
+	ret = bpf_fib_lookup(skb, &fib, sizeof(fib), BPF_FIB_LOOKUP_OUTPUT);
+	if ((ret != BPF_FIB_LKUP_RET_SUCCESS &&
+	     ret != BPF_FIB_LKUP_RET_NO_NEIGH) ||
+	    fib.ifindex != key->ifindex)
+		return false;
+	via->ifindex = fib.ifindex;
+	if (fib.family == AF_INET)
+		map4(&via->ip, fib.ipv4_dst);
+	else
+		copy6(&via->ip, fib.ipv6_dst);
+	if (ret == BPF_FIB_LKUP_RET_NO_NEIGH)
+		return false;
+	__builtin_memcpy(mac.a, fib.dmac, ETH_ALEN);
+	return !same_ip(&via->ip, ip) || sender(&mac) == who;
+}
+
+/* A flow that is still to be asked about leaves its neighbour in via. */
+static __noinline void hush(struct __sk_buff *skb,
+			    const struct silence_query *query __arg_nonnull,
+			    struct neighbour *via __arg_nonnull)
+{
+	__s32 idle = seconds() - NOTED_SEEN(query->state);
+	struct flow *f = flow_find(&lan_flows, &query->key);
+	bool there;
+
+	if (!f || noted_state(&f->noted) != query->state)
+		return;
+	there = reaches(skb, &query->key, f->noted.source, via);
+	if (idle <= UDP_IDLE || (there && idle <= TCP_QUIET &&
+				 !(NOTED_BITS(query->state) & FLOW_OVER)))
+		return;
+	via->ifindex = 0;
+	__sync_val_compare_and_swap(&f->noted.state, query->state,
+				    query->state | (__u64)FLOW_SILENT << 32);
+}
+
+struct silencing {
+	struct __sk_buff *skb;
+	int answered;
+};
+
+static long hush_one(__u64 i, void *ctx)
+{
+	struct silencing *s = ctx;
+	struct silence_query query;
+	struct neighbour via = {};
+
+	if (bpf_skb_load_bytes(s->skb, i * sizeof(query), &query,
+			       sizeof(query)))
+		return 1;
+	hush(s->skb, &query, &via);
+	if (bpf_skb_store_bytes(s->skb, i * sizeof(query), &via, sizeof(via),
+				0))
+		return 1;
+	s->answered++;
+	return 0;
+}
+
+/* Marks the connections of LAN hosts that count as over although nobody said so:
+ * silent for as long as a datagram's flow lasts, if the LAN host is not there any
+ * more or one end has finished, and otherwise for as long as a connection may be.
+ * They are kept, and go on as soon as the LAN host sends. Returns how many of the
+ * questions have their answer.
+ */
+SEC("tc")
+int silence(struct __sk_buff *skb)
+{
+	struct silencing s = { .skb = skb };
+
+	bpf_loop(SILENCE_MAX, hush_one, &s, 0);
+	return s.answered;
+}
+
 char LICENSE[] SEC("license") = "GPL";

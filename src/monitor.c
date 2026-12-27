@@ -629,6 +629,8 @@ struct row {
 	uint64_t cookie;
 	uint32_t id;
 	uint8_t dir, proto;
+	/* told as over, and may go on */
+	bool silent;
 	char *line;
 };
 
@@ -842,18 +844,11 @@ static void client_send_packed(struct client *c, const char *line)
 	}
 }
 
-static void emit(struct js *j, struct row *row)
+/* line: packed, and not the caller's any more */
+static void remember(char *line, struct row *row)
 {
-	char text[sizeof(j->b) + 16], *line;
 	struct past *p;
-	int n;
 
-	if (j->cut)
-		return;
-	n = snprintf(text, sizeof(text), "data: %s}\n\n", j->b);
-	broadcast(text, (size_t)n);
-	pack(text);
-	line = strdup(text);
 	if (!line)
 		exit(1);
 	past_bytes += strlen(line);
@@ -863,6 +858,19 @@ static void emit(struct js *j, struct row *row)
 	p->line = line;
 	p->row = row;
 	p->id = row ? row->id : 0;
+}
+
+static void emit(struct js *j, struct row *row)
+{
+	char text[sizeof(j->b) + 16];
+	int n;
+
+	if (j->cut)
+		return;
+	n = snprintf(text, sizeof(text), "data: %s}\n\n", j->b);
+	broadcast(text, (size_t)n);
+	pack(text);
+	remember(strdup(text), row);
 }
 
 /* ---- the fields ---- */
@@ -1157,7 +1165,8 @@ static void end_row(struct tab *t, const void *key)
 
 	if (!r)
 		return;
-	tell_end(r->id);
+	if (!r->silent)
+		tell_end(r->id);
 	if (t == &by_flow && r->cookie)
 		count(&udp_socks, &r->cookie, -1);
 	free(r->line);
@@ -1419,18 +1428,62 @@ static void on_note(struct dns_note *n)
 	emit(&j, NULL);
 }
 
+/* the line that began the row */
+static const char *line_of(const struct row *r)
+{
+	const struct past *p;
+
+	if (r->line)
+		return r->line;
+	for (int i = npast; i-- > 0;) {
+		p = &past[(oldest + i) % PAST_MAX];
+		if (p->row == r && p->id == r->id)
+			return p->line;
+	}
+	return NULL;
+}
+
+static void fall_silent(struct row *r)
+{
+	tell_end(r->id);
+	r->silent = true;
+}
+
+/* It begins again, as it did then but for its number. */
+static void go_on(struct row *r)
+{
+	const char *was = line_of(r);
+	char *line;
+
+	if (!was)
+		return;
+	/* the first byte stands for all that is before the number */
+	if (asprintf(&line, "%c%u%s", *was, next_id,
+		     was + 1 + strspn(was + 1, "0123456789")) < 0)
+		exit(1);
+	free(r->line);
+	r->line = NULL;
+	r->id = next_id++;
+	r->silent = false;
+	for (int i = 0; i < NCLIENTS; i++) {
+		if (clients[i].fd > 0 && clients[i].sse)
+			client_send_packed(&clients[i], line);
+	}
+	remember(line, r);
+}
+
 /* A flow without a socket of its own is over when the kernel says so: it is
  * gone from the table, both ends have finished, or it has been silent for as
- * long as the kernel takes to start it anew (UDP, and TCP that one end has
- * finished).
+ * long as the kernel takes to start it anew (UDP). One of a LAN host that the
+ * daemon has marked as silent is told as over, and begins again if it goes on.
  */
 static void expire(void)
 {
 	struct flow_key key, back;
-	const struct row *r;
 	struct timespec t;
 	struct flow f;
-	uint32_t done;
+	struct row *r;
+	uint32_t bits;
 	bool over;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
@@ -1448,14 +1501,18 @@ static void expire(void)
 		}
 		over = !noted_read(r->dir == DIR_LAN ? lan_flows : host_flows,
 				   &back, &f);
-		done = over ? 0 : NOTED_BITS(f.noted.state) & FLOW_OVER;
+		bits = over ? 0 : NOTED_BITS(f.noted.state);
 		over = over || (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
-		       done == FLOW_OVER ||
-		       ((r->proto == IPPROTO_UDP || done) &&
+		       (bits & FLOW_OVER) == FLOW_OVER ||
+		       (r->proto == IPPROTO_UDP &&
 			(int32_t)((uint32_t)t.tv_sec -
 				  NOTED_SEEN(f.noted.state)) > UDP_IDLE);
 		if (over)
 			end_row(&by_flow, &key);
+		else if (bits & FLOW_SILENT && !r->silent)
+			fall_silent(r);
+		else if (!(bits & FLOW_SILENT) && r->silent)
+			go_on(r);
 	}
 }
 
@@ -1538,7 +1595,7 @@ static void send_open(struct client *c, const struct tab *t)
 
 	for (unsigned int i = 0; i < t->cap; i++) {
 		r = tab_val(t, i);
-		if (t->used[i] && r->line)
+		if (t->used[i] && r->line && !r->silent)
 			client_send_packed(c, r->line);
 	}
 }

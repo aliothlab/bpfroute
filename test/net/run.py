@@ -49,6 +49,7 @@ SECTIONS = {
     "stat": t_stat.tests_stat,
     "older": t_older.tests_older,
     "listing": t_monitor.tests_listing,
+    "away": t_monitor.tests_away,
     "monitor": t_monitor.tests_monitor,
     "inbound": t_shadowsocks.tests_inbound,
     "services": t_shadowsocks.tests_services,

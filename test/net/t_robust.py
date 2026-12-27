@@ -644,12 +644,6 @@ def tests_stop():
     wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[4], 80)); rig.relay = find_relay()
 
 
-def noted(table, port=7):
-    """How many entries there are of flows to this port."""
-    entries = [e["formatted"] for e in json.loads(sh(f"bpftool -j map dump name {table}") or "[]")]
-    return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
-
-
 def tests_expire():
     section("expire: what is noted goes when it is of no use any more")
     case("EXP-04")

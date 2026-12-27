@@ -255,7 +255,8 @@ static void each_flow(void *ctx, const void *k, const void *value)
 
 	if (memcmp(&key->daddr, s->dst, sizeof(*s->dst)) ||
 	    f->kind != FLOW_DECIDED || !is_current(f->out, f->gen) ||
-	    (bits & FLOW_OVER) == FLOW_OVER || bits & NOTED_GONE ||
+	    (bits & FLOW_OVER) == FLOW_OVER ||
+	    bits & (NOTED_GONE | FLOW_SILENT) ||
 	    (key->proto == IPPROTO_UDP && idle > UDP_IDLE) ||
 	    (key->ifindex && !if_indextoname(key->ifindex, dev)))
 		return;

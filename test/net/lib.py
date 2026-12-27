@@ -891,6 +891,12 @@ def until(fn, want, seconds):
     return got
 
 
+def noted(table, port=7):
+    """How many entries there are of flows to this port."""
+    entries = [e["formatted"] for e in json.loads(sh(f"bpftool -j map dump name {table}") or "[]")]
+    return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
+
+
 def probe(dst, port):
     """A connection made by a program whose file is called probe-proc."""
     code = f"import socket; s = socket.create_connection(('{dst}', {port}), {T}); print(s.recv(300).decode())"

@@ -291,7 +291,8 @@ static void exchange_maps(void)
 					 skel->maps.dns_query_src,
 					 skel->maps.frag_verdicts };
 	struct bpf_program *const progs[] = { skel->progs.route,
-					      skel->progs.expire };
+					      skel->progs.expire,
+					      skel->progs.silence };
 	char path[64];
 	unsigned int i;
 
