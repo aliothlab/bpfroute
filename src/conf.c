@@ -592,6 +592,21 @@ static void parse_lan(void)
 	end_line();
 }
 
+static void parse_log_level(void)
+{
+	int i;
+
+	one_value("log-level");
+	for (i = 0; log_levels[i] && !is(log_levels[i]); i++)
+		;
+	if (!log_levels[i])
+		fail("unknown level '%s', expected err, warning, notice, info, debug",
+		     word);
+	conf->log_level = LOG_ERR + i;
+	next();
+	end_line();
+}
+
 static void parse_global(void)
 {
 	unsigned int seen = 0;
@@ -617,6 +632,9 @@ static void parse_global(void)
 			conf->not_ready_reject = true;
 			next();
 			end_line();
+		} else if (is("log-level")) {
+			once(&seen, 6, "log-level");
+			parse_log_level();
 		} else if (is("mark")) {
 			once(&seen, 1, "mark");
 			parse_marks();
@@ -627,7 +645,7 @@ static void parse_global(void)
 			once(&seen, 3, "monitor");
 			parse_monitor();
 		} else {
-			fail("unknown key '%s' in section global, expected not-ready, lan, dns-cache, mark, rule, monitor",
+			fail("unknown key '%s' in section global, expected not-ready, log-level, lan, dns-cache, mark, rule, monitor",
 			     token());
 		}
 	}
@@ -1777,20 +1795,26 @@ __u64 conf_domain_bits(const struct conf *c, const char *name)
 	return bits;
 }
 
-/* Whether the file asks for not-ready = reject, read without judging the rest
- * of it: a file with a mistake further down still says what to do while
- * nothing can be loaded.
+/* Which of these values the file gives a key of global, or -1, read without
+ * judging the rest of it: a file with a mistake further down still says what to
+ * do while nothing can be loaded, and how much of that to log.
  */
-bool conf_not_ready_reject(const char *file)
+static int value_ahead(const char *file, const char *key,
+		       const char *const *values)
 {
 	FILE *f = fopen(file, "r");
 	char text[512], spaced[3 * sizeof(text)], *w[4], *s, *d, *save;
-	bool inside = false, found = false;
-	int depth = 0, n;
+	bool inside = false, cut = false, tail;
+	int depth = 0, found = -1, n, i;
 
 	if (!f)
-		return false;
-	while (!found && fgets(text, sizeof(text), f)) {
+		return -1;
+	while (found < 0 && fgets(text, sizeof(text), f)) {
+		/* the end of a long line, a comment, is no line of its own */
+		tail = cut;
+		cut = !strchr(text, '\n');
+		if (tail)
+			continue;
 		text[strcspn(text, "#")] = '\0';
 		for (s = text, d = spaced; *s; s++) {
 			if (strchr("={}", *s)) {
@@ -1811,8 +1835,11 @@ bool conf_not_ready_reject(const char *file)
 			depth = inside;
 			continue;
 		}
-		found = depth == 1 && n == 3 && !strcmp(w[0], "not-ready") &&
-			!strcmp(w[1], "=") && !strcmp(w[2], "reject");
+		if (depth == 1 && n == 3 && !strcmp(w[0], key) &&
+		    !strcmp(w[1], "="))
+			for (i = 0; values[i]; i++)
+				if (!strcmp(w[2], values[i]))
+					found = i;
 		for (s = text; *s; s++)
 			depth += (*s == '{') - (*s == '}');
 		if (depth <= 0)
@@ -1820,6 +1847,20 @@ bool conf_not_ready_reject(const char *file)
 	}
 	fclose(f);
 	return found;
+}
+
+bool conf_not_ready_reject(const char *file)
+{
+	static const char *const values[] = { "reject", NULL };
+
+	return !value_ahead(file, "not-ready", values);
+}
+
+int conf_log_level(const char *file)
+{
+	int i = value_ahead(file, "log-level", log_levels);
+
+	return i < 0 ? LOG_INFO : LOG_ERR + i;
 }
 
 static void finish(unsigned int seen)
@@ -1959,6 +2000,7 @@ void conf_read(const char *file, struct conf *c)
 	FILE *f;
 
 	memset(c, 0, sizeof(*c));
+	c->log_level = LOG_INFO;
 	conf = c;
 	path = file;
 	line = 1;

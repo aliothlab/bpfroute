@@ -220,9 +220,10 @@ void log_line(int level, const char *fmt, ...)
 	(void)fmt;
 }
 
-bool log_allowed(struct ratelimit *limit)
+bool log_allowed(struct ratelimit *limit, int level)
 {
 	(void)limit;
+	(void)level;
 	return false;
 }
 

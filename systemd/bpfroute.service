@@ -21,7 +21,6 @@ RuntimeDirectoryPreserve=yes
 # a server or client that was killed is started again by bpfroute
 OOMPolicy=continue
 MemoryTHP=disable
-LogLevelMax=info
 
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
 # only for the server and the client of shadowsocks: to become their users, and

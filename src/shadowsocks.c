@@ -259,6 +259,8 @@ static void prepare(struct role *r, uid_t uid)
 	r->conf = memfd_create(r->title, MFD_CLOEXEC | MFD_NOEXEC_SEAL);
 	if (r->conf < 0)
 		die("memfd_create: %s", strerror(errno));
+	dprintf(r->conf, "log-level = %s\n",
+		log_levels[conf.log_level - LOG_ERR]);
 	r->put(r->conf);
 	if (fcntl(r->conf, F_ADD_SEALS,
 		  F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE))

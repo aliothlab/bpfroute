@@ -33,6 +33,46 @@ if [ $? = 1 ] && grep -q "more than 64" <<<"$out"; then pass=$((pass + 1)); else
 echo "$ok [CONF-01] $pass passed, $fail failed"
 bad=$fail
 pass=0; fail=0
+rest='outbound {
+	direct {
+		type = direct
+		dns  = none
+	}
+}
+route {
+	final -> direct
+}'
+# ahead LEVEL NOT-READY READ TEXT: what holds before the file is read; then it is
+# read and says the same, or it has a mistake
+ahead() {
+	printf '%b\n%s\n' "$4" "$rest" > "$T/ahead.conf"
+	got=$("${check[@]}" "$T/ahead.conf" 2>/dev/null | grep -E '^(ahead|log-level) ')
+	want="ahead $1 $2"
+	[ "$3" = good ] && want="$want
+log-level $1 not-ready $2"
+	if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL ahead of ${4//$long/0...}: $got"; fi
+}
+check=("$@")
+long=$(printf '%0600d' 0)
+ahead 6 0 good ''
+ahead 6 0 good 'global {\n}'
+n=3
+for level in err warning notice info debug; do
+	ahead $n 0 good "global {\n\tlog-level = $level\n}"
+	n=$((n + 1))
+done
+ahead 7 1 good '# x\n\nglobal { # {\n\tnot-ready=reject\n\tmonitor {\n\t\tlisten = 127.0.0.1:7799\n\t}\n  log-level=debug# }\n}'
+ahead 4 1 good "global {\n# $long } \n\tlog-level = warning\n# $long }\n\tnot-ready = reject\n}"
+ahead 4 1 bad 'global {\n\tnonsense\n\tlog-level = warning\n\tnot-ready = reject\n}'
+ahead 4 0 bad 'global {\n\tlog-level = warning\n}\nnonsense'
+ahead 6 0 bad 'global {\n\tlog-level = 7\n}'
+ahead 6 0 bad 'global {\n\tlog-level = DEBUG\n}'
+ahead 6 0 bad 'global {\n\tmonitor {\n\t\tlog-level = debug\n\t}\n}'
+ahead 6 0 bad 'log-level = debug'
+[ $fail = 0 ] && ok=ok || ok="not ok"
+echo "$ok [CONF-07] $pass passed, $fail failed"
+bad=$((bad + fail))
+pass=0; fail=0
 while read -r _ _ names port want; do
 	got=$("$@" "$D/ok-must.conf" "$names" "${port%:}" | sed -n 's/^rule //p')
 	if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL asked $names, port $port $got"; fi

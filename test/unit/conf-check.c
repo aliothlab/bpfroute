@@ -58,7 +58,11 @@ int main(int argc, char **argv)
 
 	if (argc < 2)
 		return 2;
+	/* as the daemon asks before it reads the file, whatever is wrong with it */
+	printf("ahead %d %d\n", conf_log_level(argv[1]),
+	       conf_not_ready_reject(argv[1]));
 	conf_read(argv[1], &c);
+	printf("log-level %d not-ready %d\n", c.log_level, c.not_ready_reject);
 	printf("outbounds %d routes %d dns %d nets %zu domains %zu\n", c.nouts,
 	       c.nroutes, c.ndns, c.nnets, c.ndomains);
 	for (i = 0; i < c.nouts; i++)

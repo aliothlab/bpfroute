@@ -126,6 +126,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	time_t swept;
 
 	mallopt(M_MMAP_THRESHOLD, MAPPED_FROM);
+	log_set_level(conf_log_level(config));
 	uname(&os);
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
@@ -135,6 +136,7 @@ static void __attribute__((noreturn)) run(const char *config)
 	prog_recover();
 	prog_block_until_ready(config);
 	conf_read(config, &conf);
+	log_set_level(conf.log_level);
 	shadowsocks_init();
 	prog_load(config);
 	net_watch();

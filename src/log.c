@@ -17,6 +17,10 @@
 #define LIMIT_SECONDS 30
 #define LIMIT_LINES 3
 
+/* from LOG_ERR on, as systemd names them */
+const char *const log_levels[] = { "err",  "warning", "notice",
+				   "info", "debug",   NULL };
+
 static bool journal;
 static int most = LOG_WARNING;
 
@@ -31,7 +35,12 @@ void log_init(bool service)
 		  !fstat(STDERR_FILENO, &st) && st.st_dev == dev &&
 		  st.st_ino == ino;
 	if (service)
-		most = journal ? LOG_DEBUG : LOG_INFO;
+		most = LOG_INFO;
+}
+
+void log_set_level(int level)
+{
+	most = level;
 }
 
 void log_text(int level, const char *fmt, va_list ap)
@@ -72,16 +81,18 @@ void log_die(const char *fmt, ...)
 }
 
 /* For what can happen again and again: a few lines, then silence for a while,
- * then how much was left out.
+ * then how much was left out, at the level of what was.
  */
-bool log_allowed(struct ratelimit *limit)
+bool log_allowed(struct ratelimit *limit, int level)
 {
 	struct timespec ts;
 
+	if (level > most)
+		return false;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	if (!limit->since || ts.tv_sec - limit->since >= LIMIT_SECONDS) {
 		if (limit->missed)
-			log_line(LOG_NOTICE, "%u messages suppressed",
+			log_line(level, "%u messages suppressed",
 				 limit->missed);
 		*limit = (struct ratelimit){ .since = ts.tv_sec };
 	}

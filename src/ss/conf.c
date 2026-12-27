@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* origin = yes
+ * log-level = info
  * server NAME {
  *	listen = PORT | ADDRESS:PORT
  *	key    = BASE64
@@ -190,6 +191,17 @@ static char *trim(char *s)
 	return s;
 }
 
+static void level_set(const char *s)
+{
+	int i;
+
+	for (i = 0; log_levels[i] && strcmp(log_levels[i], s); i++)
+		;
+	if (!log_levels[i])
+		bad("log-level is err, warning, notice, info or debug");
+	log_set_level(LOG_ERR + i);
+}
+
 void conf_read(const char *file)
 {
 	enum { TOP, SERVER, CLIENT } in = TOP;
@@ -259,8 +271,11 @@ void conf_read(const char *file)
 			if (strcmp(value, "yes") && strcmp(value, "no"))
 				bad("origin is yes or no");
 			conf.origin = !strcmp(value, "yes");
+		} else if (!strcmp(s, "log-level")) {
+			level_set(value);
 		} else {
-			bad("unknown '%s', expected origin, server, client", s);
+			bad("unknown '%s', expected origin, log-level, server, client",
+			    s);
 		}
 	}
 	OPENSSL_cleanse(buf, sizeof(buf));

@@ -108,6 +108,7 @@ struct joined {
 
 struct conf {
 	bool not_ready_reject;
+	int log_level;
 	bool hijacks;
 	__u32 mark_tproxy;
 	__u32 mark_direct;
@@ -180,6 +181,7 @@ struct conf {
 };
 
 bool conf_not_ready_reject(const char *path);
+int conf_log_level(const char *path);
 void conf_read(const char *path, struct conf *c);
 __u64 conf_domain_bits(const struct conf *c, const char *name);
 /* What stands in the file of a key, which nobody but root may read. false and what

@@ -76,13 +76,32 @@ static void limited(void)
 
 int main(void)
 {
+	static const struct {
+		const char *name, *line;
+	} levels[] = {
+		{ "err", "<3>part: a 1\n" },  { "warning", "<4>part: b\n" },
+		{ "notice", "<5>part: c\n" }, { "info", "<6>part: d\n" },
+		{ "debug", "<7>part: e\n" },
+	};
+	char want[128] = "";
 	int i, status;
 	pid_t pid;
 
 	to_pipe(THIS, true);
 	every_level();
 	expect("the service in the journal",
-	       "<3>part: a 1\n<4>part: b\n<5>part: c\n<6>part: d\n<7>part: e\n");
+	       "<3>part: a 1\n<4>part: b\n<5>part: c\n<6>part: d\n");
+	for (i = 0; i < 5; i++) {
+		strcat(want, levels[i].line);
+		log_set_level(LOG_ERR + i);
+		every_level();
+		expect(levels[i].name, want);
+		if (!log_levels[i] || strcmp(log_levels[i], levels[i].name))
+			failed++;
+	}
+	if (log_levels[i])
+		failed++;
+	log_set_level(LOG_INFO);
 	pr_warn("one\n\ntwo\n");
 	expect("each line has its level", "<4>part: one\n<4>two\n");
 	errno = ENOENT;
@@ -101,10 +120,20 @@ int main(void)
 	second = 31;
 	limited();
 	expect("then how many were left out",
-	       "<5>8 messages suppressed\n<4>part: again 31\n");
+	       "<4>8 messages suppressed\n<4>part: again 31\n");
 	second = 100;
 	limited();
 	expect("nothing was left out", "<4>part: again 100\n");
+	second = 200;
+	log_set_level(LOG_ERR);
+	for (i = 0; i < 10; i++)
+		limited();
+	log_set_level(LOG_WARNING);
+	limited();
+	second = 300;
+	limited();
+	expect("what the level leaves out is not counted",
+	       "<4>part: again 200\n<4>part: again 300\n");
 
 	to_pipe(THIS, false);
 	every_level();
@@ -113,6 +142,10 @@ int main(void)
 	every_level();
 	expect("a journal that is not this stream",
 	       "bpfroute: part: a 1\nbpfroute: part: b\nbpfroute: part: c\nbpfroute: part: d\n");
+	log_set_level(LOG_DEBUG);
+	pr_debug("e");
+	expect("nor there is debug left out if it is asked for",
+	       "bpfroute: part: e\n");
 	to_pipe(NONE, false);
 	every_level();
 	expect("a command on a terminal",

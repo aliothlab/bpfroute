@@ -37,6 +37,7 @@ try "a server" "" <<< "$server"
 try "all there is, comments, blank lines, tabs" "" << END
 # comment
 	origin = yes # another
+	log-level = debug
 
 server 手机:"1"/a {
 	listen=192.0.2.1:1
@@ -100,6 +101,11 @@ try "unknown at the top" "c:1: unknown 'x'" <<< "x = 1"
 try "no value" "c:1: 'origin' has no value" <<< "origin ="
 try "no =" "c:1: expected KEY = VALUE" <<< "origin yes"
 try "origin maybe" "c:1: origin is yes or no" <<< "origin = maybe"
+for v in err warning notice info debug; do
+	try "log-level $v" "" <<< "log-level = $v
+$server"
+done
+try "log-level 7" "c:1: log-level is err, warning" <<< "log-level = 7"
 try "unknown block" "c:1: expected server NAME" <<< "relay a {"
 try "no name" "c:1: a name has 1 to 31" <<< "server {"
 try "name of 32" "c:1: a name has 1 to 31" <<< "server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {"

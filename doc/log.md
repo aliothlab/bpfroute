@@ -14,7 +14,7 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 
 - 一件事一行。行首是模块：`config` 配置，`load` 内核里的程序和表，`net` 接口、路由规则和路由，`units` 单元的 cgroup，`dns` 转发器，`monitor` 监测。没有模块的是守护进程本身。
 - 改动系统的，只在真的改了的时候写。重启之后路由规则本来就在，就不会写 `added`。
-- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行。
+- 一直没好的事不重复：开始时按它的级别写一次，之后每次重试只写 `debug`，好了再写一次。没有开始和结束、可能接连发生的，半分钟内至多三行，下一次写时先说略去了多少行，级别和略去的一样。
 - 用词照内核和 systemd 的日志：`failed to …: 原因`、`renamed from`、`messages suppressed`。
 - 命令（`check`、`stat`、`route`、`flush`）成功时不出声，出错时写到标准错误，措辞和日志一样。`stat`、`route`、`flush` 要 root；不是 root 时说的是没有权限，只有真的没在运行才说 `bpfroute is not running`。
 
@@ -24,14 +24,21 @@ journalctl -t bpfroute -g '^net:' # 只看接口和路由
 | `warning` | 有东西现在不工作，要么在重试，要么要改配置 |
 | `notice` | 不该常有，但已经处理好了 |
 | `info` | 正常的启动、停止和改动 |
-| `debug` | 每一步的细节。平时不留 |
+| `debug` | 每一步的细节。平时不写 |
 
-要看 `debug`，用 `systemctl edit bpfroute` 写上下面两行，再重启服务。这是 systemd 的开关（`systemd.exec(5)`），systemd 关于这个服务的细节也会一起出来，用 `-t bpfroute` 把它们分开。
+写到哪一级为止，在配置文件的 `global` 里指定，重启服务后生效。不写是 `info`：
 
-```ini
-[Service]
-LogLevelMax=debug
 ```
+global {
+	log-level = debug
+}
+```
+
+自带的服务端和客户端用同一个级别。写 `warning` 时，正常的启动和停止一行都没有；`err` 是最少的一级，不能再少：服务为什么停了总会写出来。守护进程写第一行之前就先看了这一项，所以它也管读配置之前的那几行，而且配置的别处写错时照样算数；这一项自己写错时按 `info`。
+
+命令不看这一项，只写 `warning` 和更严重的。
+
+systemd 自己关于这个服务的话不归它管，那是 `LogLevelMax=`（`systemd.exec(5)`）。单元里没有写这一项：它会在 journald 那里把配置文件要的 `debug` 再滤掉。
 
 ## 每一种情况
 
@@ -120,7 +127,7 @@ LogLevelMax=debug
 | `warning` | `shadowsocks: client hk: no address of vps.example.com: no answer, its server stays 203.0.113.1` | 同上，原来的地址接着用 |
 | `warning` | `shadowsocks: cannot tell the client: Resource temporarily unavailable` | 新地址没能交给客户端，它还用原来的 |
 | `warning` | `shadowsocks: failed to fork: Resource temporarily unavailable` | 5 秒后再试 |
-| `notice` | `8 messages suppressed` | 上一次写同一句之后略去的行数 |
+| `warning` | `8 messages suppressed` | 上一次写同一句之后略去的行数。级别和那一句一样 |
 
 ### 服务端和客户端
 
@@ -171,4 +178,5 @@ LogLevelMax=debug
 | 按源码模块分层 | 一样，分成六个模块 |
 | `lan` 里的接口还没出现时 `warn` | 用 `info`：本程序排在网络之前启动，开机时接口还没有是正常的 |
 | `debug` 里记逐条连接 | 不记 |
-| 自己的日志文件、轮转、时间戳、`log_level` 配置项 | 不做：journald 和 `LogLevelMax=` 已经有了 |
+| `log_level` 配置项 | 一样，写作 `log-level` |
+| 自己的日志文件、轮转、时间戳 | 不做：journald 已经有了 |

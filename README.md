@@ -77,6 +77,7 @@ global {
 | | 含义 | 不写 |
 | --- | --- | --- |
 | `not-ready = reject` | 开机后第一次加载完成之前，以及加载失败期间，本机不能发起连接 | 这段时间本机直连 |
+| `log-level = 级别` | 日志写到哪一级为止：`err`、`warning`、`notice`、`info`、`debug`，越往后越细，见“日志” | `info` |
 | `lan = 接口, …` | 把本机当路由器的设备所在的接口（容器网桥、热点）。从这些接口进来、要转发出去的流量按 `route` 走，没有哪条规则匹配就落到 `final`；它们发到 53 端口的查询按 `dns` 走 | 没有 LAN 主机：别的机器经本机转发的流量它一概不碰，照内核和防火墙的规则走 |
 | `dns-cache = 条数` | 被接管的查询的答案留多少条（1 到 65536），见“dns”；上游是本机回环地址的不留 | 不留，每次查询都问上游 |
 | `mark.tproxy` | 交给代理的包带的标记 | 有 `tproxy`、`shadowsocks` 出站时必须写 |
@@ -433,7 +434,7 @@ net: wlan0 (6): attached (lan)
 ready
 ```
 
-行首是模块，可以只看一个：`journalctl -t bpfroute -g '^net:'`；加 `-p warning` 只看出了问题的。每一种日志、它的级别、怎样打开更细的一级，都在 [doc/log.md](doc/log.md)。
+行首是模块，可以只看一个：`journalctl -t bpfroute -g '^net:'`；加 `-p warning` 只看出了问题的。要记得更细，或者只记出了问题的事，在 `global` 里写 `log-level = debug` 或者 `log-level = warning`，再重启服务。每一种日志和它的级别都在 [doc/log.md](doc/log.md)。
 
 ## 监测
 

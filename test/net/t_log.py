@@ -226,12 +226,25 @@ def tests_log():
     afresh()
 
     case("LOG-10")
-    sh(f"mkdir -p {DROP}; printf '[Service]\\nLogLevelMax=debug\\n' > {DROP}/debug.conf; systemctl daemon-reload")
-    restart(); log.until(all_there); got, others = log.both()
-    check("LogLevelMax=debug: those of shadowsocks say no more than without", sorted(others) == BESIDE, others)
-    check("LogLevelMax=debug: every place it attaches to",
+    level = lambda name: changed(lambda t: re.sub(r"(\tlog-level = .*\n)?\tnot-ready", f"\tlog-level = {name}\n\tnot-ready", t))
+    unreachable = [("debug", f"shadowsocks: tcp: server main: cannot reach {FOREIGN[4]}:853")] if OWN else []
+
+    def refused_to_phone(want):
+        got = at(PHONE, tcp, "127.0.0.1", 7003, b"\n"); check("a device asks the server for what is refused", "src=" not in got, got)
+        log.until(lambda got: len(log.proxies) >= len(want)); time.sleep(0.5)
+        return log.both()
+    got = refused_to_phone([])
+    check("without log-level: nothing is said of that", got == ([], []), got)
+    level("debug"); log.until(all_there); got, others = log.both()
+    check("log-level = debug: those of shadowsocks say no more when they start", sorted(others) == BESIDE, others)
+    check("log-level = debug: every place it attaches to",
           len([g for g in got if g[0] == "debug" and g[1].startswith(f"load: {LINKS}/")]) == len(os.listdir(LINKS)), got)
     check("and what was there already", [g for g in got if "File exists" in g[1]] == routing("File exists", "debug"), got)
+
+    got = refused_to_phone(unreachable)
+    check("the server has the same level: what it cannot reach", got == ([], unreachable), got)
+    got = sh("bpfroute check 2>&1; echo $?")
+    check("and a command says no more than before", got == "0", got)
 
     case("LOG-11")
     rig.relay = find_relay()
@@ -244,7 +257,33 @@ def tests_log():
         for qname in ("www.example.com", "refused.example", "www.baidu.com"):
             at(HOST_DEFAULT, dns, FOREIGN[4], qname, 1, proto)
     said("connections and queries of every kind, at debug level: not a word", log, [])
-    sh(f"rm -r {DROP}; systemctl daemon-reload"); afresh()
+    open(CONF, "w").write(kept); afresh()
+
+    case("LOG-15")
+    level("info"); log.until(all_there); info = log.both()
+    restart(); log.until(all_there); again = log.both()
+    check("log-level = info is what there is without it: no debug, all else",
+          not [g for g in info[0] + again[0] if g[0] == "debug"] and again[0][:2] == [("info", ENDS), info[0][1]] and again[0][1][1].startswith("bpfroute "), again[0][:3])
+    level("warning"); time.sleep(3); got = log.both()
+    check("log-level = warning: only the daemon before it, that it ends", got == ([("info", ENDS)], []), got)
+    restart()
+    said("started again: not a word, not even before the configuration is read", log, [], quiet=3)
+    time.sleep(8); sh(f"kill -9 {monitors()[0]}")
+    said("the monitor is killed: that is said, and not that it is back", log, [None],
+         [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5s")]], quiet=8)
+    check("it is back", len(monitors()) == 1, monitors())
+    stop(); said("stopped: not a word", log, [])
+    level("err"); said("log-level = err, the first start: not a word", log, [], quiet=3)
+    ok = changed(lambda t: t.replace("type = direct", "type = x")); leave(); got = log.new()
+    number = open(CONF).read().splitlines().index("\t\ttype = x") + 1
+    check("a mistake further down: that, and nothing else",
+          not ok and set(got) == {("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks")}, got)
+    open(CONF, "w").write(kept); ok = level("verbose"); leave(); got = log.new()
+    number = open(CONF).read().splitlines().index("\tlog-level = verbose") + 1
+    check("a level that there is not: that is said, and what is said without one",
+          not ok and got[0][1].startswith("bpfroute ")
+          and got[-1] == ("err", f"config: {CONF}:{number}: unknown level 'verbose', expected err, warning, notice, info, debug"), got)
+    open(CONF, "w").write(kept); soon(); afresh()
 
     case("LOG-14")
     mac = sh("ip -n c1 link show host0 | awk '/ether/ {print $2}'")
