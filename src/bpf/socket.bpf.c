@@ -358,6 +358,45 @@ static __noinline int datagrams(struct bpf_sock_addr *ctx,
 	return set_mark(ctx, info, 0) ? 1 : refuse();
 }
 
+static __always_inline void tell_connection(struct bpf_sock_addr *ctx,
+					    struct sock_info *info,
+					    const struct endpoint *dst,
+					    __u32 rule, __u8 out)
+{
+	struct flow_event *event = event_reserve(EVENT_HOST);
+
+	if (!event)
+		return;
+	event_set_sock(event, info, info->bits);
+	event->cookie = bpf_get_socket_cookie(ctx);
+	event->pid = bpf_get_current_pid_tgid() >> 32;
+	event->key.daddr = dst->ip;
+	event->key.dport = dst->port;
+	event->key.proto = IPPROTO_TCP;
+	event->rule = rule;
+	event->out = out;
+	event_submit(event);
+}
+
+/* What a device has sent through an inbound to an address of this host stays
+ * inside, where no firewall can tell it from what a program here has sent. It is
+ * judged as if it left, and arrives if it would go out directly.
+ */
+static __noinline int device_to_here(struct bpf_sock_addr *ctx,
+				     struct sock_info *info __arg_nonnull,
+				     const struct endpoint *dst __arg_nonnull,
+				     __u64 matched)
+{
+	__u32 rule = rule_of(matched);
+	__u8 out = out_of(rule);
+
+	if (out < OUT_MAX && !proxy(out) && !exit_of(out))
+		return 1;
+	if (ctx->protocol == IPPROTO_TCP)
+		tell_connection(ctx, info, dst, rule, OUT_REJECT);
+	return refuse();
+}
+
 static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 			       bool connecting,
 			       struct source *from __arg_nonnull)
@@ -367,7 +406,6 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	struct sock_info *info;
 	struct endpoint via;
 	struct outbound *o;
-	struct flow_event *event;
 	__u64 matched;
 	__u32 rule;
 	bool here;
@@ -444,6 +482,8 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	}
 	if (tcp)
 		info->hijacked = 0;
+	if (here && info->device && !loopback(&dst->ip))
+		return device_to_here(ctx, info, dst, matched);
 	if (here || (!tcp && !cfg.exits))
 		return 1;
 	if (!tcp) {
@@ -455,18 +495,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	rule = info->forced ? RULE_MAX : rule_of(matched);
 	out = info->forced ? info->forced - 1 : out_of(rule);
 	info->out = out;
-	event = event_reserve(EVENT_HOST);
-	if (event) {
-		event_set_sock(event, info, info->bits);
-		event->cookie = bpf_get_socket_cookie(ctx);
-		event->pid = bpf_get_current_pid_tgid() >> 32;
-		event->key.daddr = dst->ip;
-		event->key.dport = dst->port;
-		event->key.proto = IPPROTO_TCP;
-		event->rule = rule;
-		event->out = out;
-		event_submit(event);
-	}
+	tell_connection(ctx, info, dst, rule, out);
 	o = exit_of(out);
 	if (o) {
 		info->held.gen = o->gen;

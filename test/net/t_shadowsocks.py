@@ -105,6 +105,8 @@ def tests_inbound():
         with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), key=base64.b64encode(bytes(32)).decode()) as far:
             for proto in "tcp", "udp":
                 got = far.ask((FOREIGN[4], 80), proto); check(f"with another key, {proto}: nothing", "src=" not in got, got)
+        case("INB-08")
+        to_this_host()
         case("INB-06")
         declarations()
         case("INB-07")
@@ -177,6 +179,66 @@ def declarations():
             ("a connection that is begun", "EINVAL", dict(uid=client, connected=True))):
         got = at(here, lambda a: declare(**a), {"outbound": b"direct", **args})
         check(f"names an outbound: {what}: {want}", got == want, got)
+
+
+class Service:
+    """Listens on this host, on every address, and keeps who has spoken to it."""
+    def __init__(self, port):
+        self.seen, self.sockets = [], [socket.socket(socket.AF_INET6, kind) for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)]
+        for s in self.sockets:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("::", port))
+        self.sockets[0].listen(16)
+        for s, answer in zip(self.sockets, (self.connection, self.datagram)):
+            threading.Thread(target=self.run, args=(s, answer), daemon=True).start()
+
+    def connection(self, s):
+        c, peer = s.accept(); self.seen.append(("tcp", peer[0])); c.sendall(b"pong"); c.close()
+
+    def datagram(self, s):
+        _, peer = s.recvfrom(100); self.seen.append(("udp", peer[0])); s.sendto(b"pong", peer)
+
+    def run(self, s, answer):
+        while True:
+            try:
+                answer(s)
+            except OSError as e:
+                if e.errno == errno.EBADF:
+                    return
+
+    def close(self):
+        for s in self.sockets:
+            if s.type == socket.SOCK_STREAM:
+                s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+
+def to_this_host():
+    """The addresses of this host are judged as any other that a device names: only what goes out directly arrives."""
+    by_rule = {7301: "direct", 7302: "reject", 7303: "main", 7304: "byeth"}
+    rules = "".join(f"\tinbound(main) && dport({port}) -> {out}\n" for port, out in by_rule.items())
+    kept = reconfigured(lambda t: t.replace("\nroute {\n", "\nroute {\n" + rules).replace(
+        "\noutbound {\n", "\noutbound {\n\tbyeth {\n\t\ttype = direct\n\t\toifname = eth0\n\t\tmark = 5\n\t\ttable = 105\n\t\tdns = none\n\t}\n"))
+    services = {port: Service(port) for port in (*by_rule, 7305)}
+    own = HOST[4], HOST[6], HOTSPOT
+    try:
+        with Tunnels("p", HOST[4], 10000, *((a, port) for port in services for a in own)) as main, \
+             Tunnels("p", HOST[4], 10001, *((a, 7305) for a in own), socks=1091, first=7281) as proton:
+            for what, t, port, out in (*((f"a rule, {out}", main, port, out) for port, out in by_rule.items()),
+                                       ("daddr(@private) -> direct", main, 7305, "direct"), ("inbound(proton) -> proton", proton, 7305, "proton")):
+                for a in own:
+                    for proto in "tcp", "udp":
+                        services[port].seen.clear(); got = t.ask((a, port), proto); seen = list(services[port].seen)
+                        if out == "direct":
+                            check(f"{what}: {proto} to {a}: arrives", got == "pong" and [p for p, _ in seen] == [proto], (got, seen))
+                        else:
+                            check(f"{what}: {proto} to {a}: refused, nobody here hears of it", got != "pong" and not seen, (got, seen))
+        for a in HOST.values():
+            for proto, ask in ("tcp", tcp), ("udp", udp):
+                got = at(HOST_DEFAULT, ask, a, 7303); check(f"a program of this host, {proto} to {a}: as before", got == "pong", got)
+    finally:
+        for s in services.values():
+            s.close()
+        reconfigured(kept)
 
 
 def the_ports():
