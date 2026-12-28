@@ -26,7 +26,14 @@ adb reboot
 
 ## 配置
 
-`/data/adb/bpfroute/bpfroute.conf`，密钥和 `file(…)` 的列表放在同一个目录，都只让 root 读。
+`/data/adb/bpfroute/bpfroute.conf`，密钥和 `file(…)` 的列表放在同一个目录，都只让 root 读。密钥别人也能读写时，`check` 报错，不启动。
+
+从电脑上直接写进去，不要先放到 `/data/local/tmp`，那里不是只有 root 能读：
+
+```bash
+adb shell "su -c 'umask 077; mkdir -p /data/adb/bpfroute; cat > /data/adb/bpfroute/bpfroute.conf'" < bpfroute.conf
+sudo cat /etc/bpfroute/proxy.key | adb shell "su -c 'umask 077; cat > /data/adb/bpfroute/proxy.key'"
+```
 
 ```
 global {
