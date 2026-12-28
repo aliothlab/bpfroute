@@ -85,11 +85,15 @@ def direct(f, got, to=None, name=UP):
     return got.startswith(f"from {me(f, name)} to {(to or WEB)[f]}") and "WRONG" not in got
 
 
-def start(conf=CONF, ready=True):
-    write(HOME + "/bpfroute.conf", conf)
-    # what log() has is of this start
+def new_log():
+    """So that what log() has is of the next start."""
     if not service() and os.path.exists(HOME + "/run/bpfroute.log"):
         os.rename(HOME + "/run/bpfroute.log", HOME + "/run/bpfroute.log.old")
+
+
+def start(conf=CONF, ready=True):
+    write(HOME + "/bpfroute.conf", conf)
+    new_log()
     r = bpfroute("start")
     return r, not ready or wait_for("ready", lambda: " ready\n" in log())
 
@@ -151,6 +155,7 @@ def boot():
 def bad_configuration():
     bpfroute("stop")
     write(HOME + "/bpfroute.conf", CONF.replace("final -> vps", "final -> nowhere"))
+    new_log()
     code, text = bpfroute("start")
     ok("S2", "the line with the mistake is named", f":{CONF[:CONF.index('final -> vps')].count(chr(10)) + 1}:" in text and "nowhere" in text, text)
     wait_for("the guard", lambda: "rejecting new connections" in log())
