@@ -6,8 +6,10 @@
 #include "../../src/lib/compiler.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <bpf/bpf.h>
 
 static struct conf given;
+static const struct asker asker;
 const struct conf *conf = &given;
 static int failed;
 static __u8 m[512];
@@ -155,7 +157,7 @@ static bool ask(struct question *q, char letter)
 
 	m[13] = letter;
 	*q = (struct question){ .done = on_done };
-	return upstream_ask(q, 0, m, n, n);
+	return upstream_ask(q, 0, &asker, m, n, n);
 }
 
 /* what this resolver was asked, sent back as an answer */
@@ -286,7 +288,7 @@ static void test_tcp(void)
 	begin(2);
 	close(resolver_at(0, SOCK_STREAM));
 	good = resolver_at(1, SOCK_STREAM);
-	fd = upstream_connect(0, &o, tell);
+	fd = upstream_connect(0, &asker, &o, tell);
 	check("over TCP the second is reached at once", fd >= 0 && o.at == 1);
 	check("and what the first said is told",
 	      ntold == 1 && !told[0].at && told[0].error == ECONNREFUSED);
@@ -300,6 +302,36 @@ static void test_tcp(void)
 	check("or an outbound that there is not", !upstream_told(&told[0]));
 	close(fd);
 	close(good);
+}
+
+/* an outbound with dns = original */
+static void test_original(void)
+{
+	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
+	struct asker who = {};
+	struct question q = { .done = on_done };
+	int fd;
+
+	begin(1);
+	fd = resolver_at(0, SOCK_DGRAM);
+	who.to = given.outs[0].dns[0];
+	given.outs[0].ndns = 0;
+	check("it has no resolver", !upstream_any(0));
+	given.outs[0].original = true;
+	check("or that of who asks", upstream_any(0));
+	check("which has a cache here", upstream_caches(0, &who));
+	ndone = 0;
+	nanswers = 0;
+	check("asked", upstream_ask(&q, 0, &who, m, n, n));
+	check("where the query was sent to", answer_all(fd) == 1);
+	wait_for(1);
+	check("it has answered", nanswers == 1);
+	close(fd);
+	check("asked", upstream_ask(&q, 0, &who, m, n, n));
+	wait_for(2);
+	check("one that is gone is not kept in mind",
+	      nanswers == 1 && !next[0] && !health[0][0].lost);
+	given.outs[0].original = false;
 }
 
 static bool report(const char *what)
@@ -320,7 +352,7 @@ int main(void)
 	test_own_caches();
 	ok &= report("[CACHE-08] which resolvers have a cache of their own");
 	loop_init();
-	upstream_init(-1);
+	upstream_init();
 	test_silent();
 	test_closed();
 	ok &= report(
@@ -330,5 +362,7 @@ int main(void)
 		"[DNS-25] one question is asked four times at once at most");
 	test_tcp();
 	ok &= report("[DNS-27] over TCP the next resolver is asked at once");
+	test_original();
+	ok &= report("[DNS-26] a query goes to where it was sent if that is said");
 	return !ok;
 }

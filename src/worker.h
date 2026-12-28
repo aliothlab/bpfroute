@@ -3,14 +3,13 @@
 #ifndef WORKER_H
 #define WORKER_H
 
-#include "bpf/abi.h"
+#include "relay.h"
 
 /* what a child gives back before it reads anything */
-void workers_init(int sock_info, void (*release)(void));
+void workers_init(void (*release)(void));
 /* Serves this connection in a child of its own. The descriptor is the caller's
  * still.
  */
-void worker_start(int client, const struct ip *from,
-		  const struct dns_query_src *query);
+void worker_start(int client, const struct asker *asker);
 
 #endif

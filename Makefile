@@ -102,8 +102,8 @@ test/unit/hosts-check: src/hosts.c src/address.c
 test/unit/table-check: src/table.c src/lib/log.c
 test/unit/cache-check: src/cache.c src/message.c src/address.c
 test/unit/message-check: src/message.c src/address.c
-test/unit/upstream-check: src/address.c src/fault.c src/message.c src/publish.c src/stats.c \
-			  src/lib/log.c src/lib/loop.c
+test/unit/upstream-check: src/address.c src/fault.c src/message.c src/publish.c src/relay.c \
+			  src/entry.c src/stats.c src/lib/log.c src/lib/loop.c
 test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
 			 src/records.c src/stats.c src/lib/log.c
 test/unit/upstream-check test/unit/answers-check: LDLIBS = -lbpf

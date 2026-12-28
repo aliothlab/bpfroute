@@ -168,6 +168,7 @@ global {
 | `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, queried by firefox` | 两个域名共用一个地址，`domain()` 条件不同，同一个来源都问过。前一个是刚问的；后一个是这个地址原来算作的：写了 `must` 的，或者上一次问的。一个答案一行，和 `domain_conflict` 一起涨。LAN 主机问的写它的 MAC 或地址 |
 | `warning` | `dns: outbound main: resolver 1.1.1.1:53 not responding` | 问了它，5 秒没有回答，这段时间里它也没有回答过别的。下一个查询改问下一个。每个解析器只写一次，直到它又回答了 |
 | `warning` | `dns: outbound main: failed to reach resolver 1.1.1.1:53: no proxy is listening on TCP and UDP port 1080` | 查询到不了那里：代理没在听，`oifname` 的接口停了（`wg0 is down`）或者没有那一族的地址（`wg0 has no IPv6 address`），或者对面说那里没有人（`Connection refused`）。只写一次，同上 |
+| `warning` | `dns: outbound direct: failed to reach resolver 192.0.2.1:53, mark 0xc0064: Network is unreachable` | 到网络自己的 DNS 没有路。mark 说明是哪个网络。只有手机上有这种出站 |
 | `info` | `dns: outbound main: resolver 1.1.1.1:53 responding again` | 写过上面两行之一的，又回答了 |
 | `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 这个 TCP 查询没有回答 |
 | `warning` | `failed to watch descriptor: No space left on device` | `epoll` 的上限。这个 DNS 查询没有回答 |

@@ -47,15 +47,13 @@
 struct worker {
 	struct child child;
 	struct watch src;
-	struct ip client;
-	struct dns_query_src query;
+	struct asker asker;
 };
 
 /* The descriptors of a child that serves a connection. */
-enum { CLIENT_FD = 3, PARENT_FD, SOCK_INFO_FD, NEXT_FD };
+enum { CLIENT_FD = 3, PARENT_FD, RELAY_FD, NEXT_FD };
 
 static struct worker workers[MAX_WORKERS];
-static int sock_info_fd;
 static void (*release)(void);
 static __u8 msg[2 + 65535];
 
@@ -169,8 +167,11 @@ static bool leave_parent(int client, int parent)
 {
 	struct __user_cap_header_struct hdr = { _LINUX_CAPABILITY_VERSION_3,
 						0 };
-	struct __user_cap_data_struct none[2] = {};
+	struct __user_cap_data_struct caps[2] = {
+		{ .effective = relay_caps(), .permitted = relay_caps() }
+	};
 	sigset_t unblocked;
+	int needs;
 
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
@@ -178,15 +179,15 @@ static bool leave_parent(int client, int parent)
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	client = fcntl(client, F_DUPFD, 8);
 	parent = fcntl(parent, F_DUPFD, 8);
-	sock_info_fd = fcntl(sock_info_fd, F_DUPFD, 8);
+	needs = fcntl(relay_needs(-1), F_DUPFD, 8);
 	release();
 	if (dup2(client, CLIENT_FD) < 0 || dup2(parent, PARENT_FD) < 0 ||
-	    dup2(sock_info_fd, SOCK_INFO_FD) < 0 ||
+	    dup2(needs, RELAY_FD) < 0 ||
 	    syscall(SYS_close_range, NEXT_FD, ~0U, 0) ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
-	    syscall(SYS_capset, &hdr, none))
+	    syscall(SYS_capset, &hdr, caps))
 		return false;
-	upstream_moved(SOCK_INFO_FD);
+	relay_needs(RELAY_FD);
 	set_timeouts(CLIENT_FD);
 	return true;
 }
@@ -194,15 +195,16 @@ static bool leave_parent(int client, int parent)
 /* The first query decides the outbound; once the resolver is connected the child
  * can only read and write. False if there is nobody to ask.
  */
-static bool settle(__u8 out, int *up, struct outcome *o)
+static bool settle(__u8 out, const struct asker *asker, int *up,
+		   struct outcome *o)
 {
 	if (out != OUT_REJECT) {
-		*up = upstream_connect(out, o, tell_outcome);
+		*up = upstream_connect(out, asker, o, tell_outcome);
 		if (*up < 0)
 			return false;
 		set_timeouts(*up);
 	}
-	close(SOCK_INFO_FD);
+	close(RELAY_FD);
 	return confine();
 }
 
@@ -224,7 +226,7 @@ static size_t ask_resolver(int up, size_t n, struct outcome *o)
 }
 
 /* The child that serves one TCP connection. */
-static void serve(int client, int parent, const struct dns_query_src *query)
+static void serve(int client, int parent, const struct asker *asker)
 {
 	char name[DNS_NAME];
 	struct outcome o;
@@ -240,14 +242,17 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 		end = message_question(msg + 2, n, name);
 		if (!end)
 			break;
-		out = conf_route(conf, query->bits | domain_bits(conf, name));
+		out = conf_route(conf, asker->query.bits | domain_bits(conf, name));
 		if (!upstream_any(out))
 			out = OUT_REJECT;
-		if (first == OUT_LOCAL ? !settle(out, &up, &o) : out != first)
+		if (first == OUT_LOCAL ? !settle(out, asker, &up, &o) : out != first)
 			break;
 		n = out == OUT_REJECT ? message_refuse(msg + 2, end) :
 					ask_resolver(up, n, &o);
-		if (!n || !tell_answer(out, n) || !write_message(CLIENT_FD, n))
+		if (!n || !tell_answer(out, n))
+			break;
+		relay_prepare(msg + 2, n);
+		if (!write_message(CLIENT_FD, n))
 			break;
 	}
 	_exit(0);
@@ -261,6 +266,7 @@ static bool hear(struct worker *w)
 		struct answer answer;
 	} told;
 	struct answer *a = &told.answer;
+	struct ip client;
 	ssize_t n = read(w->src.fd, &told, sizeof(told));
 
 	if (n < 0 && errno == EAGAIN)
@@ -272,7 +278,8 @@ static bool hear(struct worker *w)
 		return true;
 	}
 	a->name[sizeof(a->name) - 1] = '\0';
-	answer_record(&w->client, &w->query, a);
+	memcpy(&client, &w->asker.client.sin6_addr, sizeof(client));
+	answer_record(&client, &w->asker.query, a);
 	if (write(w->src.fd, "", 1) != 1)
 		watch_close(&w->src);
 	return true;
@@ -300,8 +307,7 @@ static void on_worker_exited(struct child *c, int status)
 		;
 }
 
-void worker_start(int client, const struct ip *from,
-		  const struct dns_query_src *query)
+void worker_start(int client, const struct asker *asker)
 {
 	struct worker *w = NULL;
 	int i, pair[2], lan = 0;
@@ -311,9 +317,9 @@ void worker_start(int client, const struct ip *from,
 		if (!workers[i].child.pid)
 			w = &workers[i];
 		else
-			lan += from_device(&workers[i].query);
+			lan += from_device(&workers[i].asker.query);
 	}
-	if (!w || (from_device(query) && lan >= LAN_WORKERS)) {
+	if (!w || (from_device(&asker->query) && lan >= LAN_WORKERS)) {
 		stats_count(STAT_RELAY_BUSY);
 		return;
 	}
@@ -321,12 +327,11 @@ void worker_start(int client, const struct ip *from,
 		stats_count(STAT_RELAY_FAILED);
 		return;
 	}
-	w->client = *from;
-	w->query = *query;
+	w->asker = *asker;
 	w->child.exited = on_worker_exited;
 	pid = child_fork(&w->child);
 	if (!pid)
-		serve(client, pair[1], query);
+		serve(client, pair[1], asker);
 	close(pair[1]);
 	if (pid < 0) {
 		pr_ratelimited(LOG_WARNING, "failed to fork TCP worker: %s",
@@ -341,11 +346,10 @@ void worker_start(int client, const struct ip *from,
 		watch_close(&w->src);
 }
 
-void workers_init(int sock_info, void (*fn)(void))
+void workers_init(void (*fn)(void))
 {
 	int i;
 
-	sock_info_fd = sock_info;
 	release = fn;
 	for (i = 0; i < MAX_WORKERS; i++)
 		workers[i].src.fd = -1;

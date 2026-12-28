@@ -30,7 +30,7 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令、信号，按什么次序启动 | |
 | 6 | `load` `show` | 把下面几层装配起来；`stat`、`route`、`flush` 的输出 | |
-| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `relay` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`answers` → `records`；`upstream` → `relay`；`worker` → `answers` `records` `relay` `upstream`；`dns` → `answers` `records` `relay` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 表的读写、钉住的名字、挂载点、内核的钩子、netlink、计数、一个出站现在为什么不通、子进程 | `link` → `map` `pin` |
 | 3 | `table` | 把配置里的地址排成内核查的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` `platform` | 读配置文件 | `parse` → `lex` `platform` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex`；`lex` → `platform` |

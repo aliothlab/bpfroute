@@ -11,7 +11,6 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
 #include "fault.h"
@@ -30,7 +29,6 @@
 
 static void expire(struct timer *t);
 
-static int sock_info_fd;
 static struct timers unanswered = { .ms = UPSTREAM_TIMEOUT * 1000,
 				    .fire = expire };
 /* of each outbound, the resolver that is asked next */
@@ -45,13 +43,22 @@ static struct health {
 
 bool upstream_any(__u8 out)
 {
-	return out < conf->nouts && conf->outs[out].ndns;
+	return out < conf->nouts &&
+	       (conf->outs[out].ndns || conf->outs[out].original);
 }
 
-/* the one that is asked next */
-static const struct endpoint *resolver(__u8 out)
+/* the one of an outbound at this place */
+static const struct endpoint *resolver(__u8 out, __u8 at,
+				       const struct asker *asker)
 {
-	return &conf->outs[out].dns[next[out]];
+	const struct conf_out *o = &conf->outs[out];
+
+	return o->original ? &asker->to : &o->dns[at];
+}
+
+static int count_of(__u8 out)
+{
+	return conf->outs[out].original ? 1 : conf->outs[out].ndns;
 }
 
 static bool on_this_host(const struct ip *ip)
@@ -63,15 +70,15 @@ static bool on_this_host(const struct ip *ip)
 	return !a[0] && !a[1] && !a[2] && a[3] == htonl(1);
 }
 
-bool upstream_caches(__u8 out)
+bool upstream_caches(__u8 out, const struct asker *asker)
 {
-	return on_this_host(&resolver(out)->ip);
+	return on_this_host(&resolver(out, next[out], asker)->ip);
 }
 
-static int connect_to(const struct endpoint *e, __u8 out, int type)
+static int connect_to(const struct endpoint *e, __u8 out,
+		      const struct asker *asker, int type)
 {
 	const struct timeval tv = { .tv_sec = UPSTREAM_TIMEOUT };
-	struct sock_info info = { .kind = SOCK_NETNS_SELF, .forced = out + 1 };
 	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
 				   .sin6_port = e->port };
 	struct sockaddr_in a4 = { .sin_family = AF_INET,
@@ -84,7 +91,9 @@ static int connect_to(const struct endpoint *e, __u8 out, int type)
 	if (fd < 0)
 		return -1;
 	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
-	if (bpf_map_update_elem(sock_info_fd, &fd, &info, BPF_ANY) ||
+	if (e == &asker->to)
+		a6.sin6_scope_id = asker->local.sin6_scope_id;
+	if (!relay_bind(fd, out, asker) ||
 	    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) ||
 	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
 		    v4 ? sizeof(a4) : sizeof(a6))) {
@@ -97,7 +106,8 @@ static int connect_to(const struct endpoint *e, __u8 out, int type)
 }
 
 /* One line when a resolver is lost and one when it is back, however many queries
- * there are. The next query goes to the next one, unless it does already.
+ * there are. The next query goes to the next one, unless it does already. Of one
+ * that the query was sent to nothing is kept: whoever asked goes to another.
  */
 static void take_note(const struct outcome *o)
 {
@@ -106,6 +116,8 @@ static void take_note(const struct outcome *o)
 	struct health *h = &health[o->out][o->at];
 	char text[ENDPOINT_TEXT], why[FAULT_TEXT];
 
+	if (c->original)
+		return;
 	if (!o->error) {
 		h->answered = loop_now();
 		if (h->lost)
@@ -137,38 +149,53 @@ static void take_note(const struct outcome *o)
 
 bool upstream_told(const struct outcome *o)
 {
-	if (!upstream_any(o->out) || o->at >= conf->outs[o->out].ndns ||
+	if (!upstream_any(o->out) || o->at >= count_of(o->out) ||
 	    o->error < 0)
 		return false;
 	take_note(o);
 	return true;
 }
 
+/* The mark says which network it belongs to. */
+static void original_failed(const struct outcome *o, const struct asker *asker)
+{
+	char text[ENDPOINT_TEXT];
+
+	pr_ratelimited(LOG_WARNING,
+		       "outbound %s: failed to reach resolver %s, mark %#x: %s",
+		       conf->outs[o->out].name,
+		       endpoint_text(text, &asker->to.ip, asker->to.port),
+		       asker->mark, strerror(o->error));
+}
+
 /* to the first that there is a way to */
-static int connect_any(struct outcome *o, int type,
+static int connect_any(struct outcome *o, const struct asker *asker, int type,
 		       void (*tell)(const struct outcome *o))
 {
-	const struct conf_out *c = &conf->outs[o->out];
-	int left = c->ndns, fd;
+	int n = count_of(o->out), left = n, fd;
 
-	for (o->at = next[o->out]; left--; o->at = (o->at + 1) % c->ndns) {
-		fd = connect_to(&c->dns[o->at], o->out, type);
+	for (o->at = next[o->out]; left--; o->at = (o->at + 1) % n) {
+		fd = connect_to(resolver(o->out, o->at, asker), o->out, asker,
+				type);
 		if (fd >= 0)
 			return fd;
 		/* what connect(2) says when SO_SNDTIMEO is over */
 		o->error = errno == EINPROGRESS ? ETIMEDOUT : errno;
-		tell(o);
+		if (conf->outs[o->out].original)
+			original_failed(o, asker);
+		else
+			tell(o);
 	}
 	stats_count(o->error == ETIMEDOUT ? STAT_RELAY_TIMEOUT :
 					    STAT_RELAY_FAILED);
 	return -1;
 }
 
-int upstream_connect(__u8 out, struct outcome *o,
+int upstream_connect(__u8 out, const struct asker *asker, struct outcome *o,
 		     void (*tell)(const struct outcome *o))
 {
 	*o = (struct outcome){ .out = out };
-	return connect_any(o, SOCK_STREAM, tell);
+	return connect_any(o, asker, SOCK_STREAM, tell);
 }
 
 static void finish(struct question *q, int error, __u8 *m, size_t n)
@@ -237,7 +264,8 @@ static bool too_many(const struct question *q)
 	return same >= SAME_QUESTION;
 }
 
-bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end)
+bool upstream_ask(struct question *q, __u8 out, const struct asker *asker,
+		  __u8 *m, size_t n, size_t end)
 {
 	struct outcome o = { .out = out };
 	int fd;
@@ -249,7 +277,7 @@ bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end)
 		stats_count(STAT_RELAY_BUSY);
 		return false;
 	}
-	fd = connect_any(&o, SOCK_DGRAM | SOCK_NONBLOCK, take_note);
+	fd = connect_any(&o, asker, SOCK_DGRAM | SOCK_NONBLOCK, take_note);
 	if (fd < 0)
 		return false;
 	q->at = o.at;
@@ -267,13 +295,7 @@ bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end)
 	return true;
 }
 
-void upstream_moved(int sock_info)
+void upstream_init(void)
 {
-	sock_info_fd = sock_info;
-}
-
-void upstream_init(int sock_info)
-{
-	sock_info_fd = sock_info;
 	timers_add(&unanswered);
 }

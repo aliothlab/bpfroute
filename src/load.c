@@ -30,6 +30,7 @@
 #include "pin.h"
 #include "place.h"
 #include "records.h"
+#include "relay.h"
 #include "sockets.h"
 #include "state.h"
 #include "stats.h"
@@ -336,11 +337,12 @@ void prog_load(struct conf *c, const char *config)
 		   bpf_map__fd(skel->maps.proxy_socks),
 		   bpf_map__fd(skel->maps.exits));
 	if (conf->hijacks) {
-		cfg->relay_port = dns_start(
-			attached ? state.relay_port : 0,
-			bpf_map__fd(skel->maps.sock_info),
-			bpf_map__fd(skel->maps.dns_query_src),
-			bpf_map__fd(skel->maps.flushes), prog_release);
+		relay_init(bpf_map__fd(skel->maps.sock_info),
+			   bpf_map__fd(skel->maps.dns_query_src));
+		cfg->relay_port =
+			dns_start(attached ? state.relay_port : 0,
+				  bpf_map__fd(skel->maps.flushes),
+				  prog_release);
 	}
 
 	note_state(config, cfg->relay_port);
