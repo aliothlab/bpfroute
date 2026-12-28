@@ -687,7 +687,24 @@ def installed_by():
     ok("K8", "the first one from the next start on", install(svc="").endswith("next start of the phone on\nhot=\n"), install(svc=""))
     with open(new + "/initrc/bpfroute.rc", "a") as f:
         f.write("    oneshot\n")
-    ok("K8", "so is one that init has to be told something else for", install().endswith("next start of the phone on\nhot=\n"), install())
+    ok("K8", "so is one that init has to be told something else for", install().endswith("Restart your device to finish installing\nhot=\n"), install())
+    choose("zh-CN")
+    said = install(svc=""), install(late="1"), install(ksud=32766)
+    ok("K8", "all of that in Chinese, if that is the language", said[0].endswith("重启设备后生效\nhot=\n") and "不支持延迟加载模式" in said[1] and "需要 KernelSU 3.3.2 或更高版本" in said[2], said)
+    ok("K8", "and what stands with it until it runs", "description=在系统内核中按应用、域名和地址分流\n" in open(new + "/module.prop").read())
+    ok("K8", "with a mistake in the file it says so", "配置有误" not in said[0] and "配置有误" in broken(install))
+    choose(None)
+
+
+def count_failed(n):
+    """So many queries that failed, right in the table: bpf(2)."""
+    number = {"x86_64": 321, "aarch64": 280}[os.uname().machine]
+    path = ctypes.create_string_buffer(b"/sys/fs/bpf/bpfroute/relay_stats")
+    fd = libc.syscall(number, 7, struct.pack("QII", ctypes.addressof(path), 0, 0), 16)
+    key, value = ctypes.c_uint32(3), ctypes.c_uint64(n)
+    if fd < 0 or libc.syscall(number, 2, struct.pack("I4xQQQ", fd, ctypes.addressof(key), ctypes.addressof(value), 0), 32):
+        raise OSError(ctypes.get_errno(), "bpf")
+    os.close(fd)
 
 
 @case("K9")
@@ -715,7 +732,9 @@ def updated():
     ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
     # it is the same version as before
     sh("rm -rf /run/trash")
+    count_failed(528)
 
+    ok("K9", "a count is there", stat()["relay_failed"] == 528, stat())
 
 def ctl(what):
     """As setprop does, of something else than this program."""
@@ -733,6 +752,7 @@ def given_up():
     stays, proxied = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4])
     old, there = parts(), MODULE + "/bin/bpfroute"
     os.rename(there, there + "-")
+    ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counts of the version before: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
     killed(old[0])
     time.sleep(2.5)
     ok("K10", "without its program init does not start it", not service())

@@ -33,6 +33,7 @@
 #include "rules.h"
 #include "stats.h"
 #include "bpf/android.h"
+#include "bpf/stats.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 
@@ -103,6 +104,44 @@ void prog_clear(__u32 now)
 	if (fd < 0 || bpf_map_update_elem(fd, &zero, &b, BPF_ANY))
 		die(PIN_DIR "/before: %s", strerror(errno));
 	close(fd);
+}
+
+void prog_count_again(void)
+{
+	static const char *const names[STAT_MAX] = {
+#define KERNEL_STAT(id, name, what) [STAT_##id] = name,
+#define RELAY_STAT(id, name, what) [STAT_##id] = name,
+#include "bpf/stats_list.h"
+	};
+	int fd = bpf_obj_get(PIN_DIR "/stats");
+	int relay = bpf_obj_get(PIN_DIR "/relay_stats");
+	__u64 *zeros = calloc(libbpf_num_possible_cpus(), sizeof(*zeros));
+	char text[512] = "";
+	size_t n = 0;
+	__u64 count;
+	__u32 i, at;
+
+	/* of a version that had other ones they are gone when this one is loaded */
+	for (i = 0; zeros && fd >= 0 && relay >= 0 && i < STAT_MAX; i++) {
+		count = stats_read(fd, relay, i);
+		if (!count)
+			continue;
+		if (n < sizeof(text))
+			n += snprintf(text + n, sizeof(text) - n, "%s%s %llu",
+				      n ? ", " : "", names[i], count);
+		at = i < STAT_RELAY ? i : i - STAT_RELAY;
+		if (bpf_map_update_elem(i < STAT_RELAY ? fd : relay, &at, zeros,
+					BPF_ANY))
+			pr_warn("%s is not counted from 0: %s", names[i],
+				strerror(errno));
+	}
+	if (n)
+		pr_info("counts of the version before: %s", text);
+	free(zeros);
+	if (fd >= 0)
+		close(fd);
+	if (relay >= 0)
+		close(relay);
 }
 
 static char accept_local_read(void)

@@ -456,11 +456,13 @@ void service_run(const char *path, bool background)
 	}
 	stay();
 	old = take_over() && !same_program(adopt);
-	if (old)
+	if (old) {
 		pr_info("updated, replacing the daemon, programs still attached");
-	else if (again)
+		prog_count_again();
+	} else if (again) {
 		pr_warn("ended by another program, going on as process %d",
 			getpid());
+	}
 	if (again)
 		endings_note(ENDING_SERVICE);
 	if (background && !adopt)

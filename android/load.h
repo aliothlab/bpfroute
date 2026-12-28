@@ -26,6 +26,8 @@ void prog_clear(__u32 now);
  * first, which ask only who sends.
  */
 void prog_check_rules(const struct conf *c);
+/* What went wrong is counted from 0 again: those counts were of another version. */
+void prog_count_again(void);
 /* The prefixes of c are gone afterwards. held: there is no client, so what is for a
  * proxy is refused.
  */
