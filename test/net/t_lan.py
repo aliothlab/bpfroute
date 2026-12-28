@@ -265,7 +265,8 @@ def tests_wildcard():
 
         case("LAN-10")
         devices.configured(lan_is("ve-*"))
-        flow = Flow(devs["ve-a"], "tcp", FOREIGN[4]); got = flow.read()
+        # with OWN=1 the client of main ends with the daemon, and what went by it
+        flow = Flow(devs["ve-a"], "tcp", (CN if OWN else FOREIGN)[4]); got = flow.read()
         check("behind ve-a: a connection that stays open", "src=" in got, got)
         for names, a, b in (("ve-a", BOTH, ""), ("ve-a*, ve-b*", BOTH, BOTH), ("ve-a", BOTH, ""), ("ve-*", BOTH, BOTH)):
             devices.configured(lan_is(names))
