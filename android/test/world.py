@@ -255,6 +255,8 @@ def web_tcp(c, peer):
             if first == b"GET /":
                 c.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                 break
+            if first == b"none ":
+                break
             if first == b"echo ":
                 c.sendall(d)
             if first == b"late ":
@@ -262,11 +264,28 @@ def web_tcp(c, peer):
                 c.sendall(b"late")
                 time.sleep(0.3)
                 c.sendall(b"more")
-        if first != b"GET /":
+        if first not in (b"GET /", b"none "):
             c.sendall(f"from {peer[0]} to {c.getsockname()[0]} {total}".encode())
     except OSError:
         pass
     c.close()
+
+
+def ends(address, port, at_once):
+    """One that takes what comes and ends without a word, at once or never."""
+    def one(c):
+        try:
+            c.recv(1 << 16)
+            if at_once:
+                c.shutdown(socket.SHUT_WR)
+            while c.recv(1 << 16):
+                pass
+        except OSError:
+            pass
+        c.close()
+    s = socket.create_server((address, port))
+    while True:
+        threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
 
 
 def web(f, address, port):
@@ -289,7 +308,7 @@ def web(f, address, port):
 
 def network():
     enter("net")
-    todo = [(resolver, (4, PUBLIC))]
+    todo = [(resolver, (4, PUBLIC)), (ends, (WEB[4], 8446, True)), (ends, (WEB[4], 8447, False)), (ends, (NEAR[4], 8447, False))]
     for f in (4, 6):
         for a in (WEB[f], NEAR[f], ZONE["www.cn.example"][f]):
             todo += [(web, (f, a, port)) for port in (80, 123, 443, 500, 853, 4500)]

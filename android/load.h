@@ -15,6 +15,8 @@ void prog_check_kernel(void);
 bool prog_attached(void);
 /* The same, also of another version of this program. */
 bool prog_there(void);
+/* The time as the tables have it: seconds since the phone started. */
+__u32 since_start(void);
 /* When the user has started it, by the clock; 0 if nothing is there. */
 time_t prog_since(void);
 /* Up to when what was decided is not to be shown, in seconds since the phone started;

@@ -1783,6 +1783,13 @@ def renewed():
     ok("G10", "the file before is kept", open(HOME + "/bpfroute.conf.old").read() == old)
 
 
+def told(address, port, what=b"hello", timeout=5):
+    """As an app does: it waits for the answer with its own end open."""
+    s = socket.create_connection((address, port), timeout)
+    s.sendall(what)
+    return s.recv(99).decode()
+
+
 @case("G11")
 def troubles():
     ok("G11", "it runs", managed())
@@ -1794,14 +1801,9 @@ def troubles():
     seen = lambda uid: [a for a in said()["apps"] if a["uid"] == uid]
     query(SECOND, "near.example", net=UP)
 
-    def asks(address, port):
-        s = socket.create_connection((address, port), 5)
-        s.sendall(b"hello")
-        return s.recv(99).decode()
-
-    def fails(uid, address, port=444):
+    def fails(uid, address, port=444, *what):
         """Nobody is there, and the server says so by its end, while others have an answer."""
-        got = app(uid, asks, address, port)
+        got = app(uid, told, address, port, *what)
         app(PROXIED, tcp, WEB[4])
         time.sleep(1.1)
         return got
@@ -1824,6 +1826,10 @@ def troubles():
     routes("direct com.example.second@0")
     ok("G11", "it is over too if the app goes another way", said() == none, said())
     routes()
+    got = [fails(SECOND, a, 443, b"none ") for a in (NEAR[4], WEB[4]) * 2]
+    ok("G11", "an end without a word before it is no answer", got == [""] * 4 and seen(SECOND), (got, said()))
+    app(SECOND, tcp, WEB[4])
+    ok("G11", "one is", wait_for("none", lambda: said() == none, 5), said())
 
     server.kill()
     server.wait()
@@ -1836,6 +1842,31 @@ def troubles():
     asked("stop")
     ok("G11", "nor once it is off", said() == none and follow.has(lambda l: l["t"] == "state" and l["run"] == "off"))
     follow.close()
+
+
+@case("G13")
+def one_app_alone():
+    """The server is as good as before, only an app asks where nobody answers."""
+    ok("G13", "it runs", managed() and state()["server"] == "ok", state())
+    was, heard, over = log(), [], threading.Event()
+
+    def look():
+        while not over.is_set():
+            heard.append(state()["server"])
+            time.sleep(1)
+    looking = threading.Thread(target=look)
+    looking.start()
+    time.sleep(2)
+    cap.packets()
+    for a in (NEAR[4], WEB[4]) * 2:
+        threading.Thread(target=app, args=(SECOND, told, a, 8447, b"hello", 30), daemon=True).start()
+    said_so = lambda: [l for l in log()[len(was):].splitlines() if "server: it" in l]
+    ok("G13", "with a doubt the daemon asks itself", wait_for("it", said_so, 20) and "server: it answers" in said_so()[0], log()[len(was):])
+    time.sleep(15)
+    over.set()
+    looking.join()
+    ok("G13", "the server is never said to be what is wrong", set(heard) == {"ok"}, heard)
+    ok("G13", "it was asked once", len(said_so()) == 1, said_so())
 
 
 @case("G2")
@@ -1939,7 +1970,7 @@ def another_server():
         r = asked("server", "set", input=text)
         ok("G4", f"{what} is refused", code(r) == "syntax", r)
     tests = [("this one", server_is(), None), ("by its address", server_is(SERVER[4]), None), ("by its other address", server_is(SERVER[6]), None), ("a name that is not there", server_is("none.example"), "unresolved"),
-             ("nobody there", server_is(port=8444), "unreachable"), ("another key", server_is(key=other), "silent"), ("somebody else there", server_is(WEB[4], 443), "silent")]
+             ("nobody there", server_is(port=8444), "unreachable"), ("another key", server_is(key=other), "silent"), ("somebody else there", server_is(WEB[4], 443), "silent"), ("one that ends without a word", server_is(WEB[4], 8446), "silent")]
     for what, text, says in tests:
         began = time.monotonic()
         r = asked("server", "test", input=text)
@@ -1952,12 +1983,16 @@ def another_server():
     ok("G4", "another one is taken, and only it is changed in the file", r == (0, []) and now == text.replace("server = ss.example", f"server = {SERVER[4]}").replace(f"port = {port_in(text)}", f"port = {port_in(now)}") and open(APP_KEY).read() == other + "\n", (r, now))
     wait_for("the client", lambda: 0 not in parts())
     got = app(PROXIED, tcp, WEB[4], 443, 5, 2)
-    s = wait_for("the state", lambda: state()["server"] == "silent", 12) and state()
+    s = wait_for("the state", lambda: state()["server"] == "silent", 20) and state()
     ok("G4", "it does not know this key, and that is said", got.startswith("error") or not got, got)
     ok("G4", "in the state too", s and s["server"] == "silent" and s["run"] == "on", state())
     ok("G4", "the clock may be what is wrong, so the system finds a server of the time", time_first(), said_last)
     r = asked("server", "set", input=server_is())
     ok("G4", "and back", r == (0, []) and usable() and wait_for("the state", lambda: state()["server"] == "ok", 5), (r, state()))
+    r = asked("server", "set", input=server_is(WEB[4], 8446))
+    ok("G4", "one that ends without a word has not answered", r == (0, []) and wait_for("the state", lambda: [app(PROXIED, told, WEB[4], 443)] and state()["server"] == "silent", 20), (r, state(), log()[-1500:]))
+    r = asked("server", "set", input=server_is())
+    ok("G4", "and back again", r == (0, []) and usable() and wait_for("the state", lambda: state()["server"] == "ok", 5), (r, state()))
 
 
 @case("G5")

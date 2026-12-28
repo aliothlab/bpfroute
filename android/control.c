@@ -15,12 +15,14 @@
 #include "apps.h"
 #include "conf.h"
 #include "control.h"
+#include "doubt.h"
 #include "service.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
 #define APPS "apps"
+#define DOUBT "doubt"
 #define TIMEOUT 10
 
 static const struct sockaddr_un address = { .sun_family = AF_UNIX,
@@ -44,6 +46,10 @@ static void on_request(struct watch *w, uint32_t events)
 		if (!strcmp(request, APPS))
 			answer = apps_changed() ? "ok" :
 						  "the lists cannot be read";
+		if (!strcmp(request, DOUBT)) {
+			server_try();
+			answer = "ok";
+		}
 		if (send(w->fd, answer, strlen(answer), 0) < 0)
 			pr_debug("%s", strerror(errno));
 	}
@@ -120,4 +126,11 @@ bool control_apps_changed(void)
 	if (strcmp(answer, "ok"))
 		die("%s: " LOG_FILE, answer);
 	return true;
+}
+
+void control_doubt(void)
+{
+	char answer[128];
+
+	ask(DOUBT, answer, sizeof(answer));
 }

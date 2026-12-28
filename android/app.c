@@ -670,12 +670,9 @@ static void stop(void)
 
 static void clear_flows(void)
 {
-	struct timespec t;
-
-	clock_gettime(CLOCK_BOOTTIME, &t);
 	if (!prog_there())
 		return;
-	prog_clear(t.tv_sec);
+	prog_clear(since_start());
 	app_refusals_clear();
 }
 

@@ -22,7 +22,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 | `v` | 接口版本。破坏兼容时加一 |
 | `run` | `off` 用户停止了；`starting`；`on`；`hold` 仅拦截；`bad` 配置有错，仍按上一份或保护状态运行；`down` 模块在 KernelSU 里被停用，或者 init 还不认识这个服务（刚装好、还没有重启手机） |
 | `net` | 有没有可用的 uplink。没有在运行时为 `null` |
-| `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。只由真实流量得出，不定时探测 |
+| `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。由真实流量得出，不定时探测；只在连续几条连接都没有回应、分不清是服务器还是目标的问题时，守护进程自己经服务器完成一次请求，没有回应才是 `silent`，一分钟至多一次，结果要等几秒 |
 | `key` | `ok`；`locked` 首次解锁前读不到；`missing` App 数据被清除或文件不存在；`null` 还没有设置服务器 |
 | `since` | 用户开启的时刻，Unix 秒。中途进程被杀、重新加载都不变。`run` 是 `off` 时为 `null` |
 

@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include "apps.h"
 #include "flows.h"
+#include "load.h"
 #include "bpf/android.h"
 
 struct flows {
@@ -50,10 +51,8 @@ static void each_refusal(void *ctx, const void *k, const void *value)
 void show_flows(void)
 {
 	struct flows flows = { .names = pin_open("config/outbound_names") };
-	struct timespec now;
 
-	clock_gettime(CLOCK_BOOTTIME, &now);
-	flows.now = now.tv_sec;
+	flows.now = since_start();
 	if (!entries_each(pin_open("config/flows"), sizeof(struct flow_key),
 			  sizeof(struct flow_choice), each_choice, &flows))
 		die("map flows: %s", strerror(errno));

@@ -66,7 +66,9 @@ struct tag {
 enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define NETS_MAX 256
 
-/* so many a second in /proc: USER_HZ */
+/* So many a second in /proc: USER_HZ. What is to be told apart within a second has it
+ * as well.
+ */
 #define TICKS 100
 
 /* besides the outbounds: the relay for DNS */
@@ -213,7 +215,7 @@ struct in_use {
 };
 
 /* How the servers have answered of late, by the connections that were there anyway:
- * when the last one had an answer, could not be made, and had none. In seconds since
+ * when the last one had an answer, could not be made, and had none. In ticks since
  * the phone started, 0 for never. silent: how many of the last kind there were since
  * one of the first.
  */
@@ -222,14 +224,15 @@ struct server_health {
 	__u32 unreachable;
 	__u32 silent;
 	__u32 nsilent;
+	__u32 tried; /* when the daemon had no answer itself: doubt.c */
 };
 /* how long after something was sent there has to be an answer */
-#define ANSWER_WITHIN 5
+#define ANSWER_WITHIN (5 * TICKS)
 
 /* The connections of an app by a proxy that had no answer, one after the other. It
  * counts only if the server has answered others meanwhile or after it: then the
  * server is not what is wrong. began, last: when that was seen of the first one that
- * counts and of the last one of all, in seconds since the phone started. open: of the
+ * counts and of the last one of all, in ticks since the phone started. open: of the
  * last one it is not known yet. several: they went to more than one address.
  */
 struct trouble {
@@ -242,11 +245,11 @@ struct trouble {
 };
 #define TROUBLES_MAX 1024
 /* whether the last one does, if that was not known */
-#define TROUBLE_COUNTS(t, h) ((t)->open && (h)->answered >= (t)->last)
+#define TROUBLE_COUNTS(t, h) ((t)->open && (h)->answered > (t)->last)
 /* how many it takes until it is said */
 #define TROUBLES 3
 /* nothing in so many seconds is no answer */
-#define TROUBLE_WITHIN 10
+#define TROUBLE_WITHIN (10 * TICKS)
 
 /* An app whose conditions have changed, by its number in one table or the other. */
 #define CHANGED_ALL(id) (id)

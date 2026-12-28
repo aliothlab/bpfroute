@@ -1185,6 +1185,14 @@ struct sock___owned {
 	int sk_err;
 };
 
+struct sock_common___flags {
+	unsigned long skc_flags;
+};
+
+enum sock_flags___ends {
+	SOCK_DONE___ends = 1,
+};
+
 struct inet_connection_sock___waits {
 	__u8 icsk_retransmits;
 	struct {
@@ -1209,9 +1217,30 @@ struct bpf_iter__tcp___seq {
 };
 #pragma clang attribute pop
 
-static __always_inline __u32 seconds_from(__u32 jiffies)
+/* since the phone started, as struct server_health and struct trouble have it */
+static __always_inline __u32 ticks_now(void)
 {
-	return ((__u32)bpf_jiffies64() - jiffies) / CONFIG_HZ;
+	return bpf_ktime_get_boot_ns() / (1000000000 / TICKS);
+}
+
+/* how long ago that was */
+static __always_inline __u32 ticks_from(__u32 jiffies)
+{
+	return (__u64)((__u32)bpf_jiffies64() - jiffies) * TICKS / CONFIG_HZ;
+}
+
+/* Whether any byte came. An end takes a number in the sequence as one does, and is
+ * counted with them before the state is another one: tcp_data_queue(). SOCK_DONE is
+ * set for it alone, in tcp_fin().
+ */
+static __always_inline bool answered(struct tcp_sock *sk)
+{
+	struct tcp_sock___counts *tp = (void *)sk;
+	struct sock_common___flags *skc = (void *)sk;
+	__u32 done =
+		bpf_core_enum_value(enum sock_flags___ends, SOCK_DONE___ends);
+
+	return tp->bytes_received > (skc->skc_flags >> done & 1);
 }
 
 static __always_inline bool to_server(const struct flow_key *key)
@@ -1233,7 +1262,7 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	struct inet_connection_sock___waits *icsk = (void *)sk;
 	struct tcp_sock___counts *tp = (void *)sk;
 	struct sock___owned *owned = (void *)sk;
-	__u32 zero = 0, now = since_start(), at;
+	__u32 zero = 0, now = ticks_now(), at;
 	struct flow_key key;
 	struct server_health *h;
 
@@ -1246,36 +1275,17 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	if (state == TCP_SYN_SENT) {
 		if (icsk->icsk_retransmits || gone)
 			h->unreachable = now;
-	} else if (tp->bytes_received) {
-		at = now - seconds_from(icsk->icsk_ack.lrcvtime);
+	} else if (answered(sk)) {
+		at = now - ticks_from(icsk->icsk_ack.lrcvtime);
 		if ((__s32)(at - h->answered) > 0)
 			h->answered = at;
 		if (h->answered >= h->silent)
 			h->nsilent = 0;
 	} else if (tp->bytes_acked > 1 &&
-		   (gone || seconds_from(tp->lsndtime) >= ANSWER_WITHIN)) {
+		   (gone || ticks_from(tp->lsndtime) >= ANSWER_WITHIN)) {
 		h->silent = now;
 		h->nsilent++;
 	}
-}
-
-/* The server has answered somebody since this connection began. */
-static __always_inline bool answered_since(const struct server_health *h,
-					   struct sock_common *skc,
-					   struct flow_key *key)
-{
-	struct flow_choice *f;
-	struct in6_addr at;
-
-	if (skc->skc_family == AF_INET) {
-		map4(&key->saddr, skc->skc_rcv_saddr);
-	} else {
-		at = skc->skc_v6_rcv_saddr;
-		__builtin_memcpy(&key->saddr, &at, sizeof(at));
-	}
-	key->sport = bpf_htons(skc->skc_num);
-	f = bpf_map_lookup_elem(&flows, key);
-	return f && h->answered && h->answered >= f->began;
 }
 
 /* One of an app's by a proxy, as look_at_server(). */
@@ -1286,7 +1296,7 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 	struct tcp_sock___counts *tp = (void *)sk;
 	struct sock___owned *owned = (void *)sk;
 	struct trouble *t, new = {};
-	__u32 uid = app_of(owned->sk_uid.val), whom, now = since_start();
+	__u32 uid = app_of(owned->sk_uid.val), whom, now = ticks_now();
 	__u32 zero = 0;
 	struct flow_key key;
 	struct choice *c;
@@ -1299,14 +1309,14 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 	if (whom)
 		uid = whom;
 	t = bpf_map_lookup_elem(&troubles, &uid);
-	if (tp->bytes_received) {
-		if (t && (__s32)(now - seconds_from(icsk->icsk_ack.lrcvtime) -
+	if (answered(sk)) {
+		if (t && (__s32)(now - ticks_from(icsk->icsk_ack.lrcvtime) -
 				 t->last) >= 0)
 			bpf_map_delete_elem(&troubles, &uid);
 		return;
 	}
 	if (c->is & CHOICE_IS_COUNTED || tp->bytes_acked <= 1 ||
-	    (!gone && seconds_from(tp->lsndtime) < TROUBLE_WITHIN))
+	    (!gone && ticks_from(tp->lsndtime) < TROUBLE_WITHIN))
 		return;
 	h = bpf_map_lookup_elem(&health, &zero);
 	if (!h)
@@ -1325,7 +1335,8 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 			new.count++;
 		}
 	}
-	if (answered_since(h, skc, &key))
+	/* it has answered somebody since this one asked */
+	if (h->answered > now - ticks_from(tp->lsndtime))
 		new.count++;
 	else
 		new.open = 1;

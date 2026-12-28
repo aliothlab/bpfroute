@@ -110,6 +110,7 @@ Android 升级大版本时逐条对照新的源码：
 | `netd` 的规则从 10000 开始 | `PRIORITY` | `RouteController.h` |
 | 每个网络一条优先级 16000 的规则，标记是网络编号加 0x10000，只许系统用的再加 0xc0000；默认网络另有一条 31000 的；路由表是接口号加 1000 | `nets.c`、`bpf/android.h` 的 `MARK_CHOSEN` 等 | `Fwmark.h`、`RouteController.cpp` 的 `modifyExplicitNetworkRule()`、`modifyDefaultNetwork()` |
 | 通话、短信、XCAP 用的网络只许系统使用；检查网络的进程是用户号 1073，464XLAT 是 1029 | `platform.c` 的 `essential`、`for_other_network()` | `NetworkCapabilities.java` 的 `RESTRICTED_CAPABILITIES`、`android_filesystem_config.h` |
+| 对方结束连接的 FIN 也算进 `bytes_received`，而且在状态改变之前；`SOCK_DONE` 只由它设置 | `bpf/android.bpf.c` 的 `answered()` | 内核 `net/ipv4/tcp_input.c` 的 `tcp_data_queue()`、`tcp_fin()` |
 | 用户号怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
 | 移动数据的网卡上，高通的 `qcom_qos_reset_POSTROUTING`、`qcom_qos_filter_POSTROUTING` 把数据包的标记改成 0 或承载的编号，所以属于哪个网络要看套接字的标记 | `bpf/android.bpf.c` 的 `network_of()`、`test/qos.bpf.c` | 小米 15 的 `iptables -t mangle -S` |

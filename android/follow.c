@@ -134,14 +134,6 @@ static void add_cookie(void *ctx, __u64 cookie)
 	*add_one(cookies->c, cookies->n) = cookie;
 }
 
-static __u32 since_start(void)
-{
-	struct timespec t;
-
-	clock_gettime(CLOCK_BOOTTIME, &t);
-	return t.tv_sec;
-}
-
 long long app_clock(__u32 seconds)
 {
 	return (long long)time(NULL) - since_start() + seconds;

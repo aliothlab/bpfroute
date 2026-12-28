@@ -15,7 +15,7 @@
 #include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
-#include "connections.h"
+#include "doubt.h"
 #include "entry.h"
 #include "map.h"
 #include "message.h"
@@ -87,8 +87,12 @@ static bool time_first(void)
 	struct server_health h;
 	__u32 zero = 0;
 
-	return conf->key_missing ||
-	       (!bpf_map_lookup_elem(fd, &zero, &h) && connections_silent(&h));
+	if (conf->key_missing)
+		return true;
+	if (bpf_map_lookup_elem(fd, &zero, &h) || !server_doubted(&h))
+		return false;
+	server_try();
+	return server_silent(&h);
 }
 
 static bool asked_by(struct dns_query_key *key, struct asker *asker)

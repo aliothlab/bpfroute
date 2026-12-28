@@ -97,7 +97,8 @@ void troubles_show(bool running)
 	for (i = 0; i < now.n; i++) {
 		printf("%s{\"uid\":%u,\"since\":%lld,\"count\":%u,\"name\":",
 		       i ? "," : "", now.all[i].uid,
-		       app_clock(now.all[i].t.began), now.all[i].t.count);
+		       app_clock(now.all[i].t.began / TICKS),
+		       now.all[i].t.count);
 		app_name_of(&names, now.all[i].uid, &now.all[i].t.to);
 		putchar('}');
 	}

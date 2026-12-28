@@ -84,6 +84,14 @@ bool prog_attached(void)
 	return before_read().abi == ANDROID_ABI && prog_there();
 }
 
+__u32 since_start(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_BOOTTIME, &t);
+	return t.tv_sec;
+}
+
 time_t prog_since(void)
 {
 	return before_read().since;

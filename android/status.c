@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* bpfroute app state: how it is with the service, the network and the server, by what
  * is there without asking anybody. The server is judged by the connections that the
- * apps have made anyway.
+ * apps have made anyway, and tried only if they leave a doubt: doubt.c.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "state: " __VA_ARGS__
@@ -21,6 +21,8 @@
 #include "check.h"
 #include "conf.h"
 #include "connections.h"
+#include "control.h"
+#include "doubt.h"
 #include "hosts.h"
 #include "load.h"
 #include "managed.h"
@@ -143,7 +145,9 @@ static const char *server_state(const struct facts *facts)
 	}
 	if (h.unreachable > h.answered && h.unreachable >= h.silent)
 		return "unreachable";
-	if (connections_silent(&h))
+	if (server_doubted(&h))
+		control_doubt();
+	if (server_silent(&h))
 		return "silent";
 	return h.answered ? "ok" : NULL;
 }

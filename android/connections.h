@@ -34,9 +34,6 @@ void connections_end_proxied(void);
  * table health.
  */
 void connections_ask_servers(void);
-/* Whether the server does not answer, by that table. */
-struct server_health;
-bool connections_silent(const struct server_health *h);
 /* From any process: the cookie of each TCP connection that is open and was judged. */
 void connections_each_open(void (*each)(void *ctx, __u64 cookie), void *ctx);
 
