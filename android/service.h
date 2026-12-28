@@ -17,7 +17,7 @@
  */
 void service_run(const char *config, bool background);
 /* Has init do so, with the configuration in its place. false if init has not come to it
- * within a while, but will.
+ * within a while, but will; or at once if it is told to stop meanwhile, which holds.
  */
 bool service_start(void);
 /* Has init start the service anew and that replace the daemon, by the programs that
@@ -28,8 +28,11 @@ bool service_renew(void);
  * stays until it is replaced.
  */
 void service_reload(void);
-/* In the daemon: this is it from now on. */
-void service_daemon(void);
+/* In the guard and in the daemon: this is it from now on. It ends here if it was
+ * stopped meanwhile. background: as in service_run().
+ */
+void service_guard(bool background);
+void service_daemon(bool background);
 /* In the daemon: init is asked for the service if that is gone and does not come back. */
 void service_look_after(void);
 /* 0 if none runs */
@@ -37,9 +40,9 @@ pid_t service_pid(void);
 /* In the daemon: the configuration is in use. */
 void service_is_ready(void);
 bool service_ready(void);
-/* Until it is; false if that takes longer than a while. */
+/* Until it is. false as above. */
 bool service_wait(void);
-/* service_reload(), and until the next daemon is ready */
+/* service_reload(), and until the next daemon is ready. false as above. */
 bool service_exchange(void);
 /* What the user wants, which holds when the phone starts again, too. HOLD: what is for
  * a proxy goes nowhere, without its client.

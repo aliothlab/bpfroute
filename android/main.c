@@ -123,7 +123,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	begin();
 	if (!background)
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
-	service_daemon();
+	service_daemon(background);
 	/* before the lists are read: who changes one after that is heard */
 	control_start();
 	check_read(config, &in_use);
@@ -171,12 +171,13 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 }
 
 /* done: a descriptor that is told when the programs are attached */
-static void __noreturn hold(int done)
+static void __noreturn hold(int done, bool background)
 {
 	int fd = memfd_create("guard", MFD_CLOEXEC);
 	char path[32];
 
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	service_guard(background);
 	begin();
 	if (fd < 0 || write(fd, GUARD, strlen(GUARD)) != strlen(GUARD))
 		die("guard: %s", strerror(errno));
@@ -203,6 +204,14 @@ static void reload(const char *config)
 	service_reload();
 }
 
+/* It was told to start, and has not within a while. */
+static void __noreturn not_yet(void)
+{
+	if (service_wanted() == WANT_OFF)
+		die("stopped meanwhile by another command: bpfroute log");
+	die("init has not started it yet, it goes on: bpfroute log");
+}
+
 /* As the user left it: of service.sh, when the phone starts. */
 static void start(void)
 {
@@ -210,7 +219,7 @@ static void start(void)
 	if (!check_good(CONF_PATH))
 		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
 	if (!service_start())
-		die("init has not started it yet, it goes on: bpfroute log");
+		not_yet();
 }
 
 /* The files are root's alone, the keys are among them. */
@@ -239,7 +248,8 @@ int main(int argc, char **argv)
 	const char *command = argc > 1 ? argv[1] : "";
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
 	bool part = !strncmp(command, "daemon", 6) ||
-		    !strcmp(command, "guard") || !strcmp(command, "service");
+		    !strncmp(command, "guard", 5) ||
+		    !strcmp(command, "service");
 
 	/* else it is "exe": run_self() of service.c */
 	if (part)
@@ -256,7 +266,9 @@ int main(int argc, char **argv)
 	} else if (!strcmp(command, "service") && argc == 2) {
 		service_run(CONF_PATH, true);
 	} else if (!strcmp(command, "guard") && argc == 3) {
-		hold(atoi(argv[2]));
+		hold(atoi(argv[2]), true);
+	} else if (!strcmp(command, "guard-run") && argc == 3) {
+		hold(atoi(argv[2]), false);
 	} else if (!strcmp(command, "unlocked") && argc == 2) {
 		unlocked_wait_here();
 	} else if (!strcmp(command, "run")) {
@@ -295,7 +307,7 @@ int main(int argc, char **argv)
 		/* of hotinstall.sh */
 		note_command(command);
 		if (!service_renew())
-			die("init has not started it yet, it goes on: bpfroute log");
+			not_yet();
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {

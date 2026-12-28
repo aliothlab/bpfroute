@@ -256,6 +256,6 @@ android/deps.sh NDK aarch64 SOURCES DEPS
 make -C android NDK=… DEPS=… module
 ```
 
-得到 `android/out/aarch64/bpfroute-VERSION.zip`。
+得到 `android/out/aarch64/bpfroute-VERSION.zip`。`VERSION` 和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
 
 [test-plan.md](test-plan.md) 是每一种情况和预期的结果，`test/run.py` 按它的编号在手机的内核上检查。

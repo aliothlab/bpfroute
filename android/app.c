@@ -52,6 +52,7 @@
 	X(LOCKED, "locked", "the phone has not been unlocked yet")             \
 	X(DOWN, "down", "init does not know the service")                      \
 	X(KERNEL, "kernel", "the kernel cannot run it")                        \
+	X(STOPPED, "stopped", "another command has stopped it meanwhile")      \
 	/* in the order of enum trial */                                       \
 	X(UNRESOLVED, "unresolved", "the name of the server is not found")     \
 	X(UNREACHABLE, "unreachable", "no connection to the server")           \
@@ -75,11 +76,20 @@ static const struct {
 /* What is at fault if the program ends from here on. */
 static enum failure blame;
 static pid_t self;
+/* What the user wants is written before it is known that it can be. */
+static struct {
+	bool open;
+	enum wanted was, want;
+} wanted;
 
 /* Whatever ends the program does so by exit(). A child has its own end. */
 static void say_failure(void)
 {
-	if (getpid() == self && blame < ARRAY_SIZE(failures))
+	if (getpid() != self)
+		return;
+	if (wanted.open && service_wanted() == wanted.want)
+		service_want(wanted.was);
+	if (blame < ARRAY_SIZE(failures))
 		printf("{\"t\":\"error\",\"code\":\"%s\",\"message\":\"%s\"}\n",
 		       failures[blame].word, failures[blame].text);
 }
@@ -346,13 +356,13 @@ static bool read_routes(struct entries *all)
 	return proxy;
 }
 
-/* What was written is used by whoever runs. */
+/* What was written is used by whoever runs: nobody, if it is stopped meanwhile. */
 static void exchange(void)
 {
 	if (!service_pid())
 		return;
 	blame = TIMEOUT;
-	if (!service_exchange())
+	if (!service_exchange() && service_wanted() != WANT_OFF)
 		exit(EXIT_FAILURE);
 	blame = FAILED;
 }
@@ -573,33 +583,37 @@ static void test_server(void)
 
 /* ---- on and off ---- */
 
+/* A stop that comes while this takes its time is later than this, and holds: so what
+ * is wanted is written first, and nothing here writes it again.
+ */
 static void go(enum wanted want)
 {
-	const enum wanted was = service_wanted();
+	const bool runs = service_pid();
+	bool up;
 
 	need_server();
-	if (service_pid()) {
-		service_want(want);
-		if (was != want) {
-			exchange();
-			return;
-		}
+	if (!runs && service_down())
+		fail_with(DOWN);
+	wanted.was = service_wanted();
+	wanted.want = want;
+	wanted.open = !runs;
+	service_want(want);
+	if (runs && wanted.was != want) {
+		up = service_exchange();
+	} else if (runs) {
+		up = service_wait();
 	} else {
-		if (service_down())
-			fail_with(DOWN);
 		blame = KERNEL;
 		prog_check_kernel();
 		blame = CONFIG;
 		if (!check_good(CONF_PATH))
 			exit(EXIT_FAILURE);
-		service_want(want);
+		wanted.open = false;
 		blame = DOWN;
-		if (!service_start())
-			fail_with(TIMEOUT);
+		up = service_start() && service_wait();
 	}
-	blame = TIMEOUT;
-	if (!service_wait())
-		exit(EXIT_FAILURE);
+	if (!up)
+		fail_with(service_wanted() == WANT_OFF ? STOPPED : TIMEOUT);
 }
 
 static void start(void)

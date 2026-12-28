@@ -36,11 +36,13 @@
 #include "replace.h"
 #include "service.h"
 #include "shown.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* held by the service and by the daemon for as long as they run */
+/* held by the service, the guard and the daemon for as long as they run */
 #define LOCK RUN_DIR "/lock"
+#define GUARD_LOCK RUN_DIR "/guard"
 #define DAEMON_LOCK RUN_DIR "/daemon"
 /* by the daemon, once its configuration is in use */
 #define READY_LOCK RUN_DIR "/ready"
@@ -145,7 +147,8 @@ static void guard_exited(struct child *c, int status)
 static void guard_start(void)
 {
 	char fd[16], done;
-	char *argv[] = { "bpfroute", "guard", fd, NULL };
+	char *argv[] = { "bpfroute", foreground ? "guard-run" : "guard", fd,
+			 NULL };
 	int fds[2];
 
 	if (prog_attached() || !conf_not_ready_reject(config))
@@ -343,19 +346,26 @@ pid_t service_pid(void)
 
 bool service_stop(void)
 {
-	pid_t pid = service_pid(), daemon;
+	static const char *const parts[] = { GUARD_LOCK, DAEMON_LOCK };
+	pid_t pid = service_pid();
 	bool ran = pid;
+	size_t i;
 
 	/* first, or init starts it once more */
 	__system_property_set("ctl.stop", INIT_NAME);
 	pid = service_pid();
 	if (pid)
 		end_holder(LOCK, pid, SIGTERM);
-	daemon = holder(DAEMON_LOCK);
-	if (daemon)
-		end_holder(DAEMON_LOCK, daemon, SIGKILL);
-	ran = ran || daemon || prog_there();
-	if (prog_there())
+	/* one that has not taken its lock yet ends when it has */
+	for (i = 0; i < ARRAY_SIZE(parts); i++) {
+		pid = holder(parts[i]);
+		if (pid)
+			end_holder(parts[i], pid, SIGKILL);
+		ran = ran || pid;
+	}
+	ran = ran || prog_there();
+	/* or a part of it, of one that had just begun */
+	if (!access(PIN_DIR, F_OK))
 		prog_unload();
 	if (ran)
 		note("stopped, every app is direct");
@@ -421,6 +431,14 @@ void service_run(const char *path, bool background)
 {
 	bool again, old;
 
+	/* Another command has stopped it after this was asked for. Init would start it
+	 * again if it only ended.
+	 */
+	if (background && service_wanted() == WANT_OFF) {
+		note("told to stop before it had started");
+		__system_property_set("ctl.stop", INIT_NAME);
+		exit(0);
+	}
 	config = path;
 	foreground = !background;
 	loop_init();
@@ -494,7 +512,7 @@ bool service_down(void)
 }
 
 /* Whether another process than this one is what this file is held by, within
- * READY_WITHIN.
+ * READY_WITHIN and as long as nobody stops it.
  */
 static bool wait_holder(const char *path, pid_t but)
 {
@@ -502,7 +520,8 @@ static bool wait_holder(const char *path, pid_t but)
 	pid_t pid;
 	int i;
 
-	for (i = 0; i < READY_WITHIN * 20; i++) {
+	for (i = 0; i < READY_WITHIN * 20 && service_wanted() != WANT_OFF;
+	     i++) {
 		pid = holder(path);
 		if (pid && pid != but)
 			return true;
@@ -516,8 +535,10 @@ static bool ask_init(const char *what, pid_t but)
 {
 	char boot[40];
 
-	if (!__system_property_set(what, INIT_NAME))
+	if (!__system_property_set(what, INIT_NAME)) {
+		unlink(UNKNOWN);
 		return wait_holder(LOCK, but);
+	}
 	read_line(BOOT_ID, boot, sizeof(boot));
 	write_line(UNKNOWN, boot);
 	note("init does not know the service");
@@ -613,8 +634,21 @@ bool service_exchange(void)
 	return wait_holder(READY_LOCK, before);
 }
 
-void service_daemon(void)
+static void part(const char *lock, bool background)
 {
-	if (!take(DAEMON_LOCK))
-		die("already running, process %d", holder(DAEMON_LOCK));
+	if (!take(lock))
+		die("already running, process %d", holder(lock));
+	/* who stops it looks for this after that is written */
+	if (background && service_wanted() == WANT_OFF)
+		exit(0);
+}
+
+void service_guard(bool background)
+{
+	part(GUARD_LOCK, background);
+}
+
+void service_daemon(bool background)
+{
+	part(DAEMON_LOCK, background);
 }

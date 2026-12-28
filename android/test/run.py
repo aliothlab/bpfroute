@@ -592,6 +592,40 @@ def without_init():
     ok("K4", "it starts once init does, also if init has much to do", r[0] == 0 and usable(), r)
 
 
+@case("K14")
+def stopped_meanwhile():
+    def both(after, first="start"):
+        """What app start says, and how long it goes on once app stop is there."""
+        bpfroute("stop")
+        p = subprocess.Popen([BPFROUTE, "app", first], stdout=subprocess.PIPE, text=True)
+        time.sleep(after)
+        r = asked("stop")
+        began = time.monotonic()
+        said = p.communicate(timeout=40)[0]
+        return r, p.returncode, said, time.monotonic() - began
+    write("/run/init-busy", "")
+    r, code, said, took = both(1)
+    os.unlink("/run/init-busy")
+    ok("K14", "init has not come to it yet: the start ends at once and says why", r == (0, []) and code and '"code":"stopped"' in said and took < 2, (r, code, said, took))
+    time.sleep(12)
+    ok("K14", "and when init comes to it, it does not start", not left() and state()["run"] == "off", (left(), log()[-800:]))
+    got = []
+    for i in range(12):
+        r, code, said, took = both(0.1 + i * 0.15)
+        time.sleep(1.5)
+        got.append((i, r[0], code, said, round(took, 1), left(), state()["run"]))
+    ok("K14", "at whatever point the stop comes, it holds", all(g[1] == 0 and (g[2] == 0 or '"code":"stopped"' in g[3]) and g[4] < 3 and not g[5] and g[6] == "off" for g in got), got)
+    time.sleep(4)
+    ok("K14", "and nothing comes back", not left() and parts() == [0, 0, 0], (left(), parts()))
+    text = open(HOME + "/bpfroute.conf").read()
+    write(HOME + "/bpfroute.conf", text.replace("final -> vps", "final -> nowhere"))
+    r = asked("start")
+    ok("K14", "one that fails leaves what was wanted as it was", r[0] and open(HOME + "/wanted").read() == "off\n", r)
+    write(HOME + "/bpfroute.conf", text)
+    start()
+    usable()
+
+
 @case("K5")
 def stopped_after():
     for what, how in (("the service", lambda old: killed(old[0])), ("all of them", lambda old: (killed(*old, sig=signal.SIGSTOP), killed(*old)))):
@@ -1448,7 +1482,7 @@ def first_time():
     clean()
     app_there()
     s = state()
-    ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "run", "net", "server", "key", "since")] == ["state", 1, "off", False, None, None, None], s)
+    ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "run", "net", "server", "key", "since")] == ["state", 1, "off", None, None, None, None], s)
     ok("G1", "there is no server to show, no rule and no app", asked("server") == (0, [{"t": "server", "host": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
        and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": []}]))
     ok("G1", "it cannot start, nor be given apps", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(routes("block com.example.app@0")) == "no-server" and code(asked("server", "adopt")) == "no-server")
@@ -1617,6 +1651,7 @@ def on_and_off():
     os.rename(PROPERTIES, PROPERTIES + "-")
     r = asked("start")
     ok("G5", "init does not know it: down", code(r) == "down" and state()["run"] == "down" and code(asked("start")) == "down" and not left(), (r, state()))
+    ok("G5", "of the network nothing is known then", state()["net"] is None, state())
     os.rename(PROPERTIES + "-", PROPERTIES)
     os.unlink(HOME + "/run/unknown")
     write(MODULE + "/disable", "")

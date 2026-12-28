@@ -14,14 +14,14 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 `bpfroute app state`，一次；`bpfroute app state --follow`，先给现在的，之后每次变化给一行，标准输入关闭时退出。
 
 ```json
-{"t":"state","v":1,"version":"f4eca8b","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
+{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
 ```
 
 | 字段 | 值 |
 | --- | --- |
 | `v` | 接口版本。破坏兼容时加一 |
 | `run` | `off` 用户停止了；`starting`；`on`；`hold` 仅拦截；`bad` 配置有错，仍按上一份或保护状态运行；`down` 模块在 KernelSU 里被停用，或者 init 还不认识这个服务（刚装好、还没有重启手机） |
-| `net` | 有没有可用的 uplink |
+| `net` | 有没有可用的 uplink。没有在运行时为 `null` |
 | `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。只由真实流量得出，不定时探测 |
 | `key` | `ok`；`locked` 首次解锁前读不到；`missing` App 数据被清除或文件不存在；`null` 还没有设置服务器 |
 | `since` | 用户开启的时刻，Unix 秒。中途进程被杀、重新加载都不变。`run` 是 `off` 时为 `null` |
@@ -84,7 +84,9 @@ end
 
 `bpfroute app start`、`bpfroute app stop`、`bpfroute app hold`。做完才退出。`hold`：使用代理的应用不能联网，其余照旧；切换运行模式时用。
 
-错误：`down` 同 `state` 的 `down`、`kernel` 内核不支持、`config` 配置有错、`no-server` 没有服务器、`timeout` 30 秒内没有做完（仍在继续，看 `state`）。已经是那个状态时直接退出 0。
+错误：`down` 同 `state` 的 `down`、`kernel` 内核不支持、`config` 配置有错、`no-server` 没有服务器、`timeout` 30 秒内没有做完（仍在继续，看 `state`）、`stopped` 做到一半时另一个命令停止了它。已经是那个状态时直接退出 0。
+
+`start` 还没有做完时就可以执行 `stop`，不用等：后来的算数，`start` 立即以 `stopped` 结束。`start` 失败时，用户原来停止的仍然是停止。
 
 ## 当前规则
 

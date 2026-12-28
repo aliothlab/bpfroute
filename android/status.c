@@ -90,8 +90,10 @@ static const char *run_state(enum wanted wanted, const struct facts *facts)
 	return service_down() ? "down" : "off";
 }
 
+enum known { UNKNOWN, NO, YES };
+
 /* An interface to the network that is up and has an address of more than its link. */
-static bool has_network(void)
+static enum known has_network(void)
 {
 	int uplinks = bpf_obj_get(CONFIG_DIR "/uplinks");
 	const unsigned int up = IFF_UP | IFF_RUNNING;
@@ -101,7 +103,7 @@ static bool has_network(void)
 	bool found = false;
 
 	if (uplinks < 0)
-		return false;
+		return UNKNOWN;
 	if (getifaddrs(&all))
 		all = NULL;
 	for (a = all; a && !found; a = a->ifa_next) {
@@ -117,7 +119,7 @@ static bool has_network(void)
 	}
 	freeifaddrs(all);
 	close(uplinks);
-	return found;
+	return found ? YES : NO;
 }
 
 /* So many connections without an answer after one that had one: a single app may have
@@ -161,7 +163,7 @@ static const char *key_state(const struct facts *facts)
 
 struct state {
 	const char *run, *server, *key;
-	bool net;
+	enum known net;
 	long long since;
 };
 
@@ -189,6 +191,9 @@ static const struct facts *facts_now(void)
 
 void show_state(bool follow)
 {
+	static const char *const known[] = {
+		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
+	};
 	struct state was = {}, now;
 	const struct facts *facts;
 	bool on;
@@ -200,7 +205,7 @@ void show_state(bool follow)
 		on = strcmp(now.run, "off") && strcmp(now.run, "down");
 		now.key = key_state(facts);
 		now.server = on ? server_state(facts) : NULL;
-		now.net = on && has_network();
+		now.net = on ? has_network() : UNKNOWN;
 		now.since = on ? prog_since() : 0;
 		if (same(was.run, now.run) && same(was.key, now.key) &&
 		    same(was.server, now.server) && was.net == now.net &&
@@ -209,7 +214,7 @@ void show_state(bool follow)
 		was = now;
 		printf("{\"t\":\"state\",\"v\":1,\"version\":\"" VERSION
 		       "\",\"run\":\"%s\",\"net\":%s,\"server\":",
-		       now.run, now.net ? "true" : "false");
+		       now.run, known[now.net]);
 		app_string(now.server);
 		fputs(",\"key\":", stdout);
 		app_string(now.key);
