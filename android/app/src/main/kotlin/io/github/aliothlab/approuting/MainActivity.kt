@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting
+
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import io.github.aliothlab.approuting.ui.Root
+import io.github.aliothlab.approuting.ui.rememberUi
+
+class MainActivity : ComponentActivity() {
+	override fun onCreate(savedInstanceState: Bundle?) {
+		enableEdgeToEdge()
+		super.onCreate(savedInstanceState)
+		// The server's key does not belong in a password manager.
+		window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+		setContent { Root(rememberUi(app.store), app.icons) }
+		waitForModule()
+	}
+
+	/** Keeps the splash screen until the state is known, so that a wrong one never shows. */
+	private fun waitForModule() {
+		val content = findViewById<View>(android.R.id.content)
+		val start = SystemClock.uptimeMillis()
+		content.viewTreeObserver.addOnPreDrawListener(
+			object : ViewTreeObserver.OnPreDrawListener {
+				override fun onPreDraw(): Boolean {
+					if (!app.store.ready && SystemClock.uptimeMillis() - start < PATIENCE) {
+						content.postInvalidateOnAnimation()
+						return false
+					}
+					content.viewTreeObserver.removeOnPreDrawListener(this)
+					return true
+				}
+			},
+		)
+	}
+
+	private companion object {
+		const val PATIENCE = 2_000L
+	}
+}

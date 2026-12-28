@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.aliothlab.approuting.data.Store
+
+@Composable
+fun rememberUi(store: Store): Ui {
+	val scope = rememberCoroutineScope()
+	val view = LocalView.current
+	val resources = LocalResources.current
+	val stack = rememberSaveable { mutableStateOf(listOf<Page>(Page.Home)) }
+	val overlay = rememberSaveable { mutableStateOf<Overlay?>(null) }
+	return remember(resources) { Ui(store, scope, SnackbarHostState(), view, resources, stack, overlay) }
+}
+
+@Composable
+fun Root(ui: Ui, icons: Icons) = Theme {
+	val store = ui.store
+	val watching = ui.stack.any { it == Page.Activity }
+
+	// Nothing runs while the app is not on the screen.
+	val lifecycle = LocalLifecycleOwner.current.lifecycle
+	LaunchedEffect(store.chosen, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.follow() } }
+	LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
+	if (watching) LaunchedEffect(store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() } }
+
+	CompositionLocalProvider(LocalIcons provides icons) {
+		Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
+			Pages(ui.stack, ui::back) { page ->
+				when (page) {
+					Page.Home -> HomePage(ui)
+					Page.Apps -> AppsPage(ui)
+					Page.Activity -> ActivityPage(ui)
+					is Page.AppActivity -> AppActivityPage(ui, page.uid)
+					is Page.HostActivity -> HostActivityPage(ui, page.uid, page.host, page.source)
+					is Page.CurrentRules -> RulesPage(ui, page.hit)
+					is Page.ServerForm -> ServerPage(ui, page.paste)
+					Page.Settings -> SettingsPage(ui)
+					Page.Licenses -> LicensesPage(ui)
+				}
+			}
+			Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.BottomCenter) { SnackbarHost(ui.snacks, Modifier.widthIn(max = MAX_WIDTH)) { Snack(it) } }
+			Overlays(ui)
+		}
+	}
+}
+
+/** Can be swiped away to either side. */
+@Composable
+private fun Snack(data: SnackbarData) {
+	val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+	val state = remember(data) { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+	SwipeToDismissBox(state, {}, onDismiss = { data.dismiss() }) { Snackbar(data) }
+}

@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting
+
+import io.github.aliothlab.approuting.core.*
+import java.util.Locale
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+fun app(uid: Int, label: String, vararg packages: String, role: Role? = null, preinstalled: Boolean = false, clone: Boolean = false, installed: Long = 0, latin: String = "") = App(
+	uid, label, packages.map { Member(it, if (packages.size == 1) label else it) }, preinstalled, clone, installed, role, Sound.of(latin),
+)
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
+class CoreTest {
+	private val wechat = app(10_100, "微信", "com.tencent.mm", latin = "wei xin", installed = 3)
+	private val clone = app(99_910_100, "微信", "com.tencent.mm", clone = true)
+	private val github = app(10_101, "GitHub", "com.github.android", installed = 9)
+	private val group = app(10_207, "通话服务", "com.qti.phone", "org.codeaurora.ims", role = Role.PHONE, preinstalled = true)
+	private val phone = app(1001, "电话", "com.android.phone", "com.android.stk", role = Role.PHONE, preinstalled = true)
+	private val core = app(1000, "系统", "android", "com.android.settings", preinstalled = true)
+	private val all = listOf(wechat, clone, github, group, phone, core)
+
+	@Test
+	fun `an app without a setting follows the default`() {
+		assertEquals(Route.PROXY, Routes().effective(wechat))
+		assertEquals(Route.DIRECT, Routes(Route.DIRECT).effective(wechat))
+	}
+
+	@Test
+	fun `components of the system are no exception`() {
+		for (default in listOf(Route.PROXY, Route.DIRECT)) for (app in all) {
+			assertEquals(default, Routes(default).effective(app))
+			for (route in Route.entries) assertEquals(route, Routes(default).with(listOf(app), route).effective(app))
+		}
+	}
+
+	@Test
+	fun `users are told apart`() {
+		val r = Routes().with(listOf(clone), Route.BLOCK)
+		assertEquals(mapOf("com.tencent.mm@999" to Route.BLOCK), r.apps)
+		assertNull(r.own(wechat))
+	}
+
+	@Test
+	fun `one member stands for all that share a uid`() {
+		val old = Routes(apps = mapOf("com.qti.phone@0" to Route.DIRECT, "org.codeaurora.ims@0" to Route.DIRECT, "gone@0" to Route.BLOCK))
+		assertEquals(Route.DIRECT, Routes(apps = mapOf("org.codeaurora.ims@0" to Route.DIRECT)).own(group))
+		assertEquals(mapOf("com.qti.phone@0" to Route.PROXY, "gone@0" to Route.BLOCK), old.with(listOf(group), Route.PROXY).apps)
+		assertEquals(mapOf("gone@0" to Route.BLOCK), old.with(listOf(group), null).apps)
+	}
+
+	@Test
+	fun `the rule that is checked first wins`() {
+		val r = Routes(apps = mapOf("com.qti.phone@0" to Route.PROXY, "org.codeaurora.ims@0" to Route.LAN))
+		assertEquals(Route.LAN, r.own(group))
+	}
+
+	@Test
+	fun `only taking the network from the system is critical`() {
+		for (route in listOf(Route.LAN, Route.BLOCK)) {
+			val denied = Routes().with(all, route)
+			assertEquals(listOf(group, phone, core), all.critical(Routes(), denied))
+			assertEquals(emptyList<App>(), all.critical(denied, denied.with(all, Route.BLOCK)))
+			assertEquals(emptyList<App>(), all.critical(denied, Routes()))
+			assertEquals(emptyList<App>(), all.critical(Routes(), Routes().with(listOf(wechat, clone, github), route)))
+		}
+		assertEquals(emptyList<App>(), all.critical(Routes(Route.DIRECT), Routes(Route.PROXY)))
+		assertEquals(emptyList<App>(), all.critical(Routes().with(all, Route.DIRECT), Routes().with(all, Route.PROXY)))
+	}
+
+	@Test
+	fun `routes are written in full`() =
+		assertEquals("default direct\nlan-only a@0\nblock b@999\nend\n", Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN)).text())
+
+	@Test
+	fun `search finds names, sounds and packages`() {
+		for (q in listOf("微", "weixin", "WX", "wei xin", "tencent")) assertEquals(q, "微信", wechat.match(q))
+		assertNull(wechat.match("github"))
+		assertEquals("org.codeaurora.ims", group.match("aurora"))
+	}
+
+	@Test
+	fun `sorting`() {
+		val r = Routes().with(listOf(github), Route.BLOCK)
+		val some = listOf(wechat, app(1, "支付宝", "a"), app(2, "哔哩哔哩", "b"), github)
+		fun names(by: Sort, reversed: Boolean = false, of: List<io.github.aliothlab.approuting.core.App> = some) = of.sorted(Order(by, reversed), r, Locale.SIMPLIFIED_CHINESE).map { it.label }
+		assertEquals("GitHub", names(Sort.ROUTE, of = all).first())
+		assertEquals("GitHub", names(Sort.INSTALLED, of = all).first())
+		assertEquals(listOf("哔哩哔哩", "微信", "支付宝", "GitHub"), names(Sort.NAME))
+		assertEquals(listOf("GitHub", "支付宝", "微信", "哔哩哔哩"), names(Sort.NAME, true))
+		assertEquals("GitHub", names(Sort.ROUTE, true).last())
+	}
+
+	@Test
+	fun `what is alike stays in the order of names, whichever way the rest goes`() {
+		val some = listOf("d" to 5L, "b" to 0L, "c" to 9L, "a" to 0L).mapIndexed { i, (name, at) -> app(10_300 + i, name, name).copy(installed = at) }
+		val r = Routes().with(some.filter { it.label in "cb" }, Route.DIRECT).with(some.filter { it.label == "a" }, Route.PROXY)
+		fun order(by: Sort, reversed: Boolean) = some.sorted(Order(by, reversed), r, Locale.ENGLISH).joinToString("") { it.label }
+		assertEquals("bcad", order(Sort.ROUTE, false))
+		assertEquals("dabc", order(Sort.ROUTE, true))
+		assertEquals("cdab", order(Sort.INSTALLED, false))
+		assertEquals("abdc", order(Sort.INSTALLED, true))
+		assertEquals(listOf(true, false, true, false, false, true), Sort.entries.flatMap { listOf(Order(it), Order(it, true)) }.map { it.ascending })
+	}
+
+	@Test
+	fun `a server is checked before it is sent`() {
+		val ok = Server(" 203.0.113.7 ", "8443", " ${FakeModule.KEY}\n")
+		assertTrue(ok.complete && ok.validKey)
+		assertFalse(ok.domain)
+		assertEquals("host 203.0.113.7\nport 8443\nkey ${FakeModule.KEY}\nend\n", ok.text())
+		for (port in listOf("", "0", "65536", "x")) assertFalse(ok.copy(port = port).complete)
+		for (key in listOf("short", FakeModule.KEY.dropLast(1), "A${FakeModule.KEY}")) assertFalse(ok.copy(key = key).validKey)
+		assertTrue(Server("vps.example.com").domain)
+		assertFalse(Server("2001:db8::a").domain)
+	}
+
+	@Test
+	fun `links and configurations are read`() {
+		val server = Import.Ok(Server("203.0.113.7", "8443", FakeModule.KEY))
+		val user = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("$METHOD:${FakeModule.KEY}".toByteArray())
+		assertEquals(server, importServer(" ss://$METHOD:${FakeModule.KEY.replace("=", "%3D")}@203.0.113.7:8443#my%20server\n"))
+		assertEquals(server, importServer("ss://$user@203.0.113.7:8443/?#x"))
+		assertEquals(Import.Ok(Server("2001:db8::a", "1", FakeModule.KEY)), importServer("ss://$user@[2001:db8::a]:1"))
+		assertEquals(server, importServer("""{"server":"203.0.113.7","server_port":8443,"password":"${FakeModule.KEY}","method":"$METHOD"}"""))
+		assertEquals(server, importServer("""{"servers":[{"address":"203.0.113.7","port":8443,"password":"${FakeModule.KEY}","method":"$METHOD","plugin":null}]}"""))
+		assertEquals(Import.Plugin, importServer("ss://$user@203.0.113.7:8443/?plugin=obfs"))
+		assertEquals(Import.Method, importServer("ss://aes-256-gcm:x@203.0.113.7:8443"))
+		for (bad in listOf("", "hello", "ss://", "ss://@@", "ss://$user@203.0.113.7", "{", "{}", "[]")) assertEquals(bad, Import.None, importServer(bad))
+	}
+
+	private fun flows(vararg lines: String) = Flows().apply { (listOf(FakeModule.HELLO) + lines).forEach(::add) }
+
+	private fun begin(id: Int, name: String? = null, out: Int = 1, extra: String = "") =
+		"""{"t":"begin","id":$id,"ts":100,"proto":"tcp","dst":"2001:db8::1","dport":443,"uid":10100,"for_uid":null,"process":null,"out":$out,"rule":6,"gen":7,"name":${name?.let { "\"$it\"" }}$extra}"""
+
+	@Test
+	fun `connections are followed`() {
+		val f = flows(begin(1, "a.example"), begin(2, out = 0), """{"t":"end","id":2,"ts":null}""", begin(3, "a.example", 0, ""","new":1"""), """{"t":"later"}""", "junk")
+		assertFalse(f.ready)
+		f.add(FakeModule.NOW)
+		assertTrue(f.ready)
+		val all = f.all()
+		assertEquals(listOf(3L, 2L, 1L), all.map { it.id })
+		assertEquals(listOf(Route.DIRECT, Route.DIRECT, Route.PROXY), all.map { it.route })
+		assertEquals(listOf(true, false, true), all.map { it.open })
+		assertEquals("[2001:db8::1]:443", all[0].endpoint)
+		assertEquals(listOf("a.example" to 2, "2001:db8::1" to 1), all.hosts().map { it.name to it.connections.size })
+	}
+
+	private fun refused(id: Int, first: Int, last: Int, count: Int, out: Int = 2) =
+		"""{"t":"refused","id":$id,"ts":$first,"last":$last,"count":$count,"proto":"udp","dst":"192.0.2.1","dport":53,"uid":10100,"for_uid":null,"process":null,"out":$out,"rule":1,"gen":7,"name":null}"""
+
+	@Test
+	fun `what is refused again and again stays one`() {
+		val f = flows(begin(1), refused(2, 90, 95, 3), refused(3, 80, 100, 1, out = 1), FakeModule.NOW)
+		assertEquals(listOf(1L, 3L, 2L), f.all().map { it.id })
+		assertEquals(listOf(Route.PROXY, Route.PROXY, null), f.all().map { it.route })
+		f.add(refused(2, 90, 101, 40))
+		val c = f.all().first()
+		assertEquals(listOf(2L, 90L, 101L), listOf(c.id, c.time, c.last))
+		assertEquals(40, c.refused)
+		assertTrue(c.dns)
+		assertEquals(3, f.all().size)
+		repeat(5_000) { f.add(refused(10 + it, 200, 200, 1)) }
+		assertEquals(4_096 + 1, f.all().size)
+		f.clear()
+		assertEquals(emptyList<Connection>(), f.all())
+	}
+
+	@Test
+	fun `a new hello starts again`() {
+		val f = flows(begin(1), FakeModule.NOW)
+		f.add(FakeModule.HELLO)
+		assertFalse(f.ready)
+		assertEquals(emptyList<Connection>(), f.all())
+		f.add("""{"t":"end","id":1,"ts":5}""")
+	}
+
+	@Test
+	fun `only the newest connections are kept`() {
+		val f = flows(*Array(16_400) { begin(it) })
+		assertEquals(16_384, f.all().size)
+		assertEquals(16L, f.all().last().id)
+	}
+
+	private fun fails(problem: Problem, prepare: FakeModule.() -> Unit) = runBlocking {
+		val got = try {
+			Module(FakeModule().apply(prepare)).state()
+			null
+		} catch (e: ModuleException) {
+			e.problem
+		}
+		assertEquals(problem, got)
+	}
+
+	@Test
+	fun `every reason has its own answer`() {
+		fails(Problem.ROOT) { exit = Module.NO_ROOT }
+		fails(Problem.MISSING) { exit = 127 }
+		fails(Problem.OLD_MODULE) { exit = 1 }
+		fails(Problem.OLD_APP) { set("v" to 2) }
+		for ((code, problem) in listOf("kernel" to Problem.KERNEL, "custom" to Problem.CUSTOM, "down" to Problem.DOWN, "timeout" to Problem.OTHER, "no-server" to Problem.OTHER)) {
+			fails(problem) { errors["app state"] = code }
+		}
+	}
+
+	@Test
+	fun `the state is read`() = runBlocking {
+		val fake = FakeModule()
+		assertEquals(Status("f4eca8b", Run.OFF), Module(fake).state())
+		fake.set("run" to "on", "net" to false, "server" to "silent", "key" to "missing")
+		assertEquals(Status("f4eca8b", Run.ON, false, Health.SILENT, false), Module(fake).states().first())
+	}
+
+	@Test
+	fun `apps that cannot connect are read with the state`() = runBlocking {
+		val fake = FakeModule()
+		fake.set("run" to "on")
+		assertEquals(emptyMap<Int, Trouble>(), Module(fake).state().troubles)
+		fake.troubles.value = listOf(FakeModule.trouble(10_100, 5, "example.com"), FakeModule.trouble(10_101, 3, null))
+		val both = mapOf(10_100 to Trouble(1_798_460_000, 5, "example.com"), 10_101 to Trouble(1_798_460_000, 3, null))
+		val now = Module(fake).state()
+		assertEquals(both, now.troubles)
+		// Nothing flickers when it is followed again: only the module takes one back.
+		assertEquals(listOf(both, both), Module(fake).states(now).take(2).toList().map { it?.troubles })
+		fake.troubles.value = emptyList()
+		assertEquals(listOf(both, emptyMap()), Module(fake).states(now).take(2).toList().map { it?.troubles })
+	}
+
+	@Test
+	fun `the home page tells the truth`() {
+		fun look(status: Status?, step: Step? = null, problem: Problem? = null, asked: Boolean? = null, fresh: Boolean = false) =
+			home(step, status, problem, asked, Routes(), fresh).let { Triple(it.look, it.title, it.remedy) }
+		val on = Status("", Run.ON)
+		val off = Status("", Run.OFF)
+		assertEquals(Triple(Look.OFF, R.string.setup_mode_title, null), look(null, Step.MODE))
+		assertEquals(Triple(Look.OFF, R.string.setup_server_title, null), look(off, Step.SERVER))
+		assertEquals(Triple(Look.OFF, R.string.status_off, null), look(off))
+		val blocked = Routes(apps = mapOf("a@0" to Route.BLOCK))
+		assertEquals(R.string.off_rules_body, home(null, off, null, null, blocked).body)
+		assertNull(home(null, on, null, null, blocked).body)
+		assertEquals(Triple(Look.OFF, R.string.setup_ready_title, null), look(off, fresh = true))
+		assertEquals(R.string.setup_ready_body, home(null, off, null, null, Routes(), true).body)
+		assertNull(home(null, off, null, null, blocked, true).body)
+		assertEquals(Triple(Look.OFF, R.string.setup_server_title, null), look(off, Step.SERVER, fresh = true))
+		assertEquals(Triple(Look.WAIT, R.string.status_connecting, null), look(off, asked = true))
+		assertEquals(Triple(Look.WAIT, R.string.status_connecting, null), look(Status("", Run.STARTING)))
+		assertEquals(Triple(Look.OFF, R.string.status_off, null), look(on, asked = false))
+		assertEquals(Triple(Look.ON, R.string.status_on, null), look(on))
+		assertEquals(Triple(Look.OFFLINE, R.string.err_network_title, null), look(on.copy(net = false, server = Health.UNREACHABLE)))
+		assertEquals(Triple(Look.ERROR, R.string.err_server_title, Remedy.SERVER), look(on.copy(server = Health.UNREACHABLE)))
+		assertEquals(Triple(Look.ERROR, R.string.server_err_resolve, Remedy.SERVER), look(on.copy(server = Health.UNRESOLVED)))
+		assertEquals(Triple(Look.ERROR, R.string.err_reply_title, Remedy.SERVER), look(on.copy(server = Health.SILENT)))
+		assertEquals(Triple(Look.ERROR, R.string.err_switch_title, Remedy.RESUME), look(Status("", Run.HOLD)))
+		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RETRY), look(Status("", Run.DOWN)))
+		assertEquals(Triple(Look.ERROR, R.string.err_config_title, Remedy.RETRY), look(Status("", Run.BAD)))
+		assertEquals(Triple(Look.ERROR, R.string.err_root_title, Remedy.RETRY), look(on, problem = Problem.ROOT))
+		assertEquals(Triple(Look.ERROR, R.string.err_root_title, Remedy.RETRY), look(null, Step.SERVER, Problem.ROOT))
+		assertEquals(Triple(Look.ERROR, R.string.err_start_title, Remedy.RETRY), look(off, problem = Problem.KERNEL))
+	}
+}

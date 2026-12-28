@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:tools="http://schemas.android.com/tools">
+	<!-- The list shows every app on the device. -->
+	<uses-permission
+		android:name="android.permission.QUERY_ALL_PACKAGES"
+		tools:ignore="QueryAllPackagesPermission" />
+	<application
+		android:name=".App"
+		android:allowBackup="false"
+		android:dataExtractionRules="@xml/no_backup"
+		android:enableOnBackInvokedCallback="true"
+		android:icon="@mipmap/launcher"
+		android:label="@string/app_name"
+		android:localeConfig="@xml/locales"
+		android:memtagMode="sync"
+		android:supportsRtl="true"
+		android:theme="@style/Theme">
+		<activity
+			android:name=".MainActivity"
+			android:exported="true"
+			android:windowSoftInputMode="adjustResize">
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
+				<category android:name="android.intent.category.LAUNCHER" />
+			</intent-filter>
+			<intent-filter>
+				<action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+				<category android:name="android.intent.category.DEFAULT" />
+			</intent-filter>
+		</activity>
+		<service
+			android:name=".Tile"
+			android:exported="true"
+			android:icon="@drawable/alt_route"
+			android:label="@string/app_name"
+			android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+			<intent-filter>
+				<action android:name="android.service.quicksettings.action.QS_TILE" />
+			</intent-filter>
+			<meta-data
+				android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+				android:value="true" />
+		</service>
+	</application>
+</manifest>

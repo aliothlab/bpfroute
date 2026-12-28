@@ -264,6 +264,10 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 ### 交给 App 管
 
+[app/](app) 是“分流”App：开关、每个应用的出站、当前的规则、连接。要 Android 17。有两种运行模式：BPF 模式用这个模块，App 只在打开时经 `su` 问它，自己不联网，也没有常驻的程序；VPN 模式不要 root，见 [app/README.md](app/README.md)。
+
+BPF 模式：安装后在 KernelSU 里授予它超级用户权限，然后打开它，选择 BPF。划掉它不影响正在运行的分流。密钥放在它的目录里，所以卸载它、清除它的数据以后，走代理的应用不能联网，直到重新填写密码。
+
 `bpfroute app …` 读写状态、服务器、每个应用的出站、当前的规则和连接，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
 
 App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是上面例子里的那几条，加上每个应用的出站和局域网的那一条。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
@@ -320,5 +324,13 @@ make -C android NDK=… DEPS=… module
 ```
 
 得到 `android/out/aarch64/module.zip`，编译 App 时放进它的安装包。模块的版本和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
+
+App 要 JDK 21、Gradle 9.9.4 和 Android SDK 37.2，`ANDROID_HOME` 是 SDK 的目录：
+
+```bash
+gradle -p android/app testDebugUnitTest lintRelease assembleRelease
+```
+
+得到没有签名的 `android/app/build/outputs/apk/release/approuting-release-unsigned.apk`，用 `apksigner` 签名后才能安装。换了签名要先卸载旧的。
 
 [test-plan.md](test-plan.md) 是每一种情况和预期的结果，`test/run.py` 按它的编号在手机的内核上检查。
