@@ -392,6 +392,19 @@ static __always_inline int send(struct __sk_buff *skb, struct pkt *p, int kind,
 	return stays(out) ? turn_back(skb, p) : pass(skb);
 }
 
+/* Which network the socket is for: Fwmark.h. The packet does not say it any more on
+ * a mobile network, where the rules of Qualcomm have put something else there after its
+ * route was chosen.
+ */
+static __always_inline __u32 network_of(struct __sk_buff *skb)
+{
+	struct bpf_sock *sk = skb->sk;
+
+	if (sk)
+		sk = bpf_sk_fullsock(sk);
+	return sk ? sk->mark : 0;
+}
+
 /* Who asks, before the relay has the query itself. */
 static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
 				  __u32 uid)
@@ -406,7 +419,7 @@ static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
 		.src.noted.state = NOTED_STATE(0, seconds()),
 		.src.noted.source = WHO(uid),
 		.src.bits = uid_bits(uid),
-		.mark = skb->mark,
+		.mark = network_of(skb),
 	};
 	__be16 id;
 

@@ -98,9 +98,9 @@ module: all
 	cd $(OUT)/module && zip -qrX ../bpfroute-$(VERSION).zip .
 
 # what test/run.py needs besides the module
-test: module $(OUT)/clat.o $(OUT)/local.o
+test: module $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o
 
-$(OUT)/clat.o $(OUT)/local.o: $(OUT)/%.o: test/%.bpf.c
+$(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o: $(OUT)/%.o: test/%.bpf.c
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
 
 clean:

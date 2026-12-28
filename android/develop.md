@@ -104,6 +104,7 @@ Android 升级大版本时逐条对照新的源码：
 | `netd` 的规则从 10000 开始 | `PRIORITY` | `RouteController.h` |
 | 用户号怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
+| 移动数据的网卡上，高通的 `qcom_qos_reset_POSTROUTING`、`qcom_qos_filter_POSTROUTING` 把数据包的标记改成 0 或承载的编号，所以属于哪个网络要看套接字的标记 | `bpf/android.bpf.c` 的 `network_of()`、`test/qos.bpf.c` | 小米 15 的 `iptables -t mangle -S` |
 | `netd` 不缓存 TTL 为 0 的回答 | `relay.c` | `resolv` 的 `res_cache.cpp` |
 | 地址消失时 `netd` 断开用它的连接 | `test-plan.md` F6 | `NetlinkHandler.cpp` |
 | 用户号没有权限时不能访问局域网，例外的表的键 | `local.c`、`test/local.bpf.c` | `Connectivity` 的 `bpf/progs/netd.c`、`netd.h` |

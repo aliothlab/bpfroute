@@ -84,6 +84,7 @@ def link_add(name):
         net["pid"] = daemon(cable, a, b)
         os.close(a)
         os.close(b)
+        net["qos"] = attach("/test/qos.o", "egress", 0x51530000, value=socket.if_nametoindex(name))
     else:
         sh(f"ip2 -n phone link add {name} type veth peer name to-{name} netns net")
     sh(f"ip2 -n net addr add {net['gw'][4]}/24 dev to-{name}; ip2 -n net link set to-{name} up; ip2 -n net addr add {net['gw'][6]}/64 dev to-{name} nodad; ip2 -n net addr add {ROUTER}/64 dev to-{name} nodad")
@@ -107,6 +108,7 @@ def link_down(name):
     if name.startswith("rmnet"):
         os.kill(NETS[name]["pid"], signal.SIGKILL)
         os.waitpid(NETS[name]["pid"], 0)
+        os.close(NETS[name]["qos"])
     else:
         sh(f"ip2 -n phone link del {name}")
 
@@ -429,6 +431,41 @@ def tags():
     return table(1, 8, 8, path=TAGS)
 
 
+def attach(path, way, number, tables=(), value=0):
+    """A program of this directory for all sockets, by its section. What stands in it
+    for the tables is number and what follows, more than 32 bits long, or number alone
+    for a value. It is there for as long as the descriptor is that is returned."""
+    with open(path, "rb") as f:
+        o = f.read()
+    shoff, = struct.unpack_from("<Q", o, 40)
+    n, names = struct.unpack_from("<HH", o, 60)
+    head = [struct.unpack_from("<IIQQQQ", o, shoff + 64 * i) for i in range(n)]
+    text = lambda h: o[head[names][4] + h[0]:].split(b"\0")[0].decode()
+    code = bytearray(next(o[h[4]:h[4] + h[5]] for h in head if text(h) == "cgroup_skb/" + way))
+    at = 0
+    while at < len(code):
+        imm, = struct.unpack_from("<I", code, at + 4)
+        wide = code[at] == 0x18
+        if tables and wide and imm >> 16 == number >> 16:   # by its descriptor: BPF_PSEUDO_MAP_FD
+            code[at + 1] |= 0x10
+            struct.pack_into("<I4xI", code, at + 4, tables[imm & 3], 0)
+        elif imm == number and not tables:
+            struct.pack_into("<I", code, at + 4, value)
+        at += 16 if wide else 8
+    kind = {"ingress": 0, "egress": 1}[way]
+    insns, gpl, said = ctypes.create_string_buffer(bytes(code)), ctypes.create_string_buffer(b"GPL"), ctypes.create_string_buffer(1 << 16)
+    attr = ctypes.create_string_buffer(struct.pack("IIQQIIQ", 8, len(code) // 8, ctypes.addressof(insns), ctypes.addressof(gpl), 1, len(said), ctypes.addressof(said)) + bytes(20) + struct.pack("I", kind), 128)
+    try:
+        prog = bpf(5, attr)
+    except OSError as e:
+        raise RuntimeError(said.value.decode()[-3000:]) from e
+    cgroup = os.open("/sys/fs/cgroup", os.O_RDONLY)
+    link = bpf(28, ctypes.create_string_buffer(struct.pack("4I", prog, cgroup, kind, 0), 128))
+    os.close(prog)
+    os.close(cgroup)
+    return link
+
+
 class LocalNetwork:
     """What Android 17 does with who has no permission for the local network: the
     tables of netd.h with what ConnectivityService.updateLocalNetworkAccess() puts
@@ -445,32 +482,7 @@ class LocalNetwork:
                 element(2, access, struct.pack("I", 32 + 128 + 32) + index + gw + struct.pack("=H", proto) + struct.pack("!H", 53), b"\1")
         for uid in permitted:
             element(2, may, struct.pack("I", uid), b"\1")
-        with open("/test/local.o", "rb") as f:
-            o = f.read()
-        shoff, = struct.unpack_from("<Q", o, 40)
-        n, names = struct.unpack_from("<HH", o, 60)
-        head = [struct.unpack_from("<IIQQQQ", o, shoff + 64 * i) for i in range(n)]
-        text = lambda h: o[head[names][4] + h[0]:].split(b"\0")[0].decode()
-        self.links, cgroup = [], os.open("/sys/fs/cgroup", os.O_RDONLY)
-        for way, attach in (("ingress", 0), ("egress", 1)):
-            code = bytearray(next(o[h[4]:h[4] + h[5]] for h in head if text(h) == "cgroup_skb/" + way))
-            at = 0
-            while at < len(code):
-                imm, = struct.unpack_from("<I", code, at + 4)
-                wide = code[at] == 0x18
-                if imm >> 16 == 0x5152:   # a table, by its descriptor: BPF_PSEUDO_MAP_FD
-                    assert wide
-                    code[at + 1] |= 0x10
-                    struct.pack_into("<I4xI", code, at + 4, (access, self.allowed, may)[imm & 3], 0)
-                at += 16 if wide else 8
-            insns, gpl, said = ctypes.create_string_buffer(bytes(code)), ctypes.create_string_buffer(b"GPL"), ctypes.create_string_buffer(1 << 16)
-            attr = ctypes.create_string_buffer(struct.pack("IIQQIIQ", 8, len(code) // 8, ctypes.addressof(insns), ctypes.addressof(gpl), 1, len(said), ctypes.addressof(said)) + bytes(20) + struct.pack("I", attach), 128)
-            try:
-                prog = bpf(5, attr)
-            except OSError as e:
-                raise RuntimeError(said.value.decode()[-3000:]) from e
-            self.links.append(bpf(28, ctypes.create_string_buffer(struct.pack("4I", prog, cgroup, attach, 0), 128)))
-            os.close(prog)
+        self.links = [attach("/test/local.o", way, 0x51520000, (access, self.allowed, may)) for way in ("ingress", "egress")]
 
     def system_starts(self):
         """BpfNetMaps.initBpfMaps() empties it."""

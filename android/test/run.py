@@ -402,6 +402,25 @@ def names():
     ok("D3", "who waits for another asks once more and is answered", all(isinstance(a, bytes) for a in s), s)
 
 
+@case("D10")
+def two_networks():
+    """The resolver of a network that is not the one in use: what says so is the mark of the socket."""
+    link_add(OTHER)
+    link_up(OTHER)
+    wait_for("the interface", lambda: f"{OTHER}: attached as" in log()[-3000:], 10)
+    heard()
+    for net in (OTHER, UP):
+        for f in (4, 6):
+            for t in (False, True):
+                bpfroute("flush")
+                a = query(WECHAT, "web.example", net=net, f=f, tcp=t)
+                asked = [l for l in heard() if "web.example" in l]
+                ok("D10", f"{net}, IPv{f}, {'TCP' if t else 'UDP'}: its own resolver is asked, from its own address", isinstance(a, bytes) and addresses(a) == [WEB[4]] and asked == [f"dns {NETS[net]['gw'][f]} {'tcp' if t else 'udp'} web.example 1 from {me(f, net)}"], (a, asked))
+    ok("D10", "none has failed", stat()["relay_failed"] == 0 and "failed to reach resolver" not in log(), stat()["relay_failed"])
+    link_down(OTHER)
+    usable()
+
+
 @case("D9")
 def link_local():
     """Of the router, as home networks tell it by a router advertisement: every link has the same."""
