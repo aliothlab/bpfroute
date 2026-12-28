@@ -39,6 +39,10 @@ static const int calls[] = {
 	SYS_brk, SYS_mmap, SYS_munmap, SYS_mremap, SYS_madvise, SYS_futex,
 	SYS_getrandom, SYS_clock_gettime, SYS_restart_syscall, SYS_rt_sigreturn,
 	SYS_rt_sigprocmask, SYS_getpid, SYS_gettid, SYS_tgkill, SYS_exit_group,
+#ifdef __BIONIC__
+	/* exit() of Android's C library writes to a list that it keeps read-only */
+	SYS_mprotect,
+#endif
 /* the last ones are a server's: to read a file */
 #define CALLS_SERVER 4
 	SYS_openat, SYS_newfstatat, SYS_fstat, SYS_lseek
@@ -80,6 +84,12 @@ static void filter_calls(const int *call, size_t n)
 		die("seccomp: %s", strerror(errno));
 }
 
+/* The kernels of Android phones have no landlock. A client opens no file anyway: the
+ * calls for it are among those refused below.
+ */
+#ifdef __BIONIC__
+#define no_files(server) ((void)(server))
+#else
 static void allow_access(int ruleset, const char *path, __u64 access)
 {
 	struct landlock_path_beneath_attr rule = {
@@ -114,6 +124,7 @@ static void no_files(bool server)
 		die("landlock: %s", strerror(errno));
 	close(ruleset);
 }
+#endif
 
 /* The sanitizers need what is refused here. */
 #ifdef SANITIZED
