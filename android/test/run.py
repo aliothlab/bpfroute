@@ -1654,7 +1654,7 @@ def log_to_show():
 def commands():
     app(PROXIED, tcp, WEB[4])
     code, text = bpfroute("flows")
-    ok("L1", "flows names apps, destinations and outbounds", code == 0 and any("com.example.app" in l and "vps" in l and f"{WEB[4]}:443" in l for l in text.splitlines()), text)
+    ok("L1", "flows names apps, destinations and outbounds", code == 0 and any(l.split()[:4] in (["com.example.app", "TCP", f"{WEB[4]}:443", out] for out in ("vps", "proxy")) for l in text.splitlines()), text)
     code, text = bpfroute("check")
     ok("L1", "check says what is right with nothing", code == 0 and not text, text)
     counts = stat()
