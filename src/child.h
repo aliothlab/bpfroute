@@ -36,6 +36,7 @@ struct supervised {
 	 * CHILD_EARLY; 0 is never.
 	 */
 	int again, early;
+	bool restarts;
 	int64_t since;
 	struct timers clock; /* the two times differ */
 	struct timer timer;
@@ -46,5 +47,7 @@ struct supervised {
 #define CHILD_RETRY 5
 
 void supervise(struct supervised *s);
+/* It is to end, if it has not, and is started again at once. */
+void supervise_again(struct supervised *s);
 
 #endif

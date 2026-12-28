@@ -2,6 +2,7 @@
 /* The processes that the daemon starts, see child.h. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -81,6 +82,11 @@ static void supervised_exited(struct child *c, int status)
 
 	if (s->ended)
 		s->ended(s);
+	if (s->restarts) {
+		s->restarts = false;
+		supervised_start_in(s, 0);
+		return;
+	}
 	child_status_str(status, text);
 	if (!wait) {
 		pr_err("%s: %s, not restarting", s->name, text);
@@ -96,4 +102,14 @@ void supervise(struct supervised *s)
 	s->clock.fire = supervised_start;
 	timers_add(&s->clock);
 	supervised_start(&s->timer);
+}
+
+void supervise_again(struct supervised *s)
+{
+	if (!s->child.pid) {
+		supervised_start_in(s, 0);
+		return;
+	}
+	s->restarts = true;
+	kill(s->child.pid, SIGTERM);
 }
