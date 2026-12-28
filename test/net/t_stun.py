@@ -246,6 +246,16 @@ def tests_stun_rules():
                         after = rows[rows.index(row) + 1:][:1]
                         check("and it is over at once", bool(after) and after[0]["t"] == "end" and after[0]["id"] == row["id"], after)
         st.s.close(); check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
+        for v in (4, 6):
+            for dst, want in ((CN[v], ["direct", "  stun -> reject"]), (FOREIGN[v], ["main"])):
+                got = sh(f"bpfroute route {dst}").splitlines()
+                check(f"bpfroute route {dst}", got[:len(want)] == [f"{dst} -> {want[0]}"] + want[1:] and sum("stun" in l for l in got) == len(want) - 1, got[:4])
+        got = sh(f"bpfroute route {CN_NAME}").splitlines()
+        for v in (4, 6):
+            at_ = got.index(f"  {LEARNED[v]} -> direct") if f"  {LEARNED[v]} -> direct" in got else -1
+            check(f"bpfroute route {CN_NAME}: {LEARNED[v]}", at_ > 0 and got[at_ + 1:at_ + 2] == ["    stun -> reject"], got)
+    for v in (4, 6):
+        got = sh(f"bpfroute route {CN[v]}"); check(f"bpfroute route {CN[v]}, no rule with proto(stun)", got.startswith(f"{CN[v]} -> direct") and "stun" not in got, got)
 
     case("STUN-16")
     talks = {who: Process(src) for who, src in SENDERS[:2]}

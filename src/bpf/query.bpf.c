@@ -11,13 +11,18 @@ SEC("tc")
 int route(struct __sk_buff *skb)
 {
 	struct route_query query;
+	__u8 proto = IPPROTO_TCP;
 
 	if (bpf_skb_load_bytes(skb, 0, &query, sizeof(query)))
 		return OUT_REJECT;
+	if (query.stun && cfg.stun_bits) {
+		query.bits |= cfg.stun_bits;
+		proto = IPPROTO_UDP;
+	}
 	if (addr_is_local(&query.to.ip))
 		return OUT_LOCAL;
 	return route_of(query.bits |
-			to_bits(&query.to.ip, query.to.port, IPPROTO_TCP));
+			to_bits(&query.to.ip, query.to.port, proto));
 }
 
 #define EXPIRE(map, type)                                              \

@@ -109,12 +109,13 @@ struct config {
 
 /* What `bpfroute route` asks the kernel: the outbound of a connection to there
  * from somebody that no condition names and to whom the address stands for a
- * domain with these conditions.
+ * domain with these conditions. stun: of a flow that begins with STUN instead,
+ * if any rule tells them apart.
  */
 struct route_query {
 	__u64 bits;
 	struct endpoint to;
-	__u32 pad;
+	__u32 stun;
 };
 
 /* The tables whose entries the daemon takes out, once they have been idle for

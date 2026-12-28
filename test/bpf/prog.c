@@ -711,10 +711,11 @@ static const struct side {
 
 #define SIDES(s) for (const struct side *s = sides; s < sides + 2; s++)
 
-static int route_to(const char *dst, __u16 port, __u64 bits)
+static int route_to(const char *dst, __u16 port, __u64 bits, bool stun)
 {
 	struct route_query query = { .bits = bits,
-				     .to = { ip(dst), htons(port) } };
+				     .to = { ip(dst), htons(port) },
+				     .stun = stun };
 	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
 		    .data_size_in = sizeof(query));
 
@@ -867,7 +868,7 @@ static void route_program(void)
 
 	begin("[POL-01] the outbound of an address and a port");
 	for (i = 0; i < NETS(t); i++) {
-		got = route_to(t[i].dst, t[i].port, t[i].bits);
+		got = route_to(t[i].dst, t[i].port, t[i].bits, false);
 		check(got == t[i].want, "%s %u: %d, not %d", t[i].dst,
 		      t[i].port, got, t[i].want);
 	}
@@ -1944,6 +1945,26 @@ static void stun_once(void)
 		skel->bss->cfg.stun_bits = 0;
 		stun.sport = 5904;
 		taken_for(false, from_lan(&stun), s->name, "STUN");
+		skel->bss->cfg.stun_bits = B_STUN;
+	}
+}
+
+static void stun_route(void)
+{
+	begin("[STUN-07] the outbound of an address for a flow that begins with STUN");
+	SIDES(s)
+	{
+		check(route_to(s->cn, 80, 0, true) == OUT_REJECT, "%s: CN",
+		      s->name);
+		check(route_to(s->foreign, 80, 0, true) == MAIN,
+		      "%s: elsewhere", s->name);
+		check(route_to(s->foreign, 80, B_DOMAIN, true) == HK,
+		      "%s: a domain with a rule of its own", s->name);
+		check(route_to(s->local, 80, 0, true) == OUT_LOCAL,
+		      "%s: this host", s->name);
+		skel->bss->cfg.stun_bits = 0;
+		check(route_to(s->cn, 80, 0, true) == DIRECT,
+		      "%s: CN, no rule with proto(stun)", s->name);
 		skel->bss->cfg.stun_bits = B_STUN;
 	}
 }
@@ -3316,6 +3337,7 @@ int main(void)
 	stun_not();
 	stun_in_pieces();
 	stun_once();
+	stun_route();
 	closing();
 	uplinks();
 	exits();

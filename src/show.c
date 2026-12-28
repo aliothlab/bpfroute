@@ -404,26 +404,39 @@ static void find_names(struct lines *l, const struct ip *dst)
 	close(n.maps.strings);
 }
 
+static __u32 ask_route(int prog, const struct ip *dst, __u64 bits, bool stun)
+{
+	struct route_query query = { .bits = bits,
+				     .to.ip = *dst,
+				     .stun = stun };
+	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &query,
+		    .data_size_in = sizeof(query));
+
+	if (bpf_prog_test_run_opts(prog, &run))
+		die("route: %s", strerror(errno));
+	return run.retval;
+}
+
 /* The outbound of a connection to the address from somebody that no condition
- * names and to whom it stands for a domain with these conditions, and what is
- * known of the address now.
+ * names and to whom it stands for a domain with these conditions, that of one that
+ * begins with STUN if it is another, and what is known of the address now.
  */
 static void route_address(const struct ip *dst, __u64 bits, int indent)
 {
 	static int prog = -1, names;
-	struct route_query query = { .bits = bits, .to.ip = *dst };
-	LIBBPF_OPTS(bpf_test_run_opts, run, .data_in = &query,
-		    .data_size_in = sizeof(query));
+	__u32 out, stun;
 	struct lines asked = {}, connections = {};
 
 	if (prog < 0) {
 		prog = pin_open("config/route");
 		names = pin_open("config/outbound_names");
 	}
-	if (bpf_prog_test_run_opts(prog, &run))
-		die("route: %s", strerror(errno));
-	printf("%*s%s -> %s\n", indent, "", ip_str(dst),
-	       out_name(names, run.retval));
+	out = ask_route(prog, dst, bits, false);
+	printf("%*s%s -> %s\n", indent, "", ip_str(dst), out_name(names, out));
+	stun = ask_route(prog, dst, bits, true);
+	if (stun != out)
+		printf("%*sstun -> %s\n", indent + 2, "",
+		       out_name(names, stun));
 	find_names(&asked, dst);
 	show_names(&asked, indent + 2);
 	lines_free(&asked);
