@@ -360,8 +360,10 @@ static void add_proto(const char *v, __u64 bit)
 		into->tcp_bits |= bit;
 	else if (!strcmp(v, "udp"))
 		into->udp_bits |= bit;
+	else if (!strcmp(v, "stun"))
+		into->stun_bits |= bit;
 	else
-		fail("%s: not a protocol: tcp, udp", v);
+		fail("%s: not a protocol: tcp, udp, stun", v);
 }
 
 static void add_domain(const char *v, __u64 bit)
@@ -544,6 +546,8 @@ static __u64 condition(bool dns, unsigned int *used)
 			fail("expected a value");
 		if (n == VALUES_MAX)
 			fail("more than %d values", VALUES_MAX);
+		if (dns && kind == PROTO && is("stun"))
+			fail("proto(stun) is not known before a query is hijacked");
 		strcpy(values[n++], lex.word);
 		next();
 		if (lex.tok != T_COMMA)
@@ -672,6 +676,18 @@ static __u8 target(bool dns)
 	return out;
 }
 
+/* A socket of this host has the source for the interface of an outbound before
+ * there is a datagram to look into. What an interface in lan brings in has all.
+ */
+static void check_exit(__u64 match, unsigned int used, __u8 out)
+{
+	if (out < OUT_MAX && into->outs[out].oifname[0] &&
+	    match & into->stun_bits & ~into->udp_bits &&
+	    !(used & 1u << IIFNAME))
+		fail("a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
+		     into->outs[out].name);
+}
+
 static void statements(bool dns, __u64 outer, unsigned int outer_used,
 		       bool inside)
 {
@@ -713,6 +729,8 @@ static void statements(bool dns, __u64 outer, unsigned int outer_used,
 			if (dns && !(used & 1u << UNIX) && is("reject"))
 				fail("reject in dns takes unix(): a query is refused by route");
 			out = target(dns);
+			if (!dns)
+				check_exit(match, used, out);
 			match = join_domains(match, must(dns, used));
 			add_rule(dns, match, out, dns ? NULL : rule_text());
 		} else if (lex.tok == T_OPEN) {

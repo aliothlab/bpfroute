@@ -11,6 +11,15 @@
  */
 enum { FLOW_LOST, FLOW_THERE, FLOW_BEGUN };
 
+/* the conditions on what the first datagram of a flow holds that hold */
+static __always_inline __u64 content_bits(struct __sk_buff *skb,
+					  const struct pkt *p)
+{
+	return cfg.stun_bits && p->key.proto == IPPROTO_UDP && is_stun(skb, p) ?
+		       cfg.stun_bits :
+		       0;
+}
+
 /* a LAN host by a number */
 static __always_inline __u64 sender(const struct mac *mac)
 {

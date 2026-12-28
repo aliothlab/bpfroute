@@ -153,7 +153,7 @@ def outer_rules(prio=900, networks=False):
     return sorted(l.strip() for l in text.splitlines() if "lookup 100 " not in l + " ")
 
 
-def sendmmsg_to(targets):
+def sendmmsg_to(targets, data=b"q"):
     """One call, a datagram for each; the answers, by who sent them."""
     class iovec(ctypes.Structure): _fields_ = [("base", ctypes.c_char_p), ("len", ctypes.c_size_t)]
     class msghdr(ctypes.Structure):
@@ -162,7 +162,7 @@ def sendmmsg_to(targets):
     class mmsghdr(ctypes.Structure): _fields_ = [("hdr", msghdr), ("len", ctypes.c_uint)]
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(T)
     names = [struct.pack("=H", socket.AF_INET) + struct.pack("!H4s8x", p, socket.inet_aton(a)) for a, p in targets]
-    iovs = [iovec(b"q", 1) for _ in targets]
+    iovs = [iovec(data, len(data)) for _ in targets]
     all_ = (mmsghdr * len(targets))(*[mmsghdr(msghdr(n, 16, ctypes.pointer(i), 1, None, 0, 0), 0) for n, i in zip(names, iovs)])
     sent = ctypes.CDLL(None, use_errno=True).sendmmsg(s.fileno(), all_, len(targets), 0)
     got = {}

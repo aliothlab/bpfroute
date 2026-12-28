@@ -265,6 +265,7 @@ void prog_load(struct conf *c, const char *config)
 	cfg->netns = netns;
 	cfg->tcp_bits = conf->tcp_bits;
 	cfg->udp_bits = conf->udp_bits;
+	cfg->stun_bits = conf->stun_bits & ~conf->udp_bits;
 	cfg->saddr_mask = conf->saddr_mask;
 	cfg->daddr_mask = conf->daddr_mask;
 	cfg->mark_tproxy = conf->mark_tproxy;

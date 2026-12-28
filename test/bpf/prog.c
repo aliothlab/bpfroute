@@ -69,6 +69,7 @@ enum {
 	B_DNS = 1 << 7,
 	B_SRC = 1 << 8,
 	B_STUN_PORT = 1 << 9,
+	B_STUN = 1 << 10,
 };
 
 enum { MAIN, HK, DIRECT };
@@ -192,6 +193,11 @@ struct pkt {
 	const __u8 *after;
 	__u16 tag;
 	int cut;
+	/* what it carries, instead of size letters; of the first fragment of a
+	 * datagram, how much the whole one carries
+	 */
+	const __u8 *data;
+	__u16 whole;
 };
 
 static __u32 sum16(const void *data, size_t n, __u32 sum)
@@ -226,6 +232,14 @@ static size_t extension(__u8 *at, __u8 *next, __u8 type)
 	else
 		at[2] = 1, at[3] = 4;
 	return 8;
+}
+
+static void fill(__u8 *at, const struct pkt *p)
+{
+	if (p->data)
+		memcpy(at, p->data, p->size);
+	else
+		memset(at, 'q', p->size);
 }
 
 static size_t build(__u8 *f, const struct pkt *p)
@@ -313,7 +327,7 @@ static size_t build(__u8 *f, const struct pkt *p)
 		((__u8 *)th)[13] = p->flags;
 		th->window = htons(1000);
 		at += sizeof(*th);
-		memset(f + at, 'q', p->size);
+		fill(f + at, p);
 		at += p->size;
 		len = at - l4;
 		check = htons(
@@ -323,10 +337,10 @@ static size_t build(__u8 *f, const struct pkt *p)
 		uh = (void *)(f + at);
 		uh->source = htons(p->sport);
 		uh->dest = htons(p->dport);
-		uh->len = htons(sizeof(*uh) + p->size);
+		uh->len = htons(sizeof(*uh) + (p->whole ? p->whole : p->size));
 		uh->check = 0;
 		at += sizeof(*uh);
-		memset(f + at, 'q', p->size);
+		fill(f + at, p);
 		at += p->size;
 		len = at - l4;
 		check = htons(
@@ -640,6 +654,7 @@ static void write_policy(void)
 	*cfg = (struct config){ .netns = netns_cookie(),
 				.tcp_bits = B_TCP,
 				.udp_bits = B_UDP,
+				.stun_bits = B_STUN,
 				.saddr_mask = B_SRC,
 				.daddr_mask = B_CN,
 				.id = 1,
@@ -654,6 +669,7 @@ static void write_policy(void)
 	rule(r++, B_SRC, HK);
 	rule(r++, B_LAN | B_DOT, OUT_REJECT);
 	rule(r++, B_STUN_PORT, OUT_REJECT);
+	rule(r++, B_STUN | B_CN, OUT_REJECT);
 	rule(r++, B_DOMAIN, HK);
 	rule(r++, B_CN, DIRECT);
 	rule(r++, 0, MAIN);
@@ -1624,6 +1640,312 @@ static void headers(void)
 	r = from_lan(&(struct pkt){ "fd50::10", "2001:4860:4860::8888", 17, 1,
 				    443, .size = 30, .tag = 0x88a8 });
 	check(r.verdict == TCX_DROP, "802.1ad: %d", r.verdict);
+}
+
+/* ---- the first datagram of a flow is STUN */
+
+#define COOKIE 0x21, 0x12, 0xa4, 0x42
+#define STUN(type, len) (type) >> 8, (type) & 0xff, (len) >> 8, (len) & 0xff
+#define ID 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+
+static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
+				  __u16 udp_len)
+{
+	struct __sk_buff in = { .ifindex = lan,
+				.gso_size = gso_size,
+				.gso_segs = 2 };
+	struct __sk_buff out = {};
+	struct result r = {};
+	__u8 f[4096];
+	size_t n = build(f, p);
+	LIBBPF_OPTS(bpf_test_run_opts, o, .data_in = f, .data_size_in = n,
+		    .data_out = r.f, .data_size_out = sizeof(r.f),
+		    .ctx_in = &in, .ctx_size_in = sizeof(in), .ctx_out = &out,
+		    .ctx_size_out = sizeof(out));
+
+	udp_len = htons(udp_len);
+	memcpy(f + n - p->size - 4, &udp_len, sizeof(udp_len));
+	r.err = bpf_prog_test_run_opts(bpf_program__fd(skel->progs.lan_ingress),
+				       &o);
+	r.verdict = (int)o.retval;
+	r.mark = out.mark;
+	return r;
+}
+
+/* Whether the flow to CN addresses that this packet begins is taken for one that
+ * begins with STUN, which is refused, or for any other, which goes directly.
+ */
+static void taken_for(bool stun, struct result r, const char *side,
+		      const char *what)
+{
+	check(!r.err && r.verdict == (stun ? REDIRECT : TCX_NEXT) &&
+		      r.mark == (stun ? 0 : MARK_DIRECT),
+	      "%s, %s: %d %u", side, what, r.verdict, r.mark);
+}
+
+struct content {
+	const char *what;
+	__u16 size;
+	__u8 data[1500];
+};
+
+static void stun_shapes(void)
+{
+	static const struct content is[] = {
+		{ "a Binding request, the header alone",
+		  20,
+		  { STUN(0x0001, 0), COOKIE, ID } },
+		{ "a Binding request with attributes",
+		  108,
+		  { STUN(0x0001, 88), COOKIE, ID } },
+		{ "a Binding indication", 28, { STUN(0x0011, 8), COOKIE, ID } },
+		{ "a Binding success", 64, { STUN(0x0101, 44), COOKIE, ID } },
+		{ "a Binding error", 40, { STUN(0x0111, 20), COOKIE, ID } },
+		{ "an Allocate request", 36, { STUN(0x0003, 16), COOKIE, ID } },
+		{ "a Send indication with 1440 bytes",
+		  1476,
+		  { STUN(0x0016, 1456), COOKIE, ID } },
+		{ "the highest type there can be",
+		  20,
+		  { STUN(0x3fff, 0), COOKIE, ID } },
+	};
+	static const __u8 hop[] = { IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, 0xff };
+
+	SIDES(s)
+	{
+		begin(s == sides ?
+			      "[STUN-01] v4: a flow that begins with STUN is one for the rules with proto(stun)" :
+			      "[STUN-01] v6: a flow that begins with STUN is one for the rules with proto(stun)");
+		forget_flows();
+		for (int i = 0; i < NETS(is); i++) {
+			struct pkt p = { s->src,
+					 s->cn,
+					 17,
+					 5400 + i,
+					 5000,
+					 .size = is[i].size,
+					 .data = is[i].data };
+			struct result r;
+
+			taken_for(true, from_lan(&p), s->name, is[i].what);
+			check(lan_flow(&p) && lan_flow(&p)->out == OUT_REJECT,
+			      "%s, %s: not noted as refused", s->name,
+			      is[i].what);
+			p.dst = s->foreign;
+			r = from_lan(&p);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+			      "%s, %s to elsewhere: %d %u", s->name, is[i].what,
+			      r.verdict, r.mark);
+			p.dst = s->cn;
+			p.sport += 100;
+			p.options = s == sides ? 3 : 0;
+			p.before = s == sides ? NULL : hop;
+			taken_for(true, from_lan(&p), s->name,
+				  "behind options or extension headers");
+		}
+	}
+}
+
+static void stun_not(void)
+{
+	static const struct content isnt[] = {
+		{ "the highest bit of the type",
+		  20,
+		  { STUN(0x8001, 0), COOKIE, ID } },
+		{ "the second bit of the type",
+		  20,
+		  { STUN(0x4001, 0), COOKIE, ID } },
+		{ "the first bit of the cookie",
+		  20,
+		  { STUN(0x0001, 0), 0xa1, 0x12, 0xa4, 0x42, ID } },
+		{ "the last bit of the cookie",
+		  20,
+		  { STUN(0x0001, 0), 0x21, 0x12, 0xa4, 0x43, ID } },
+		{ "the cookie the other way round",
+		  20,
+		  { STUN(0x0001, 0), 0x42, 0xa4, 0x12, 0x21, ID } },
+		{ "a length that is no multiple of 4",
+		  22,
+		  { STUN(0x0001, 2), COOKIE, ID } },
+		{ "another one", 21, { STUN(0x0001, 1), COOKIE, ID } },
+		{ "a length below that of the datagram",
+		  28,
+		  { STUN(0x0001, 4), COOKIE, ID } },
+		{ "a length above that of the datagram",
+		  28,
+		  { STUN(0x0001, 12), COOKIE, ID } },
+		{ "a length that counts the header",
+		  28,
+		  { STUN(0x0001, 28), COOKIE, ID } },
+		{ "19 bytes", 19, { STUN(0x0001, 0), COOKIE, ID } },
+		{ "12 bytes", 12, { STUN(0x0001, 0), COOKIE, 1, 2, 3, 4 } },
+		{ "8 bytes, a length below 0",
+		  8,
+		  { STUN(0x0001, 0xfff4), COOKIE } },
+		{ "4 bytes", 4, { STUN(0x0001, 0) } },
+		{ "1 byte", 1, { 0 } },
+		{ "nothing", 0, { 0 } },
+		{ "a DNS query on another port",
+		  29,
+		  { 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7 } },
+		{ "TURN ChannelData",
+		  24,
+		  { STUN(0x4000, 20), COOKIE, ID, 0, 1, 2, 3 } },
+		{ "a DTLS ClientHello",
+		  160,
+		  { 22, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 147, 1 } },
+		{ "RTP", 172, { 0x80, 0x6f, 0, 1, COOKIE, ID } },
+		{ "a QUIC Initial", 1200, { 0xc0, 0, 0, 0, 1, 8, ID } },
+		{ "a QUIC long header", 20, { 0xc0, 0, 0, 0, COOKIE, ID } },
+		{ "a QUIC short header", 20, { 0x40, 0, 0, 0, COOKIE, ID } },
+		{ "a WireGuard handshake", 148, { 1, 0, 0, 0, COOKIE, ID } },
+	};
+	__u64 dropped = 0, now = 0;
+
+	for (int i = 0; i < STAT_RELAY; i++)
+		dropped += stats_read(bpf_map__fd(skel->maps.stats), -1, i);
+	SIDES(s)
+	{
+		begin(s == sides ?
+			      "[STUN-02] v4: what is not STUN is judged as anything else is" :
+			      "[STUN-02] v6: what is not STUN is judged as anything else is");
+		forget_flows();
+		for (int i = 0; i < NETS(isnt); i++) {
+			struct pkt p = { s->src,
+					 s->cn,
+					 17,
+					 5600 + i,
+					 5000,
+					 .size = isnt[i].size,
+					 .data = isnt[i].data };
+
+			taken_for(false, from_lan(&p), s->name, isnt[i].what);
+		}
+		{
+			static const __u8 request[] = { STUN(0x0001, 0), COOKIE,
+							ID };
+			struct pkt p = { s->src, s->cn,	 6,  5700,
+					 5000,	 TH_SYN, 20, .data = request };
+
+			taken_for(false, from_lan(&p), s->name, "in TCP");
+		}
+	}
+	for (int i = 0; i < STAT_RELAY; i++)
+		now += stats_read(bpf_map__fd(skel->maps.stats), -1, i);
+	check(now == dropped, "%llu were counted", now - dropped);
+}
+
+static void stun_in_pieces(void)
+{
+	static const __u8 large[1480] = { STUN(0x0001, 2980), COOKIE, ID };
+	static const __u8 small[108] = { STUN(0x0001, 88), COOKIE, ID };
+	static const __u8 media[108] = { 0x80, 0x6f, 0, 1, 2, 3, 4, 5 };
+
+	SIDES(s)
+	{
+		struct pkt p = { s->src,       s->cn,
+				 17,	       5800,
+				 5000,	       .size = 1448,
+				 .more = true, .fragment = true,
+				 .id = 5800,   .data = large,
+				 .whole = 3000 };
+		struct result r;
+
+		begin(s == sides ?
+			      "[STUN-03] v4: a first fragment is judged by the length of the whole, the others follow it" :
+			      "[STUN-03] v6: a first fragment is judged by the length of the whole, the others follow it");
+		forget_flows();
+		taken_for(true, from_lan(&p), s->name, "the first");
+		p.data = NULL;
+		p.frag = 182;
+		r = from_lan(&p);
+		check(r.verdict == TCX_DROP, "%s, the second: %d", s->name,
+		      r.verdict);
+		p.frag = 364;
+		p.more = false;
+		r = from_lan(&p);
+		check(r.verdict == TCX_DROP, "%s, the last: %d", s->name,
+		      r.verdict);
+		p = (struct pkt){ s->src,	s->cn,
+				  17,		5801,
+				  5000,		.size = 0,
+				  .more = true, .fragment = true,
+				  .id = 5801,	.data = small,
+				  .whole = 108 };
+		taken_for(false, from_lan(&p), s->name,
+			  "a first one without anything of the message");
+
+		begin(s == sides ?
+			      "[STUN-04] v4: of several datagrams in one packet the first one counts" :
+			      "[STUN-04] v6: of several datagrams in one packet the first one counts");
+		p = (struct pkt){ s->src, s->cn,	17,	      5810,
+				  5000,	  .size = 1448, .data = small };
+		taken_for(true, from_lan_gso(&p, 108, 1456), s->name,
+			  "a request, then others");
+		p.sport++;
+		taken_for(true, from_lan_gso(&p, 108, 0), s->name,
+			  "a request, then others, more than 64 KiB");
+		p.sport++;
+		taken_for(false, from_lan_gso(&p, 104, 1456), s->name,
+			  "datagrams shorter than the message says");
+		p.sport++;
+		p.data = media;
+		taken_for(false, from_lan_gso(&p, 108, 1456), s->name,
+			  "media first");
+	}
+}
+
+static void stun_once(void)
+{
+	static const __u8 request[] = { STUN(0x0001, 0), COOKIE, ID };
+	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 };
+	__u32 now = seconds();
+
+	SIDES(s)
+	{
+		struct pkt stun = { s->src,	s->cn,		17, 5900, 5000,
+				    .size = 20, .data = request };
+		struct pkt other = { s->src, s->cn, 17, 5900, 5000, .size = 20 };
+		struct flow old = { .noted.source = mac_id(mac1),
+				    .noted.state = NOTED_STATE(0, now - 121),
+				    .gen = 1,
+				    .out = DIRECT };
+		struct result r;
+
+		begin(s == sides ?
+			      "[STUN-05] v4: a flow stays what it began as" :
+			      "[STUN-05] v6: a flow stays what it began as");
+		forget_flows();
+		taken_for(true, from_lan(&stun), s->name, "STUN first");
+		r = from_lan(&other);
+		check(r.verdict != TCX_NEXT, "%s, then another: %d", s->name,
+		      r.verdict);
+		stun.sport = other.sport = 5901;
+		taken_for(false, from_lan(&other), s->name, "another first");
+		taken_for(false, from_lan(&stun), s->name, "then STUN");
+		stun.smac = mac3;
+		taken_for(true, from_lan(&stun), s->name,
+			  "then STUN of another sender");
+		stun.smac = NULL;
+		stun.sport = other.sport = 5902;
+		put_flow(skel->maps.lan_flows, &stun, lan, old);
+		taken_for(true, from_lan(&stun), s->name,
+			  "STUN after 121 s of silence");
+		old.out = OUT_REJECT;
+		old.gen = 0;
+		stun.sport = other.sport = 5903;
+		put_flow(skel->maps.lan_flows, &other, lan, old);
+		taken_for(false, from_lan(&other), s->name,
+			  "another after 121 s of silence");
+
+		begin(s == sides ?
+			      "[STUN-06] v4: without a rule with proto(stun) it is a flow like any other" :
+			      "[STUN-06] v6: without a rule with proto(stun) it is a flow like any other");
+		skel->bss->cfg.stun_bits = 0;
+		stun.sport = 5904;
+		taken_for(false, from_lan(&stun), s->name, "STUN");
+		skel->bss->cfg.stun_bits = B_STUN;
+	}
 }
 
 static void closing(void)
@@ -2990,6 +3312,10 @@ int main(void)
 	hijacked();
 	fragments();
 	headers();
+	stun_shapes();
+	stun_not();
+	stun_in_pieces();
+	stun_once();
 	closing();
 	uplinks();
 	exits();

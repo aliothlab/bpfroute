@@ -6,6 +6,7 @@
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
+#include <linux/udp.h>
 #include "address.h"
 
 #define NEXTHDR_HOP 0
@@ -27,6 +28,10 @@
 #define TCP_SYN 0x02
 #define TCP_RST 0x04
 #define TCP_ACK 0x10
+
+#define STUN_HEADER 20
+#define STUN_COOKIE 0x2112a442
+#define STUN_NOT_TYPE 0xc000
 
 /* PKT_OTHER: not TCP or UDP. PKT_BAD: what it carries cannot be told. */
 enum { PKT_OTHER, PKT_BAD, PKT_WHOLE, PKT_FIRST, PKT_REST };
@@ -133,6 +138,30 @@ __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 	p->key.sport = ports[0];
 	p->key.dport = ports[1];
 	return kind;
+}
+
+/* Whether a STUN message is all that the datagram holds: RFC 8489 5 and 6.3. Of
+ * several datagrams in one packet the first counts, of one in fragments the
+ * length in the first is that of the whole.
+ */
+static __always_inline bool is_stun(struct __sk_buff *skb, const struct pkt *p)
+{
+	struct {
+		struct udphdr udp;
+		__be16 type;
+		__be16 len;
+		__be32 cookie;
+	} h;
+	__u32 size = skb->gso_size;
+
+	if (bpf_skb_load_bytes(skb, p->l4, &h, sizeof(h)))
+		return false;
+	if (!size)
+		size = bpf_ntohs(h.udp.len) - sizeof(h.udp);
+	return h.cookie == bpf_htonl(STUN_COOKIE) &&
+	       !(h.type & bpf_htons(STUN_NOT_TYPE)) &&
+	       !(h.len & bpf_htons(3)) &&
+	       size == STUN_HEADER + bpf_ntohs(h.len);
 }
 
 /* Whether this is an ICMP error; quoted: the packet it is about, as far as that

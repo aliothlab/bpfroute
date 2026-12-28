@@ -181,6 +181,7 @@ struct conf {
 
 	__u64 tcp_bits;
 	__u64 udp_bits;
+	__u64 stun_bits;
 	__u64 saddr_mask;
 	__u64 daddr_mask;
 

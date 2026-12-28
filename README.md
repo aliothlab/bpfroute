@@ -309,8 +309,9 @@ route {
 	skgid(tproxy-direct)       -> direct
 	unit(steam.slice)          -> proton
 	proc(steam) && proto(udp)  -> direct
-	dport(3478, 5349, 19302)   -> reject
 	domain(hltv.org, @reddit)  -> proton
+	proto(stun) && domain(@cn) -> reject
+	proto(stun) && daddr(@cn)  -> reject
 	domain(@cn)                -> direct
 	daddr(@private, @cn)       -> direct
 	final                      -> main
@@ -336,7 +337,7 @@ route {
 | `inbound(名字)` | 流量从哪个 `inbound` 进来 | 经 `inbound` 的设备 |
 | `smac(MAC)` `saddr(地址, @集合)` | 来源的 MAC、地址。经 `inbound` 的设备，地址是它连进来用的；和本机在同一个网络上时有 MAC | LAN 主机、经 `inbound` 的设备 |
 | `daddr(地址, @集合)` | 目的地址 | 都 |
-| `dport(端口, 起-止)` `proto(tcp, udp)` | 目的端口、协议 | 都 |
+| `dport(端口, 起-止)` `proto(tcp, udp, stun)` | 目的端口、协议；`stun` 是第一个包是 STUN 的 UDP，见“[WebRTC](#webrtc)” | 都 |
 | `domain(域名, @集合)` | 被查的名字；连接的目的地址，对连它的程序或 LAN 主机来说，是不是这些名字解析出来的（见“[一个地址属于两个域名](#一个地址属于两个域名)”） | 都 |
 | `unix(路径)` | `connect()` 的目标是这个 Unix 套接字；只在 `dns` 里，去向只能是 `reject` 或 `pass` | 本机进程 |
 
@@ -364,6 +365,23 @@ route {
 - 算同一个来源的：经同一个外面的代理服务端（比如 ssserver）出去的几部手机；LAN 主机后面还有路由器时，它后面的所有设备。
 - 自己和同程序的进程都没有查过的，`domain()` 对它就不成立，按 `daddr()` 和后面的规则走。名字交给别的程序去查的就是这种：不写 `unix(…) -> reject` 时，查询全是 systemd-resolved 的。
 - `must` 管的是查过的名字。地址不是经本程序查到的（程序自带的加密 DNS、写死的地址），它不知道是哪个域名。这种也绝对不能走错的，用 `unit()`、`skuid()`、`smac()` 这样的来源条件定死出站。
+
+#### WebRTC
+
+浏览器的 WebRTC 每次和一个地址开始通话，发的第一个 UDP 包都是 STUN，不管在哪个端口。`proto(stun)` 看的就是这条流的第一个包的内容：普通的 QUIC、游戏、DNS 不会被它当成 WebRTC。上面例子里的两行拒绝去国内的 WebRTC，别的 WebRTC 没有规则特意写它，和普通流量一样往下匹配：
+
+| 只写 | 拒绝 | 漏掉 |
+| --- | --- | --- |
+| `proto(stun) && domain(@cn) -> reject` | 域名在 `@cn` 里的 STUN、TURN 服务器，地址在国外也算 | 点对点的对方：它只有地址，没有域名 |
+| `proto(stun) && daddr(@cn) -> reject` | 地址在国内的，不管有没有域名 | 域名在 `@cn` 里、地址在国外的服务器，会照后面的 `domain(@cn)` 直连 |
+
+- 两行都要写在 `domain(@cn) -> direct` 和 `daddr(@cn) -> direct` 上面。有 `must` 的域名规则时，写在它们下面：没写 `must` 的 `domain()` 不能放在它们上面。
+- 要整个直连的程序，把它自己的规则（`skgid()`、`unit()`）写在这两行上面。
+- 原来按端口拒绝的（`dport(3478, 5349, 19302) -> reject`）要去掉，不然国外的 WebRTC 用到这些端口时还是被拒绝。
+- `proto(stun)` 能和别的条件、别的出站随意搭配，只是不能写在 `dns` 里。去向是写了 `oifname` 的出站时，要同时写 `iifname()`：本机的套接字在发出第一个包之前就要定下来源地址，那时还没有内容可看。同样的原因，本来要从这样的出站出去的，被一条 `proto(stun)` 规则判给别的出站，本机发的会被拒绝，不会换过去。
+- 只看第一个包，之后不变。先发别的再发 STUN 的，照普通的 UDP 走；对方先发来、防火墙放进来的，答复照原路直连回去。
+- 经 TCP 或 TLS 去 TURN 服务器的，不是 UDP，照普通的 TCP 走。只能按端口拒绝：`dport(3478, 5349) && daddr(@cn) -> reject`。用 443 端口的和网页分不开。
+- 经 `inbound` 的设备发给本机自己的，看不到内容，当作普通的 UDP。
 
 #### 哪些流量归它管
 

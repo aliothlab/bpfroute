@@ -382,7 +382,7 @@ int lan_ingress(struct __sk_buff *skb)
 			note_verdict(&p, kind, &mac, &verdict);
 			return TCX_NEXT;
 		} else {
-			rule = rule_of(matched);
+			rule = rule_of(matched | content_bits(skb, &p));
 			f.out = out_of(rule);
 			f.gen = gen_of(f.out);
 		}

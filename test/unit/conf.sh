@@ -53,6 +53,7 @@ for f in "$D"/ok-*.conf; do
 	out=$("$@" "$T/$n" 2>&1) && ok=1 || ok=0
 	case $n in
 	*-oifname*) plan="[CONF-14]" ;;
+	*-stun.conf) plan="[CONF-18]" ;;
 	*-listen.conf) plan="[CONF-09]" ;;
 	*-monitor*) plan="[CONF-10]" ;;
 	ok-inbound-*) plan="[CONF-13]" ;;
@@ -67,7 +68,7 @@ out=$("$@" "$T/many.conf" 2>&1)
 [ $? = 1 ] && grep -q "more than 64" <<<"$out" && ok=1 || ok=0
 judge "[CONF-01]" "65 conditions" $ok "$out"
 bad=0
-for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]"; do
+for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]" "[CONF-18]"; do
 	[ "${passed[$id]:-0}" -gt 0 ] && [ -z "${failed[$id]}" ] && ok=ok || ok="not ok"
 	echo "$ok $id ${passed[$id]:-0} passed, ${failed[$id]:-0} failed"
 	[ "$ok" = ok ] || bad=$((bad + 1))

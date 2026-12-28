@@ -19,7 +19,8 @@ enum { REFUSED, SENT, LOST };
 
 /* What connect() or sendmsg() decided for this datagram, if that or what the rules
  * say now leaves by an interface of its own: it has the source for the one or the
- * other already.
+ * other already. If it is its content that sends it elsewhere, which neither of
+ * them could see, it cannot go there and may not go here.
  */
 static __noinline void as_asked(const struct sock_info *info __arg_nonnull,
 				const struct pkt *p __arg_nonnull,
@@ -45,6 +46,10 @@ static __noinline void as_asked(const struct sock_info *info __arg_nonnull,
 	}
 	if (!exit_of(held.out) && !exit_of(nf->out))
 		return;
+	if (nf->rule < RULE_MAX && routes[nf->rule].match & cfg.stun_bits) {
+		nf->out = OUT_REJECT;
+		return;
+	}
 	nf->out = held.out;
 	nf->rule = held.rule;
 }
@@ -69,9 +74,10 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	if (info->forced) {
 		nf.out = info->forced - 1;
 	} else {
-		nf.rule = rule_of(bits | dst_bits(&p->key.daddr, p->key.dport,
-						  IPPROTO_UDP, info->process,
-						  asking_program(info)));
+		nf.rule = rule_of(bits | content_bits(skb, p) |
+				  dst_bits(&p->key.daddr, p->key.dport,
+					   IPPROTO_UDP, info->process,
+					   asking_program(info)));
 		nf.out = out_of(nf.rule);
 	}
 	nf.noted.source = cookie;

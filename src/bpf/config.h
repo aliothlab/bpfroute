@@ -89,6 +89,8 @@ struct config {
 	__u64 netns;
 	__u64 tcp_bits;
 	__u64 udp_bits;
+	/* that need the first datagram to be STUN: UDP alone does not do */
+	__u64 stun_bits;
 	__u64 saddr_mask;
 	__u64 daddr_mask;
 	__u32 id;
