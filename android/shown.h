@@ -7,5 +7,7 @@
 
 enum shown { SHOWN_STARTING, SHOWN_ON, SHOWN_HOLD, SHOWN_NO_KEY, SHOWN_OFF };
 void shown_set(enum shown what);
+/* The same as before, if the language is another one now. */
+void shown_language(void);
 
 #endif

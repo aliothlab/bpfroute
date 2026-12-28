@@ -22,6 +22,7 @@
 #include "check.h"
 #include "conf.h"
 #include "control.h"
+#include "language.h"
 #include "load.h"
 #include "managed.h"
 #include "note.h"
@@ -29,6 +30,7 @@
 #include "replace.h"
 #include "rules.h"
 #include "service.h"
+#include "shown.h"
 #include "trial.h"
 #include "unlocked.h"
 #include "value.h"
@@ -646,9 +648,20 @@ static void state(void)
 	show_state(false);
 }
 
+/* The user may have chosen another language for the app meanwhile. */
 static void state_follow(void)
 {
 	show_state(true);
+	shown_language();
+}
+
+/* for the page of the module; and the list of modules should have the same */
+static void show_language(void)
+{
+	printf("{\"t\":\"language\",\"tag\":\"%s\"}\n",
+	       language_tag(language_now()));
+	fflush(stdout);
+	shown_language();
 }
 
 void app_command(char **argv)
@@ -660,6 +673,7 @@ void app_command(char **argv)
 	} commands[] = {
 		{ { "state" }, state, NULL },
 		{ { "state", "--follow" }, state_follow, NULL },
+		{ { "language" }, show_language, NULL },
 		{ { "routes" }, show_routes, NULL },
 		{ { "routes", "set" }, set_routes, "app routes set" },
 		{ { "server" }, show_server, NULL },

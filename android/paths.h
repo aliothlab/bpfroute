@@ -50,5 +50,7 @@
 #define MODULE_DIR "/data/adb/modules/" MODULE_ID
 /* its own program, defs.rs */
 #define KSUD "/data/adb/ksud"
+/* what asks a service of the system */
+#define CMD "/system/bin/cmd"
 
 #endif

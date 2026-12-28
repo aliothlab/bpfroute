@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The language of the phone is another one: so is that of the state in KernelSU. Apart
+# from bpfroute.rc, since an update need not wait for this.
+on property:persist.sys.locale=* && property:sys.boot_completed=1
+    exec_background u:r:ksu:s0 root root -- /data/adb/modules/bpfroute/bin/bpfroute app language

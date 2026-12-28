@@ -12,7 +12,7 @@
 
 ## 安装
 
-KernelSU 的 App 里选模块的 zip 安装；或者在电脑上：
+在 KernelSU 应用中选择模块的 zip 文件安装，或者在电脑上执行：
 
 ```bash
 adb push bpfroute-VERSION.zip /data/local/tmp/
@@ -20,9 +20,9 @@ adb shell su -c 'ksud module install /data/local/tmp/bpfroute-VERSION.zip'
 adb reboot
 ```
 
-更新时同样安装，不用重启：连接短暂重连，期间走代理的不会改为直连。安装时说“used from the next start of the phone on”的那一次才要重启，第一次安装总是这样。
+更新的方法相同，安装后立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直接连接。首次安装，以及安装程序提示“重启设备后生效”时，需要重启。
 
-没有配置文件时它什么都不做。写好 `/data/adb/bpfroute/bpfroute.conf` 之后，手机每次启动它就跟着启动。
+没有配置文件时不会启动。`/data/adb/bpfroute/bpfroute.conf` 存在时，随手机启动。
 
 卸载模块时停止分流，删掉程序和日志；配置和密钥留在 `/data/adb/bpfroute/`。
 
@@ -80,7 +80,7 @@ route {
 }
 ```
 
-`server`、`server_port` 和密钥换成你自己的，任何一个 Shadowsocks 2022（`2022-blake3-aes-256-gcm`）服务都行。有几个就写几个出站，名字自己取，`port` 各不相同，再在 `route` 里写谁走哪个。`server` 可以是地址，也可以是名字：名字换了地址会自己跟过去，换网时立即重新查，平时最多 5 分钟，手机睡着的时间也算；服务器同时有 IPv6 和 IPv4 的地址时，用当时的网络去得了的，正在用的还去得了就不换。
+`server`、`server_port` 和密钥换成你自己的，任何一个 Shadowsocks 2022（`2022-blake3-aes-256-gcm`）服务都行。有几个就写几个出站，名字自己取，`port` 各不相同，再在 `route` 里写各个应用使用哪个。`server` 可以是地址，也可以是名字：名字换了地址会自己跟过去，换网时立即重新查，平时最多 5 分钟，手机睡着的时间也算；服务器同时有 IPv6 和 IPv4 的地址时，用当时的网络去得了的，正在用的还去得了就不换。
 
 只有手机上有的：
 
@@ -97,21 +97,21 @@ route {
 例子里有几行不要去掉：
 
 - `uid(1051) && dport(853, 443) -> reject`：1051 是系统的 DNS。“私人 DNS”在“自动”时，它先试加密查询；拒绝后立即改用普通查询，这样才知道是哪个应用问的哪个域名。
-- `uid(0-9999) -> direct`：系统自己的流量不走代理。
+- `uid(0-9999) -> direct`：系统自己的流量不使用代理。
 - `app(com.google.android.captiveportallogin, …)`：Wi‑Fi 的登录页。带谷歌服务的手机上是前一个名字，别的是后一个，`check` 会说另一个没有装，不用管。
 - `app(com.qualcomm.qti.cne, …)` 和 `app(com.qti.phone, …)`：高通芯片的手机上管通话和 Wi‑Fi 通话的系统组件，用户号在 10000 以上，上一行不包括它们。别的手机上 `check` 会说没有装，去掉就好。
 - `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
 
 ### 按应用
 
-少数应用直连，其余走代理，在 `final` 之前写：
+少数应用直接连接，其余使用代理，在 `final` 之前写：
 
 ```
 	app(com.tencent.mm, com.eg.android.AlipayGphone) -> direct
 	final                                            -> proxy
 ```
 
-少数应用走代理，其余直连：
+少数应用使用代理，其余直接连接：
 
 ```
 	app(org.telegram.messenger, com.android.chrome) -> proxy
@@ -141,12 +141,12 @@ route {
 包名用 `adb shell pm list packages -U` 查，后面的数字是用户号。认的是用户号，所以：
 
 - 几个包共用一个用户号时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后用户号变了，自动跟上。
-- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们走代理，哪怕叫它下载的应用是直连的。
+- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们使用代理，即使发起下载的应用是直接连接的。
 - 双开和工作资料里的是另一个用户，不写 `@` 就都算。
 
 ### 按国家
 
-去国内的直连，要两个列表，和配置放在同一个目录。`set` 里加：
+让去国内的流量直接连接，需要两个列表，和配置放在同一个目录。`set` 里加：
 
 ```
 	ipset cn  { file(cn.ip) }
@@ -166,6 +166,14 @@ route {
 
 “私人 DNS”里填了主机名时系统只用加密查询，`domain(…)` 对所有应用都不成立，日志里会说。请改成“自动”或“关闭”。
 
+## 模块的界面
+
+在 KernelSU 的模块列表中轻点“打开”，可以查看状态，以及开启或关闭分流。网络中断时同样可用，不需要电脑。界面还显示网络和服务器的状态、开启时间和版本；配置有误时显示具体的错误。
+
+模块列表的说明中显示当前状态：“正在开启…”“已开启”“使用代理的应用已暂停联网”“已关闭”。旁边的开关只表示模块已启用，关闭分流后它仍然是打开的。
+
+界面、列表说明和安装程序的提示有简体中文和英文。在 App 中单独设置过语言时使用该语言，否则使用系统语言，两者都不是简体中文时使用英文。系统语言更改后列表说明随之更改，这一项在安装后首次重启起生效。
+
 ## 使用
 
 都要 root（`adb shell su -c '…'`，或手机上的终端里先 `su`）：
@@ -174,12 +182,12 @@ route {
 | --- | --- |
 | `bpfroute check` | 检查配置，没有问题就什么都不说 |
 | `bpfroute start` | 启动，以后手机启动时自动启动 |
-| `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。结果没变的直连连接不断，走代理的会重连 |
+| `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。去向不变的直接连接不断开，使用代理的会重连 |
 | `bpfroute stop` | 停止，网络恢复成没有它的样子。重启手机也不会自己启动，直到 `bpfroute start` |
 | `bpfroute flows` | 最近的连接：哪个应用、去哪里、走了哪个出站 |
 | `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
 | `bpfroute apps set` | 换名单，见下面 |
-| `bpfroute stat` | 出错的计数，正常时全是 0，含义见 [stat.md](../doc/stat.md) |
+| `bpfroute stat` | 出错的计数，正常时全是 0，更新模块时清零，含义见 [stat.md](../doc/stat.md) |
 | `bpfroute log` | 日志，去掉了地址和服务器的名字，可以直接贴给别人看 |
 | `bpfroute flush` | 忘掉域名和地址的对应，清空 DNS 缓存 |
 | `bpfroute app …` | 给 App 用的，见下面 |
@@ -203,7 +211,7 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 App 只管固定样子的配置：一个服务器，规则是上面例子里的那几条，加上每个应用的去向。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
 
-接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直连的应用照常，走代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能走代理。
+接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直接连接的应用照常，使用代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能使用代理。
 
 ### 日志
 
@@ -219,25 +227,22 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 | `apps: app(…): has the same number as …` | 后面这几个和它共用一个用户号，规则里没有写，但对它们也成立 |
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
-| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
-| `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
+| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直接连接的照常 |
+| `service: the phone is unlocked, reading the key` | 手机解锁了，使用代理的恢复 |
 | `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、用户号。上级里有应用时，用户号在 10000 以上的那个就是它，名字是包名 |
-| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用都直连 |
+| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用均为直接连接 |
 | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
 | `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
 | `service: KernelSU does not show the state: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
 | `settings: Private DNS is not known, …` | 读不到系统的“私人 DNS”设置，填了主机名时不会提醒 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
+| `load: counts of the version before: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
 | `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
 | `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
 | `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
 
-**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
-
-**在 KernelSU 里看和停**：模块列表里，说明的第一句是现在的状态：正在运行、仅拦截、已停止、正在启动。旁边的开关只表示模块已启用，停止以后它仍然是开的。
-
-“操作”按钮：停着时按一次就启动。正在运行时按一次只显示状态，30 秒内再按一次才停止。断网时不需要电脑也能这样停掉它。
+**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，使用代理的重连。恢复之前使用代理的不通，不会改为直接连接。
 
 ## 知道就好
 

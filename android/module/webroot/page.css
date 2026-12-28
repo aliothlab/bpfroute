@@ -1,0 +1,157 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* The names of the colors are those of /internal/colors.css, which has them if the user
+ * has chosen colors for KernelSU.
+ */
+:root {
+	--background: #f7f7f9;
+	--onBackground: #1a1b1f;
+	--surfaceContainer: #ffffff;
+	--onSurface: #1a1b1f;
+	--onSurfaceVariant: #5b5e66;
+	--primary: #1f5fd0;
+	--onPrimary: #ffffff;
+	--primaryContainer: #dbe5fc;
+	--onPrimaryContainer: #0d2f70;
+	--secondaryContainer: #e6e8ee;
+	--onSecondaryContainer: #1a1b1f;
+	--error: #b3261e;
+	--errorContainer: #fbe2e0;
+	--onErrorContainer: #6b1510;
+	--outlineVariant: #e2e3e8;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--background: #101114;
+		--onBackground: #e5e6ea;
+		--surfaceContainer: #1c1e22;
+		--onSurface: #e5e6ea;
+		--onSurfaceVariant: #a5a8b0;
+		--primary: #a9c4ff;
+		--onPrimary: #0b2a63;
+		--primaryContainer: #223c70;
+		--onPrimaryContainer: #dbe5fc;
+		--secondaryContainer: #2c2f36;
+		--onSecondaryContainer: #e5e6ea;
+		--error: #ffb4ab;
+		--errorContainer: #5c1a16;
+		--onErrorContainer: #ffdad6;
+		--outlineVariant: #2f3239;
+	}
+}
+* {
+	box-sizing: border-box;
+	margin: 0;
+}
+html {
+	background: var(--background);
+	color: var(--onBackground);
+	font: 16px/1.5 system-ui, sans-serif;
+	-webkit-text-size-adjust: none;
+	-webkit-tap-highlight-color: transparent;
+}
+body {
+	max-width: 560px;
+	margin: 0 auto;
+	padding: calc(var(--window-inset-top, 0px) + 20px) 16px
+		calc(var(--window-inset-bottom, 0px) + 24px);
+}
+h1 {
+	padding: 0 8px 20px;
+	font-size: 28px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+main:not([hidden]) {
+	display: grid;
+	gap: 12px;
+}
+#state {
+	padding: 24px;
+	border-radius: 24px;
+	background: var(--surfaceContainer);
+	color: var(--onSurface);
+}
+#state.on {
+	background: var(--primaryContainer);
+	color: var(--onPrimaryContainer);
+}
+#state.wrong {
+	background: var(--errorContainer);
+	color: var(--onErrorContainer);
+}
+h2 {
+	font-size: 24px;
+	font-weight: 600;
+	line-height: 1.35;
+}
+#state p {
+	margin-top: 4px;
+}
+p:empty {
+	display: none;
+}
+#buttons {
+	display: flex;
+	gap: 12px;
+}
+button {
+	flex: 1;
+	min-height: 56px;
+	padding: 12px 20px;
+	border: 0;
+	border-radius: 28px;
+	background: var(--secondaryContainer);
+	color: var(--onSecondaryContainer);
+	font: inherit;
+	font-weight: 600;
+}
+button.main {
+	background: var(--primary);
+	color: var(--onPrimary);
+}
+button:active {
+	opacity: 0.8;
+}
+button:focus-visible {
+	outline: 3px solid var(--primary);
+	outline-offset: 2px;
+}
+button:disabled {
+	opacity: 0.45;
+}
+[hidden] {
+	display: none;
+}
+#failed {
+	padding: 0 8px;
+	color: var(--error);
+}
+pre {
+	padding: 16px;
+	border-radius: 16px;
+	background: var(--surfaceContainer);
+	color: var(--onSurface);
+	font: 13px/1.5 monospace;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+dl {
+	padding: 4px 24px;
+	border-radius: 24px;
+	background: var(--surfaceContainer);
+	color: var(--onSurface);
+}
+dl > div {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 0 16px;
+	padding: 14px 0;
+}
+dl > div + div {
+	border-top: 1px solid var(--outlineVariant);
+}
+dd {
+	color: var(--onSurfaceVariant);
+	overflow-wrap: anywhere;
+}

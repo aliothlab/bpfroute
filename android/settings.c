@@ -17,8 +17,6 @@
 #include "settings.h"
 #include "lib/log.h"
 
-#define CMD "/system/bin/cmd"
-
 static struct child child;
 static int answer = -1;
 

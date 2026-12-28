@@ -670,6 +670,27 @@ def asked_to_end():
     ok("K7", "nothing was undone", parts()[1:] == old[1:] and stays.alive() and proxied.alive(), (old, parts()))
 
 
+def choose(tags, wait=0):
+    """The language of the app, as LocaleManagerShellCommand.java says it. None: there is no cmd."""
+    if tags is None:
+        return os.unlink("/system/bin/cmd")
+    write("/system/bin/cmd", f"""#!/bin/busybox sh
+[ "$*" = "locale get-app-locales io.github.aliothlab.approuting --user 0" ] && [ -p /proc/self/fd/1 ] || exit 1
+sleep {wait}
+echo "Locales for $3 for user $5 are [{tags}]"
+""", 0o755)
+
+
+def broken(f):
+    """f, while there is a mistake in the configuration."""
+    was = open(HOME + "/bpfroute.conf").read()
+    write(HOME + "/bpfroute.conf", was + "nonsense\n")
+    try:
+        return f()
+    finally:
+        write(HOME + "/bpfroute.conf", was)
+
+
 @case("K8")
 def installed_by():
     """What customize.sh says to the installer of KernelSU."""
@@ -682,9 +703,9 @@ def installed_by():
         script = f'ui_print() {{ echo "$1"; }}; set_perm_recursive() {{ :; }}; abort() {{ echo "$1"; exit 1; }}; KSU=true ARCH=arm64 MODPATH={new} KSU_LATE_LOAD={late} KSU_VER_CODE={ksud} KSU_KERNEL_VER_CODE={kernel}; . {new}/customize.sh; echo "hot=$MODULE_HOT_INSTALL_REQUEST"'
         return subprocess.run(["busybox", "sh", "-c", script], capture_output=True, text=True, env={**os.environ, "PATH": "/run/bin:" + os.environ["PATH"]}).stdout
     ok("K8", "a KernelSU without what this needs is named", all("3.3.2" in install(*v) and "hot=" not in install(*v) for v in ((32766, 32767), (32767, 32766))))
-    ok("K8", "so is one that comes after the start", "init knows no service" in install(late="1"))
+    ok("K8", "so is one that comes after the start", "Late-load" in install(late="1"))
     ok("K8", "an update is used at once", install().endswith("hot=true\n"), install())
-    ok("K8", "the first one from the next start on", install(svc="").endswith("next start of the phone on\nhot=\n"), install(svc=""))
+    ok("K8", "the first one from the next start on", install(svc="").endswith("Restart your device to finish installing\nhot=\n"), install(svc=""))
     with open(new + "/initrc/bpfroute.rc", "a") as f:
         f.write("    oneshot\n")
     ok("K8", "so is one that init has to be told something else for", install().endswith("Restart your device to finish installing\nhot=\n"), install())
@@ -711,7 +732,9 @@ def count_failed(n):
 def updated():
     """As ksud has it: hot_install.rs."""
     usable()
+    count_failed(528)
     stays, old, was = Held(WECHAT, WEB[4]), parts(), log()
+    ok("K9", "a count is there", stat()["relay_failed"] == 528, stat())
     cap.packets()
     sh(f"cp -r {MODULE} /run/update; mkdir -p /run/trash; mv {MODULE} /run/trash/; mv /run/update {MODULE}")
     got, over = [], threading.Event()
@@ -729,12 +752,11 @@ def updated():
     asking.join()
     ok("K9", "meanwhile nothing went outside", not cap.packets(WEB[4]) and any(by_proxy(4, g) for g in got), got)
     ok("K9", "what is direct has gone on", stays.alive())
+    ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counts of the version before: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
     ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
     # it is the same version as before
     sh("rm -rf /run/trash")
-    count_failed(528)
 
-    ok("K9", "a count is there", stat()["relay_failed"] == 528, stat())
 
 def ctl(what):
     """As setprop does, of something else than this program."""
@@ -752,7 +774,6 @@ def given_up():
     stays, proxied = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4])
     old, there = parts(), MODULE + "/bin/bpfroute"
     os.rename(there, there + "-")
-    ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counts of the version before: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
     killed(old[0])
     time.sleep(2.5)
     ok("K10", "without its program init does not start it", not service())
@@ -769,23 +790,21 @@ def given_up():
 
 
 @case("K11")
-def button():
-    """action.sh, as ksud runs it."""
-    def press():
-        return subprocess.run(["busybox", "sh", MODULE + "/action.sh"], capture_output=True, text=True).stdout
+def page_of_the_module():
+    """What webroot/page.js runs, as the app of KernelSU does: in a root shell that ends."""
+    def does(command):
+        return subprocess.run(["busybox", "sh", "-c", f"{BPFROUTE} {command} </dev/null"], capture_output=True, text=True)
     usable()
+    ok("K11", "there is a page and no button that does something at once", os.path.exists(MODULE + "/webroot/index.html") and not os.path.exists(MODULE + "/action.sh"))
     old, stays = parts(), Held(PROXIED, WEB[4])
-    said = press()
-    ok("K11", "pressed once, it says that it runs and goes on", "没有停止" in said and parts() == old and stays.alive(), said)
-    sh("echo $(($(date +%s) - 31)) > " + HOME + "/run/pressed")
-    said = press()
-    ok("K11", "so it does when the time before is long ago", "没有停止" in said and parts() == old and stays.alive(), said)
-    said = press()
-    ok("K11", "twice stops it", "已停止" in said and not left() and state()["run"] == "off", (said, left()))
-    said = press()
-    ok("K11", "and once starts it", "已启动" in said and usable(), said)
-    said = press()
-    ok("K11", "which does not count for the next one", "没有停止" in said and usable(), said)
+    said = [does("app state"), does("app language")]
+    ok("K11", "to look at it changes nothing", [r.returncode for r in said] == [0, 0] and json.loads(said[0].stdout)["run"] == "on" and parts() == old and stays.alive(), said)
+    r = does("app stop")
+    ok("K11", "off by one press", r.returncode == 0 and not left() and state()["run"] == "off", (r, left()))
+    r = does("app start")
+    ok("K11", "and on again, which outlives the shell", r.returncode == 0 and state()["run"] == "on" and usable(), r)
+    r = broken(lambda: does("check"))
+    ok("K11", "what is wrong with the configuration it can show", r.returncode and "nonsense" in r.stderr, r)
 
 
 @case("K12")
@@ -812,7 +831,7 @@ def told_by():
     ok("K12", "and is still there after the next start", "command stop" in r and "command start" in r.split("command stop")[1], r[:1500])
 
 
-@case("K13")
+@case("K13", "K15")
 def shown():
     """What the app of KernelSU has with the module: module-config.md."""
     ksud, said = "/data/adb/ksud", "/run/shown"
@@ -820,8 +839,10 @@ def shown():
 
     def says():
         with open(said) as f:
-            return [l[:6] for l in f.read().splitlines()]
-    start_mark, on, off, held = "○ 正在启动", "● 正在运行", "○ 已停止，", "◐ 仅拦截："
+            return f.read().splitlines()
+    english = ["Turning on…", "On · Routes connections by app, domain, and address in the kernel", "Off · All apps are connecting directly", "Internet access is paused for proxied apps"]
+    chinese = ["正在开启…", "已开启 · 在系统内核中按应用、域名和地址分流", "已关闭 · 所有应用均为直接连接", "使用代理的应用已暂停联网"]
+    start_mark, on, off, held = english
     bpfroute("stop")
     ok("K13", "stopped", says()[-1] == off, says())
     os.unlink(said)
@@ -829,11 +850,30 @@ def shown():
     ok("K13", "starting, then on", wait_for("it", lambda: says() == [start_mark, on], 5), says())
     killed(parts()[1])
     ok("K13", "while the daemon is not there that is said", wait_for("it", lambda: says()[2:] == [start_mark, on], 15), says())
+    choose("zh-CN")
+    start_mark, on, off, held = chinese
+    follow = subprocess.Popen([BPFROUTE, "app", "state", "--follow"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    follow.stdout.readline()
+    follow.stdin.close()
+    ok("K15", "when the app is closed, the language that was chosen in it is used", follow.wait(10) == 0 and says()[-1] == on, says())
+    n = len(says())
+    ok("K15", "asked again nothing is written", asked("language")[1] == [{"t": "language", "tag": "zh-CN"}] and len(says()) == n, says())
     got = managed()
     r = asked("hold")
     ok("K13", "hold", got and r[0] == 0 and wait_for("it", lambda: says()[-1] == held, 5), (got, r, says(), log()[-1500:]))
     asked("start")
     ok("K13", "and on again", wait_for("it", lambda: says()[-1] == on, 5), says())
+    asked("stop")
+    ok("K13", "and off", says()[-1] == off, says())
+    for tags, want in (("en-US,zh-CN", "en"), ("zh-Hans-SG", "zh-CN"), ("zh-TW", "en"), ("zh-Hant-HK", "en"), ("zh", "zh-CN"), ("", "en"), ("de", "en")):
+        choose(tags)
+        got = asked("language")[1]
+        ok("K15", f"[{tags}] is {want}", got == [{"t": "language", "tag": want}] and says()[-1] == (chinese if want == "zh-CN" else english)[2], (got, says()[-1]))
+    choose("zh-CN", wait=20)
+    began = time.monotonic()
+    got = asked("language")[1]
+    ok("K15", "a system that does not answer is not waited for", got == [{"t": "language", "tag": "en"}] and time.monotonic() - began < 8, (got, time.monotonic() - began))
+    choose(None)
     os.unlink(ksud)
     clean(CONF)
     start()

@@ -29,6 +29,10 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 - 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，使用代理的应用不能联网。解锁后自己恢复，App 不用做什么。
 - 开关的状态保存下来：用户停止以后，重启手机也不会自己启动。
 
+## 语言
+
+`bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。模块自己的界面用它；App 不用执行，`app state --follow` 结束时会做同样的检查。
+
 ## 去向
 
 `bpfroute app routes`

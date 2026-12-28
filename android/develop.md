@@ -94,6 +94,12 @@ git diff --stat $(git merge-base main android) android -- src
 
 App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。删掉或改变已有的，`v` 加一，两边一起改。
 
+## 给人看的文字
+
+模块有三处给人看的文字，都有简体中文和英文：界面（`module/webroot/page.js`）、模块列表的说明（`shown.c`）、安装程序的提示（`module/customize.sh`）。用词和写法以 App 设计文档的“文案”为准，例如“使用代理”“直接连接”“已开启”，不用口语。日志和命令行只有英文，和 `main` 一样。
+
+`node test/page.mjs` 在浏览器里检查界面，也检查三处的两种语言是否齐全、有没有不该用的词。加一句文字时，两种语言一起加。
+
 ## 依赖 Android 的地方
 
 Android 升级大版本时逐条对照新的源码：
@@ -111,4 +117,6 @@ Android 升级大版本时逐条对照新的源码：
 | 系统在有网络之前清空例外的表，只删有接口号的 | `local.c` | `BpfNetMaps.java` |
 | 小于 10000 的用户号经回环收发不需要权限。源码里已经有 `USE_LOOPBACK_INTERFACE`，注释说 27Q2 开始执行：那时客户端也要有 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
 | 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
+| App 单独设置的语言由 `cmd locale get-app-locales` 给出 | `language.c` | `LocaleManagerShellCommand.java` |
+| 系统语言改变时写入 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |
 | 已安装应用的列表 | `apps.c` | `/data/system/packages.list` |
