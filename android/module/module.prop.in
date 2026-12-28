@@ -1,0 +1,6 @@
+id=bpfroute
+name=bpfroute
+version=@VERSION@
+versionCode=@CODE@
+author=aliothlab
+description=分流：按应用、域名、地址决定每条连接走代理还是直连，在内核里判定。配置在 /data/adb/bpfroute/bpfroute.conf
