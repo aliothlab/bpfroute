@@ -511,6 +511,7 @@ static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
 		aead_close(&fresh);
 		return why;
 	}
+	net_authenticated(sv, peer, "packet");
 	if (!s) {
 		s = session_new(l, &sv->key, at, from_world);
 		if (!s) {

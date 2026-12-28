@@ -434,6 +434,10 @@ def reasons():
     log, door = Lines(p), (HOME4, 10010)
     ok("RP-19", open(p.log).read() == "shadowsocks: server ready: door, next\nshadowsocks: client ready: away\n", "who is ready, by name")
 
+    # the address of the device is new only once
+    Client((T4, 7), b"x", server=door).want(1)
+    log.new(1)
+
     def says(what, name, event, reason):
         got = log.new(1)
         ok(name, len(got) == 1 and re.fullmatch(rf"server door: {event} from 10\.9\.0\.\d+:\d+: {reason}", got[0]), f"{what}: {got}")
@@ -470,6 +474,8 @@ def reasons():
 
     p = run_ours(conf, log="reasons", ports=(10010,))
     log = Lines(p)
+    Client((T4, 7), b"x", server=door).want(1)
+    log.new(1)
     body = lambda rest: dict(body=struct.pack(">BQH", 0, now(), 0) + rest)
     for what, more, reason in (
             ("a clock behind", dict(ts=-45), late), ("a clock ahead", dict(ts=45), early), ("a response", dict(kind=1), "unexpected header type"),
@@ -514,9 +520,94 @@ def reasons():
     ok("RP-19", taken and how_it_ends(s) == (b"", "reset"), "started again, a request from before: reset")
     says("started again, a request from before", "RP-19", "refused connection", "timestamp predates replay history by 1 s" + fresh)
     time.sleep(1)
-    ok("RP-19", Client((T4, 7), b"x", server=door).want(1) == b"x" and not log.new(), "a new one is taken, no line")
-
+    ok("RP-19", Client((T4, 7), b"x", server=door).want(1) == b"x", "a new one is taken")
+    says("started again, the address is new again", "AD-06", "authenticated connection", r"address not seen in the last [0-4] s")
     stop(p)
+
+
+@section
+def users():
+    """From where the key is used."""
+    conf = "".join(f"server {name} {{\nlisten = {port}\nkey = {wire.b64(key)}\n}}\n" for name, port, key in (("door", 10010, KEY), ("next", 10011, KEY2)))
+    p = run_ours(conf, log="users", ports=(10010, 10011))
+    log, door, door6, other = Lines(p), (HOME4, 10010), (HOME6, 10010), (HOME4, 10011)
+    addrs = [f"10.9.0.{n}" for n in range(20, 24)]
+    for a in addrs:
+        sh(f"ip -n device addr add {a}/24 dev home")
+
+    def said(name, what, *want):
+        got = log.new(len(want))
+        found = [re.fullmatch(w, g) for w, g in zip(want, got)]
+        ok(name, len(got) == len(want) and all(found), f"{what}: {got or 'no line'}")
+        return [int(n) for m in found if m for n in m.groups()] or [-1]
+
+    def new(what, addr, server="door"):
+        return rf"server {server}: authenticated {what} from {re.escape(addr)}:\d+: address not seen in the last (\d+) s"
+
+    def use(addr, server=door, to=(T4, 7), **more):
+        return Client(to, b"x", server=server, bind=addr, **more)
+
+    def packet(addr, session, n):
+        s = udp("device", bind=(addr, 0))
+        s.sendto(wire.packet(KEY, session, n, (T4, 7), b"x"), door)
+        return s.recv(1000)
+
+    time.sleep(max(0, p.born + 3 - time.time()))
+    begun = time.time()
+    ok("AD-01", use(DEV4).want(1) == b"x", "the first connection is answered")
+    known, = said("AD-01", "it is written, with the address", new("connection", DEV4))
+    ok("AD-01", 0 <= time.time() - p.born - known < 3, f"{known} s are known, {time.time() - p.born:.1f} s after the start")
+    use(DEV4).want(1)
+    said("AD-01", "the same address again")
+    use(DEV4, other, key=KEY2).want(1)
+    said("AD-01", "the same address at another server", new("connection", DEV4, "next"))
+    use(DEV6, door6).want(1)
+    said("AD-01", "its other address", new("connection", f"[{DEV6}]"))
+
+    session = random.getrandbits(64)
+    ok("AD-02", packet(DEV4, session, 0), "a packet from an address that has had a connection is answered")
+    said("AD-02", "it is not new")
+    ok("AD-02", packet("10.9.0.3", session, 1), "the session goes on from another address")
+    said("AD-02", "that one is", new("packet", "10.9.0.3"))
+    use("10.9.0.3").want(1)
+    said("AD-02", "a connection from there is not")
+
+    # three lines have been written: the next has to wait, and is not lost
+    ok("AD-04", use(addrs[1]).want(1) == b"x" and use(addrs[2]).want(1) == b"x", "two more addresses, within the same half minute")
+    said("AD-04", "no line now")
+
+    # who does not have the key
+    kept = wire.request(KEY, (T4, 7), b"x")[0]
+    first = tcp("device", door)
+    first.sendall(kept)
+    first.recv(100)
+    unseen = r", salt not received in the last \d+ s, 0 SYN-ACK retransmissions"
+    for what, data, reason in (
+            ("noise", os.urandom(200), "authentication failed"),
+            ("another key", wire.request(FAKEKEY, (T4, 7), b"x")[0], "authentication failed"),
+            ("a copy that is in time", kept, "salt already used, first received [01] s ago"),
+            ("one that is too old", wire.request(KEY, (T4, 7), b"x", ts=-45)[0], r"timestamp is behind local clock by 4[56] s" + unseen)):
+        s = tcp("device", door, bind=addrs[0])
+        s.sendall(data)
+        how_it_ends(s)
+        said("AD-03", f"{what}, from a new address", rf"server door: refused connection from {re.escape(addrs[0])}:\d+: {reason}")
+    s = tcp("device", other, bind=addrs[0])
+    s.sendall(wire.request(KEY2, ("127.0.0.1", 7), b"x")[0])
+    how_it_ends(s)
+    said("AD-03", "the right key, and a destination that is refused", new("connection", addrs[0], "next"), rf"server next: refused connection from {re.escape(addrs[0])}:\d+: destination is an address of this host")
+
+    time.sleep(max(0, begun + 31 - time.time()))
+    late = time.time()
+    use(addrs[1]).want(1)
+    known, = said("AD-04", "half a minute later, one of the two that had no line", new("connection", addrs[1]) + ", 2 similar messages suppressed")
+    ok("AD-04", known <= late - begun, f"it says no more than is so: {known} s")
+    use(addrs[1]).want(1)
+    said("AD-04", "and once more")
+    use(addrs[0]).want(1)
+    said("AD-03", "the address of those that were refused is new when the key is used", new("connection", addrs[0]))
+    stop(p)
+    for a in addrs:
+        sh(f"ip -n device addr del {a}/24 dev home")
 
 
 @section
@@ -544,6 +635,7 @@ def late():
     time.sleep(1.1)
     first = send(kept)
     ok("RP-21", first.recv(100), "a request that is in time is answered")
+    log.new(1)
     taken = time.time()
     ok("RP-21", how_it_ends(send(kept)) == (b"", "reset"), "the same at once: reset")
     said("RP-21", "the same at once", again)

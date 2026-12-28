@@ -737,8 +737,10 @@ static void first(struct conn *c)
 		refuse_request(c, why, past);
 	else if (why.reason)
 		refuse(c, why);
-	else
+	else {
+		net_authenticated(c->server, &c->peer, "connection");
 		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
+	}
 }
 
 static void more(struct conn *c)

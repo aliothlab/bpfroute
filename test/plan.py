@@ -126,7 +126,7 @@ sources = [path for sub in ("src", "src/lib", "src/ss") for path in sorted((root
 # server_log() and the like: what they put before the format
 objects = {name: (named, before) for path in sources
            for name, named, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*?(pr_fmt\()?"([^"]*)" fmt', path.read_text(), re.M)}
-calls = re.compile(rf"^\t+(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
+calls = re.compile(rf"^\t+(?:if \(!)?(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
 said = []
 for path in sources:
     text = path.read_text()

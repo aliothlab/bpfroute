@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <arpa/inet.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include "confine.h"
+#include "history.h"
 #include "lib/log.h"
 #include "net.h"
 
@@ -30,6 +32,22 @@ const char *show(const struct sockaddr_in6 *a)
 		snprintf(out, sizeof(out), "[%s]:%d", ip, ntohs(a->sin6_port));
 	}
 	return out;
+}
+
+void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
+		       const char *what)
+{
+	struct past past = history_address(s, &peer->sin6_addr);
+
+	if (past.received)
+		return;
+	/* one that is not written is said the next time it comes */
+	if (!server_log_ratelimited(
+		    &s->limits->authenticated, LOG_NOTICE, s,
+		    "authenticated %s from %s: address not seen in the last %" PRIu32
+		    " s",
+		    what, show(peer), past.age_s))
+		history_drop_address();
 }
 
 /* For options that every kernel this runs on has. */

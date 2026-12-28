@@ -60,3 +60,53 @@ struct past history_add(const uint8_t salt[SALT])
 	return (struct past){ false,
 			      now > s->evicted ? now - 1 - s->evicted : 0 };
 }
+
+/* Where the keys are used from. The one that was used last is the first, so that
+ * a packet of a session finds its address at once.
+ */
+#define USERS 256
+
+struct user {
+	const struct server *server;
+	struct in6_addr addr;
+	uint32_t at; /* the last time, as in struct entry */
+};
+
+static struct user users[USERS];
+static int nusers;
+static uint32_t dropped; /* the latest at of all that are no longer there */
+
+static void drop(int i)
+{
+	if (users[i].at > dropped)
+		dropped = users[i].at;
+	nusers--;
+	memmove(users + i, users + i + 1, (nusers - i) * sizeof(*users));
+}
+
+struct past history_address(const struct server *s, const struct in6_addr *a)
+{
+	uint32_t now = elapsed() + 1;
+	struct past past = { false, now > dropped ? now - 1 - dropped : 0 };
+	int i;
+
+	for (i = 0; i < nusers; i++) {
+		if (users[i].server == s &&
+		    IN6_ARE_ADDR_EQUAL(&users[i].addr, a)) {
+			past = (struct past){ true, now - users[i].at };
+			break;
+		}
+	}
+	if (i == USERS)
+		drop(--i);
+	if (i == nusers)
+		nusers++;
+	memmove(users + 1, users, i * sizeof(*users));
+	users[0] = (struct user){ s, *a, now };
+	return past;
+}
+
+void history_drop_address(void)
+{
+	drop(0);
+}

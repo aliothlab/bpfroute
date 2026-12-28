@@ -13,6 +13,12 @@
 /* "192.0.2.1:443", in a buffer that the next call overwrites. */
 const char *show(const struct sockaddr_in6 *a);
 
+/* Somebody has used the key of s: what, "connection" or "packet", came from
+ * peer. Says so if the address is new.
+ */
+void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
+		       const char *what);
+
 void set(int fd, int level, int option, int value);
 /* For both families, whatever net.ipv6.bindv6only is; does not block. */
 int net_socket(int type);

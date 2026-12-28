@@ -138,6 +138,8 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_OUTBOUND, name, OUT_NAME);
 | 谁能写 | 解得开才记，没有密钥的人写不进去，也挤不掉别人的；重放的盐已经在里面，不会再占一个 |
 | 重启 | 清空，N 从启动算起 |
 
+**密钥被谁用过。** 接受了的不写日志，密钥泄漏了就看不出来。所以同一个文件里还记着每个服务端的密钥最近从哪 256 个地址用过，不在里面的写一行，见[日志](log.md)。最近用的排在最前，一个 UDP 会话的包第一下就找到。
+
 ## 程序的结构
 
 `src/ss/`。一个线程，一个 epoll。所有连接共用一个读缓冲区；一条连接只在一个块没收全、或者对面暂时收不下时有自己的缓冲区，对面收不下就不再读，占用有上限。
@@ -148,7 +150,7 @@ setsockopt(fd, SOL_BPFROUTE, BPFROUTE_OUTBOUND, name, OUT_NAME);
 | `confine.c` | 沙箱 |
 | `tcp.c` `udp.c` | 服务端和客户端 |
 | `proto.c` | 报文的格式：只处理内存，不碰套接字，模糊测试测它 |
-| `history.c` | 收到过哪些盐，写日志用 |
+| `history.c` | 收到过哪些盐，密钥从哪些地址用过，写日志用 |
 | `refusal.c` | 不接受的每一种原因：一张表，写着名字、级别和文字 |
 | `crypto.c` `blake3.c` | AES-256-GCM 用 libcrypto。BLAKE3 只用来导出密钥，输入不超过一个块，约 60 行，用作者公布的测试向量检查；Arch 的 libblake3 会带进 oneTBB 和 C++ 运行库 |
 | `dns.c` | 查询域名：`getaddrinfo()` 会阻塞，也不能在发送之前声明 |

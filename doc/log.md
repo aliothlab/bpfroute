@@ -8,6 +8,7 @@ journalctl -t bpfroute -p warning            # 只看出了问题的
 journalctl -t bpfroute -g '^net:'            # 只看接口和路由
 journalctl -t bpfroute -g 'server main:'     # 只看一个服务端
 journalctl -t bpfroute -g 'timestamp'        # 只看一种原因
+journalctl -t bpfroute -g ': authenticated'  # 谁用过服务端的密钥
 ```
 
 `-u bpfroute` 还带上 systemd 自己关于这个服务的话。
@@ -236,6 +237,24 @@ salt already used, first received 61 s ago
 `SYN-ACK retransmissions` 是内核的 `tcpi_total_retrans`，是次数，不是时间。SYN 太多、内核改用 SYN cookie 时它总是 0。UDP 没有握手也没有盐，只有原因，判断不了。
 
 **为什么时间对的也可能拒绝。** 防重放靠记住 62 秒内见过的盐。服务端重启之后这些记录没有了，系统时间往回拨过也一样。这时如果照常接受，录下请求的人就能重放一次而不被认出。所以只收比以前收过的都新的，满一分钟后恢复成只看相差 30 秒，见[防重放](shadowsocks.md)。有一台设备的时钟快几秒时，别的设备在重启后也会有几秒是这样。两种原因都符合时先说时钟，因为它不会自己好。
+
+### 谁用了服务端的密钥
+
+| 级别 | 日志 | 什么时候 |
+| --- | --- | --- |
+| `notice` | `shadowsocks: server phone: authenticated connection from 198.51.100.7:51234: address not seen in the last 36012 s` | TCP。一个新的地址用对了密钥，时间戳也对，不是重放 |
+| `notice` | `shadowsocks: server phone: authenticated packet from 198.51.100.7:51234: address not seen in the last 36012 s` | 同上，UDP；会话中途换到新的地址也写 |
+
+**每个地址只写第一次。** 设备换了网络，地址也是新的；那个时候自己的设备都没有用过这个地址，就是别人有这个密钥，换掉它。N 秒是程序确实知道的那一段，这期间这个地址没有用过这个服务端的密钥；再往前不知道。
+
+- 服务端重启以后从头记，每个地址又各写一行，N 接近 0。所以刚启动时的几行不说明有新的人。
+- 地址是整个 IPv6 地址，不是前 64 位：设备开着隐私扩展（RFC 8981）时地址每天换，每换一次写一行。
+- 每个服务端各算各的，同一个地址用两个服务端是两行。TCP 和 UDP 合在一起算。
+- 记得住最近用过的 256 个地址，忘掉的再来时又写一行，N 从忘掉的那个最后一次用时算起。
+- 30 秒内至多三行。没有写出来的不算见过，它下一次来时再写，这以后的 N 从略去的时候算起；末尾的 `similar messages suppressed` 就是有过这样的。
+- 这一行说的是密钥，不是请求做成了没有：接着还可能有一行拒绝，例如目的地不许去。
+
+有两种情况，写着的地址不是有密钥的人的：有人在路上拦下一个请求，赶在 30 秒之内、原来的那一份没有到的时候从自己的地址发来，服务端看到的和原来的一样，但是他读不懂应答；UDP 的来源地址可以伪造，TCP 的不能。
 
 ### 客户端和本机
 

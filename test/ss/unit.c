@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include "../../src/ss/blake3.h"
+#include "../../src/ss/conf.h"
 #include "../../src/ss/dns.h"
 #include "../../src/ss/history.h"
 #include "../../src/lib/log.h"
@@ -547,6 +548,84 @@ static void test_history(void)
 	up = 0;
 }
 
+/* The same for addresses: the last one of each is what counts. */
+static void test_addresses(void)
+{
+	enum { ADDRESSES = 1000, PLACES = 256 };
+	static time_t came[2][ADDRESSES];
+	static const struct server servers[2];
+	const time_t began = 5000;
+	bool found = true, missed = true, kept = true;
+	int again = 0, lost = 0, dropped = 0, i, x, s;
+	struct in6_addr a = { .s6_addr = { 0xfd } };
+	struct past p;
+
+	up = began;
+	history_init();
+	up += 100;
+	p = history_address(&servers[0], &a);
+	ok("AD-05", !p.received && p.age_s == 100,
+	   "the first one was not there since the start");
+	up += 50;
+	p = history_address(&servers[0], &a);
+	ok("AD-05", p.received && p.age_s == 50, "again: it is known");
+	up += 5;
+	p = history_address(&servers[0], &a);
+	ok("AD-05", p.received && p.age_s == 5, "since the last time");
+	p = history_address(&servers[1], &a);
+	ok("AD-05", !p.received && p.age_s == 155,
+	   "at another server it is another one");
+	history_drop_address();
+	up += 3;
+	p = history_address(&servers[1], &a);
+	ok("AD-05", !p.received && p.age_s <= 3,
+	   "one that is not to be remembered is new again, and no more is said");
+	p = history_address(&servers[0], &a);
+	ok("AD-05", p.received && p.age_s == 3, "the others stay");
+
+	up += 10;
+	for (i = 0; i < 200000; i++) {
+		/* some come often, most do not */
+		x = random() % (random() % 2 ? 50 : ADDRESSES);
+		s = random() % 2;
+		a.s6_addr[14] = 1 + x / 256;
+		a.s6_addr[15] = x;
+		p = history_address(&servers[s], &a);
+		if (p.received) {
+			found &= came[s][x] && up - came[s][x] == p.age_s;
+			again++;
+		} else {
+			/* within 0 seconds is not a claim */
+			missed &= !came[s][x] || !p.age_s ||
+				  up - came[s][x] > p.age_s;
+			lost += !!came[s][x];
+		}
+		came[s][x] = up;
+		if (!p.received && !(random() % 50)) {
+			history_drop_address();
+			dropped++;
+		}
+		up += !(random() % 8);
+	}
+	ok("AD-05", found && again > 10000,
+	   "one that is said to have been there was, and then");
+	ok("AD-05", missed && lost > 1000 && dropped > 100,
+	   "one that is said not to have been there for a time was not");
+
+	for (x = 0; x < 2 * PLACES; x++) {
+		a.s6_addr[14] = 100 + x / 256;
+		a.s6_addr[15] = x;
+		history_address(&servers[0], &a);
+	}
+	for (x = PLACES; x < 2 * PLACES; x++) {
+		a.s6_addr[14] = 100 + x / 256;
+		a.s6_addr[15] = x;
+		kept &= history_address(&servers[0], &a).received;
+	}
+	ok("AD-05", kept, "the last 256 are always known");
+	up = 0;
+}
+
 static void fire(struct timer *t);
 static struct timers queue = { .ms = 30, .fire = fire };
 static struct timer timers[4];
@@ -636,6 +715,7 @@ int main(void)
 	test_time_reasons();
 	test_refusals();
 	test_history();
+	test_addresses();
 	test_timers();
 	test_settled();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
