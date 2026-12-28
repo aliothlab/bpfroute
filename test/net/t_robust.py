@@ -362,8 +362,11 @@ def tests_reload():
     mine = sh("ip -n c1 link show host0 | awk '/ether/ {print $2}'")
     many = ", ".join(f"02:00:00:01:{n >> 8:02x}:{n & 255:02x}" for n in range(300))
     reconfigured(lambda t: t.replace("route {\n", f"route {{\n\tsmac({many}) -> proton\n\tsmac({mine}) -> hk\n", 1))
-    got = len(json.loads(sh("bpftool -j map dump name by_mac")))
+    # the kernel frees the table of the configuration before a moment after its programs
+    tables = lambda: sorted(m["id"] for m in json.loads(sh("bpftool -j map show")) if m.get("name") == "by_mac")
+    got = len(json.loads(sh(f"bpftool -j map dump id {tables()[-1]}")))
     check("three hundred MACs that differ in the last bytes: all are there", got >= 301, got)
+    within("and the table of the configuration before is gone", 5, lambda: len(tables()), 1)
     reach("c1, after them all:", C1, FOREIGN[4], 80, "hk")
     reconfigured(kept)
 
