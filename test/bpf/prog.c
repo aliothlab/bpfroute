@@ -68,7 +68,7 @@ enum {
 	B_DOMAIN = 1 << 6,
 	B_DNS = 1 << 7,
 	B_SRC = 1 << 8,
-	B_STUN = 1 << 9,
+	B_STUN_PORT = 1 << 9,
 };
 
 enum { MAIN, HK, DIRECT };
@@ -653,7 +653,7 @@ static void write_policy(void)
 	rule(r++, B_LAN | B_MAC2, HK);
 	rule(r++, B_SRC, HK);
 	rule(r++, B_LAN | B_DOT, OUT_REJECT);
-	rule(r++, B_STUN, OUT_REJECT);
+	rule(r++, B_STUN_PORT, OUT_REJECT);
 	rule(r++, B_DOMAIN, HK);
 	rule(r++, B_CN, DIRECT);
 	rule(r++, 0, MAIN);
@@ -663,7 +663,7 @@ static void write_policy(void)
 	set_gen(DIRECT, 0, 1);
 	put(skel->maps.by_port, &(__u16){ 53 }, &(__u64){ B_DNS });
 	put(skel->maps.by_port, &(__u16){ 853 }, &(__u64){ B_DOT });
-	put(skel->maps.by_port, &(__u16){ 3478 }, &(__u64){ B_STUN });
+	put(skel->maps.by_port, &(__u16){ 3478 }, &(__u64){ B_STUN_PORT });
 	put(skel->maps.proxy_ports, &(__u16){ 3000 }, &(__u8){ MAIN });
 	put(skel->maps.proxy_ports, &(__u16){ 3001 }, &(__u8){ HK });
 	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
