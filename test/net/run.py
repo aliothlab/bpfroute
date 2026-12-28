@@ -61,6 +61,7 @@ SECTIONS = {
     "services": t_shadowsocks.tests_services,
     "stun": t_stun.tests_stun,
     "stun-rules": t_stun.tests_stun_rules,
+    "stun-block": t_stun.tests_stun_block,
     "stun-oifname": t_stun.tests_stun_oifname,
     "oifname": t_oifname.tests_oifname,
     "oif-eth": t_oifname.tests_oif_eth,

@@ -85,6 +85,13 @@ int main(int argc, char **argv)
 		printf("route %016llx -> %u  %s\n",
 		       (unsigned long long)c.routes[i].match, c.routes[i].out,
 		       c.route_text[i]);
+	for (i = 0; i < c.ndns; i++)
+		printf("dns %016llx -> %u\n",
+		       (unsigned long long)c.dns[i].match, c.dns[i].out);
+	for (i = 0; i < c.njoined; i++)
+		printf("joined %016llx -> %016llx\n",
+		       (unsigned long long)c.joined[i].need,
+		       (unsigned long long)c.joined[i].bit);
 	for (i = 2; i + 1 < argc; i += 2)
 		printf("rule %s\n", rule_of(&c, argv[i], atoi(argv[i + 1])));
 	return 0;

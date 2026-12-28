@@ -9,6 +9,7 @@ from t_shadowsocks import Service, Tunnels
 BY_NAME = "\tproto(stun) && domain(@cn) -> reject\n"
 BY_ADDRESS = "\tproto(stun) && daddr(@cn) -> reject\n"
 ABOVE = "\tdomain(@cn)                -> direct\n"
+BLOCK = "\tdomain(@cn) || daddr(@cn) {\n\t\tproto(stun) -> reject\n\t\tfinal       -> direct\n\t}\n"
 REQUEST, SUCCESS = 0x0001, 0x0101
 OTHER = b"\x80\x6f\0\1" + bytes(24)      # RTP
 CN_NAME = "shared.example.com"          # put into @cn here; its address is a foreign one
@@ -21,11 +22,12 @@ def message(kind=REQUEST, size=28):
 
 
 @contextlib.contextmanager
-def with_rules(*lines, below="", hotspot=False):
-    """These lines above `domain(@cn) -> direct`, those of below under it; CN_NAME is in @cn. The hotspot is like this host."""
+def with_rules(*lines, below="", hotspot=False, instead=False):
+    """These lines above `domain(@cn) -> direct` or instead of it, those of below under it; CN_NAME is in @cn. The hotspot is like
+    this host."""
     def change(text):
         assert text.count(ABOVE) == 1 and text.count("file(cn.domain)") == 1
-        text = text.replace(ABOVE, "".join(lines) + ABOVE + below).replace("file(cn.domain)", f"file(cn.domain) {CN_NAME}")
+        text = text.replace(ABOVE, "".join(lines) + ("" if instead else ABOVE) + below).replace("file(cn.domain)", f"file(cn.domain) {CN_NAME}")
         return text if hotspot else re.sub(r"\n\tiifname\(wlan0\) -> \w+\n", "\n", text)
     kept = reconfigured(change)
     got = sh(f"bpfroute check 2>&1; systemctl is-active {rig.daemon}")
@@ -155,20 +157,50 @@ def calls(own, dst, port):
         return "ERR " + name(e)
 
 
+def everywhere():
+    """from everybody to every kind of place, STUN and what is not"""
+    for who, src in SENDERS:
+        sh(rig.flush); learn(src, CN_NAME)
+        for v in (4, 6):
+            goes(f"{who} STUN elsewhere", src, FOREIGN[v], "main")
+            rejected(f"{who} STUN to an address of @cn", src, CN[v])
+            rejected(f"{who} STUN to a foreign address of a name in @cn", src, LEARNED[v])
+            goes(f"{who} STUN to a VPS", src, VPS[v], "direct"); goes(f"{who} STUN to the network", src, PRIVATE[v], "direct")
+            for dst, out in ((FOREIGN[v], "main"), (CN[v], "direct"), (LEARNED[v], "direct"), (VPS[v], "direct"), (PRIVATE[v], "direct")):
+                goes(f"{who} other UDP", src, dst, out, OTHER)
+                reach(who, src, dst, 80, out, ("tcp",))
+
+
+def ruled(cases):
+    """what the monitor says of a flow: (who, src, dst, datagram, outbound, rule)"""
+    st = Stream(); hello = next((e for e in st.read(1.5) if e["t"] == "hello"), {}); outs = {int(i): o["name"] for i, o in hello.get("outs", {}).items()}
+    for who, src, dst, data, out, rule in cases:
+        at(src, ask, dst, 80, data); rows = st.read(1)
+        row = next((e for e in rows if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), None)
+        check(f"the monitor of {who} to {dst}: udp, {out}, by {rule}",
+              bool(row) and (row["proto"], outs.get(row["out"]), row["rule"]) == ("udp", out, rule), row or rows[:3])
+        if row and out == "reject":
+            after = rows[rows.index(row) + 1:][:1]
+            check("and it is over at once", bool(after) and after[0]["t"] == "end" and after[0]["id"] == row["id"], after)
+    st.s.close(); check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
+
+
+def tests_stun_block():
+    section("39  the same as a block: domain(@cn) || daddr(@cn) { … }")
+    case("STUN-21")
+    with with_rules(BLOCK, instead=True):
+        everywhere()
+        sh(rig.flush); learn(HOST_DEFAULT, CN_NAME); final = "domain(@cn) || daddr(@cn) -> direct"
+        ruled([(who, src, dst, data, out, rule) for who, src in SENDERS[:1] for v in (4, 6) for dst, data, out, rule in (
+            (CN[v], message(), "reject", "proto(stun) -> reject"), (LEARNED[v], message(), "reject", "proto(stun) -> reject"),
+            (CN[v], OTHER, "direct", final), (LEARNED[v], OTHER, "direct", final), (FOREIGN[v], message(), "main", "final -> main"))])
+
+
 def tests_stun():
     section("36  WebRTC: refused to addresses and to domains of @cn, by the other rules elsewhere")
     case("STUN-11")
     with with_rules(BY_NAME, BY_ADDRESS):
-        for who, src in SENDERS:
-            sh(rig.flush); learn(src, CN_NAME)
-            for v in (4, 6):
-                goes(f"{who} STUN elsewhere", src, FOREIGN[v], "main")
-                rejected(f"{who} STUN to an address of @cn", src, CN[v])
-                rejected(f"{who} STUN to a foreign address of a name in @cn", src, LEARNED[v])
-                goes(f"{who} STUN to a VPS", src, VPS[v], "direct"); goes(f"{who} STUN to the network", src, PRIVATE[v], "direct")
-                for dst, out in ((FOREIGN[v], "main"), (CN[v], "direct"), (LEARNED[v], "direct"), (VPS[v], "direct"), (PRIVATE[v], "direct")):
-                    goes(f"{who} other UDP", src, dst, out, OTHER)
-                    reach(who, src, dst, 80, out, ("tcp",))
+        everywhere()
         case("STUN-14")
         for v in (4, 6):
             got = at(HOST_DEFAULT, in_turn, 80, [(CN[v], message()), (CN[v], message()), (FOREIGN[v], message()), (CN[v], OTHER), (FOREIGN[v], OTHER)]).split(" | ")
@@ -234,18 +266,8 @@ def tests_stun_rules():
 
         case("STUN-20")
         sh(rig.flush); learn(HOST_DEFAULT, CN_NAME)
-        st = Stream(); hello = next((e for e in st.read(1.5) if e["t"] == "hello"), {}); outs = {int(i): o["name"] for i, o in hello.get("outs", {}).items()}
-        for who, src in SENDERS[:2]:
-            for v in (4, 6):
-                for dst, out, rule in ((CN[v], "reject", "proto(stun) && daddr(@cn) -> reject"), (FOREIGN[v], "main", "final -> main")):
-                    at(src, ask, dst, 80, message()); rows = st.read(1)
-                    row = next((e for e in rows if e["t"] == "begin" and e["dst"] == dst and e["dport"] == 80), None)
-                    check(f"the monitor of {who} STUN to {dst}: udp, {out}, by {rule}",
-                          bool(row) and (row["proto"], outs.get(row["out"]), row["rule"]) == ("udp", out, rule), row or rows[:3])
-                    if row and out == "reject":
-                        after = rows[rows.index(row) + 1:][:1]
-                        check("and it is over at once", bool(after) and after[0]["t"] == "end" and after[0]["id"] == row["id"], after)
-        st.s.close(); check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
+        ruled([(f"{who} STUN", src, dst, message(), out, rule) for who, src in SENDERS[:2] for v in (4, 6) for dst, out, rule in (
+            (CN[v], "reject", "proto(stun) && daddr(@cn) -> reject"), (FOREIGN[v], "main", "final -> main"))])
         for v in (4, 6):
             for dst, want in ((CN[v], ["direct", "  stun -> reject"]), (FOREIGN[v], ["main"])):
                 got = sh(f"bpfroute route {dst}").splitlines()

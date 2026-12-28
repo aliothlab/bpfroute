@@ -56,6 +56,12 @@ static enum token sign(void)
 		if (*at++ != '&')
 			fail("unexpected &, conditions are joined with &&");
 		return T_AND;
+	case '|':
+		if (*at == '|') {
+			at++;
+			return T_OR;
+		}
+		break;
 	case '-':
 		if (*at == '>') {
 			at++;
@@ -82,8 +88,8 @@ void next(void)
 	lex.tok = sign();
 	if (lex.tok != T_WORD)
 		return;
-	while (*at && !strchr(" \t\r\n{}(),=#&", *at) &&
-	       !(at[0] == '-' && at[1] == '>')) {
+	while (*at && !strchr(" \t\r\n{}(),=#&", *at) && strncmp(at, "->", 2) &&
+	       strncmp(at, "||", 2)) {
 		if (n == WORD_MAX - 1)
 			fail("word is longer than %d characters", WORD_MAX - 1);
 		lex.word[n++] = *at++;
@@ -98,7 +104,8 @@ const char *token(void)
 		[T_OPEN] = "{",		 [T_CLOSE] = "}",
 		[T_LPAREN] = "(",	 [T_RPAREN] = ")",
 		[T_COMMA] = ",",	 [T_EQUALS] = "=",
-		[T_AND] = "&&",		 [T_ARROW] = "->",
+		[T_AND] = "&&",		 [T_OR] = "||",
+		[T_ARROW] = "->",
 	};
 
 	return lex.tok == T_WORD ? lex.word : signs[lex.tok];

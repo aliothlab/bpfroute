@@ -22,6 +22,7 @@ enum token {
 	T_EQUALS,
 	T_ARROW,
 	T_AND,
+	T_OR,
 	T_NEWLINE,
 	T_END,
 };

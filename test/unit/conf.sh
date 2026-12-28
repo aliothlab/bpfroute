@@ -54,6 +54,7 @@ for f in "$D"/ok-*.conf; do
 	case $n in
 	*-oifname*) plan="[CONF-14]" ;;
 	*-stun.conf) plan="[CONF-18]" ;;
+	*-or.conf) plan="[CONF-19]" ;;
 	*-listen.conf) plan="[CONF-09]" ;;
 	*-monitor*) plan="[CONF-10]" ;;
 	ok-inbound-*) plan="[CONF-13]" ;;
@@ -67,8 +68,16 @@ done
 out=$("$@" "$T/many.conf" 2>&1)
 [ $? = 1 ] && grep -q "more than 64" <<<"$out" && ok=1 || ok=0
 judge "[CONF-01]" "65 conditions" $ok "$out"
+# or-by-line.conf says the same without || and without final in blocks
+rules() { "$@" | sed -nE 's/^((route|dns|joined) [^ ]+ -> [^ ]+).*/\1/p'; }
+want=$(rules "$@" "$D/or-by-line.conf") got=$(rules "$@" "$D/ok-or.conf")
+[ "$want" ] && [ "$got" = "$want" ] && ok=1 || ok=0
+judge "[CONF-19]" "the rules one by one" $ok "$(diff <(echo "$want") <(echo "$got"))"
+want=$(sed -n 's/^# told: //p' "$D/ok-or.conf") got=$("$@" "$D/ok-or.conf" | sed -nE 's/^route [^ ]+ -> [^ ]+  //p')
+[ "$got" = "$want" ] && ok=1 || ok=0
+judge "[CONF-19]" "what is told of them" $ok "$(diff <(echo "$want") <(echo "$got"))"
 bad=0
-for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]" "[CONF-18]"; do
+for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]" "[CONF-18]" "[CONF-19]"; do
 	[ "${passed[$id]:-0}" -gt 0 ] && [ -z "${failed[$id]}" ] && ok=ok || ok="not ok"
 	echo "$ok $id ${passed[$id]:-0} passed, ${failed[$id]:-0} failed"
 	[ "$ok" = ok ] || bad=$((bad + 1))

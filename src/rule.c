@@ -45,10 +45,19 @@ static char *matches[MATCH_MAX];
 static int nmatches;
 static __u64 domain_matches;
 
-/* the rule at hand, and the first one of domain() without must */
+/* What is in front of -> or {. Joined with || it is met in several ways, and
+ * each of them makes a rule of its own.
+ */
+struct ways {
+	int n;
+	struct way {
+		__u64 match;
+		unsigned int used; /* the kinds of its conditions */
+	} of[RULE_MAX];
+};
+
+/* the lines of the rule at hand and of the first domain() without must */
 static int rule_line, plain_line;
-static const char *rule_from;
-static bool final_seen;
 
 /* set */
 
@@ -520,7 +529,7 @@ static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
 	return text;
 }
 
-static __u64 condition(bool dns, unsigned int *used)
+static struct way condition(bool dns)
 {
 	static char values[VALUES_MAX][WORD_MAX];
 	int kind, n = 0, i;
@@ -556,31 +565,113 @@ static __u64 condition(bool dns, unsigned int *used)
 	}
 	expect(T_RPAREN, ", or )");
 
-	*used |= 1u << kind;
 	bit = match_bit(condition_text(kinds[kind].name, values, n), &known);
 	for (i = 0; i < n && !known; i++)
 		kinds[kind].add(values[i], bit);
-	return bit;
+	return (struct way){ bit, 1u << kind };
+}
+
+static void add_way(struct ways *to, __u64 match, unsigned int used)
+{
+	if (to->n == RULE_MAX)
+		fail("more than %d rules when || is taken apart", RULE_MAX);
+	to->of[to->n++] = (struct way){ match, used };
+}
+
+/* a && b */
+static struct ways both(const struct ways *a, const struct ways *b)
+{
+	struct ways all = { 0 };
+	int i, k;
+
+	for (i = 0; i < b->n; i++)
+		for (k = 0; k < a->n; k++)
+			add_way(&all, a->of[k].match | b->of[i].match,
+				a->of[k].used | b->of[i].used);
+	return all;
+}
+
+static struct ways expression(bool dns, bool inside);
+
+/* a condition, or conditions in parentheses */
+static struct ways operand(bool dns, bool inside)
+{
+	struct ways ways = { .n = 1 };
+
+	if (lex.tok != T_LPAREN) {
+		ways.of[0] = condition(dns);
+		return ways;
+	}
+	if (inside)
+		fail("parentheses cannot be nested more than one level");
+	next();
+	ways = expression(dns, true);
+	expect(T_RPAREN, "&&, || or )");
+	return ways;
+}
+
+/* Conditions, && before ||. inside: of parentheses. */
+static struct ways expression(bool dns, bool inside)
+{
+	struct ways any = { 0 }, all, one;
+	int i;
+
+	for (;;) {
+		all = operand(dns, inside);
+		while (lex.tok == T_AND) {
+			next();
+			one = operand(dns, inside);
+			all = both(&all, &one);
+		}
+		for (i = 0; i < all.n; i++)
+			add_way(&any, all.of[i].match, all.of[i].used);
+		if (lex.tok != T_OR)
+			break;
+		next();
+	}
+	if (lex.tok == T_WORD)
+		fail("conditions are joined with && or ||");
+	return any;
+}
+
+/* The conditions up to -> or {, inside those of a block. */
+static struct ways conditions(bool dns, const struct ways *outer)
+{
+	struct ways ways = expression(dns, false);
+	int i;
+
+	ways = both(outer, &ways);
+	for (i = 0; i < ways.n; i++)
+		check_kinds(ways.of[i].used);
+	return ways;
 }
 
 /* dns and route */
 
-/* A rule is one line. Its text goes without the comment, and with one space
- * where there are more.
+/* Adds what stands from s to end, or to where the line or its conditions end,
+ * with one space where there are more.
  */
-static char *rule_text(void)
+static size_t add_text(char *text, size_t n, const char *s, const char *end)
 {
-	char text[RULE_TEXT];
-	const char *s;
-	size_t n = 0;
-
-	for (s = rule_from; *s && !strchr("#\n", *s) && n < sizeof(text) - 1;
+	for (; s != end && *s && !strchr("{#\n", *s) && n < RULE_TEXT - 1;
 	     s++) {
 		if (!strchr(" \t\r", *s))
 			text[n++] = *s;
 		else if (text[n - 1] != ' ')
 			text[n++] = ' ';
 	}
+	return n;
+}
+
+/* What is told of a rule: the conditions that stand at from, and the arrow with
+ * what follows it. For final in a block they are those of the block.
+ */
+static char *rule_text(const char *from, const char *arrow)
+{
+	char text[RULE_TEXT];
+	size_t n = add_text(text, 0, from, arrow);
+
+	n = add_text(text, n, arrow, NULL);
 	n -= text[n - 1] == ' ';
 	text[n] = '\0';
 	return copy(text);
@@ -627,22 +718,23 @@ static void add_client_rule(void)
 /* The rules of domain() with must stand above those without, or one of them
  * would lose to a rule that it is meant to win against.
  */
-static bool must(bool dns, unsigned int used)
+static bool must(bool dns, unsigned int any, unsigned int all)
 {
-	bool domain = used & 1u << DOMAIN, found = lex.tok == T_LPAREN;
+	unsigned int domain = 1u << DOMAIN;
+	bool found = lex.tok == T_LPAREN;
 
 	if (found) {
 		next();
 		if (!is("must"))
 			fail("expected must");
-		if (dns || !domain)
+		if (dns || !(all & domain))
 			fail("must takes a rule of route with domain()");
 		if (plain_line)
 			fail("a domain() rule with must belongs above every one without, there is one in line %d",
 			     plain_line);
 		next();
 		expect(T_RPAREN, ")");
-	} else if (!dns && domain && !plain_line) {
+	} else if (!dns && any & domain && !plain_line) {
 		plain_line = rule_line;
 	}
 	end_line();
@@ -679,80 +771,89 @@ static __u8 target(bool dns)
 /* A socket of this host has the source for the interface of an outbound before
  * there is a datagram to look into. What an interface in lan brings in has all.
  */
-static void check_exit(__u64 match, unsigned int used, __u8 out)
+static void check_exit(const struct way *way, __u8 out)
 {
 	if (out < OUT_MAX && into->outs[out].oifname[0] &&
-	    match & into->stun_bits & ~into->udp_bits &&
-	    !(used & 1u << IIFNAME))
+	    way->match & into->stun_bits & ~into->udp_bits &&
+	    !(way->used & 1u << IIFNAME))
 		fail("a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
 		     into->outs[out].name);
 }
 
-static void statements(bool dns, __u64 outer, unsigned int outer_used,
-		       bool inside)
+/* -> and where the line leads. The conditions stand at from. */
+static void rule_end(bool dns, const struct ways *ways, const char *from)
 {
-	unsigned int used;
-	__u64 match;
+	const char *arrow = lex.from;
+	unsigned int any = 0, all = ~0u;
+	const struct way *way;
+	bool stays;
+	char *text;
 	__u8 out;
+
+	expect(T_ARROW, "->");
+	for (way = ways->of; way < ways->of + ways->n; way++) {
+		any |= way->used;
+		all &= way->used;
+	}
+	if (any & 1u << UNIX && is("hijack"))
+		fail("a rule with unix() ends in reject or pass");
+	if (dns && !(all & 1u << UNIX) && is("reject"))
+		fail("reject in dns takes unix(): a query is refused by route");
+	out = target(dns);
+	for (way = ways->of; !dns && way < ways->of + ways->n; way++)
+		check_exit(way, out);
+	stays = must(dns, any, all);
+	text = dns ? NULL : rule_text(from, arrow);
+	for (way = ways->of; way < ways->of + ways->n; way++)
+		add_rule(dns, join_domains(way->match, stays), out, text);
+}
+
+/* The lines of dns or route, or those of a block in it that begins at head.
+ * Says whether the last one is final.
+ */
+static bool statements(bool dns, const struct ways *outer, const char *head)
+{
+	bool final = false;
+	const char *from;
+	struct ways ways;
 
 	while (!closed()) {
 		rule_line = lex.line;
-		rule_from = lex.from;
-		if (final_seen)
-			fail("final is the last line of route");
+		from = lex.from;
+		if (final)
+			fail("final is the last line of %s",
+			     head ? "a block" : "route");
 		if (is("final")) {
 			if (dns)
 				fail("final belongs to route");
-			if (inside)
-				fail("final stands outside the blocks");
 			next();
-			expect(T_ARROW, "->");
-			out = target(false);
-			must(false, 0);
-			add_rule(false, 0, out, rule_text());
-			final_seen = true;
+			rule_end(false, outer, head ? head : from);
+			final = true;
 			continue;
 		}
-		match = outer;
-		used = outer_used;
-		for (;;) {
-			match |= condition(dns, &used);
-			if (lex.tok != T_AND)
-				break;
-			next();
+		ways = conditions(dns, outer);
+		if (lex.tok != T_OPEN) {
+			if (lex.tok != T_ARROW)
+				fail("expected -> or {");
+			rule_end(dns, &ways, from);
+			continue;
 		}
-		check_kinds(used);
-		if (lex.tok == T_ARROW) {
-			next();
-			if ((used & 1u << UNIX) && is("hijack"))
-				fail("a rule with unix() ends in reject or pass");
-			if (dns && !(used & 1u << UNIX) && is("reject"))
-				fail("reject in dns takes unix(): a query is refused by route");
-			out = target(dns);
-			if (!dns)
-				check_exit(match, used, out);
-			match = join_domains(match, must(dns, used));
-			add_rule(dns, match, out, dns ? NULL : rule_text());
-		} else if (lex.tok == T_OPEN) {
-			if (inside)
-				fail("blocks cannot be nested more than one level");
-			open_block();
-			statements(dns, match, used, true);
-			close_block();
-		} else if (lex.tok == T_WORD) {
-			fail("conditions are joined with &&");
-		} else {
-			fail("expected -> or {");
-		}
+		if (head)
+			fail("blocks cannot be nested more than one level");
+		open_block();
+		statements(dns, &ways, from);
+		close_block();
 	}
+	return final;
 }
 
 void read_rules(bool dns)
 {
+	static const struct ways always = { .n = 1 };
+
 	if (!dns && into->client_uid)
 		add_client_rule();
-	statements(dns, 0, 0, false);
-	if (!dns && !final_seen)
+	if (!statements(dns, &always, NULL) && !dns)
 		fail("missing final in route");
 }
 
@@ -761,7 +862,6 @@ void rules_start(struct conf *c)
 	into = c;
 	plain_line = 0;
 	domain_matches = 0;
-	final_seen = false;
 }
 
 /* The domains of the sets and those that rules name themselves. */
