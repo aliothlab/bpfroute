@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The interfaces that lead to the network, by the names that the configuration
+ * gives, come and go with the network. Each has the programs before anything of an
+ * app leaves by it, or what was begun before that ends.
+ */
+#define pr_fmt(...) "net: " __VA_ARGS__
+#include <errno.h>
+#include <string.h>
+#include <arpa/inet.h>
+#include <linux/if_arp.h>
+#include <linux/if_link.h>
+#include <linux/rtnetlink.h>
+#include <net/if.h>
+#include "addrs.h"
+#include "conf.h"
+#include "connections.h"
+#include "link.h"
+#include "map.h"
+#include "net.h"
+#include "nl.h"
+#include "publish.h"
+#include "routing.h"
+#include "bpf/android.h"
+#include "lib/log.h"
+#include "lib/loop.h"
+#include "lib/strscpy.h"
+
+#define IFACES_MAX 64
+
+#define iface_log(level, name, ...) \
+	log_object(level, pr_fmt(""), name, __VA_ARGS__)
+
+/* told: what was said last of one that is not in use */
+enum { TOLD_NOTHING, TOLD_OTHER, TOLD_TYPE, TOLD_FAILED };
+
+static struct iface {
+	__u32 index;
+	char name[IF_NAMESIZE];
+	bool attached;
+	bool seen;
+	__u8 told;
+} ifaces[IFACES_MAX];
+
+static void (*on_change)(void);
+static void on_netlink(struct nlmsghdr *h);
+static void retry(struct timer *t);
+static struct timers retries = { .ms = NET_RETRY * 1000, .fire = retry };
+static struct timer again;
+
+static bool is_uplink(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < conf->nuplinks; i++)
+		if (conf_ifname_matches(conf->uplinks[i], name))
+			return true;
+	return false;
+}
+
+/* The kernel gives an interface that is there no number that is taken. */
+static struct iface *place(__u32 index)
+{
+	struct iface *i, *free = NULL;
+
+	for (i = ifaces; i < ifaces + IFACES_MAX; i++) {
+		if (i->index == index)
+			return i;
+		if (!i->index && !free)
+			free = i;
+	}
+	return free;
+}
+
+static void drop(struct iface *i)
+{
+	link_detach("uplink_%u", i->index);
+	unpublish(bpf_map__fd(skel->maps.uplinks), &i->index);
+	if (i->attached)
+		iface_log(LOG_INFO, i->name, "removed");
+	i->attached = false;
+}
+
+/* Once for as long as nothing about it changes. */
+static bool tell(struct iface *i, __u8 what)
+{
+	bool new = i->told != what;
+
+	i->told = what;
+	return new;
+}
+
+static void attach(struct iface *i, __u32 how)
+{
+	struct bpf_program *prog = how == UPLINK_ETHER ?
+					   skel->progs.uplink_ether :
+					   skel->progs.uplink_ip;
+
+	/* settle() goes by the table */
+	if (map_set(skel->maps.uplinks, &i->index, &how) &&
+	    link_attach(prog, AT_TCX, i->index, "uplink_%u", i->index)) {
+		i->attached = true;
+		i->told = TOLD_NOTHING;
+		iface_log(LOG_INFO, i->name, "attached as %s",
+			  how == UPLINK_IP ? "layer 3 uplink" : "uplink");
+		connections_settle();
+		return;
+	}
+	iface_log(tell(i, TOLD_FAILED) ? LOG_WARNING : LOG_DEBUG, i->name,
+		  "failed to attach: %s, retrying every %d s", strerror(errno),
+		  NET_RETRY);
+	unpublish(bpf_map__fd(skel->maps.uplinks), &i->index);
+	timer_set(&retries, &again);
+}
+
+static void on_link(struct nlmsghdr *h)
+{
+	struct ifinfomsg *m = NLMSG_DATA(h);
+	const char *name = NULL;
+	int len = IFLA_PAYLOAD(h);
+	struct iface *i;
+	struct rtattr *a;
+	__u8 how;
+
+	/* an address of a bridge's port comes as a link too */
+	if (m->ifi_family != AF_UNSPEC || m->ifi_type == ARPHRD_LOOPBACK) {
+		if (m->ifi_index == LOOPBACK_IFINDEX &&
+		    !(h->nlmsg_flags & NLM_F_MULTI))
+			routing_lost();
+		return;
+	}
+	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == IFLA_IFNAME)
+			name = RTA_DATA(a);
+	i = place(m->ifi_index);
+	if (h->nlmsg_type == RTM_DELLINK) {
+		if (i && i->index) {
+			drop(i);
+			*i = (struct iface){};
+		}
+		return;
+	}
+	if (!name)
+		return;
+	if (!i) {
+		pr_ratelimited(LOG_WARNING,
+			       "more than %d interfaces, ignoring %s",
+			       IFACES_MAX, name);
+		return;
+	}
+	if (i->index && strcmp(i->name, name)) {
+		iface_log(LOG_INFO, name, "renamed from %s", i->name);
+		if (i->attached && !is_uplink(name))
+			drop(i);
+		i->told = TOLD_NOTHING;
+	}
+	i->index = m->ifi_index;
+	i->seen = true;
+	strscpy(i->name, name, sizeof(i->name));
+	if (i->attached)
+		return;
+	how = nl_framing(m->ifi_type);
+	if (!is_uplink(name)) {
+		if (m->ifi_flags & IFF_UP && tell(i, TOLD_OTHER))
+			iface_log(LOG_INFO, name,
+				  "not in uplink, not routing its traffic");
+	} else if (!how) {
+		if (tell(i, TOLD_TYPE))
+			iface_log(
+				LOG_WARNING, name,
+				"unsupported link type %u, not routing its traffic",
+				m->ifi_type);
+	} else {
+		attach(i, how);
+		if (i->attached && on_change)
+			on_change();
+	}
+}
+
+static void on_netlink(struct nlmsghdr *h)
+{
+	struct ip ip;
+
+	routing_noted(h);
+	switch (h->nlmsg_type) {
+	case RTM_NEWLINK:
+	case RTM_DELLINK:
+		on_link(h);
+		break;
+	case RTM_NEWADDR:
+		if (addrs_note(h, &ip) && !(h->nlmsg_flags & NLM_F_MULTI) &&
+		    on_change)
+			on_change();
+		break;
+	case RTM_DELADDR:
+		addrs_read(on_netlink);
+		break;
+	}
+}
+
+static void read_links(void)
+{
+	struct iface *i;
+
+	for (i = ifaces; i < ifaces + IFACES_MAX; i++)
+		i->seen = false;
+	nl_dump(RTM_GETLINK, on_netlink);
+	for (i = ifaces; i < ifaces + IFACES_MAX; i++)
+		if (i->index && !i->seen) {
+			drop(i);
+			*i = (struct iface){};
+		}
+}
+
+static void retry(struct timer *t)
+{
+	(void)t;
+	read_links();
+}
+
+static void on_lost(void)
+{
+	net_read();
+	routing_lost();
+}
+
+void net_read(void)
+{
+	addrs_read(on_netlink);
+	read_links();
+}
+
+void net_watch(void (*changed)(void))
+{
+	static const int groups[] = { RTNLGRP_LINK,	   RTNLGRP_IPV4_IFADDR,
+				      RTNLGRP_IPV6_IFADDR, RTNLGRP_IPV4_ROUTE,
+				      RTNLGRP_IPV6_ROUTE,  RTNLGRP_IPV4_RULE,
+				      RTNLGRP_IPV6_RULE,   0 };
+
+	on_change = changed;
+	timers_add(&retries);
+	nl_watch(groups, on_netlink, on_lost);
+	routing_start();
+}

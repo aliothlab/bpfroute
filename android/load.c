@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* What this program keeps in the kernel: loading it, exchanging it for that of
+ * another configuration under running traffic, and taking it away. The pins, and
+ * what they hold, are gone when the phone starts again.
+ */
+#define pr_fmt(...) "load: " __VA_ARGS__
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include "conf.h"
+#include "connections.h"
+#include "dest.h"
+#include "dns.h"
+#include "fault.h"
+#include "link.h"
+#include "load.h"
+#include "map.h"
+#include "net.h"
+#include "pin.h"
+#include "records.h"
+#include "relay.h"
+#include "routing.h"
+#include "stats.h"
+#include "bpf/android.h"
+#include "lib/compiler.h"
+#include "lib/log.h"
+
+#define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
+#define END_PROXIED PIN_DIR "/end_proxied"
+
+/* The first with tcx, which lets others have programs on the same interface. */
+#define LINUX_MAJOR 6
+#define LINUX_MINOR 6
+
+void prog_check_kernel(void)
+{
+	unsigned int major, minor;
+	struct utsname os;
+
+	uname(&os);
+	if (sscanf(os.release, "%u.%u", &major, &minor) != 2 ||
+	    major < LINUX_MAJOR ||
+	    (major == LINUX_MAJOR && minor < LINUX_MINOR))
+		die("Linux %s: too old, %u.%u or later needed", os.release,
+		    LINUX_MAJOR, LINUX_MINOR);
+	if (access("/sys/kernel/btf/vmlinux", R_OK))
+		die("/sys/kernel/btf/vmlinux: %s, kernel without CONFIG_DEBUG_INFO_BTF",
+		    strerror(errno));
+	if (access("/sys/fs/bpf", W_OK))
+		die("/sys/fs/bpf: %s", strerror(errno));
+}
+
+static struct before before_read(void)
+{
+	int fd = bpf_obj_get(PIN_DIR "/before");
+	struct before b = {};
+	__u32 zero = 0;
+
+	if (fd < 0)
+		return b;
+	bpf_map_lookup_elem(fd, &zero, &b);
+	close(fd);
+	return b;
+}
+
+bool prog_attached(void)
+{
+	return before_read().abi == ANDROID_ABI &&
+	       !access(LINK_DIR "/to_socket", F_OK);
+}
+
+static char accept_local_read(void)
+{
+	int fd = open(ACCEPT_LOCAL, O_RDONLY | O_CLOEXEC);
+	char value;
+
+	if (fd < 0 || read(fd, &value, 1) != 1)
+		die(ACCEPT_LOCAL ": %s", strerror(errno));
+	close(fd);
+	return value;
+}
+
+static void accept_local_write(char value)
+{
+	int fd = open(ACCEPT_LOCAL, O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0 || write(fd, &value, 1) != 1)
+		pr_warn(ACCEPT_LOCAL ": failed to set to %c: %s", value,
+			strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
+/* What a proxy answers to an app comes in by lo from an address of this device:
+ * the kernel lets that in only if it is told so.
+ */
+static void change_system(struct before b)
+{
+	__u32 zero = 0;
+
+	b.abi = ANDROID_ABI;
+	if (!b.accept_local)
+		b.accept_local = accept_local_read();
+	map_set(skel->maps.before, &zero, &b);
+	accept_local_write('1');
+}
+
+static void set_size(struct bpf_map *map, size_t n)
+{
+	bpf_map__set_max_entries(map, n ? n : 1);
+}
+
+/* maps.h has the tables of every system */
+static void leave_out(void)
+{
+	struct bpf_map *const maps[] = {
+		skel->maps.sock_info,	  skel->maps.last_query,
+		skel->maps.host_flows,	  skel->maps.lan_flows,
+		skel->maps.dns_query_src, skel->maps.tcp_redirects,
+		skel->maps.frag_verdicts, skel->maps.dns_nat,
+		skel->maps.by_gid,	  skel->maps.by_proc,
+		skel->maps.by_unit,	  skel->maps.by_cgroup,
+		skel->maps.by_iif,	  skel->maps.by_mac,
+		skel->maps.by_inbound,	  skel->maps.by_unix,
+		skel->maps.proxy_uids,	  skel->maps.exits,
+		skel->maps.exit_marks,	  skel->maps.exit_links,
+		skel->maps.exit_addrs,	  skel->maps.server_ports,
+		skel->maps.dev_addrs,	  skel->maps.udp_local_addrs,
+		skel->maps.wakeups,	  skel->maps.flow_events,
+	};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(maps); i++)
+		bpf_map__set_autocreate(maps[i], false);
+}
+
+static void fill_ranges(void)
+{
+	size_t i;
+
+	if (conf->nranges > RANGES_MAX)
+		die("more than %d ranges in uid()", RANGES_MAX);
+	for (i = 0; i < conf->nranges; i++)
+		skel->bss->ranges[i] = (struct uid_range){
+			.from = conf->ranges[i].from,
+			.to = conf->ranges[i].to,
+			.bits = conf->ranges[i].bits,
+		};
+	skel->bss->nranges = conf->nranges;
+}
+
+static void fill_outbounds(void)
+{
+	char name[OUT_NAME + 1];
+	struct outbound o;
+	__u32 i;
+	__u8 out;
+
+	for (i = 0; i < (__u32)conf->nouts; i++) {
+		o = (struct outbound){ .port = conf->outs[i].port };
+		out = i;
+		memset(name, 0, sizeof(name));
+		memcpy(name, conf->outs[i].name, OUT_NAME);
+		map_set(skel->maps.outbound_names, &i, name);
+		map_set(skel->maps.outbounds, &i, &o);
+		if (o.port)
+			map_set(skel->maps.proxy_ports, &o.port, &out);
+	}
+}
+
+/* What the commands read is that of the configuration in use. */
+static void pin_again(struct bpf_map *map)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), CONFIG_DIR "/%s", bpf_map__name(map));
+	unlink(path);
+	if (bpf_map__pin(map, path))
+		die("%s: %s", path, strerror(errno));
+}
+
+void prog_load(struct conf *c)
+{
+	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
+	struct before before = before_read();
+	struct bpf_program *prog;
+	struct dest_maps dest;
+	struct config *cfg;
+
+	if (before.abi && before.abi != ANDROID_ABI) {
+		pr_notice(
+			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
+		pin_clear(PIN_DIR);
+	}
+	if ((mkdir(PIN_DIR, 0700) && errno != EEXIST) ||
+	    (mkdir(LINK_DIR, 0700) && errno != EEXIST) ||
+	    (mkdir(CONFIG_DIR, 0700) && errno != EEXIST))
+		die(PIN_DIR ": %s", strerror(errno));
+	skel = bpfroute_bpf__open_opts(&opts);
+	if (!skel)
+		die("failed to load object: %s", strerror(errno));
+
+	dest = (struct dest_maps){
+		.by_port = skel->maps.by_port,
+		.lpm4_pages = skel->maps.lpm4_pages,
+		.lpm4 = skel->maps.lpm4,
+		.lpm6 = skel->maps.lpm6,
+	};
+	dest_size(c, &dest);
+	set_size(skel->maps.by_uid, APPS_MAX);
+	set_size(skel->maps.proxy_socks, SOCKETS);
+	leave_out();
+	if (bpfroute_bpf__load(skel))
+		die("BPF program load failed: %s", strerror(errno));
+	bpf_object__for_each_program(prog, skel->obj)
+		pr_debug("loaded %s", bpf_program__name(prog));
+	dest.lpm4_top = skel->bss->lpm4_top;
+	dest.class_bits = skel->bss->class_bits;
+	dest_fill(&dest);
+	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
+	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
+	fill_ranges();
+	fill_outbounds();
+	records_init(&(struct record_maps){
+		.domains = bpf_map__fd(skel->maps.domains),
+		.records = bpf_map__fd(skel->maps.records),
+		.strings = bpf_map__fd(skel->maps.strings),
+		.programs = bpf_map__fd(skel->maps.programs),
+		.numbered = bpf_map__fd(skel->maps.numbered),
+		.flushes = bpf_map__fd(skel->maps.flushes) });
+
+	cfg = &skel->bss->cfg;
+	cfg->tcp_bits = conf->tcp_bits;
+	cfg->udp_bits = conf->udp_bits;
+	cfg->stun_bits = conf->stun_bits & ~conf->udp_bits;
+	cfg->daddr_mask = conf->daddr_mask;
+	cfg->client_uid = conf->client_uid;
+	cfg->nroutes = conf->nroutes;
+	cfg->ndns = conf->ndns;
+	while (!cfg->id)
+		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
+			die("getrandom: %s", strerror(errno));
+	stats_map(bpf_map__fd(skel->maps.relay_stats));
+	fault_maps(bpf_map__fd(skel->maps.outbounds),
+		   bpf_map__fd(skel->maps.proxy_socks),
+		   bpf_map__fd(skel->maps.exits));
+	if (conf->hijacks) {
+		relay_init(bpf_map__fd(skel->maps.choices),
+			   bpf_map__fd(skel->maps.queries));
+		dns_start(0, bpf_map__fd(skel->maps.flushes), prog_release);
+	}
+	change_system(before);
+}
+
+void prog_attach(void (*changed)(void))
+{
+	int ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+
+	if (ns < 0)
+		die("/proc/self/ns/net: %s", strerror(errno));
+	routing_set(&(struct routing){ .mark = conf->mark_tproxy,
+				       .priority = conf->rule_priority,
+				       .table = conf->rule_table },
+		    MARK);
+	/* what an interface sends back needs the rule and the sockets */
+	net_watch(changed);
+	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");
+	net_read();
+	link_finish();
+	unlink(END_PROXIED);
+	if (bpf_program__pin(skel->progs.end_proxied, END_PROXIED))
+		die(END_PROXIED ": %s", strerror(errno));
+	pin_again(skel->maps.outbound_names);
+	pin_again(skel->maps.flows);
+	close(ns);
+}
+
+void prog_release(void)
+{
+	bpfroute_bpf__destroy(skel);
+}
+
+void prog_unload(void)
+{
+	static const char *const dirs[] = { LINK_DIR, CONFIG_DIR, PIN_DIR };
+	const struct routing was = { .mark = MARK,
+				     .priority = PRIORITY,
+				     .table = TABLE };
+	struct before before = before_read();
+	DIR *dir = opendir(LINK_DIR);
+	struct dirent *e;
+	char path[300];
+	unsigned int i;
+	int n = 0;
+
+	routing_set(&(struct routing){}, MARK);
+	connections_end_proxied();
+	while (dir && (e = readdir(dir))) {
+		if (e->d_type != DT_REG)
+			continue;
+		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
+		link_unpin(path);
+		n++;
+	}
+	if (dir)
+		closedir(dir);
+	routing_remove(&was);
+	if (before.accept_local)
+		accept_local_write(before.accept_local);
+	for (i = 0; i < ARRAY_SIZE(dirs); i++) {
+		pin_clear(dirs[i]);
+		rmdir(dirs[i]);
+	}
+	pr_info("detached %d links", n);
+}

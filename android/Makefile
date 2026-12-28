@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The version for Android phones: make -C android NDK=... DEPS=...
+# DEPS has the libraries, which android/deps.sh builds.
+ARCH ?= aarch64
+API ?= 35
+NDK ?= $(error NDK is where the Android NDK is)
+DEPS ?= $(error DEPS is where deps.sh put the libraries for $(ARCH))
+BPFTOOL ?= bpftool
+
+TOOLS = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin
+CC = $(TOOLS)/$(ARCH)-linux-android$(API)-clang
+STRIP = $(TOOLS)/llvm-strip
+S = ../src
+OUT = out/$(ARCH)
+
+CFLAGS ?= -O2 -g -D_FORTIFY_SOURCE=3 -fstack-protector-strong \
+	  -fstack-clash-protection
+STD = -std=gnu23
+# as ../Makefile has it, but for macros: paths.h reads lib/log.h before a file can say
+# what its pr_fmt() is
+WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
+       -Wold-style-definition -Wundef -Wvla \
+       -Wcast-function-type -Wdate-time -Wenum-conversion \
+       -Wimplicit-fallthrough -Wunused-const-variable -Wno-macro-redefined
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
+		   echo unknown)
+
+# What src/ takes for granted comes first, so that its files are used as they are.
+ALL_CFLAGS = $(STD) -include older.h -iquote $(OUT) -iquote $(S) \
+	     -isystem $(DEPS)/include $(CPPFLAGS) $(CFLAGS) $(WARN) \
+	     -ffunction-sections -fdata-sections \
+	     -DVERSION='"$(VERSION)"'
+# What a file of src/ does for Arch alone, and what only that needs, is left out:
+# --gc-sections. The C library of the NDK cannot start a static program at another
+# address.
+ALL_LDFLAGS = -static -Wl,--gc-sections,-z,relro,-z,now $(LDFLAGS) -L$(DEPS)/lib
+
+SHARED = address addrs answers cache child conf dest dns domain entry fault \
+	 hosts lex link map message nl parse pin publish records routing rule \
+	 shadowsocks stats table upstream value vcalloc worker
+LIB = $(wildcard $(S)/lib/*.c)
+SOURCES = $(filter-out resolve.c,$(wildcard *.c)) $(LIB) \
+	  $(filter $(SHARED:%=$(S)/%.c),$(wildcard $(S)/*.c))
+HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
+
+SS_SOURCES = $(LIB) $(wildcard $(S)/ss/*.c)
+SS_HEADERS = older.h $(wildcard $(S)/ss/*.h $(S)/lib/*.h) $(S)/bpf/origin.h
+
+BPF_CFLAGS = -std=gnu23 -O2 -g -Wall -Wextra -mcpu=v3 -target bpf -include bpf/older.h \
+	     -isystem $(DEPS)/include -isystem $(LINUX) \
+	     -isystem $(LINUX)/$(ARCH)-linux-android \
+	     -ffile-prefix-map=$(CURDIR)=.
+LINUX = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
+
+all: $(OUT)/bpfroute $(OUT)/shadowsocks $(OUT)/resolve
+
+$(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h
+	$(CC) $(ALL_CFLAGS) -include paths.h -include bpf/android.h \
+		-include $(OUT)/bpfroute.skel.h \
+		-DSHADOWSOCKS='"./shadowsocks"' $(SOURCES) -o $@ \
+		$(ALL_LDFLAGS) -lbpf -lelf -lz
+
+$(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS)
+	@mkdir -p $(OUT)
+	$(CC) $(ALL_CFLAGS) $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
+
+# with the C library of the phone, which knows how to ask netd
+$(OUT)/resolve: resolve.c $(S)/lib/log.c $(HEADERS)
+	@mkdir -p $(OUT)
+	$(CC) $(ALL_CFLAGS) resolve.c $(S)/lib/log.c -o $@ -Wl,-z,relro,-z,now $(LDFLAGS)
+
+$(OUT)/bpfroute.skel.h: $(OUT)/android.o $(OUT)/data.o
+	$(BPFTOOL) gen object $(OUT)/bpf.o $^
+	$(BPFTOOL) gen skeleton $(OUT)/bpf.o name bpfroute_bpf > $@
+
+$(OUT)/android.o: bpf/android.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
+	@mkdir -p $(OUT)
+	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
+
+$(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
+	@mkdir -p $(OUT)
+	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
+
+# what the app of KernelSU installs
+module: all
+	rm -rf $(OUT)/module
+	mkdir -p $(OUT)/module/bin
+	$(STRIP) -s -o $(OUT)/module/bin/bpfroute $(OUT)/bpfroute
+	$(STRIP) -s -o $(OUT)/module/bin/shadowsocks $(OUT)/shadowsocks
+	$(STRIP) -s -o $(OUT)/module/bin/resolve $(OUT)/resolve
+	sed 's/@VERSION@/$(VERSION)/; s/@CODE@/$(shell git rev-list --count HEAD)/' \
+		module/module.prop.in > $(OUT)/module/module.prop
+	cp module/*.sh $(OUT)/module/
+	rm -f $(OUT)/bpfroute-$(VERSION).zip
+	cd $(OUT)/module && zip -qrX ../bpfroute-$(VERSION).zip .
+
+# what test/run.py needs besides the module
+test: module $(OUT)/clat.o
+
+$(OUT)/clat.o: test/clat.bpf.c
+	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
+
+clean:
+	rm -rf out
+
+.PHONY: all module test clean
