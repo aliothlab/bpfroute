@@ -12,9 +12,11 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/prctl.h>
+#include <sys/timerfd.h>
 #include "address.h"
 #include "child.h"
 #include "conf.h"
@@ -39,9 +41,11 @@
 #define RESOLVE "./resolve"
 #define NEW HOSTS_PATH ".new"
 
-static void ask(struct timer *t);
-static struct timers waits = { .fire = ask };
-static struct timer next;
+static void on_time(struct watch *w, uint32_t events);
+/* CLOCK_BOOTTIME: a phone sleeps most of the time, and the server may have moved
+ * meanwhile. It does not wake for this.
+ */
+static struct watch next = { .fd = -1, .ready = on_time };
 static struct child child;
 static int answer = -1;
 static int retry = RETRY_MIN;
@@ -57,8 +61,10 @@ static bool from_network(const struct conf_out *o)
 
 static void in(int seconds)
 {
-	waits.ms = seconds * 1000;
-	timer_set(&waits, &next);
+	const struct itimerspec at = { .it_value.tv_sec = seconds };
+
+	if (timerfd_settime(next.fd, 0, &at, NULL))
+		die("timerfd: %s", strerror(errno));
 }
 
 static void __noreturn helper(int to)
@@ -132,12 +138,11 @@ static void answered(struct child *c, int status)
 	again = false;
 }
 
-static void ask(struct timer *t)
+static void ask(void)
 {
 	int fds[2];
 	pid_t pid;
 
-	(void)t;
 	if (child.pid) {
 		/* it asks the network from before, and waits long for it */
 		kill(child.pid, SIGKILL);
@@ -161,6 +166,16 @@ static void ask(struct timer *t)
 	}
 }
 
+static void on_time(struct watch *w, uint32_t events)
+{
+	uint64_t times;
+
+	(void)events;
+	/* set anew since then: not yet */
+	if (read(w->fd, &times, sizeof(times)) == sizeof(times))
+		ask();
+}
+
 static bool started;
 
 void names_start(void)
@@ -171,8 +186,10 @@ void names_start(void)
 		started |= from_network(o);
 	if (!started)
 		return;
-	timers_add(&waits);
-	ask(&next);
+	next.fd = timerfd_create(CLOCK_BOOTTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (next.fd < 0 || !watch_set(&next, EPOLLIN))
+		die("timerfd: %s", strerror(errno));
+	ask();
 }
 
 void names_ask(void)
