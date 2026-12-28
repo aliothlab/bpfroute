@@ -603,6 +603,8 @@ def tests_oif_churn(seconds=60):
         vpn.kept_in(f"{sum(int(g) for g in got if g.isdigit())} attempts")
         for ns in ("", "ip netns exec c1", "ip netns exec g"):      # what is still trying to end would be in the way of others
             sh(f"{ns} ss -K dst {OUT[4]}; {ns} ss -K dst '[{OUT[6]}]'")
+        # nor may the other ends send again to connections of which they never heard the end: this host answers with a reset
+        sh(f"ip netns exec w ss -K dst {WG[4]}; ip netns exec w ss -K dst '[{WG[6]}]'")
         since = time.time()
         for v in (4, 6):
             back_on("afterwards: host", HOST_DEFAULT, v, since); back_on("c1", C1, v, since)
