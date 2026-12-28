@@ -2,45 +2,15 @@
 /* What the configuration is in the tables of the programs. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "conf.h"
+#include "dest.h"
 #include "fill.h"
 #include "hooks.h"
 #include "map.h"
-#include "table.h"
 #include "bpf/event.h"
 #include "lib/log.h"
-
-#define PORTS 65536
-
-static struct table *build_prefixes(struct conf *c)
-{
-	struct table *t = calloc(1, sizeof(*t));
-
-	if (!t)
-		die("out of memory");
-	table_build(c->nets, c->nnets, t);
-	free(c->nets);
-	c->nets = NULL;
-	c->nnets = 0;
-	return t;
-}
-
-/* the conditions that each port meets; returns how many ports meet any */
-static __u32 build_ports(__u64 *ports)
-{
-	__u32 p, n = 0;
-	size_t i;
-
-	for (i = 0; i < conf->nports; i++)
-		for (p = conf->ports[i].lo; p <= conf->ports[i].hi; p++)
-			ports[p] |= conf->ports[i].bits;
-	for (p = 0; p < PORTS; p++)
-		n += ports[p] != 0;
-	return n;
-}
 
 static void set_size(struct bpf_map *map, size_t n)
 {
@@ -50,7 +20,7 @@ static void set_size(struct bpf_map *map, size_t n)
 /* A table without an entry is not possible, one with a single place costs next
  * to nothing.
  */
-static void size_tables(const struct table *t, __u32 nports)
+static void size_tables(void)
 {
 	__u32 i, nexits = 0;
 
@@ -72,10 +42,6 @@ static void size_tables(const struct table *t, __u32 nports)
 	set_size(skel->maps.exit_marks, nexits);
 	set_size(skel->maps.exit_links, nexits);
 	set_size(skel->maps.exit_addrs, nexits * ADDRS_OF_EXIT);
-	set_size(skel->maps.by_port, nports);
-	set_size(skel->maps.lpm4_pages, t->nlpm4_pages);
-	set_size(skel->maps.lpm4, t->nlpm4);
-	set_size(skel->maps.lpm6, t->nlpm6);
 }
 
 /* What this configuration does not use is not loaded, and costs no packet
@@ -107,11 +73,9 @@ static void load_programs(void)
 	pr_info("loaded %d programs", n);
 }
 
-static void fill_conditions(const __u64 *ports)
+static void fill_conditions(void)
 {
 	const __u8 one = 1;
-	__u32 p;
-	__u16 port;
 	size_t i;
 
 	for (i = 0; i < conf->nuids; i++)
@@ -137,56 +101,29 @@ static void fill_conditions(const __u64 *ports)
 	for (i = 0; i < conf->nunixes; i++)
 		map_set(skel->maps.by_unix, &conf->unixes[i].path,
 			&conf->unixes[i].bits);
-	for (p = 0; p < PORTS; p++) {
-		port = p;
-		if (ports[p])
-			map_set(skel->maps.by_port, &port, &ports[p]);
-	}
 	for (i = 0; i < (size_t)conf->nouts; i++)
 		if (conf->outs[i].owned)
 			map_set(skel->maps.proxy_uids, &conf->outs[i].owner,
 				&one);
 }
 
-static void fill_prefixes(const struct table *t)
-{
-	struct lpm4 k4;
-	struct lpm6 k6;
-	__u32 i;
-
-	for (i = 0; i < t->nlpm4_pages; i++)
-		map_set(skel->maps.lpm4_pages, &i, &t->lpm4_pages[i]);
-	for (i = 0; i < t->nlpm4; i++) {
-		k4 = (struct lpm4){ t->lpm4[i].net.len,
-				    t->lpm4[i].net.ip.a[3] };
-		map_set(skel->maps.lpm4, &k4, &t->lpm4[i].bits);
-	}
-	for (i = 0; i < t->nlpm6; i++) {
-		k6.len = t->lpm6[i].net.len;
-		memcpy(k6.addr, &t->lpm6[i].net.ip, sizeof(k6.addr));
-		map_set(skel->maps.lpm6, &k6, &t->lpm6[i].bits);
-	}
-	memcpy(skel->bss->lpm4_top, t->lpm4_top, sizeof(t->lpm4_top));
-	memcpy(skel->bss->class_bits, t->class_bits, sizeof(t->class_bits));
-}
-
 void fill_load(struct conf *c)
 {
-	__u64 *ports = calloc(PORTS, sizeof(*ports));
-	struct table *t = build_prefixes(c);
+	struct dest_maps dest = {
+		.by_port = skel->maps.by_port,
+		.lpm4_pages = skel->maps.lpm4_pages,
+		.lpm4 = skel->maps.lpm4,
+		.lpm6 = skel->maps.lpm6,
+	};
 
-	if (!ports)
-		die("out of memory");
-	size_tables(t, build_ports(ports));
+	dest_size(c, &dest);
+	size_tables();
 	choose_programs();
 	load_programs();
-	fill_conditions(ports);
-	fill_prefixes(t);
+	fill_conditions();
+	dest.lpm4_top = skel->bss->lpm4_top;
+	dest.class_bits = skel->bss->class_bits;
+	dest_fill(&dest);
 	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
 	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
-	free(t->lpm4_pages);
-	free(t->lpm4);
-	free(t->lpm6);
-	free(t);
-	free(ports);
 }
