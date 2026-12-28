@@ -97,8 +97,8 @@ static void end(struct supervised *s)
 	nended++;
 }
 
-/* It has run for this long when it is killed. */
-static void die_after(struct supervised *s, int64_t ms)
+/* It has run for this long when this signal ends it. */
+static void die_after(struct supervised *s, int64_t ms, int sig)
 {
 	pid_t pid = s->child.pid;
 	siginfo_t info;
@@ -106,7 +106,7 @@ static void die_after(struct supervised *s, int64_t ms)
 	clock_ms += ms;
 	due = 0;
 	last[0] = '\0';
-	kill(pid, SIGKILL);
+	kill(pid, sig);
 	waitid(P_PID, pid, &info, WEXITED | WNOWAIT);
 	children_reap();
 }
@@ -131,19 +131,25 @@ static void rules(void)
 
 	supervise(&s);
 	expect("it runs at once", nstarted == 1 && s.child.pid && !due);
-	die_after(&s, 10000);
+	die_after(&s, 10000, SIGABRT);
 	expect("after ten seconds",
 	       due == clock_ms + 1000 && nended == 1 && !s.child.pid &&
 		       level == LOG_WARNING &&
 		       !strcmp(last,
-			       "one: terminated by signal SIGKILL, restarting in 1 s"));
+			       "one: terminated by signal SIGABRT, restarting in 1 s"));
 	fire();
 	expect("it runs again", nstarted == 2 && s.child.pid);
-	die_after(&s, 9999);
+	die_after(&s, 9999, SIGKILL);
+	expect("killed by something else",
+	       due == clock_ms + 1000 &&
+		       !strcmp(last,
+			       "one: terminated by signal SIGKILL, restarting in 1 s"));
+	fire();
+	die_after(&s, 9999, SIGABRT);
 	expect("a moment before",
 	       due == clock_ms + 5000 &&
 		       !strcmp(last,
-			       "one: terminated by signal SIGKILL, restarting in 5 s"));
+			       "one: terminated by signal SIGABRT, restarting in 5 s"));
 	room = false;
 	fire();
 	expect("no room", due == clock_ms + 5000 && !s.child.pid &&
@@ -151,17 +157,17 @@ static void rules(void)
 				  !strcmp(last, no_room));
 	room = true;
 	fire();
-	expect("room again", nstarted == 3 && s.child.pid);
+	expect("room again", nstarted == 4 && s.child.pid);
 
 	supervise(&once);
-	die_after(&once, 9999);
+	die_after(&once, 9999, SIGABRT);
 	expect("that is not started again",
 	       !due && level == LOG_ERR &&
 		       !strcmp(last,
-			       "two: terminated by signal SIGKILL, not restarting"));
-	expect("the other one still runs", s.child.pid && nended == 2);
-	die_after(&s, 10000);
-	expect("and is still heard of", nended == 3 && !s.child.pid);
+			       "two: terminated by signal SIGABRT, not restarting"));
+	expect("the other one still runs", s.child.pid && nended == 3);
+	die_after(&s, 10000, SIGABRT);
+	expect("and is still heard of", nended == 4 && !s.child.pid);
 }
 
 int main(void)

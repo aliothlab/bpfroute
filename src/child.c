@@ -77,7 +77,9 @@ static void supervised_exited(struct child *c, int status)
 {
 	struct supervised *s = container_of(c, struct supervised, child);
 	bool early = loop_now() - s->since < CHILD_EARLY * 1000;
-	int wait = early ? s->early : s->again;
+	/* what something else has ended has not failed */
+	bool killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+	int wait = early && !killed ? s->early : s->again;
 	char text[CHILD_STATUS];
 
 	if (s->ended)

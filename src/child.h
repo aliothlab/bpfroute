@@ -33,7 +33,7 @@ struct supervised {
 	/* what goes with its end, if anything */
 	void (*ended)(struct supervised *s);
 	/* Seconds until it is started again, and that if it ran for less than
-	 * CHILD_EARLY; 0 is never.
+	 * CHILD_EARLY, unless something else has killed it; 0 is never.
 	 */
 	int again, early;
 	bool restarts;
