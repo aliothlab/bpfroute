@@ -55,6 +55,7 @@ outbound {
 		server_port     = 8443
 		server_resolver = direct
 		key             = proxy.key
+		# 只在手机里用，从 32768 到 60999 里自己随便选一个
 		port            = 34685
 		dns             = 1.1.1.1
 	}

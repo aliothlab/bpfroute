@@ -1084,6 +1084,58 @@ def inbound():
     os.kill(pid, signal.SIGKILL)
 
 
+@case("P1", "P2", "P3")
+def seen_by_apps():
+    """What an app can find out by itself: see the section of the test plan."""
+    relay = int(re.findall(r"dns: listening on port (\d+)", log())[-1])
+    ours, mine = (34685, relay), ("127.0.0.1", "::1", me(4), me(6))
+
+    def knock(kind, address, port):
+        s = socket.socket(family(address), kind)
+        s.settimeout(3)
+        s.connect((address, port))
+        if kind == socket.SOCK_STREAM:
+            return "open"
+        s.send(b"hello")
+        return s.recv(99).decode()
+    nobody = next(p for p in range(40000, 41000) if p not in ours)
+    for what, uid, inside in (("an app", PROXIED, True), ("the system", 1000, True), ("another machine", 0, False)):
+        got = {}
+        for port in (nobody, *ours):
+            got[port] = [app(uid, lambda: (inside or enter("net")) and "" or knock(kind, a, port)) for a in (mine if inside else mine[2:]) for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)]
+        ok("P1", f"{what} finds these ports as one that nobody has", set(got[nobody]) == {"error ECONNREFUSED"} and all(g == got[nobody] for g in got.values()), got)
+
+    def scan(address):
+        found = []
+        for port in range(1, 65536):
+            s = socket.socket(family(address))
+            # one that was given this very port connects to itself: RFC 9293, 3.5
+            if s.connect_ex((address, port)) == 0 and s.getsockname() != s.getpeername():
+                found.append(port)
+            s.close()
+        return str(found)
+    got = [app(PROXIED, scan, a) for a in ("127.0.0.1", "::1")]
+    ok("P1", "nor does it find another by trying them all", got == ["[]", "[]"], got)
+
+    def look():
+        """The interfaces, the addresses and what a connection says of itself."""
+        out = [sorted(n for _, n in socket.if_nameindex())]
+        for f in (4, 6):
+            for a in (WEB[f], WEB[f]):
+                s = socket.create_connection((a, 443), 5)
+                out.append((s.getsockname()[0], s.getpeername()[:2], s.getsockopt(socket.SOL_SOCKET, socket.SO_MARK), s.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16)))
+        return repr(out)
+    got = app(PROXIED, look), app(WECHAT, look)
+    ok("P2", "one that goes by the proxy sees what one sees that goes directly", got[0] == got[1] and "wlan0" in got[0] + "wlan0" and me(4) in got[0], got)
+    bpfroute("stop")
+    without = app(PROXIED, look)
+    ok("P2", "and what it sees without this program", without == got[0], (without, got[0]))
+    start()
+    usable()
+    names = [socket.if_nameindex()]
+    ok("P3", "there is no interface of a VPN", not [n for n in names[0] if n[1].startswith(("tun", "ppp", "wg", "utun")) and n[1] != "tunl0"], names)
+
+
 LISTS = CONF.replace("""	domain cn { cn.example }
 """, """	domain cn { cn.example }
 	app straight { file(straight.list) }
@@ -1477,6 +1529,10 @@ def managed():
     return asked("server", "set", input=server_is())[0] == 0 and asked("start")[0] == 0 and usable()
 
 
+def port_in(text):
+    return int(re.search(r"\tport = (\d+)\n", text).group(1))
+
+
 @case("G1")
 def first_time():
     clean()
@@ -1533,7 +1589,8 @@ def adopted():
     text = open(HOME + "/bpfroute.conf").read()
     at = [text.find("\t" + l + "\n") for l in FIXED]
     ok("G2", "the rules stand in their order", -1 not in at and at == sorted(at) and "\tfinal -> proxy\n" in text, text)
-    ok("G2", "what it said besides is there", all(l in text for l in ("uplink = wlan*, rmnet_data*, v4-*\n", "dns-cache = 1024", "port = 34685", "dns = 1.1.1.1:53", "server = ss.example")), text)
+    ok("G2", "what it said besides is there", all(l in text for l in ("uplink = wlan*, rmnet_data*, v4-*\n", "dns-cache = 1024", "dns = 1.1.1.1:53", "server = ss.example")), text)
+    ok("G2", "but for the port, which nobody can know", 32768 <= port_in(text) <= 60999 and port_in(text) != 34685, text)
     ok("G2", "each app is where it was", asked("routes")[1][0]["default"] == "proxy" and sorted((a["app"], a["route"]) for a in asked("routes")[1][0]["apps"]) == sorted(want), asked("routes"))
     ok("G2", "the key has moved", asked("server")[1][0]["key"] == "app" and not os.path.exists(HOME + "/vps.key") and open(APP_KEY).read() == KEY + "\n")
     ok("G2", "the file before is kept", open(HOME + "/bpfroute.conf.old").read() == PHONE)
@@ -1600,7 +1657,7 @@ def another_server():
     write(HOME + "/bpfroute.conf", text)
     r = asked("server", "set", input=server_is(SERVER[4], 8443, other))
     now = open(HOME + "/bpfroute.conf").read()
-    ok("G4", "another one is taken, and only it is changed in the file", r == (0, []) and now == text.replace("server = ss.example", f"server = {SERVER[4]}") and open(APP_KEY).read() == other + "\n", (r, now))
+    ok("G4", "another one is taken, and only it is changed in the file", r == (0, []) and now == text.replace("server = ss.example", f"server = {SERVER[4]}").replace(f"port = {port_in(text)}", f"port = {port_in(now)}") and open(APP_KEY).read() == other + "\n", (r, now))
     wait_for("the client", lambda: 0 not in parts())
     got = app(PROXIED, tcp, WEB[4], 443, 5, 2)
     s = wait_for("the state", lambda: state()["server"] == "silent", 12) and state()

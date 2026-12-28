@@ -654,6 +654,27 @@ int uplink_ip(struct __sk_buff *skb)
 
 /* ---- the sockets that take what stays here ---- */
 
+/* What is not judged finds what listens at an address of this phone, but not what
+ * this program listens on, which is there for what is judged alone: for others the
+ * port is as one that nobody has.
+ */
+static __always_inline int to_others(struct bpf_sk_lookup *ctx)
+{
+	__u32 place = SOCKET_OF(OUT_RELAY, ctx->protocol == IPPROTO_UDP);
+	__u16 port = ctx->local_port;
+	struct bpf_sock *sk;
+	bool own;
+
+	if (bpf_map_lookup_elem(&proxy_ports, &port))
+		return SK_DROP;
+	sk = bpf_map_lookup_elem(&proxy_socks, &place);
+	if (!sk)
+		return SK_PASS;
+	own = sk->src_port == port;
+	bpf_sk_release(sk);
+	return own ? SK_DROP : SK_PASS;
+}
+
 SEC("sk_lookup")
 int to_socket(struct bpf_sk_lookup *ctx)
 {
@@ -683,13 +704,13 @@ int to_socket(struct bpf_sk_lookup *ctx)
 	if (there ? ctx->ingress_ifindex == LOOPBACK_IFINDEX :
 		    ctx->ingress_ifindex != LOOPBACK_IFINDEX ||
 			    addr_is_local(&key.daddr))
-		return SK_PASS;
+		return to_others(ctx);
 	key.sport = ctx->remote_port;
 	key.dport = bpf_htons(port);
 	key.proto = ctx->protocol;
 	f = bpf_map_lookup_elem(&flows, &key);
 	if (there && (!f || f->out != OUT_RELAY))
-		return SK_PASS;
+		return to_others(ctx);
 	if (!f || f->config != cfg.id || f->out > OUT_RELAY) {
 		count(STAT_NO_FLOW);
 		return SK_DROP;

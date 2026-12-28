@@ -4,6 +4,7 @@
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +53,6 @@ const char *managed_list(int list)
 /* What a new file has that the one before does not say. */
 #define UPLINKS "wlan*, rmnet_data*, v4-*, eth*"
 #define PRIVATE "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
-#define PROXY_PORT 34685
 #define CACHE 4096
 
 /* What the network itself is asked with, and calls. These have numbers of apps. */
@@ -221,6 +221,25 @@ static void put_resolvers(FILE *f, const struct conf_out *o, const char *other)
 	fputc('\n', f);
 }
 
+/* For the client. One that is known could be looked for by an app: the port is as one
+ * that nobody has, but it cannot be bound. The kernel picks from the same range for
+ * every connection.
+ */
+static const char *a_port(void)
+{
+	struct sockaddr_in6 at = { .sin6_family = AF_INET6 };
+	socklen_t len = sizeof(at);
+	static char text[8];
+	int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+	if (fd < 0 || bind(fd, (const void *)&at, sizeof(at)) ||
+	    getsockname(fd, (void *)&at, &len))
+		die("no port: %s", strerror(errno));
+	close(fd);
+	snprintf(text, sizeof(text), "%u", ntohs(at.sin6_port));
+	return text;
+}
+
 char *managed_new(const struct conf *was, const struct server *server,
 		  bool proxy)
 {
@@ -252,9 +271,8 @@ char *managed_new(const struct conf *was, const struct server *server,
 		"\t}\n\t" OUT_PROXY " {\n\t\ttype = shadowsocks\n"
 		"\t\tserver = %s\n\t\tserver_port = %s\n"
 		"\t\tserver_resolver = " OUT_DIRECT "\n\t\tkey = %s\n"
-		"\t\tport = %u\n",
-		server->host, server->port, server->key,
-		p ? p->port : PROXY_PORT);
+		"\t\tport = %s\n",
+		server->host, server->port, server->key, a_port());
 	put_resolvers(f, p, "1.1.1.1");
 	fputs("\t}\n}\n\nset {\n\tipset private {", f);
 	put_private(f, was);
@@ -320,6 +338,7 @@ char *managed_edit(char *text, const struct server *server, bool proxy)
 		text = put(text, "outbound", OUT_PROXY, "server_port",
 			   server->port);
 		text = put(text, "outbound", OUT_PROXY, "key", server->key);
+		text = put(text, "outbound", OUT_PROXY, "port", a_port());
 	}
 	return put(text, "route", NULL, "final",
 		   proxy ? OUT_PROXY : OUT_DIRECT);
