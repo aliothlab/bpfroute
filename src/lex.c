@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lex.h"
+#include "platform.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/strscpy.h"
@@ -161,6 +162,16 @@ void lex_close_block(void)
 	lex_end_line();
 }
 
+bool lex_exists(const char *what, const char *name)
+{
+	const struct missing *m;
+
+	for (m = missing; m->name; m++)
+		if (!strcmp(m->what, what) && !strcmp(m->name, name))
+			return false;
+	return true;
+}
+
 static void __noreturn unknown_key(const char *what, const struct key *keys,
 				   size_t n)
 {
@@ -168,7 +179,7 @@ static void __noreturn unknown_key(const char *what, const struct key *keys,
 	size_t i, len = 0;
 
 	for (i = 0; i < n && len < sizeof(names); i++)
-		if (!keys[i].now)
+		if (!keys[i].now && lex_exists(what, keys[i].name))
 			len += snprintf(names + len, sizeof(names) - len,
 					"%s%s", len ? ", " : "", keys[i].name);
 	lex_fail("unknown key '%s' in %s, expected %s", lex_token(), what,
@@ -184,7 +195,7 @@ unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
 	while (!lex_closed()) {
 		for (i = 0; i < n && !lex_is(keys[i].name); i++)
 			;
-		if (i == n)
+		if (i == n || !lex_exists(what, keys[i].name))
 			unknown_key(what, keys, n);
 		if (keys[i].now)
 			lex_fail("%s is now %s", keys[i].name, keys[i].now);

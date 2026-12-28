@@ -48,6 +48,8 @@ struct conf_out {
 	char *key;
 	int ndns;
 	struct endpoint dns[DNS_MAX];
+	/* a query goes to the resolver that it was sent to */
+	bool original;
 };
 
 /* Listens on every address if it has none. 0.0.0.0 is every one of IPv4 and ::
@@ -64,6 +66,20 @@ struct conf_in {
 
 struct id_bits {
 	__u32 id;
+	__u64 bits;
+};
+
+/* the users from this one to that */
+struct range_bits {
+	__u32 from;
+	__u32 to;
+	__u64 bits;
+};
+
+/* user: of the numbers that Android gives to people, or -1 for all of them */
+struct app_bits {
+	char *name;
+	int user;
 	__u64 bits;
 };
 
@@ -133,6 +149,8 @@ struct conf {
 	/* these, and the names of ifs, may end in a * */
 	char (*lans)[IF_NAMESIZE];
 	size_t nlans;
+	char (*uplinks)[IF_NAMESIZE];
+	size_t nuplinks;
 
 	struct conf_out outs[OUT_MAX];
 	int nouts;
@@ -148,6 +166,10 @@ struct conf {
 	size_t nuids;
 	struct id_bits *gids;
 	size_t ngids;
+	struct range_bits *ranges;
+	size_t nranges;
+	struct app_bits *apps;
+	size_t napps;
 	struct proc_bits *procs;
 	size_t nprocs;
 	struct unit_bits *units;

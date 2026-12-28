@@ -21,6 +21,8 @@
 
 #define RULE_TEXT 120
 #define VALUES_MAX 1024
+/* UserHandle.java: a user has this many numbers for apps, in 32 bits with sign */
+#define USER_MAX (0x7fffffff / 100000)
 
 struct set {
 	char name[SET_NAME];
@@ -214,6 +216,48 @@ static void add_skuid(const char *v, __u64 bit)
 static void add_skgid(const char *v, __u64 bit)
 {
 	add_id(&into->gids, &into->ngids, group_id(v), bit);
+}
+
+/* a number, a name, or two numbers with a dash between them */
+static void add_uid(const char *v, __u64 bit)
+{
+	struct range_bits *range = array_push(into->ranges, into->nranges);
+	char first[WORD_MAX], *dash;
+
+	snprintf(first, sizeof(first), "%s", v);
+	dash = strchr(first, '-');
+	if (dash) {
+		*dash++ = '\0';
+		if (!parse_number(first, &range->from) ||
+		    !parse_number(dash, &range->to) || range->from > range->to)
+			lex_fail("%s: not a user or a range of users", v);
+	} else {
+		range->from = user_id(v);
+		range->to = range->from;
+	}
+	range->bits = bit;
+}
+
+/* Of the app whether it is there or not: it may be installed later. */
+static void add_app(const char *v, __u64 bit)
+{
+	static const char letters[] =
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
+	struct app_bits *app = array_push(into->apps, into->napps);
+	size_t n = strspn(v, letters);
+	__u32 user;
+
+	app->user = -1;
+	if (!n || (v[n] && v[n] != '@'))
+		lex_fail("%s: not the name of a package", v);
+	if (v[n]) {
+		if (!parse_number(v + n + 1, &user) || user > USER_MAX)
+			lex_fail("%s: not the number of a user after @", v);
+		app->user = user;
+	}
+	app->name = lex_strdup(v);
+	app->name[n] = '\0';
+	app->bits = bit;
 }
 
 static void add_proc(const char *v, __u64 bit)
@@ -433,6 +477,8 @@ enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 enum {
 	SKUID,
 	SKGID,
+	UID,
+	APP,
 	PROC,
 	UNIT,
 	IIFNAME,
@@ -455,6 +501,8 @@ static const struct kind {
 } kinds[NKINDS] = {
 	[SKUID] = { "skuid", A_PROGRAM, add_skuid },
 	[SKGID] = { "skgid", A_PROGRAM, add_skgid },
+	[UID] = { "uid", A_PROGRAM, add_uid },
+	[APP] = { "app", A_PROGRAM, add_app },
 	[PROC] = { "proc", A_PROGRAM, add_proc },
 	[UNIT] = { "unit", A_PROGRAM, add_unit },
 	[IIFNAME] = { "iifname", A_DEVICE, add_iifname },
@@ -565,7 +613,7 @@ static struct way read_condition(bool dns)
 
 	for (kind = 0; kind < NKINDS && !lex_is(kinds[kind].name); kind++)
 		;
-	if (kind == NKINDS)
+	if (kind == NKINDS || !lex_exists("condition", kinds[kind].name))
 		lex_fail("unknown condition '%s'", lex_token());
 	if (dns && kind == DOMAIN)
 		lex_fail("domain() is not known before a query is hijacked");

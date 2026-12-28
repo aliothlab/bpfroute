@@ -20,6 +20,7 @@
 #include "hosts.h"
 #include "lex.h"
 #include "parse.h"
+#include "platform.h"
 #include "rule.h"
 #include "value.h"
 #include "lib/compiler.h"
@@ -255,6 +256,35 @@ static void check_lan(const char *s)
 	}
 }
 
+/* The interfaces that lead to the network. */
+static void read_uplink(void *to)
+{
+	size_t i;
+
+	(void)to;
+	lex_one_value();
+	for (;;) {
+		if (lex.tok != T_WORD)
+			lex_fail("expected the name of an interface");
+		check_ifname(lex.word, true);
+		if (conf_ifname_matches(lex.word, "lo"))
+			lex_fail("%s: lo cannot be specified in uplink",
+				 lex.word);
+		for (i = 0; i < into->nuplinks; i++)
+			if (!strcmp(into->uplinks[i], lex.word))
+				lex_fail("duplicate %s", lex.word);
+		if (into->nuplinks == LAN_MAX)
+			lex_fail("more than %d interfaces in uplink", LAN_MAX);
+		strscpy(*array_push(into->uplinks, into->nuplinks), lex.word,
+			sizeof(*into->uplinks));
+		lex_next();
+		if (lex.tok != T_COMMA)
+			break;
+		lex_next();
+	}
+	lex_end_line();
+}
+
 /* The interfaces whose devices have this machine as their router. */
 static void read_lan(void *to)
 {
@@ -318,6 +348,7 @@ static const struct key global_keys[] = {
 	KEY("not-ready", read_not_ready, struct conf, not_ready_reject),
 	KEY("log-level", read_log_level, struct conf, log_level),
 	KEY("lan", read_lan, struct conf, lans),
+	KEY("uplink", read_uplink, struct conf, uplinks),
 	KEY("dns-cache", read_dns_cache, struct conf, dns_cache),
 	KEY_TO_ALL("mark", read_marks),
 	KEY_TO_ALL("rule", read_rule_numbers),
@@ -462,12 +493,12 @@ static void read_type(void *to)
 	struct conf_out *o = to;
 
 	lex_one_value();
-	o->tproxy = lex_is("tproxy");
+	o->tproxy = lex_is("tproxy") && lex_exists("type", "tproxy");
 	o->shadowsocks = lex_is("shadowsocks");
 	if (!lex_is("direct") && !o->tproxy && !o->shadowsocks)
-		lex_fail(
-			"unknown type '%s', expected direct, tproxy, shadowsocks",
-			lex.word);
+		lex_fail("unknown type '%s', expected direct, %sshadowsocks",
+			 lex.word,
+			 lex_exists("type", "tproxy") ? "tproxy, " : "");
 	lex_next();
 	lex_end_line();
 }
@@ -498,6 +529,9 @@ static void read_resolvers(void *to)
 			lex_fail("expected a resolver's address");
 		if (!strcmp(lex.word, "none")) {
 			none = true;
+		} else if (!strcmp(lex.word, "original") &&
+			   lex_exists("dns", "original")) {
+			o->original = true;
 		} else {
 			if (o->ndns == DNS_MAX)
 				lex_fail("more than %d resolvers", DNS_MAX);
@@ -509,8 +543,9 @@ static void read_resolvers(void *to)
 			break;
 		lex_next();
 	}
-	if (none && o->ndns)
-		lex_fail("none cannot be specified with other values");
+	if (none + o->original + !!o->ndns > 1)
+		lex_fail("%s cannot be specified with other values",
+			 none ? "none" : "original");
 	lex_end_line();
 }
 
@@ -672,6 +707,9 @@ static void read_outbound(struct conf_out *o)
 	lex_open_block();
 	check_keys(o, lex_read_keys("outbound", out_keys, ARRAY_SIZE(out_keys),
 				    o));
+	if (o->original && o->port)
+		lex_fail("outbound %s: dns = original takes one of type direct",
+			 o->name);
 	if (o->shadowsocks) {
 		o->owned = true;
 		into->client_uid = user_id(CLIENT_USER);
@@ -705,12 +743,12 @@ static void find_resolver(struct conf_out *o)
 		lex_fail(
 			"outbound %s: server_resolver: outbound %s is not of type direct",
 			o->name, r->name);
-	if (!r->ndns)
+	if (!r->ndns && !r->original)
 		lex_fail(
 			"outbound %s: server_resolver: outbound %s has dns = none",
 			o->name, r->name);
 	r->used = true;
-	if (o->host)
+	if (o->host && r->ndns)
 		into->resolves = true;
 }
 
@@ -779,9 +817,25 @@ static int find_section(void)
 {
 	int i;
 
-	for (i = 0; i < NSECTIONS && !lex_is(sections[i].name); i++)
-		;
+	for (i = 0; i < NSECTIONS; i++)
+		if (lex_is(sections[i].name) &&
+		    lex_exists("section", sections[i].name))
+			break;
 	return i;
+}
+
+static void __noreturn unknown_section(void)
+{
+	char names[WORD_MAX] = "";
+	size_t len = 0;
+	int i;
+
+	for (i = 0; i < NSECTIONS; i++)
+		if (lex_exists("section", sections[i].name))
+			len += snprintf(names + len, sizeof(names) - len,
+					"%s%s", len ? ", " : "",
+					sections[i].name);
+	lex_fail("unknown section '%s', expected %s", lex.word, names);
 }
 
 /* which sections the file has, each once and in their order */
@@ -799,9 +853,7 @@ static unsigned int scan_sections(void)
 		} else if (lex.tok == T_WORD && !depth) {
 			section = find_section();
 			if (section == NSECTIONS)
-				lex_fail(
-					"unknown section '%s', expected global, inbound, outbound, set, dns, route",
-					lex.word);
+				unknown_section();
 			if (seen & 1u << section)
 				lex_fail("duplicate section %s", lex.word);
 			if (section < last)
@@ -967,7 +1019,7 @@ static void log_summary(void)
 		pr_info("inbound %s: shadowsocks, %s", in->name.s, at);
 	}
 	for (o = into->outs; o < into->outs + into->nouts; o++) {
-		resolvers[0] = '\0';
+		strcpy(resolvers, o->original ? "original" : "none");
 		for (i = 0, n = 0; i < o->ndns; i++) {
 			endpoint_text(text, &o->dns[i].ip, o->dns[i].port);
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,
@@ -977,16 +1029,15 @@ static void log_summary(void)
 			outbound_log(LOG_INFO, o->name,
 				     "%s, port %u, resolvers: %s",
 				     o->tproxy ? "tproxy" : "shadowsocks",
-				     o->port, n ? resolvers : "none");
+				     o->port, resolvers);
 		else if (o->oifname[0])
 			outbound_log(
 				LOG_INFO, o->name,
 				"direct, oifname %s, mark %#x, table %u, resolvers: %s",
-				o->oifname, o->mark, o->table,
-				n ? resolvers : "none");
+				o->oifname, o->mark, o->table, resolvers);
 		else
 			outbound_log(LOG_INFO, o->name, "direct, resolvers: %s",
-				     n ? resolvers : "none");
+				     resolvers);
 	}
 	pr_info("%s: %d outbounds, %d route rules, %d dns rules, %zu prefixes, %zu domains",
 		lex.path, into->nouts, into->nroutes, into->ndns, into->nnets,
@@ -1027,6 +1078,7 @@ void conf_read(const char *file, struct conf *c)
 
 	memset(c, 0, sizeof(*c));
 	c->log_level = LOG_INFO;
+	platform_defaults(c);
 	c->digest = 0xcbf29ce484222325ull;
 	conf_note_text(c, text, strlen(text));
 	into = c;

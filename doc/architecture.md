@@ -33,7 +33,7 @@
 | 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 表的读写、钉住的名字、挂载点、内核的钩子、netlink、计数、一个出站现在为什么不通、子进程 | `link` → `map` `pin` |
 | 3 | `table` | 把配置里的地址排成内核查的表 | |
-| 3 | `parse` `rule` `domain` `value` `lex` | 读配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
+| 3 | `parse` `rule` `domain` `value` `lex` `platform` | 读配置文件 | `parse` → `lex` `platform` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex`；`lex` → `platform` |
 | 2 | `conf` | 配置读好之后的样子，谁都从这里问 | |
 | 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 只算，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
 | 1 | `lib/` | 两个程序都要的：日志，事件循环和定时器 | 互相 |

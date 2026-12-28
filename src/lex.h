@@ -79,6 +79,9 @@ struct key {
 #define KEY_TO_ALL(name, read) { name, read, 0, NULL }
 #define OLD_KEY(name, now) { name, NULL, 0, now }
 
+/* Whether this system has the word: see platform.h. */
+bool lex_exists(const char *what, const char *name);
+
 /* Reads the keys of an open block, and says which were there: a bit for each, by
  * its place in the table. what: the block, for the messages.
  */

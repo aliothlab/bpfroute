@@ -108,6 +108,8 @@ test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
 			 src/records.c src/stats.c src/lib/log.c
 test/unit/upstream-check test/unit/answers-check: LDLIBS = -lbpf
 
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check test/unit/rule-check: src/platform.c
+
 # these include what they check
 test/unit/records-check: INCLUDED = src/records.c
 test/unit/upstream-check: INCLUDED = src/upstream.c
