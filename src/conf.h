@@ -196,6 +196,7 @@ struct conf {
 	size_t nports;
 	struct unix_bits *unixes;
 	size_t nunixes;
+	__u64 essential; /* the bit of system(essential) */
 
 	/* The names from their last letter to their first, sorted, so that one
 	 * begins as the one before it does. Each is the number of its class, how

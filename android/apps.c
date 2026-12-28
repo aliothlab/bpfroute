@@ -334,7 +334,8 @@ void apps_check(const struct conf *c)
 	for (a = c->apps; a < c->apps + c->napps; a++) {
 		for (b = c->apps; b < a && strcmp(b->name, a->name); b++)
 			;
-		if (b < a)
+		/* what system(essential) names need not be there */
+		if (b < a || a->bits == c->essential)
 			continue;
 		s = (struct sharing){ .name = a->name, .conf = c, .app = a };
 		if (!apps_installed(find_number, &s)) {

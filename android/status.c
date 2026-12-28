@@ -122,11 +122,6 @@ static enum known has_network(void)
 	return found ? YES : NO;
 }
 
-/* So many connections without an answer after one that had one: a single app may have
- * asked for something that does not answer.
- */
-#define SILENT_TIMES 3
-
 static const char *server_state(const struct facts *facts)
 {
 	int fd = bpf_obj_get(CONFIG_DIR "/health");
@@ -147,7 +142,7 @@ static const char *server_state(const struct facts *facts)
 	}
 	if (h.unreachable > h.answered && h.unreachable >= h.silent)
 		return "unreachable";
-	if (h.silent > h.answered && (!h.answered || h.nsilent >= SILENT_TIMES))
+	if (connections_silent(&h))
 		return "silent";
 	return h.answered ? "ok" : NULL;
 }

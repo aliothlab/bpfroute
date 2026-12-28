@@ -25,6 +25,8 @@ const char *const list_words[LISTS] = { "block", "lan-only", "direct",
 /* AID_DNS, as netd: it tries encrypted queries first, see README.md */
 #define DNS_REJECT_TEXT "uid(1051) && dport(853, 443) -> reject"
 #define LAN_TEXT "daddr(@private) -> " OUT_DIRECT
+#define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
+/* what stood there until v0.1.0-171, as the last one */
 #define SYSTEM_TEXT "uid(0-9999) -> " OUT_DIRECT
 
 /* the rules, in their order; final comes after them */
@@ -35,10 +37,10 @@ static const struct {
 	{ "app(@block) -> reject", RULE_APP },
 	{ "app(@lan-only) -> lan-only", RULE_APP },
 	{ DNS_REJECT_TEXT, RULE_DNS },
+	{ EXEMPT_TEXT, RULE_EXEMPT },
 	{ LAN_TEXT, RULE_LAN },
 	{ "app(@direct) -> " OUT_DIRECT, RULE_APP },
 	{ "app(@proxy) -> " OUT_PROXY, RULE_APP },
-	{ SYSTEM_TEXT, RULE_SYSTEM },
 };
 #define SHAPE (ARRAY_SIZE(shape))
 
@@ -55,8 +57,8 @@ const char *managed_list(int list)
 #define PRIVATE "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 #define CACHE 4096
 
-/* What the network itself is asked with, and calls. These have numbers of apps. */
-static const char *const needs_direct[] = {
+/* What this program itself had put on the list for direct until v0.1.0-171. */
+static const char *const was_needed[] = {
 	"com.google.android.captiveportallogin",
 	"com.android.captiveportallogin",
 	"com.qualcomm.qti.cne",
@@ -105,19 +107,35 @@ int managed_kind(const struct conf *c, int route, int *set)
 	return RULE_CONF;
 }
 
-bool managed(const struct conf *c)
+/* before: as it was until v0.1.0-171 */
+static bool shaped(const struct conf *c, bool before)
 {
 	const int proxy = conf_find_out(c, OUT_PROXY),
 		  direct = conf_find_out(c, OUT_DIRECT);
 	const __u8 last = c->routes[c->nroutes - 1].out;
+	const char *text;
 	size_t next = 0;
 	int i;
 
-	for (i = 0; i < c->nroutes && next < SHAPE; i++)
-		next += same(c->route_text[i], shape[next].text);
-	return next == SHAPE && proxy >= 0 && c->outs[proxy].shadowsocks &&
-	       direct >= 0 && !c->outs[direct].port &&
-	       (last == proxy || last == direct);
+	for (i = 0; i < c->nroutes && next < SHAPE + before; i++) {
+		if (before && shape[next].kind == RULE_EXEMPT)
+			next++;
+		text = next < SHAPE ? shape[next].text : SYSTEM_TEXT;
+		next += same(c->route_text[i], text);
+	}
+	return next == SHAPE + before && proxy >= 0 &&
+	       c->outs[proxy].shadowsocks && direct >= 0 &&
+	       !c->outs[direct].port && (last == proxy || last == direct);
+}
+
+bool managed(const struct conf *c)
+{
+	return shaped(c, false);
+}
+
+bool managed_before(const struct conf *c)
+{
+	return shaped(c, true);
 }
 
 int managed_server(const struct conf *c)
@@ -148,7 +166,7 @@ static bool only_apps(const struct conf *c, __u64 match)
 {
 	size_t i;
 
-	if (!match || match & (match - 1))
+	if (!match || match & (match - 1) || match == c->essential)
 		return false;
 	for (i = 0; i < c->napps; i++)
 		if (c->apps[i].bits & match)
@@ -189,6 +207,7 @@ bool managed_can(const struct conf *c)
 		if (kind == RULE_FINAL ?
 			    c->routes[i].out == OUT_REJECT :
 			    kind == RULE_CONF &&
+				    !same(c->route_text[i], SYSTEM_TEXT) &&
 				    !only_apps(c, c->routes[i].match))
 			return false;
 	}
@@ -344,11 +363,53 @@ char *managed_edit(char *text, const struct server *server, bool proxy)
 		   proxy ? OUT_PROXY : OUT_DIRECT);
 }
 
+/* Line for line: others may stand between those that change. */
+char *managed_renewed(const char *text)
+{
+	char *with = NULL, *line;
+	size_t size, len;
+	FILE *f = open_memstream(&with, &size);
+	bool old;
+
+	if (!f)
+		die("out of memory");
+	for (; *text; text += len) {
+		len = strcspn(text, "\n");
+		line = strndup(text + strspn(text, " \t"),
+			       len - strspn(text, " \t"));
+		if (!line)
+			die("out of memory");
+		len += text[len] == '\n';
+		old = same(line, SYSTEM_TEXT);
+		if (!old)
+			fwrite(text, 1, len, f);
+		if (same(line, DNS_REJECT_TEXT))
+			fputs("\t" EXEMPT_TEXT "\n", f);
+		free(line);
+	}
+	if (fclose(f))
+		die("out of memory");
+	return with;
+}
+
 struct importing {
 	void (*each)(void *ctx, int list, const char *name, int user);
 	void *ctx;
 	int list;
+	bool before; /* it is of a version that had was_needed */
 };
+
+static bool of_before(const struct importing *to, const char *name)
+{
+	size_t i;
+
+	if (!to->before || to->list != LIST_DIRECT)
+		return false;
+	for (i = 0; i < ARRAY_SIZE(was_needed); i++)
+		if (!strcmp(was_needed[i], name))
+			return true;
+	return false;
+}
 
 /* The directories of the users of the phone, which can be read before the first one
  * has unlocked it: Environment.getDataUserDeDirectory().
@@ -362,6 +423,8 @@ static void import(void *ctx, const struct app_bits *app)
 	char path[400];
 	DIR *users;
 
+	if (of_before(to, app->name))
+		return;
 	if (app->user >= 0) {
 		to->each(to->ctx, to->list, app->name, app->user);
 		return;
@@ -381,30 +444,24 @@ static void import(void *ctx, const struct app_bits *app)
 		closedir(users);
 }
 
-static void import_needed(void *ctx, const char *name, __u32 uid)
-{
-	const struct importing *to = ctx;
-	size_t i;
-
-	(void)uid;
-	for (i = 0; i < ARRAY_SIZE(needs_direct); i++)
-		if (!strcmp(needs_direct[i], name))
-			to->each(to->ctx, LIST_DIRECT, name, 0);
-}
-
 void managed_import(const struct conf *was,
 		    void (*each)(void *ctx, int list, const char *name,
 				 int user),
 		    void *ctx)
 {
 	struct importing to = { .each = each, .ctx = ctx };
+	struct app_set set = {};
 	const struct rule *r;
 	size_t i;
 
-	if (!was) {
-		apps_installed(import_needed, &to);
-		return;
+	for (; !was && to.list < LISTS; to.list++) {
+		set.file = (char *)managed_list(to.list);
+		apps_in(&set, import, &to);
 	}
+	if (!was)
+		return;
+	for (i = 0; i < (size_t)was->nroutes; i++)
+		to.before |= same(was->route_text[i], SYSTEM_TEXT);
 	for (r = was->routes; r < was->routes + was->nroutes; r++) {
 		if (!only_apps(was, r->match))
 			continue;

@@ -83,7 +83,7 @@ git diff --stat $(git merge-base main android) android -- src
 | `dns.c` 分出 `relay` | 查询怎样到转发器、怎样知道是谁问的，两边完全不同；问什么、答什么一样 |
 | `fill.c` 分出 `dest` | 目的地的表一样，来源的表不一样 |
 | `reject.h` 的一部分移到 `lan.bpf.c` | 拒绝的包怎样写一样，送给谁不一样 |
-| `conf` `rule` `lex` `value` 加 `platform` | `app()` 和放在文件里的名单、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有；密钥可以是 App 的文件，手机解锁之前读不到时先不服务走代理的 |
+| `conf` `rule` `lex` `value` 加 `platform` | `app()` 和放在文件里的名单、`uid()`、`system(essential)`、`uplink`、`dns = original`，以及哪些写法在这个系统没有；密钥可以是 App 的文件，手机解锁之前读不到时先不服务走代理的 |
 | `cache` | `dns = original` 时，不同网络的回答分开放 |
 | `child` `shadowsocks` `ss/conf` | 重新加载不等待；服务器的地址由守护进程告诉客户端 |
 | `ss/confine.c` | 手机的内核没有 landlock；它的 C 库退出时要 `mprotect` |
@@ -92,7 +92,7 @@ git diff --stat $(git merge-base main android) android -- src
 
 ## 改给 App 的接口
 
-App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。删掉或改变已有的，`v` 加一，两边一起改。
+App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。0.1.0 发布以后，删掉或改变已有的，`v` 加一，两边一起改。
 
 ## 给人看的文字
 
@@ -108,6 +108,8 @@ Android 升级大版本时逐条对照新的源码：
 | --- | --- | --- |
 | 标记的 21 位没有人用 | `bpf/android.h` 的 `MARK` | `system/netd` 的 `Fwmark.h` |
 | `netd` 的规则从 10000 开始 | `PRIORITY` | `RouteController.h` |
+| 每个网络一条优先级 16000 的规则，标记是网络编号加 0x10000，只许系统用的再加 0xc0000；默认网络另有一条 31000 的；路由表是接口号加 1000 | `nets.c`、`bpf/android.h` 的 `MARK_CHOSEN` 等 | `Fwmark.h`、`RouteController.cpp` 的 `modifyExplicitNetworkRule()`、`modifyDefaultNetwork()` |
+| 通话、短信、XCAP 用的网络只许系统使用；检查网络的进程是用户号 1073，464XLAT 是 1029 | `platform.c` 的 `essential`、`for_other_network()` | `NetworkCapabilities.java` 的 `RESTRICTED_CAPABILITIES`、`android_filesystem_config.h` |
 | 用户号怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
 | 移动数据的网卡上，高通的 `qcom_qos_reset_POSTROUTING`、`qcom_qos_filter_POSTROUTING` 把数据包的标记改成 0 或承载的编号，所以属于哪个网络要看套接字的标记 | `bpf/android.bpf.c` 的 `network_of()`、`test/qos.bpf.c` | 小米 15 的 `iptables -t mangle -S` |

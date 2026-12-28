@@ -18,6 +18,16 @@ struct missing {
 
 extern const struct missing missing[];
 
+/* What system(essential) means besides what the programs of this system see in a
+ * packet: any of these conditions, each with one value. The list ends as that one.
+ */
+struct essential {
+	const char *condition;
+	const char *value;
+};
+
+extern const struct essential essential[];
+
 /* Whether a file with a key may belong to this user, besides root and who runs this. */
 bool platform_owns_key(__u32 uid);
 /* Whether this file with a key may come later. Until then nobody is served by the

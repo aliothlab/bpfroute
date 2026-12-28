@@ -17,6 +17,7 @@
 #include "link.h"
 #include "map.h"
 #include "net.h"
+#include "nets.h"
 #include "nl.h"
 #include "publish.h"
 #include "routing.h"
@@ -240,8 +241,12 @@ static void on_netlink(struct nlmsghdr *h)
 		/* so netd makes a network the default, which may have been there
 		 * for long: RouteController::modifyDefaultNetwork()
 		 */
+		nets_read();
 		if (on_change)
 			on_change();
+		break;
+	case RTM_DELRULE:
+		nets_read();
 		break;
 	}
 }
@@ -275,6 +280,8 @@ static void on_lost(void)
 void net_read(void)
 {
 	addrs_read(on_netlink);
+	/* before a program is on an interface: it goes by this */
+	nets_read();
 	read_links();
 }
 

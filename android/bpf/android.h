@@ -11,9 +11,22 @@
  * the ones below, and says that this one is free: Fwmark.h in system/netd.
  */
 #define MARK 0x200000
+/* What netd puts into the mark of a socket: the number of its network, that it was
+ * chosen by who made the socket and is not the default one, and that who did so may
+ * use the networks that only the system may. A rule for such a network asks for the
+ * same bits. The number of the network of those who are connected to this phone is
+ * 99: INetd.aidl.
+ */
+#define MARK_NETWORK 0xffff
+#define MARK_CHOSEN 0x10000
+#define MARK_SYSTEM 0xc0000
+/* RouteController.h: the rules of a network that was chosen, and of the default one */
+#define PRIORITY_CHOSEN 16000
+#define PRIORITY_DEFAULT 31000
 /* before every rule of netd's, the first of which is at 10000: RouteController.h */
 #define PRIORITY 9000
 /* netd gives an interface the table of its number and 1000 */
+#define NETD_TABLES 1000
 #define TABLE 990
 
 /* UserHandle.java and Process.java: each user has this many numbers, of which
@@ -39,12 +52,19 @@
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
-#define SYSTEM 1000
+#define UID_SYSTEM 1000
 #define MEDIA 1013
 struct tag {
 	__u32 uid;
 	__u32 tag;
 };
+
+/* The networks by their number at netd's, and their interfaces by theirs. NET_OTHER:
+ * neither is it the default one, nor is it for the system alone.
+ */
+#define NET_OF(netid) (1u << 31 | (netid))
+enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
+#define NETS_MAX 256
 
 /* besides the outbounds: the relay for DNS */
 #define OUT_RELAY OUT_MAX
@@ -66,15 +86,17 @@ enum { CHOICE_INBOUND, CHOICE_LEAVES, CHOICE_TURNS };
 
 /* config: which configuration it is of. forced: a socket of the daemon, one more
  * than the outbound that whatever it sends leaves by. out: of a connection that
- * this device began.
+ * this device began. is: CHOICE_IS_*.
  */
 struct choice {
 	__u32 config;
 	__u8 way;
 	__u8 forced;
 	__u8 out;
-	__u8 pad;
+	__u8 is;
 };
+/* the condition system(essential) holds for it */
+#define CHOICE_IS_ESSENTIAL 1
 
 /* What was decided for two ends. A datagram is judged by it as long as it is of
  * the same socket, and the proxy's socket is found by it. For TCP it says what
@@ -89,7 +111,7 @@ struct flow_choice {
 	__u32 seen;
 	__u16 rule; /* RULE_MAX: none was asked */
 	__u8 out;
-	__u8 pad;
+	__u8 is; /* CHOICE_IS_ESSENTIAL */
 };
 
 /* A query as it was sent: the two ends, and the ID that it has over UDP. mark: the
@@ -138,7 +160,7 @@ enum {
 	RULE_APP,
 	RULE_DNS,
 	RULE_LAN,
-	RULE_SYSTEM,
+	RULE_EXEMPT,
 	RULE_FINAL,
 	RULE_OWN
 };

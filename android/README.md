@@ -70,13 +70,10 @@ dns {
 }
 
 route {
-	uid(1051) && dport(853, 443)        -> reject
-	uid(0-9999)                         -> direct
-	app(com.google.android.captiveportallogin, com.android.captiveportallogin) -> direct
-	app(com.qualcomm.qti.cne, vendor.qti.iwlan) -> direct
-	app(com.qti.phone, com.qti.xdivert, org.codeaurora.ims, com.qualcomm.qcrilmsgtunnel) -> direct
-	daddr(@private)                     -> direct
-	final                               -> proxy
+	uid(1051) && dport(853, 443) -> reject
+	system(essential)            -> direct
+	daddr(@private)              -> direct
+	final                        -> proxy
 }
 ```
 
@@ -87,20 +84,35 @@ route {
 | 写法 | 含义 |
 | --- | --- |
 | `uplink = 接口[, 接口]` | 通往网络的接口，必须写。`wlan*` 是 Wi‑Fi，`rmnet_data*` 是蜂窝，`v4-*` 是只有 IPv6 的蜂窝网里给 IPv4 用的那个。别的接口（别的 VPN、热点）不管 |
-| `not-ready = reject` | 手机启动后第一次加载成功之前，以及配置有错时，应用不能联网；系统自己的（电话、短信、adb）不受影响 |
+| `not-ready = reject` | 手机启动后第一次加载成功之前，以及配置有错时，应用和系统都不能联网，只有“不能走代理的”那几项照常，包括电话和短信；别人连进来的（adb）也照常 |
 | `dns = original` | 用手机当时那个网络自己的 DNS。只能写在 `direct` 类型的出站 |
 | `app(包名)` | 这个应用，每个用户的都算；`app(包名@0)` 只算主用户的，`app(包名@10)` 只算 10 号用户的。应用的广告沙盒算应用自己 |
 | `uid(号)` `uid(从-到)` | 用户号。系统自己的都在 10000 以下 |
+| `system(essential)` | 系统的流量里技术上不能走代理的，见下面 |
 
 手机上没有 `inbound` 段，也没有 `lan`、`monitor`、`skuid`、`skgid`、`proc`、`unit`、`smac`、`saddr`、`iifname`、`tproxy` 这些：它们说的是电脑或路由器上才有的东西。
 
 例子里有几行不要去掉：
 
 - `uid(1051) && dport(853, 443) -> reject`：1051 是系统的 DNS。“私人 DNS”在“自动”时，它先试加密查询；拒绝后立即改用普通查询，这样才知道是哪个应用问的哪个域名。
-- `uid(0-9999) -> direct`：系统自己的流量不使用代理。
-- `app(com.google.android.captiveportallogin, …)`：Wi‑Fi 的登录页。带谷歌服务的手机上是前一个名字，别的是后一个，`check` 会说另一个没有装，不用管。
-- `app(com.qualcomm.qti.cne, …)` 和 `app(com.qti.phone, …)`：高通芯片的手机上管通话和 Wi‑Fi 通话的系统组件，用户号在 10000 以上，上一行不包括它们。别的手机上 `check` 会说没有装，去掉就好。
+- `system(essential) -> direct`：没有它，电话、短信和 Wi‑Fi 登录会出问题。
+- `daddr(@private) -> direct`：局域网的设备。
 - `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
+
+### 不能走代理的
+
+程序不为任何应用预设去向：没有写到的都按 `final`，系统自己的也一样。只有下面这些例外，合在 `system(essential)` 里：
+
+| 什么 | 怎样认出来 | 走代理会怎样 |
+| --- | --- | --- |
+| 运营商专用网络里的流量：通话、短信、彩信、运营商的定位 | 系统为它单独选择了一个不是默认的网络。这个网络只许系统使用时，用户号不限；否则只算系统自己的（用户号小于 10000） | 那些服务器只在运营商自己的网络里，代理服务器到不了：VoLTE 通话、短信和彩信都不能用 |
+| Wi‑Fi 通话 | 去 500 和 4500 端口的 UDP（IKE 和 ESP），来自系统或有系统网络权限的组件；还有 `3gppnetwork.org` 下的域名 | 它自己就是一条到运营商的加密隧道，不少运营商按来源地址决定是否提供，从别的国家出去就不能用 |
+| 检查网络能不能用，Wi‑Fi 的登录页 | 用户号 1073，和两个登录页应用（带谷歌服务的是 `com.google.android.captiveportallogin`，别的是 `com.android.captiveportallogin`） | 需要登录的 Wi‑Fi 在登录前连不上代理服务器：查不出要登录，也打不开登录页。代理不通时，系统会以为整个网络都不能用而换掉它 |
+| 对时 | 去 123 端口的 UDP，来自系统 | 手机的时间和服务器相差 30 秒以上时，服务器拒绝所有连接。对时也走代理就再也对不准，代理一直不通 |
+| 对时要用的域名 | 平时按规则走代理。服务器没有回应，或者解锁前还没有密钥时，用户号 1000 的查询改用当时网络的 DNS | 同上。这时系统查询的域名当时的网络看得到，它的连接仍然不直接出去 |
+| 只有 IPv6 的蜂窝网里，IPv4 的转换 | 用户号 1029 | 它发出的是已经判断过的包，再判断一次就会绕回来 |
+
+代理客户端去服务器的连接、查询服务器的地址，不经过规则。用 `app(…) -> reject` 禁止某个组件时，这条规则在前面，禁止的算数。
 
 ### 按应用
 
@@ -128,7 +140,7 @@ route {
 - 排在最前面、只写了 `app()` 或 `uid()` 的 `reject` 什么都拦：互联网、局域网、多播、DNS 查询、别人连进来的。写在别的规则后面时，不拦链路本地地址和多播。
 - `lan-only` 只放行私有地址和局域网内的发现。它的 DNS 查询都拒绝，所以局域网的设备只能用 IP 地址或 `.local` 名称。家里的设备用公网 IPv6 地址时算互联网。它只能写在最前面。
 - 系统应用替它联网时，连接上有标记的也拦；没有标记的认不出来，比如推送、在浏览器里打开链接。
-- 不要对用户号小于 10000 的写这两种：1000 是整个系统，连对时也会断。
+- 用户号小于 10000 的也可以写，但 1000 是整个系统，对时也会断。
 
 也可以把名单放在一个文件里，每行一个包名，`#` 后面是说明。`set` 里写：
 

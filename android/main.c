@@ -53,14 +53,14 @@
 	"       bpfroute start|stop|reload|stat|flows|log|flush\n" \
 	"       bpfroute apps [set]"
 
-/* What holds until a configuration does: the system has its connections, for calls
- * and for the check whether there is a network, the apps have none.
+/* What holds until a configuration does: there are calls, messages and the check
+ * whether a network leads anywhere, and nothing else.
  */
 #define GUARD                                                            \
 	"global {\n\tuplink = wlan*, rmnet_data*, v4-*, eth*\n}\n"       \
 	"outbound {\n\tdirect {\n\t\ttype = direct\n\t\tdns = none\n\t}" \
 	"\n}\n"                                                          \
-	"route {\n\tuid(0-9999) -> direct\n\tfinal -> reject\n}\n"
+	"route {\n\tsystem(essential) -> direct\n\tfinal -> reject\n}\n"
 
 static struct conf in_use;
 
@@ -278,6 +278,7 @@ int main(int argc, char **argv)
 		service_run(config, false);
 	} else if (!strcmp(command, "boot") && argc == 2) {
 		note_command(command);
+		app_renew();
 		if (service_wanted() != WANT_OFF)
 			start();
 		else
@@ -306,6 +307,7 @@ int main(int argc, char **argv)
 	} else if (!strcmp(command, "renew") && argc == 2) {
 		/* of hotinstall.sh */
 		note_command(command);
+		app_renew();
 		if (!service_renew())
 			not_yet();
 	} else if (!strcmp(command, "stat") && argc == 2) {

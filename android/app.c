@@ -18,7 +18,6 @@
 #include <sys/xattr.h>
 #include "address.h"
 #include "app.h"
-#include "apps.h"
 #include "check.h"
 #include "conf.h"
 #include "control.h"
@@ -46,7 +45,6 @@
 	X(FAILED, "failed", "something else went wrong, see bpfroute log")     \
 	X(SYNTAX, "syntax", "a line of the input is wrong, or end is missing") \
 	X(TOO_MANY, "too-many", "more apps than the tables take")              \
-	X(SYSTEM_UID, "system-uid", "a part of the system cannot be closed")   \
 	X(NO_SERVER, "no-server", "there is no server yet")                    \
 	X(CUSTOM, "custom", "the configuration has rules of its own")          \
 	X(CONFIG, "config", "the configuration has a mistake")                 \
@@ -202,6 +200,26 @@ static char *text_now(void)
 	return text;
 }
 
+/* What becomes of an app that no list has, as long as there is no configuration to
+ * say it.
+ */
+#define DEFAULT_PATH CONF_DIR "/default"
+
+static bool default_proxy(void)
+{
+	char word[16] = "";
+	FILE *f;
+
+	if (read_now())
+		return managed_default_proxy(&now);
+	f = fopen(DEFAULT_PATH, "re");
+	if (f && !fgets(word, sizeof(word), f))
+		*word = '\0';
+	if (f)
+		fclose(f);
+	return strcmp(word, OUT_DIRECT "\n");
+}
+
 /* ---- which app goes where ---- */
 
 struct entry {
@@ -276,13 +294,11 @@ static void lists_done(void)
 static void show_routes(void)
 {
 	struct entries all = {};
-	bool conf_there = read_now();
 	size_t i;
 
-	if (conf_there)
-		managed_import(&now, add_entry, &all);
+	managed_import(read_now() ? &now : NULL, add_entry, &all);
 	printf("{\"t\":\"routes\",\"default\":\"%s\",\"apps\":[",
-	       !conf_there || managed_default_proxy(&now) ? "proxy" : "direct");
+	       default_proxy() ? "proxy" : "direct");
 	for (i = 0; i < all.n; i++)
 		printf("%s{\"app\":\"%s\",\"route\":\"%s\"}", i ? "," : "",
 		       all.e[i].name, list_words[all.e[i].list]);
@@ -310,19 +326,6 @@ static bool next_line(const char **word, char **value)
 	*space = '\0';
 	*value = space + 1;
 	return true;
-}
-
-static void is_system(void *ctx, const char *name, __u32 uid)
-{
-	const struct entries *all = ctx;
-	size_t len = strlen(name), i;
-
-	for (i = 0; uid < FIRST_APP && i < all->n; i++)
-		if ((all->e[i].list == LIST_BLOCK ||
-		     all->e[i].list == LIST_LAN) &&
-		    !strncmp(all->e[i].name, name, len) &&
-		    all->e[i].name[len] == '@')
-			fail_with(SYSTEM_UID);
 }
 
 /* Whether what is not in a list goes by the proxy. */
@@ -354,7 +357,6 @@ static bool read_routes(struct entries *all)
 	}
 	if (proxy < 0)
 		fail_with(SYNTAX);
-	apps_installed(is_system, all);
 	return proxy;
 }
 
@@ -382,9 +384,18 @@ static void set_routes(void)
 {
 	struct entries all = {};
 	bool proxy = read_routes(&all), other;
+	const char *text;
 
 	replace_alone();
-	need_server();
+	if (!read_now()) {
+		/* put_server() goes by it */
+		text = proxy ? OUT_PROXY "\n" : OUT_DIRECT "\n";
+		write_lists(&all);
+		replace_write(DEFAULT_PATH, text, strlen(text));
+		lists_done();
+		replace_done(DEFAULT_PATH);
+		return;
+	}
 	if (!managed(&now))
 		fail_with(CUSTOM);
 	other = proxy != managed_default_proxy(&now);
@@ -506,7 +517,7 @@ static void keep_old(void)
 static void put_server(const struct server *server, const char *key)
 {
 	const bool was = read_now(), edit = was && managed(&now);
-	const bool proxy = !was || managed_default_proxy(&now);
+	const bool proxy = default_proxy();
 	const struct conf_out *before = server_now();
 	struct entries all = {};
 
@@ -527,6 +538,7 @@ static void put_server(const struct server *server, const char *key)
 		lists_done();
 	key_done();
 	replace_done(CONF_PATH);
+	unlink(DEFAULT_PATH);
 	exchange();
 	if (before && strcmp(before->key, APP_KEY) && unlink(before->key))
 		pr_warn("%s: %s", before->key, strerror(errno));
@@ -581,6 +593,28 @@ static void test_server(void)
 	if (came != TRIAL_OK)
 		fail_with(UNRESOLVED + (came - TRIAL_UNRESOLVED));
 	printf("{\"t\":\"test\",\"ok\":true,\"ms\":%d}\n", ms);
+}
+
+/* ---- after an update ---- */
+
+void app_renew(void)
+{
+	struct entries all = {};
+
+	if (!there(CONF_PATH) || !check_good(CONF_PATH))
+		return;
+	replace_alone();
+	if (!read_now() || !managed_before(&now))
+		return;
+	write_conf(managed_renewed(text_now()));
+	managed_import(&now, add_entry, &all);
+	write_lists(&all);
+	keep_old();
+	lists_done();
+	replace_done(CONF_PATH);
+	pr_notice(
+		"the configuration is as this version writes it, the one before is " CONF_PATH
+		".old");
 }
 
 /* ---- on and off ---- */

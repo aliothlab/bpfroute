@@ -25,6 +25,12 @@ int managed_kind(const struct conf *c, int route, int *set);
 
 /* Whether it has all that is needed. */
 bool managed(const struct conf *c);
+/* The same, but as this program wrote it until v0.1.0-171: all that is the system's
+ * was direct, and so were some apps that nobody had chosen.
+ */
+bool managed_before(const struct conf *c);
+/* The text of such a file as it is written now. */
+char *managed_renewed(const char *text);
 /* The outbound that a server of the user is for, or -1. */
 int managed_server(const struct conf *c);
 /* Whether one that is not could be written so, with the same meaning. */
@@ -46,8 +52,8 @@ char *managed_new(const struct conf *was, const struct server *server,
 /* The text of a file that is managed, with these in it. server may be NULL. */
 char *managed_edit(char *text, const struct server *server, bool proxy);
 /* Each app that a rule of one that can be written so names, with the list that it
- * comes to. One without a user is there once for each user of the phone. Without a
- * file, those that every phone needs.
+ * comes to. One without a user is there once for each user of the phone. What nobody
+ * had chosen is left out. Without a file, those of the lists that are there.
  */
 void managed_import(const struct conf *was,
 		    void (*each)(void *ctx, int list, const char *name,

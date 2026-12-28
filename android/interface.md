@@ -55,10 +55,11 @@ proxy com.bar@0
 end
 ```
 
-没有 `end` 就不改。uid 小于 10000 的 `block`、`lan-only` 拒绝：`code` 为 `system-uid`。只断开去向变了的连接。
+没有 `end` 就不改。每个包名都可以写，系统的也可以，四种去向都行。只断开去向变了的连接。
 
 - 名单的变化不重新加载。`default` 变了要重新加载，1 秒左右，走代理的连接都会重连一次。
-- 还没有服务器时不能写，`code` 为 `no-server`。
+- 还没有服务器时也可以写，存下来，设置服务器以后用它。
+- 程序自己不预设任何应用的去向。从 v0.1.0-171 或更早的版本更新时，名单里由程序放进去的 8 个系统组件去掉一次，别的都保留。
 - 包名没有安装也可以写，装上以后生效。整份至多 4096 个，超过时 `code` 为 `too-many`；写错的一行 `code` 为 `syntax`。
 
 ## 服务器
@@ -101,7 +102,7 @@ end
 {"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
 ```
 
-`kind`：`app` 由去向生成；`dns`、`lan`、`system`、`final`；`conf` 配置文件里手写的其他规则。
+`kind`：`app` 由去向生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
 
 - 每个单独设置的应用一行，`n` 是显示的次序。
 - `gen` 由全部规则的内容得出，任何一条变了它就变。

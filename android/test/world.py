@@ -21,8 +21,8 @@ SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
 MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # where it is later
 ROUTER = "fe80::1"                                   # the link-local address of every router
 PUBLIC = "1.1.1.1"                                   # resolver of the proxy
-NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1002},
-        "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1003}}
+NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1102},
+        "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1103}}
 libc = ctypes.CDLL(None, use_errno=True)
 
 
@@ -54,9 +54,11 @@ def daemon(f, *args):
     return pid
 
 
-def tun(ns, name, kind):
+def tun(ns, name, kind, index=None):
     enter(ns)
     fd = os.open("/dev/net/tun", os.O_RDWR)
+    if index:
+        fcntl.ioctl(fd, 0x400454DA, struct.pack("I", index))
     fcntl.ioctl(fd, 0x400454CA, struct.pack("16sH22x", name.encode(), 0x1001))
     fcntl.ioctl(fd, 0x400454CD, kind)
     enter("phone")
@@ -77,16 +79,17 @@ def cable(a, b):
 
 
 def link_add(name):
-    """An interface as Wi-Fi has it, or one without an Ethernet header, and what leads there."""
+    """An interface as Wi-Fi has it, or one without an Ethernet header, and what leads there.
+    Its number is the one that its table stands for: getRouteTableForInterface()."""
     net = NETS[name]
     if name.startswith("rmnet"):
-        a, b = tun("phone", name, 519), tun("net", "to-" + name, 519)
+        a, b = tun("phone", name, 519, net["table"] - 1000), tun("net", "to-" + name, 519)
         net["pid"] = daemon(cable, a, b)
         os.close(a)
         os.close(b)
         net["qos"] = attach("/test/qos.o", "egress", 0x51530000, value=socket.if_nametoindex(name))
     else:
-        sh(f"ip2 -n phone link add {name} type veth peer name to-{name} netns net")
+        sh(f"ip2 -n phone link add {name} index {net['table'] - 1000} type veth peer name to-{name} netns net")
     sh(f"ip2 -n net addr add {net['gw'][4]}/24 dev to-{name}; ip2 -n net link set to-{name} up; ip2 -n net addr add {net['gw'][6]}/64 dev to-{name} nodad; ip2 -n net addr add {ROUTER}/64 dev to-{name} nodad")
     net["resolver"] = gateway(name)
 
@@ -150,6 +153,20 @@ def rules():
         sh(f"ip2 -{f} -n phone rule flush; ip2 -{f} -n phone rule add pref 32000 unreachable", check=False)
         for net in NETS.values():
             sh(f"ip2 -{f} -n phone rule add pref 16000 fwmark {0x10000 | net['netid']:#x}/0x1ffff lookup {net['table']}")
+        for name, net in NETS.items():
+            sh(f"ip2 -{f} -n phone rule add pref 17000 oif {name} fwmark 0/0xffff lookup {net['table']}")
+
+
+SYSTEM = 0xC0000
+
+
+def only_for_system(name, on=True):
+    """Whether a network takes sockets of the system's permission alone, as that for calls."""
+    chosen, table = 0x10000 | NETS[name]["netid"], NETS[name]["table"]
+    ways = [f"fwmark {chosen:#x}/0x1ffff", f"fwmark {chosen | SYSTEM:#x}/{0x1FFFF | SYSTEM:#x}"]
+    for f in (4, 6):
+        sh(f"ip2 -{f} -n phone rule add pref 16000 {ways[on]} lookup {table}")
+        sh(f"ip2 -{f} -n phone rule del pref 16000 {ways[not on]} lookup {table}", check=False)
 
 
 def default(name):
@@ -173,7 +190,7 @@ def question(m):
 # what probe.c asks for, by its server
 PROBED = "connectivitycheck.gstatic.com"
 ZONE = {PROBED: WEB, "web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.example": WEB, "www.cn.example": {4: "203.0.113.11", 6: "2001:db8:113::11"},
-        "only4.example": {4: WEB[4]}, "portal.example": NEAR}
+        "only4.example": {4: WEB[4]}, "portal.example": NEAR, "epdg.epc.pub.3gppnetwork.org": {4: "203.0.113.11"}}
 
 
 def respond(m, ttl=300):
@@ -275,7 +292,7 @@ def network():
     todo = [(resolver, (4, PUBLIC))]
     for f in (4, 6):
         for a in (WEB[f], NEAR[f], ZONE["www.cn.example"][f]):
-            todo += [(web, (f, a, port)) for port in (80, 443, 853)]
+            todo += [(web, (f, a, port)) for port in (80, 123, 443, 500, 853, 4500)]
     for target, args in todo:
         threading.Thread(target=target, args=args, daemon=True).start()
     while True:
@@ -707,12 +724,42 @@ def udp(address, port=443, n=5, connected=False, timeout=5):
     return d.decode() + ("" if peer[:2] == (address, port) else f" WRONG SOURCE {peer}")
 
 
+def chosen(s, name, permission=0):
+    """This socket is for that network, as android_setsocknetwork() makes it."""
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x10000 | NETS[name]["netid"] | permission)
+
+
+def sent(uid, address, port=443, dgram=False, name=None, permission=0, device=None, timeout=5):
+    """What is said to who chooses the network, or the interface alone."""
+    s = socket.socket(family(address), socket.SOCK_DGRAM if dgram else socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    if name:
+        chosen(s, name, permission)
+    elif permission:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, permission)
+    if device:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, device.encode())
+    os.fchown(s.fileno(), uid, -1)
+    try:
+        s.connect((address, port))
+        s.send(b"xxxxx")
+        if not dgram:
+            s.shutdown(socket.SHUT_WR)
+        return s.recv(4096).decode()
+    except OSError as e:
+        return f"error {__import__('errno').errorcode.get(e.errno) or 'timeout'}"
+    finally:
+        s.close()
+
+
 class Held:
     """A connection that stays, of this user."""
 
-    def __init__(self, uid, address, port=443, whom=0):
+    def __init__(self, uid, address, port=443, whom=0, name=None, permission=0):
         self.s = socket.socket(family(address))
         self.s.settimeout(8)
+        if name:
+            chosen(self.s, name, permission)
         os.fchown(self.s.fileno(), uid, -1)
         if whom:
             tag(self.s, whom)

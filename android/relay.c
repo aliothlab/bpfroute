@@ -15,6 +15,7 @@
 #include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
+#include "connections.h"
 #include "entry.h"
 #include "map.h"
 #include "message.h"
@@ -76,6 +77,20 @@ void relay_listening(int udp, int tcp)
 	map_set(skel->maps.proxy_socks, &stream, &fd);
 }
 
+/* Whether the clock may be what is wrong: a server answers only to who has the same
+ * time but for 30 seconds, and before the phone was unlocked there is no client. The
+ * system looks for the time by a name, and that is asked for among its others.
+ */
+static bool time_first(void)
+{
+	int fd = bpf_map__fd(skel->maps.health);
+	struct server_health h;
+	__u32 zero = 0;
+
+	return conf->key_missing ||
+	       (!bpf_map_lookup_elem(fd, &zero, &h) && connections_silent(&h));
+}
+
 static bool asked_by(struct dns_query_key *key, struct asker *asker)
 {
 	struct query q;
@@ -86,6 +101,8 @@ static bool asked_by(struct dns_query_key *key, struct asker *asker)
 	if (asker->to.port && noted_take(queries_fd, key, &q)) {
 		asker->query = q.src;
 		asker->mark = q.mark;
+		if (WHO_UID(q.src.noted.source) == UID_SYSTEM && time_first())
+			asker->query.bits |= conf->essential;
 		return true;
 	}
 	stats_count(STAT_RELAY_UNKNOWN);

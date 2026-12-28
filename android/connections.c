@@ -201,6 +201,17 @@ void connections_ask_servers(void)
 	go_through_pinned(PIN_DIR "/servers_now", NULL, NULL);
 }
 
+/* So many connections without an answer after one that had one: a single app may have
+ * asked for something that does not answer.
+ */
+#define SILENT_TIMES 3
+
+bool connections_silent(const struct server_health *h)
+{
+	return h->silent > h->answered &&
+	       (!h->answered || h->nsilent >= SILENT_TIMES);
+}
+
 struct cookies {
 	void (*each)(void *ctx, __u64 cookie);
 	void *ctx;

@@ -13,6 +13,7 @@
 #include <string.h>
 #include "domain.h"
 #include "lex.h"
+#include "platform.h"
 #include "rule.h"
 #include "value.h"
 #include "lib/compiler.h"
@@ -490,6 +491,14 @@ static void add_unix(const char *v, __u64 bit)
 	sock->bits = bit;
 }
 
+/* the traffic of the system itself that nothing else can carry, see platform.h */
+static void add_system(const char *v, __u64 bit)
+{
+	if (strcmp(v, "essential"))
+		lex_fail("%s: system() takes essential", v);
+	into->essential |= bit;
+}
+
 /* A rule is about a program of this host or about a device, not about both. */
 enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 
@@ -509,6 +518,7 @@ enum {
 	PROTO,
 	DOMAIN,
 	UNIX,
+	SYSTEM,
 	NKINDS
 };
 
@@ -533,7 +543,19 @@ static const struct kind {
 	[PROTO] = { "proto", A_PACKET, add_proto },
 	[DOMAIN] = { "domain", A_NAME, add_domain },
 	[UNIX] = { "unix", A_PROGRAM, add_unix },
+	[SYSTEM] = { "system", A_PROGRAM, add_system },
 };
+
+static void add_essential(__u64 bit)
+{
+	const struct essential *e;
+	int kind;
+
+	for (e = essential; e->condition; e++)
+		for (kind = 0; kind < NKINDS; kind++)
+			if (!strcmp(kinds[kind].name, e->condition))
+				kinds[kind].add(e->value, bit);
+}
 
 /* the name of the first of these that is about that, or NULL */
 static const char *first(unsigned int used, enum about about)
@@ -663,6 +685,8 @@ static struct way read_condition(bool dns)
 	bit = match_bit(condition_text(kinds[kind].name, values, n), &known);
 	for (i = 0; i < n && !known; i++)
 		kinds[kind].add(values[i], bit);
+	if (kind == SYSTEM && !known)
+		add_essential(bit);
 	return (struct way){ bit, 1u << kind };
 }
 

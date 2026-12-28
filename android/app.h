@@ -10,6 +10,10 @@
 
 /* argv: what comes after "app" */
 void app_command(char **argv);
+/* Before anything starts after an update: a configuration that this program wrote for
+ * the app is written as this version does.
+ */
+void app_renew(void);
 
 /* A string of JSON, or null for NULL, to the standard output. */
 void app_string(const char *s);

@@ -211,7 +211,7 @@ static void leave_out(void)
 		bpf_map__set_autocreate(maps[i], false);
 }
 
-/* the conditions that are on who sends alone */
+/* The conditions that are on who sends alone. system(essential) also is on what. */
 static __u64 who_bits(const struct conf *c)
 {
 	__u64 bits = 0;
@@ -225,7 +225,7 @@ static __u64 who_bits(const struct conf *c)
 		bits |= c->apps[i].bits;
 	for (i = 0; i < c->napp_sets; i++)
 		bits |= c->app_sets[i].bits;
-	return bits;
+	return bits & ~c->essential;
 }
 
 /* The first rules that ask nothing else. closing: up to the last of them that closes
@@ -382,6 +382,7 @@ void prog_load(struct conf *c, bool held)
 	fill_ranges();
 	fill_first();
 	skel->bss->held = held;
+	skel->bss->essential = conf->essential;
 	fill_outbounds();
 	records_init(&(struct record_maps){
 		.domains = bpf_map__fd(skel->maps.domains),

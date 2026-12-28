@@ -3,14 +3,13 @@
 #include "platform.h"
 
 const struct missing missing[] = {
-	{ "section global", "uplink" },
-	{ "set", "app" },
-	{ "condition", "app" },
-	{ "condition", "uid" },
-	{ "dns", "original" },
-	{ "target", "lan-only" },
-	{},
+	{ "section global", "uplink" }, { "set", "app" },
+	{ "condition", "app" },		{ "condition", "uid" },
+	{ "condition", "system" },	{ "dns", "original" },
+	{ "target", "lan-only" },	{},
 };
+
+const struct essential essential[] = { {} };
 
 bool platform_owns_key(__u32 uid)
 {

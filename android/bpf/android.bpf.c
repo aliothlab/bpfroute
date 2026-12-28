@@ -42,6 +42,9 @@ __u8 held;
 /* the ports of the servers, in the order of the network */
 __be16 server_ports_of[OUT_MAX];
 
+/* the bit of system(essential), 0 if no rule asks for it */
+__u64 essential;
+
 /* Every connection that was there before has been looked at: one that nothing is
  * known of began elsewhere.
  */
@@ -107,6 +110,15 @@ struct {
 	__type(key, __u32);
 	__type(value, struct before);
 } before SEC(".maps");
+
+/* What the rules of netd say of a network and of an interface: NET_*. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, NETS_MAX);
+	__type(key, __u32);
+	__type(value, __u32);
+} nets SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -234,11 +246,11 @@ static __always_inline __u8 way_of(__u8 out)
 	return out == OUT_REJECT || stays(out) ? CHOICE_TURNS : CHOICE_LEAVES;
 }
 
-/* The rule for a flow, RULE_MAX if it is a query that is taken over. content: the
- * conditions on what it begins with that hold.
+/* The rule for a flow, RULE_MAX if it is a query that is taken over. more: the
+ * conditions that hold for it besides those on its two ends and on who sends it.
  */
 static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
-			      __u32 for_uid, __u64 content, __u8 *out)
+			      __u32 for_uid, __u64 more, __u8 *out)
 {
 	static const struct program none;
 	__u32 rule = closes_either(uid, for_uid);
@@ -249,7 +261,7 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 		return rule;
 	}
 	matched =
-		uid_bits(uid) | content |
+		uid_bits(uid) | more |
 		dst_bits(&key->daddr, key->dport, key->proto, WHO(uid), &none);
 	if (hijacks(matched)) {
 		*out = OUT_RELAY;
@@ -276,6 +288,57 @@ static __always_inline bool note(const struct flow_key *key,
 		return true;
 	count(STAT_INSERT_FAILED);
 	return false;
+}
+
+/* ---- what has to go as it is ---- */
+
+#define PORT_IKE 500
+#define PORT_IKE_NAT 4500
+#define PORT_NTP 123
+
+/* Whether the socket is one of the system's for a network that is not the default one,
+ * such as that for calls or for MMS: only by that network can it reach what it is for.
+ * The network was chosen by the mark, or by the interface alone. -1: netd has just
+ * made it, and what kind it is comes at once.
+ */
+static __always_inline int for_other_network(__u32 uid, __u32 mark, __u32 bound,
+					     __u32 ifindex)
+{
+	__u32 key = mark & MARK_CHOSEN ? NET_OF(mark & MARK_NETWORK) : ifindex;
+	__u32 *net = bpf_map_lookup_elem(&nets, &key);
+
+	if (!net && mark & MARK_CHOSEN)
+		return -1;
+	if (net && *net == NET_SYSTEM)
+		return 1;
+	return uid % PER_USER < FIRST_APP && (mark & MARK_CHOSEN || bound) &&
+	       (!net || *net == NET_OTHER);
+}
+
+/* Whether that, or a call by Wi-Fi, which is a tunnel of its own to the operator, or
+ * the time, which has to be right before a proxy answers.
+ */
+static __noinline int is_essential(struct __sk_buff *skb,
+				   const struct flow_key *key, __u32 uid)
+{
+	bool system = uid % PER_USER < FIRST_APP;
+	struct bpf_sock *sk = skb->sk;
+	__u32 mark;
+
+	if (sk)
+		sk = bpf_sk_fullsock(sk);
+	if (!essential || !sk)
+		return 0;
+	mark = sk->mark;
+	if (key->proto == IPPROTO_UDP) {
+		if (key->dport == bpf_htons(PORT_NTP) && system)
+			return 1;
+		if ((key->dport == bpf_htons(PORT_IKE) ||
+		     key->dport == bpf_htons(PORT_IKE_NAT)) &&
+		    (system || (mark & MARK_SYSTEM) == MARK_SYSTEM))
+			return 1;
+	}
+	return for_other_network(uid, mark, sk->bound_dev_if, skb->ifindex);
 }
 
 /* ---- what becomes of a packet ---- */
@@ -405,9 +468,9 @@ static __always_inline __u32 network_of(struct __sk_buff *skb)
 	return sk ? sk->mark : 0;
 }
 
-/* Who asks, before the relay has the query itself. */
+/* Who asks, before the relay has the query itself. more: as for judge() */
 static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
-				  __u32 uid)
+				  __u32 uid, __u64 more)
 {
 	struct dns_query_key key = {
 		.from = p->key.saddr,
@@ -418,7 +481,7 @@ static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
 	struct query q = {
 		.src.noted.state = NOTED_STATE(0, seconds()),
 		.src.noted.source = WHO(uid),
-		.src.bits = uid_bits(uid),
+		.src.bits = uid_bits(uid) | more,
 		.mark = network_of(skb),
 	};
 	__be16 id;
@@ -474,7 +537,9 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 	struct choice c = { .config = cfg.id }, *there = NULL;
 	struct flow_choice f = { .cookie = bpf_get_socket_cookie(skb),
 				 .uid = uid };
+	__u64 more = 0;
 	__u8 out;
+	int is;
 
 	f.rule = RULE_MAX;
 	f.for_uid = for_whom(f.cookie, uid);
@@ -485,12 +550,19 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		c.forced = there->forced;
 		out = c.forced - 1;
 	} else {
-		f.rule = judge(&p->key, uid, f.for_uid, 0, &out);
+		is = is_essential(skb, &p->key, uid);
+		if (is < 0)
+			return TCX_DROP; /* the next one, in a second */
+		if (is) {
+			c.is = CHOICE_IS_ESSENTIAL;
+			more = essential;
+		}
+		f.rule = judge(&p->key, uid, f.for_uid, more, &out);
 	}
 	f.out = out;
 	c.way = way_of(out);
 	c.out = out;
-	if (out == OUT_RELAY && !note_asker(skb, p, uid)) {
+	if (out == OUT_RELAY && !note_asker(skb, p, uid, more)) {
 		count(STAT_QUERY_DROPPED);
 		return TCX_DROP;
 	}
@@ -544,7 +616,9 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 	struct bpf_sock *sk = skb->sk;
 	__u32 now = since_start();
 	struct choice *c;
+	__u64 more = 0;
 	__u8 out;
+	int is;
 
 	if (sk)
 		sk = bpf_sk_fullsock(sk);
@@ -558,21 +632,31 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 	if (f && f->cookie == made.cookie && f->config == cfg.id &&
 	    f->uid == uid && now - f->seen <= UDP_IDLE) {
 		out = f->out;
+		if (f->is)
+			more = essential;
 		if (f->seen != now)
 			f->seen = now;
 	} else {
 		made.for_uid = for_whom(made.cookie, uid);
 		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
-		if (c && c->forced)
+		if (c && c->forced) {
 			out = c->forced - 1;
-		else
+		} else {
+			is = is_essential(skb, &p->key, uid);
+			if (is < 0)
+				return TCX_DROP; /* the next one */
+			if (is) {
+				made.is = CHOICE_IS_ESSENTIAL;
+				more = essential;
+			}
 			made.rule = judge(&p->key, uid, made.for_uid,
-					  content_bits(skb, p), &out);
+					  content_bits(skb, p) | more, &out);
+		}
 		made.out = out;
 		if (!note(&p->key, &made))
 			return TCX_DROP;
 	}
-	if (out == OUT_RELAY && !note_asker(skb, p, uid)) {
+	if (out == OUT_RELAY && !note_asker(skb, p, uid, more)) {
 		count(STAT_QUERY_DROPPED);
 		return TCX_DROP;
 	}
@@ -798,6 +882,11 @@ struct sock_common___other_end {
 	__be16 skc_dport;
 	struct in6_addr skc_v6_daddr;
 	atomic64_t skc_cookie;
+	int skc_bound_dev_if;
+};
+
+struct sock___marked {
+	__u32 sk_mark;
 };
 #pragma clang attribute pop
 
@@ -844,6 +933,24 @@ static __always_inline bool on_uplink(struct tcp_sock *sk)
 	return !ifindex || bpf_map_lookup_elem(&uplinks, &ifindex);
 }
 
+/* The condition system(essential) for a connection that is there. It was noted if it
+ * was judged by its first packet.
+ */
+static __always_inline __u64 essential_sock(struct tcp_sock *sk, __u32 uid,
+					    const struct choice *was)
+{
+	struct sock *base = &sk->inet_conn.icsk_inet.sk;
+	struct sock___marked *marked = (void *)base;
+	struct sock_common___other_end *there = (void *)&base->__sk_common;
+
+	if (was && was->is & CHOICE_IS_ESSENTIAL)
+		return essential;
+	return for_other_network(uid, marked->sk_mark, there->skc_bound_dev_if,
+				 base->sk_rx_dst_ifindex) > 0 ?
+		       essential :
+		       0;
+}
+
 /* Those that listen come first. A connection to a port of theirs was begun by the
  * other end. One of this device's that is not to leave as it is, or that did not
  * by the configuration before, ends here: its app connects again.
@@ -856,6 +963,7 @@ int settle(struct bpf_iter__tcp *ctx)
 	__u32 uid = app_of(ctx->uid);
 	struct tcp_sock *sk;
 	struct flow_key key;
+	__u64 more;
 	__u16 port;
 	__u8 out;
 
@@ -890,7 +998,10 @@ int settle(struct bpf_iter__tcp *ctx)
 		now.way = CHOICE_INBOUND;
 		end_closed(skc, &key, uid);
 	} else {
-		judge(&key, uid, for_whom_sock(skc, uid), 0, &out);
+		more = essential_sock(sk, uid, was);
+		if (more)
+			now.is = CHOICE_IS_ESSENTIAL;
+		judge(&key, uid, for_whom_sock(skc, uid), more, &out);
 		now.way = way_of(out);
 		now.out = out;
 	}
@@ -944,7 +1055,7 @@ int settle_apps(struct bpf_iter__tcp *ctx)
 	}
 	if (was->forced || was->out == OUT_RELAY)
 		return 0;
-	judge(&key, uid, for_uid, 0, &out);
+	judge(&key, uid, for_uid, essential_sock(sk, uid, was), &out);
 	if (out != was->out)
 		bpf_sock_destroy(skc);
 	return 0;
@@ -991,7 +1102,7 @@ struct {
 	__type(value, struct server_health);
 } health SEC(".maps");
 
-/* the processes of the system that have connected, by the cookies of the sockets */
+/* by the number of the app; of one of the system's for another one, that one's */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, COMMS_MAX);
@@ -1152,7 +1263,7 @@ int system_connects(__u64 *ctx)
 	char comm[16] = {};
 	__u64 cookie;
 
-	if (ctx[2] != TCP_SYN_SENT || owned->sk_uid.val != SYSTEM)
+	if (ctx[2] != TCP_SYN_SENT || owned->sk_uid.val != UID_SYSTEM)
 		return 0;
 	cookie = bpf_get_socket_cookie(sk);
 	BPF_CORE_READ_STR_INTO(&comm, task, group_leader, comm);

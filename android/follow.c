@@ -191,8 +191,9 @@ static void tell_begin(const struct told *t)
 	else
 		fputs("null", stdout);
 	fputs(",\"comm\":", stdout);
-	app_string(f->uid == SYSTEM && !bpf_map_lookup_elem(now.comms,
-							    &f->cookie, comm) ?
+	app_string(f->uid == UID_SYSTEM &&
+				   !bpf_map_lookup_elem(now.comms, &f->cookie,
+							comm) ?
 			   comm :
 			   NULL);
 	printf(",\"out\":%u", f->out);

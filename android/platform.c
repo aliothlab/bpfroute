@@ -18,6 +18,21 @@ const struct missing missing[] = {
 	{ "condition", "saddr" },	 {},
 };
 
+/* android_filesystem_config.h: AID_CLAT translates packets that were judged before it
+ * had them, AID_NETWORK_STACK looks whether a network leads anywhere. Then the page on
+ * which one signs in to a network, with the services of Google and without, and
+ * calls by Wi-Fi: 3GPP TS 23.003, 19.4.2.9. See README.md for what each one is
+ * for.
+ */
+const struct essential essential[] = {
+	{ "uid", "1029" },
+	{ "uid", "1073" },
+	{ "app", "com.google.android.captiveportallogin" },
+	{ "app", "com.android.captiveportallogin" },
+	{ "domain", "3gppnetwork.org" },
+	{},
+};
+
 /* The app of APP_KEY, which has its own user. */
 bool platform_owns_key(__u32 uid)
 {

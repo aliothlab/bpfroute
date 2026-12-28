@@ -208,7 +208,7 @@ void show_rules(void)
 	static const char *const kinds[] = {
 		[RULE_CONF] = "conf",	  [RULE_APP] = "app",
 		[RULE_DNS] = "dns",	  [RULE_LAN] = "lan",
-		[RULE_SYSTEM] = "system", [RULE_FINAL] = "final",
+		[RULE_EXEMPT] = "exempt", [RULE_FINAL] = "final",
 	};
 	struct rule_lines l = {};
 	size_t i;
