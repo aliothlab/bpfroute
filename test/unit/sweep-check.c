@@ -161,11 +161,12 @@ void log_line(int level, const char *fmt, ...)
 	(void)fmt;
 }
 
-void log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
+bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 {
 	(void)limit;
 	(void)level;
 	(void)fmt;
+	return true;
 }
 
 #define bpf_obj_get fake_get

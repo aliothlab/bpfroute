@@ -47,7 +47,8 @@ void log_set_level(int level);
 
 void log_line(int level, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
-void log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
+/* Whether it was written. */
+bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 	__attribute__((format(printf, 3, 4)));
 void log_die(const char *fmt, ...)
 	__attribute__((noreturn, format(printf, 1, 2)));

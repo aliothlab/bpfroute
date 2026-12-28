@@ -42,7 +42,7 @@ void log_line(int at, const char *fmt, ...)
 	va_end(ap);
 }
 
-void log_ratelimited(struct ratelimit *l, int at, const char *fmt, ...)
+bool log_ratelimited(struct ratelimit *l, int at, const char *fmt, ...)
 {
 	va_list ap;
 
@@ -51,6 +51,7 @@ void log_ratelimited(struct ratelimit *l, int at, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(last, sizeof(last), fmt, ap);
 	va_end(ap);
+	return true;
 }
 
 static void expect(const char *what, bool ok)

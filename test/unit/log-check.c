@@ -157,7 +157,7 @@ static void errno_and_die(void)
 static void limits(void)
 {
 	struct ratelimit first = {}, second_reason = {}, other = {};
-	int i;
+	int i, written = 0;
 
 	to_pipe(THIS, "daemon", true, LOG_INFO);
 	second = 1;
@@ -201,6 +201,16 @@ static void limits(void)
 	log_ratelimited(&other, LOG_WARNING, "c");
 	expect("each counts its own",
 	       "<4>b\n<4>a, 97 similar messages suppressed\n<4>c\n");
+
+	second = 400;
+	for (i = 0; i < 6; i++)
+		written |= log_ratelimited(&other, LOG_WARNING, "d") << i;
+	second = 500;
+	log_set_level(LOG_ERR);
+	written |= log_ratelimited(&other, LOG_WARNING, "d") << i;
+	log_set_level(LOG_WARNING);
+	expect("who asks is told which were written",
+	       written == 7 ? "<4>d\n<4>d\n<4>d\n" : "something else");
 }
 
 static void __attribute__((format(printf, 1, 2))) library(const char *fmt, ...)

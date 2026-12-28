@@ -116,20 +116,21 @@ static bool allowed(struct ratelimit *limit, time_t now, unsigned int *missed)
 	return false;
 }
 
-void log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
+bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 {
 	struct timespec now;
 	unsigned int missed;
 	va_list ap;
 
 	if (level > most)
-		return;
+		return false;
 	clock_gettime(CLOCK_BOOTTIME, &now);
 	if (!allowed(limit, now.tv_sec, &missed))
-		return;
+		return false;
 	va_start(ap, fmt);
 	print(level, missed, fmt, ap);
 	va_end(ap);
+	return true;
 }
 
 void log_lines(int level, const char *fmt, va_list ap)
