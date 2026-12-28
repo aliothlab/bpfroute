@@ -442,6 +442,8 @@ static void __noreturn exec_role(const struct role *r, int self)
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
 
+static void (*started)(void);
+
 static bool role_start(struct supervised *s)
 {
 	struct role *r = container_of(s, struct role, process);
@@ -456,16 +458,19 @@ static bool role_start(struct supervised *s)
 	if (!pid)
 		exec_role(r, self);
 	close(self);
+	if (pid > 0 && started)
+		started();
 	return pid > 0;
 }
 
 /* Without a client what is meant for it is refused, so that both are always
  * started again.
  */
-void shadowsocks_run(void)
+void shadowsocks_run(void (*each)(void))
 {
 	struct role *r;
 
+	started = each;
 	for (r = roles; r < end; r++)
 		if (r->uid)
 			supervise(&r->process);

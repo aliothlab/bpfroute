@@ -5,7 +5,9 @@
 
 /* what they are given; and the capabilities that only they need are gone */
 void shadowsocks_init(void);
-/* From now on they run. */
-void shadowsocks_run(void);
+/* From now on they run. started: whenever one of them is, NULL if nobody needs to
+ * know.
+ */
+void shadowsocks_run(void (*started)(void));
 
 #endif

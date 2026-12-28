@@ -13,8 +13,9 @@
  *	outbound = NAME
  *	key    = BASE64
  * }
- * With a name there are one to four resolvers, and an address of zeros is one
- * that is to be asked for. outbound: what they are asked through.
+ * With a name there are up to four resolvers, and an address of zeros is one that
+ * is to be asked for, or, without any, that the daemon will tell. outbound: what
+ * they are asked through.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -187,9 +188,8 @@ static void client_end(const struct client *c)
 
 	if (!c->port || !c->server.sin6_port || !c->has_key)
 		bad("client '%s' needs port, server and key", c->name);
-	if (!*c->host != !c->resolvers.n)
-		bad("client '%s' needs both name and resolver, or neither",
-		    c->name);
+	if (!*c->host && c->resolvers.n)
+		bad("client '%s' has resolvers but no name", c->name);
 	if (!*c->host && IN6_IS_ADDR_UNSPECIFIED(&c->server.sin6_addr))
 		bad("client '%s' needs the address of its server, or its name",
 		    c->name);

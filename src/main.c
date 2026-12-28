@@ -146,7 +146,7 @@ static void __noreturn run(const char *config)
 	 * to a port may not be what the client there takes now
 	 */
 	loop_tick();
-	shadowsocks_run();
+	shadowsocks_run(NULL);
 	malloc_trim(0);
 	starting = false;
 	pr_info("ready");

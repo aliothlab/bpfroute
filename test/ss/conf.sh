@@ -77,9 +77,9 @@ $3
 client "a name, resolvers, and an address" "" "server = 192.0.2.1:8443
 name = a
 resolver = 192.0.2.2:53"
-client "a name and nobody to ask" "c:6: client 'a' needs both name and resolver" "server = [::]:8443
+client "a name and nobody to ask" "" "server = [::]:8443
 name = a.example"
-client "resolvers for nothing" "c:6: client 'a' needs both name and resolver" "server = 192.0.2.1:8443
+client "resolvers for nothing" "c:6: client 'a' has resolvers but no name" "server = 192.0.2.1:8443
 resolver = 192.0.2.2:53"
 client "no address and no name" "c:5: client 'a' needs the address" "server = [::]:8443"
 client "a fifth resolver" "c:8: more than 4 resolvers" "$(printf 'resolver = 192.0.2.2:53\n%.0s' 1 2 3 4 5)
