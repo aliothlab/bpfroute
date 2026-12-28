@@ -437,12 +437,15 @@ def reasons():
     def says(what, name, event, reason):
         got = log.new(1)
         ok(name, len(got) == 1 and re.fullmatch(rf"server door: {event} from 10\.9\.0\.\d+:\d+: {reason}", got[0]), f"{what}: {got}")
+        return got
     good, now = wire.address(T4, 7), lambda: int(time.time())
     late, early = r"timestamp is behind local clock by 4[56] s", r"timestamp is ahead of local clock by 4[45] s"
+    # what TCP adds to a timestamp: it is a new connection, with a request that has not been there
+    fresh = r", salt not received in the last \d s, 0 SYN-ACK retransmissions"
     full = wire.request(KEY, (T4, 7), b"x")[0]
     for what, data, reason in (
             ("ten bytes", os.urandom(10), "truncated header"), ("noise", os.urandom(500), "authentication failed"),
-            ("a clock behind", wire.request(KEY, (T4, 7), b"x", ts=-45)[0], late), ("a clock ahead", wire.request(KEY, (T4, 7), b"x", ts=45)[0], early),
+            ("a clock behind", wire.request(KEY, (T4, 7), b"x", ts=-45)[0], late + fresh), ("a clock ahead", wire.request(KEY, (T4, 7), b"x", ts=45)[0], early + fresh),
             ("a response", wire.request(KEY, (T4, 7), b"x", kind=1)[0], "unexpected header type"),
             ("padding beyond the end", wire.request(KEY, None, var=good + b"\xff\xffx")[0], "invalid header length"),
             ("the second part damaged", full[:-1] + bytes([full[-1] ^ 1]), "variable-length header authentication failed"),
@@ -460,7 +463,7 @@ def reasons():
         end = s.recv(100) if not again else how_it_ends(s)
         if again:
             ok("RP-19", end == (b"", "reset"), "tcp, twice the same: reset")
-            says("tcp, twice the same", "RP-19", "refused connection", "salt already used")
+            says("tcp, twice the same", "RP-19", "refused connection", "salt already used, first received [01] s ago")
         else:
             ok("RP-19", end and not log.new(), "one that is right: no line")
     stop(p)
@@ -509,10 +512,73 @@ def reasons():
     s = tcp("device", door)
     s.sendall(kept)
     ok("RP-19", taken and how_it_ends(s) == (b"", "reset"), "started again, a request from before: reset")
-    says("started again, a request from before", "RP-19", "refused connection", "timestamp predates replay history by 1 s")
+    says("started again, a request from before", "RP-19", "refused connection", "timestamp predates replay history by 1 s" + fresh)
     time.sleep(1)
     ok("RP-19", Client((T4, 7), b"x", server=door).want(1) == b"x" and not log.new(), "a new one is taken, no line")
 
+    stop(p)
+
+
+@section
+def late():
+    """A request that is too old: was it there before, or is it only now that it comes?"""
+    p = run_ours(f"server door {{\nlisten = 10010\nkey = {wire.b64(KEY)}\n}}\n", log="late", ports=(10010,))
+    log, door = Lines(p), (HOME4, 10010)
+
+    def send(data):
+        s = tcp("device", door)
+        s.sendall(data)
+        return s
+
+    def said(name, what, reason):
+        got = log.new(1)
+        m = len(got) == 1 and re.fullmatch(rf"server door: refused connection from 10\.9\.0\.\d+:\d+: {reason}", got[0])
+        ok(name, m, f"{what}: {got}")
+        return [int(n) for n in m.groups()] if m else [-1] * 4
+    unseen = r"timestamp is behind local clock by (\d+) s, salt not received in the last (\d+) s, (\d+) SYN-ACK retransmissions"
+    again = r"salt already used, first received (\d+) s ago"
+
+    # in time after the first minute, and then no longer
+    time.sleep(max(0, p.born + 3 - time.time()))
+    kept, began = wire.request(KEY, (T4, 7), b"x", ts=-1)[0], time.time()
+    time.sleep(1.1)
+    first = send(kept)
+    ok("RP-21", first.recv(100), "a request that is in time is answered")
+    taken = time.time()
+    ok("RP-21", how_it_ends(send(kept)) == (b"", "reset"), "the same at once: reset")
+    said("RP-21", "the same at once", again)
+    refused, _, _ = wire.request(KEY, (T4, 7), b"x", ts=-45)
+    ok("RP-22", how_it_ends(send(refused)) == (b"", "reset"), "one that is too old: reset")
+    by, known, times = said("RP-22", "it was not there before, the connection is new", unseen)
+    up = time.time() - p.born
+    ok("RP-22", by in (45, 46) and up - 3 < known <= up and times == 0, f"{known} s are known, {up:.1f} s after the start")
+    ok("RP-21", how_it_ends(send(refused)) == (b"", "reset"), "the one that was refused, again: reset")
+    said("RP-21", "it is a copy as well", again)
+
+    # nobody who has no key gets a salt into the memory
+    salt = os.urandom(32)
+    how_it_ends(send(salt + os.urandom(100)))
+    said("RP-25", "a salt with a wrong tag", "authentication failed")
+    how_it_ends(send(wire.request(KEY, (T4, 7), b"x", ts=-45, salt=salt)[0]))
+    said("RP-25", "the same salt with a right one was not there", unseen)
+
+    # the way to the server is cut once the SYN has passed
+    nft = lambda rules: subprocess.run(["ip", "netns", "exec", "home", "nft", "-f", "-"], input=rules, text=True, check=True)
+    nft("table inet cut { chain c { type filter hook prerouting priority raw; tcp dport 10010 tcp flags & syn == 0 drop\n}\n}\n")
+    try:
+        s = send(wire.request(KEY, (T4, 7), b"x", ts=-45)[0])
+        time.sleep(4)
+    finally:
+        nft("delete table inet cut\n")
+    ok("RP-23", how_it_ends(s, 15) == (b"", "reset"), "a request whose connection was cut for 4 s: reset")
+    by, known, times = said("RP-23", "it was not there before, the connection is not new", unseen)
+    ok("RP-23", times in (2, 3), f"after 1 and 3 seconds, or 7: {times} retransmissions")
+
+    # after its time has passed, the one that was accepted
+    time.sleep(max(0, began + 32.5 - time.time()))
+    ok("RP-21", how_it_ends(send(kept)) == (b"", "reset"), "the one that was accepted, too old by now: reset")
+    age, = said("RP-21", "it is a copy, whatever its time is", again)[:1]
+    ok("RP-21", abs(time.time() - taken - age) < 1.5, f"first received {age} s ago, sent {time.time() - taken:.1f} s ago")
     stop(p)
 
 

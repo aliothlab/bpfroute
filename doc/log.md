@@ -19,7 +19,7 @@ journalctl -t bpfroute -g 'timestamp'        # 只看一种原因
 
 net:         eth0:        attached as uplink
 net:         eth9:        failed to attach: Numerical result out of range, retrying every 5 s
-shadowsocks: server main: refused connection from 192.0.2.7:62222: timestamp is behind local clock by 45 s
+shadowsocks: server main: refused connection from 192.0.2.7:62222: authentication failed
 ```
 
 | 部分 | 规则 |
@@ -205,9 +205,9 @@ global {
 | `info` | `truncated header` | 第一次收到的数据比一个头还短 |
 | `info` | `authentication failed` | 解不开：密钥不同，或者根本不是 Shadowsocks |
 | `info` | `timestamp predates replay history by 2 s` | 时间戳和本机相差不到 30 秒，但是不比服务端启动以前收过的都新，分不出是不是重放。重启时正在路上或正在重发的请求会这样，设备自己会再连，不用管，见下 |
-| `notice` | `timestamp is behind local clock by 45 s` | 时间戳比本机慢了 30 秒以上。或者两边的时钟不一样，或者有人在重放以前录下的请求，从这一条分不出是哪一种 |
+| `notice` | `timestamp is behind local clock by 45 s` | 时间戳比本机慢了 30 秒以上，见下 |
 | `notice` | `timestamp is ahead of local clock by 45 s` | 快了 30 秒以上 |
-| `notice` | `salt already used` | 同一个 TCP 请求来了第二次 |
+| `notice` | `salt already used` | 同一个 TCP 请求来了第二次，不管过期没有：有人复制了它，见下 |
 | `info` | `packet ID already used or too old` | 同一个 UDP 包来了第二次，网络本来就可能重复送达；或者比最新的晚了 2048 个以上 |
 | `notice` | `unexpected header type` | 应该是请求，写的是应答，或者反过来 |
 | `notice` | `invalid header length` | 头里的长度对不上 |
@@ -216,6 +216,24 @@ global {
 | `notice` | `invalid address` | 目的地的格式不对 |
 | `info` | `destination is an address of this host` | 设备要去这台机器自己的地址，不代为连接 |
 | `warning` | `out of memory` | 本机的问题，不是对方的 |
+
+**过期的请求是重放，还是晚到。** TCP 的这几种原因后面还写着依据：
+
+```
+timestamp is behind local clock by 62 s, salt not received in the last 36012 s, 5 SYN-ACK retransmissions
+salt already used, first received 61 s ago
+```
+
+客户端给每个请求一个新的随机盐（SIP022 3.1.3），TCP 重发的数据内核只交上来一次。所以同一个盐来了第二次，就是有人复制了这个请求，没有别的解释。被接受过的、因为时间被拒绝过的都记着，比防重放需要的久得多，见[防重放](shadowsocks.md)。
+
+| 日志 | 能确定什么 |
+| --- | --- |
+| `salt already used, first received 61 s ago` | **重放。** 61 秒前收到过一模一样的。写着的地址是后到的那一份的 |
+| `salt not received in the last N s`，N 比慢的秒数多 30 以上；`SYN-ACK retransmissions` 是 4 或 5 | **晚到，不是把收到过的再发一次。** 这份数据第一次收到，而且这条连接不是刚建立的：内核隔 1、2、4、8、16 秒重发 SYN-ACK，一直没有等到对方的回答。对方或者路上断了网，恢复以后才送到。唯一的例外是有人在路上拦下原来的那一份，自己开一条连接、故意半分钟不回答，再把它发来 |
+| 同上，`SYN-ACK retransmissions` 小于 4 | **判断不了。** 这份数据第一次收到，连接是刚建立的。设备的时钟慢，每条连接都会这样，秒数差不多；原来的那一份在路上被拦下、只有复制的到了，也是这样；设备用了 TCP Fast Open 而第一个包丢了，也是 |
+| `salt not received in the last N s`，N 不够大 | **判断不了是不是收到过。** 服务端刚启动，或者请求太多，那时的记录已经没有了 |
+
+`SYN-ACK retransmissions` 是内核的 `tcpi_total_retrans`，是次数，不是时间。SYN 太多、内核改用 SYN cookie 时它总是 0。UDP 没有握手也没有盐，只有原因，判断不了。
 
 **为什么时间对的也可能拒绝。** 防重放靠记住 62 秒内见过的盐。服务端重启之后这些记录没有了，系统时间往回拨过也一样。这时如果照常接受，录下请求的人就能重放一次而不被认出。所以只收比以前收过的都新的，满一分钟后恢复成只看相差 30 秒，见[防重放](shadowsocks.md)。有一台设备的时钟快几秒时，别的设备在重启后也会有几秒是这样。两种原因都符合时先说时钟，因为它不会自己好。
 

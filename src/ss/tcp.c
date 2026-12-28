@@ -10,6 +10,8 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -18,6 +20,7 @@
 #include <sys/uio.h>
 #include "conf.h"
 #include "dns.h"
+#include "history.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 #include "net.h"
@@ -147,16 +150,22 @@ static void reset(struct conn *c)
 	finish(c);
 }
 
-static void refuse(struct conn *c, struct refusal why)
+/* more: what else is known of it, or empty */
+static void refuse_with(struct conn *c, struct refusal why, const char *more)
 {
 	const struct server *s = c->server;
 	char text[REFUSAL_TEXT];
 
 	server_log_ratelimited(&s->limits->refused[why.reason],
 			       refusal_level(why), s,
-			       "refused connection from %s: %s", show(&c->peer),
-			       refusal_str(why, text));
+			       "refused connection from %s: %s%s",
+			       show(&c->peer), refusal_str(why, text), more);
 	reset(c);
+}
+
+static void refuse(struct conn *c, struct refusal why)
+{
+	refuse_with(c, why, "");
 }
 
 static void setup(int fd)
@@ -668,8 +677,44 @@ static struct refusal remember(const uint8_t salt[SALT])
 	return ACCEPTED;
 }
 
+/* How often the kernel sent the SYN-ACK of a connection again, which is all that
+ * can have been sent before the request is answered,
+ * net/ipv4/tcp_minisocks.c:tcp_create_openreq_child().
+ */
+static unsigned int synack_retransmits(int fd)
+{
+	struct tcp_info info = {};
+	socklen_t len = sizeof(info);
+
+	getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len);
+	return info.tcpi_total_retrans;
+}
+
+/* A client never uses a salt twice, SIP022 3.1.4, and TCP hands over what it
+ * sends again only once. So a salt that was received before is that of a copy,
+ * however old the timestamp is; and without one, a timestamp that is off does
+ * not tell why.
+ */
+static void refuse_request(struct conn *c, struct refusal why, struct past past)
+{
+	char more[96] = "";
+
+	if (past.received) {
+		why = REFUSED(SALT_USED);
+		snprintf(more, sizeof(more),
+			 ", first received %" PRIu32 " s ago", past.age_s);
+	} else if (why.by) {
+		snprintf(more, sizeof(more),
+			 ", salt not received in the last %" PRIu32
+			 " s, %u SYN-ACK retransmissions",
+			 past.age_s, synack_retransmits(c->ss.fd));
+	}
+	refuse_with(c, why, more);
+}
+
 static void first(struct conn *c)
 {
+	struct past past = {};
 	struct refusal why = REFUSED(TRUNCATED);
 	ssize_t n;
 
@@ -683,9 +728,14 @@ static void first(struct conn *c)
 	}
 	if (n >= REQUEST_FIRST)
 		why = request_first(&c->server->key, scratch, &c->request);
+	/* accepted, or refused only for its timestamp: the tag was right */
+	if (!why.reason || why.by)
+		past = history_add(c->request.salt);
 	if (!why.reason)
 		why = remember(c->request.salt);
-	if (why.reason)
+	if (why.by || why.reason == REFUSAL_SALT_USED)
+		refuse_request(c, why, past);
+	else if (why.reason)
 		refuse(c, why);
 	else
 		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
@@ -902,6 +952,7 @@ void tcp_init(void)
 	timers_add(&silent);
 	timers_add(&full);
 	timers_add(&salts);
+	history_init();
 	for (i = 0; i < conf.nservers; i++)
 		n += conf.servers[i].nlisten;
 	l = all = calloc(n, sizeof(*l));

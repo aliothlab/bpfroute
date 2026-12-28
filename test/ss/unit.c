@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include "../../src/ss/blake3.h"
 #include "../../src/ss/dns.h"
+#include "../../src/ss/history.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
 #include "../../src/ss/proto.h"
@@ -494,6 +495,58 @@ static void test_refusals(void)
 	   "the longest is whole");
 }
 
+/* Beside a list that forgets nothing. */
+static void test_history(void)
+{
+	enum { SALTS = 200000, PART = 12 };
+	static time_t came[SALTS]; /* 0: not yet */
+	const time_t began = 5000;
+	const struct blake3_context spread = blake3_context("salts");
+	int made = 0, again = 0, lost = 0, x;
+	bool found = true, missed = true;
+	uint8_t salt[SALT] = {}, number[BLAKE3_BLOCK] = {};
+	struct past p;
+
+	up = began;
+	history_init();
+	ok("RP-24", !history_add(salt).received, "the first one is new");
+	p = history_add(salt);
+	ok("RP-24", p.received && !p.age_s, "at once again: it is known");
+	up += 100000;
+	p = history_add(salt);
+	ok("RP-24", p.received && p.age_s == 100000, "a day later as well");
+	salt[PART - 1] = 1;
+	p = history_add(salt);
+	ok("RP-24", !p.received && p.age_s == 100000,
+	   "another one was not there since the start");
+
+	while (made < SALTS) {
+		/* every fourth is one of the last hundred thousand */
+		if (made && !(random() % 4))
+			x = made - 1 -
+			    random() % (made < 100000 ? made : 100000);
+		else
+			x = made++;
+		memcpy(number, &x, sizeof(x));
+		blake3_derive(&spread, number, sizeof(number), salt);
+		p = history_add(salt);
+		if (p.received) {
+			found &= came[x] && up - came[x] == p.age_s;
+			again++;
+		} else {
+			missed &= !came[x] || up - came[x] > p.age_s;
+			lost += !!came[x];
+			came[x] = up;
+		}
+		up += !(random() % 8);
+	}
+	ok("RP-24", found && again > 10000,
+	   "one that is said to have been there was, and then");
+	ok("RP-24", missed && lost > 1000,
+	   "one that is said not to have been there for a time was not");
+	up = 0;
+}
+
 static void fire(struct timer *t);
 static struct timers queue = { .ms = 30, .fire = fire };
 static struct timer timers[4];
@@ -582,6 +635,7 @@ int main(void)
 	test_start();
 	test_time_reasons();
 	test_refusals();
+	test_history();
 	test_timers();
 	test_settled();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", count, count - failed,
