@@ -194,6 +194,13 @@ static void on_netlink(struct nlmsghdr *h)
 	case RTM_DELADDR:
 		addrs_read(on_netlink);
 		break;
+	case RTM_NEWRULE:
+		/* so netd makes a network the default, which may have been there
+		 * for long: RouteController::modifyDefaultNetwork()
+		 */
+		if (on_change)
+			on_change();
+		break;
 	}
 }
 

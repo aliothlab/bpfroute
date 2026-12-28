@@ -32,7 +32,7 @@
 #define SOON 1
 #define RETRY_MIN 2
 #define RETRY_MAX 30
-#define FRESH 600
+#define FRESH 300
 /* netd gives up long before: resolv_params, 5 s for each of a few tries */
 #define DEADLINE 60
 

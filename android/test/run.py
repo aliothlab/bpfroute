@@ -94,6 +94,12 @@ def usable(uid=PROXIED):
     return wait_for("the proxy", lambda: by_proxy(4, app(uid, tcp, WEB[4], 80, 5, 2)), 40)
 
 
+def serve():
+    global server
+    server = subprocess.Popen(["ip2", "netns", "exec", "net", MODULE + "/bin/shadowsocks", "-c", "/run/server.conf"], stderr=open("/run/server.log", "w"))
+    wait_for("the server", lambda: "ready" in open("/run/server.log").read())
+
+
 def reload(conf):
     write(HOME + "/bpfroute.conf", conf)
     before = log().count(" ready\n")
@@ -475,6 +481,67 @@ def no_network():
     default(UP)
 
 
+def went(cap, *to):
+    """Whether anything went to one of these."""
+    return bool(cap.packets(*to))
+
+
+@case("F13")
+def without_ipv6():
+    app(PROXIED, tcp, WEB[4])
+    ok("F13", "the server is reached by IPv6 where there is any", went(cap, SERVER[6]) and not went(cap, SERVER[4]))
+    link_add(OTHER)
+    link_up(OTHER, ipv6=False)
+    other = Capture(OTHER)
+    # netd first looks whether it leads anywhere
+    time.sleep(3)
+    default(OTHER)
+    open("/run/default", "w").write(OTHER)
+    ok("F13", "by IPv4 where there is none", usable() and went(other, SERVER[4]), log()[-1500:])
+    got = app(PROXIED, tcp, WEB[6])
+    ok("F13", "an app hears at once that it has no IPv6 itself", got == "error ENETUNREACH", got)
+    got = app(PROXIED, udp, WEB[4])
+    ok("F13", "UDP as well", by_proxy(4, got), got)
+    default(UP)
+    open("/run/default", "w").write(UP)
+    link_down(OTHER)
+    ok("F13", "and back", usable())
+
+
+@case("F14")
+def server_moves():
+    def news(*to):
+        said = len(log())
+        default(UP)
+        return wait_for("the news", lambda: any("changed to " + a in log()[said:] for a in to), 20)
+    held = Held(PROXIED, WEB[4])
+    open("/run/moved", "w").close()
+    ok("F14", "the new address is found", news(*MOVED.values()), log()[-1500:])
+    cap.packets()
+    got = [app(PROXIED, f, WEB[4]) for f in (tcp, udp)]
+    ok("F14", "what is new goes there", all(by_proxy(4, g) for g in got) and went(cap, *MOVED.values()), got)
+    ok("F14", "what was connected stays while the old one answers", held.alive())
+    os.unlink("/run/moved")
+    ok("F14", "and back", news(*SERVER.values()) and usable())
+
+
+@case("F15")
+def server_away():
+    direct_one = Held(WECHAT, WEB[4])
+    server.kill()
+    server.wait()
+    cap.packets()
+    got = [app(PROXIED, tcp, WEB[f], 443, 5, 4) for f in (4, 6)] + [app(PROXIED, udp, WEB[4], 443, 5, False, 2)]
+    ok("F15", "what goes by the proxy fails", not any(g.startswith("from ") for g in got), got)
+    ok("F15", "and never directly", not went(cap, *WEB.values()))
+    ok("F15", "what is direct works", direct_one.alive() and direct(4, app(WECHAT, tcp, WEB[4])))
+    serve()
+    began = time.time()
+    ok("F15", "when the server is back so is the proxy, with nothing to be done", usable() and time.time() - began < 10, time.time() - began)
+    got = app(PROXIED, udp, WEB[4])
+    ok("F15", "UDP too", by_proxy(4, got), got)
+
+
 @case("F10", "F12")
 def not_ours():
     fd = tun("phone", "tun0", 65534)
@@ -592,8 +659,8 @@ def commands():
     ok("L1", "check says what is right with nothing", code == 0 and not text, text)
     counts = stat()
     ok("L1", "nothing went wrong that a test did not bring about", counts.get("malformed") == 0 and counts.get("insert_failed") == 0 and counts.get("no_storage") == 0, counts)
-    # without a network there is nobody to ask
-    lines = [l for l in log().splitlines() if "failed" in l and "names: failed to resolve server" not in l]
+    # without a network there is nobody to ask, and F13 and F15 take the server away
+    lines = [l for l in log().splitlines() if "failed" in l and "names: failed to resolve server" not in l and "client vps: failed to connect to" not in l]
     ok("L1", "nor is there a line of it", not lines, lines)
 
 
@@ -612,9 +679,8 @@ def main():
     write(HOME + "/vps.key", KEY + "\n")
     write("/run/server.conf", f"server a {{\nlisten = 8443\nkey = {KEY}\n}}\n")
     begin()
-    subprocess.Popen(["ip2", "netns", "exec", "net", MODULE + "/bin/shadowsocks", "-c", "/run/server.conf"], stderr=open("/run/server.log", "w"))
+    serve()
     # it takes nothing from before it began, which a server that has run for a while has behind it
-    wait_for("the server", lambda: "ready" in open("/run/server.log").read())
     time.clock_settime(time.CLOCK_REALTIME, time.time() + 60)
     for names, f in cases:
         if ONLY and not set(names) & set(ONLY) and names != ("S1",):

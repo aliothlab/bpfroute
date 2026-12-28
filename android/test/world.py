@@ -18,6 +18,7 @@ AF = {4: socket.AF_INET, 6: socket.AF_INET6}
 WEB = {4: "203.0.113.10", 6: "2001:db8:113::10"}     # by the proxy
 NEAR = {4: "198.51.100.10", 6: "2001:db8:100::10"}   # in the set of addresses that are not
 SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
+MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # where it is later
 PUBLIC = "1.1.1.1"                                   # resolver of the proxy
 NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1002},
         "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1003}}
@@ -88,10 +89,12 @@ def link_add(name):
     net["resolver"] = gateway(name)
 
 
-def link_up(name):
+def link_up(name, ipv6=True):
     net = NETS[name]
-    sh(f"ip2 -n phone addr add {net['me'][4]}/24 dev {name}; ip2 -n phone link set {name} up; ip2 -n phone addr add {net['me'][6]}/64 dev {name} nodad")
-    for f in (4, 6):
+    sh(f"ip2 -n phone addr add {net['me'][4]}/24 dev {name}; ip2 -n phone link set {name} up")
+    if ipv6:
+        sh(f"ip2 -n phone addr add {net['me'][6]}/64 dev {name} nodad")
+    for f in (4, 6) if ipv6 else (4,):
         sh(f"ip2 -{f} -n phone route add {'192.168.50.0/24' if f == 4 else '2001:db8:50::/64'} dev {name} table {net['table']}" if name == "wlan0" else
            f"ip2 -{f} -n phone route add {'10.64.0.0/24' if f == 4 else '2001:db8:64::/64'} dev {name} table {net['table']}")
         sh(f"ip2 -{f} -n phone route add default via {net['gw'][f]} dev {name} table {net['table']}")
@@ -171,7 +174,7 @@ ZONE = {"web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.exam
 def respond(m, ttl=300):
     name, kind, end = question(m)
     f = {1: 4, 28: 6}.get(kind)
-    known = ZONE.get(name)
+    known = MOVED if name == "ss.example" and os.path.exists("/run/moved") else ZONE.get(name)
     if known and f in known:
         data = socket.inet_pton(AF[f], known[f])
         return m[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + m[12:end] + b"\xc0\x0c" + struct.pack("!HHIH", kind, 1, ttl, len(data)) + data
@@ -555,7 +558,7 @@ def stat():
 def begin():
     sh("ip2 netns add phone; ip2 netns add net; ip2 -n phone link set lo up; ip2 -n net link set lo up")
     for f, bits in ((4, 32), (6, 128)):
-        for a in (WEB, NEAR, SERVER, ZONE["www.cn.example"]):
+        for a in (WEB, NEAR, SERVER, MOVED, ZONE["www.cn.example"]):
             sh(f"ip2 -n net addr add {a[f]}/{bits} dev lo")
     sh(f"ip2 -n net addr add {PUBLIC}/32 dev lo")
     enter("phone")
