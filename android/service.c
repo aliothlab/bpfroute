@@ -7,7 +7,9 @@
  * would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER on arm64,
  * which the kernels of phones do not have. So init has this as a service of its own,
  * see module/initrc, and starts it again. A daemon that still runs is taken over
- * then, and goes on meanwhile. Only bpfroute stop ends both.
+ * then, and goes on meanwhile. If init gives that up, which it does for good when it
+ * does not find the program or something else has told it to stop, the daemon asks
+ * for it. Only bpfroute stop ends both.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
@@ -29,9 +31,11 @@
 #include "conf.h"
 #include "endings.h"
 #include "load.h"
+#include "note.h"
 #include "parse.h"
 #include "replace.h"
 #include "service.h"
+#include "shown.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
@@ -65,8 +69,10 @@ static off_t log_size;
 static bool foreground;
 static struct child guard;
 static bool start(struct supervised *s);
+static void ended(struct supervised *s);
 static struct supervised daemon_ = { .name = "daemon",
 				     .start = start,
+				     .ended = ended,
 				     .again = 1,
 				     .early = 30 };
 
@@ -105,6 +111,13 @@ static bool start(struct supervised *s)
 	}
 	snprintf(pid, sizeof(pid), "%d", guard.pid);
 	return run_self(&s->child, argv) > 0;
+}
+
+static void ended(struct supervised *s)
+{
+	(void)s;
+	if (!foreground)
+		shown_set(SHOWN_STARTING);
 }
 
 static void on_daemon_ended(struct watch *w, uint32_t events)
@@ -161,9 +174,22 @@ static void end(struct child *c)
 		waitpid(c->pid, NULL, 0);
 }
 
+static void read_line(const char *path, char *line, size_t size)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? 0 : read(fd, line, size - 1);
+
+	if (fd >= 0)
+		close(fd);
+	line[n < 0 ? 0 : n] = '\0';
+	line[strcspn(line, "\n")] = '\0';
+}
+
 static void on_signal(struct watch *w, uint32_t events)
 {
 	struct signalfd_siginfo si;
+	char by[32] = "?";
+	char path[32];
 
 	(void)events;
 	if (read(w->fd, &si, sizeof(si)) != sizeof(si))
@@ -177,7 +203,10 @@ static void on_signal(struct watch *w, uint32_t events)
 		supervise_again(&daemon_);
 		break;
 	default:
-		pr_info("shutting down");
+		snprintf(path, sizeof(path), "/proc/%u/comm", si.ssi_pid);
+		read_line(path, by, sizeof(by));
+		pr_info("shutting down, SIG%s of process %u (%s), user %u",
+			sigabbrev_np(si.ssi_signo), si.ssi_pid, by, si.ssi_uid);
 		end(&guard);
 		/* else whoever stops it does the rest, or it is to go on */
 		if (foreground) {
@@ -217,18 +246,14 @@ static void log_open(void)
 /* Whole lines come, each by one write: every process here says them so. */
 static void on_lines(struct watch *w, uint32_t events)
 {
-	char lines[4096], when[32], *line, *next;
+	char lines[4096], when[NOTE_WHEN], *line, *next;
 	ssize_t n = read(w->fd, lines, sizeof(lines) - 1);
-	struct tm tm;
-	time_t now;
 
 	(void)events;
 	if (n <= 0)
 		return;
 	lines[n] = '\0';
-	time(&now);
-	localtime_r(&now, &tm);
-	strftime(when, sizeof(when), "%m-%d %H:%M:%S", &tm);
+	note_when(when);
 	for (line = lines; *line; line = next) {
 		next = strchrnul(line, '\n');
 		n = dprintf(log_file, "%s %.*s\n", when, (int)(next - line),
@@ -318,8 +343,8 @@ pid_t service_pid(void)
 
 bool service_stop(void)
 {
-	pid_t pid, daemon;
-	bool ran;
+	pid_t pid = service_pid(), daemon;
+	bool ran = pid;
 
 	/* first, or init starts it once more */
 	__system_property_set("ctl.stop", INIT_NAME);
@@ -329,10 +354,13 @@ bool service_stop(void)
 	daemon = holder(DAEMON_LOCK);
 	if (daemon)
 		end_holder(DAEMON_LOCK, daemon, SIGKILL);
-	ran = prog_there();
-	if (ran)
+	ran = ran || daemon || prog_there();
+	if (prog_there())
 		prog_unload();
-	return pid || daemon || ran;
+	if (ran)
+		note("stopped, every app is direct");
+	shown_set(SHOWN_OFF);
+	return ran;
 }
 
 /* What the kernel ends when there is no memory left are others, as with the
@@ -403,8 +431,6 @@ void service_run(const char *path, bool background)
 	log_set_level(LOG_INFO);
 	again = prog_attached();
 	if (background) {
-		if (!again)
-			rename(LOG_FILE, LOG_OLD);
 		keep_log();
 		leave_group(NO_GROUP);
 		if (!access(NO_MEMORY_GROUP, F_OK))
@@ -419,23 +445,14 @@ void service_run(const char *path, bool background)
 			getpid());
 	if (again)
 		endings_note(ENDING_SERVICE);
+	if (background && !adopt)
+		shown_set(SHOWN_STARTING);
 	if (!adopt)
 		guard_start();
 	supervise(&daemon_);
 	if (old)
 		supervise_again(&daemon_);
 	loop_run();
-}
-
-static void read_line(const char *path, char *line, size_t size)
-{
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	ssize_t n = fd < 0 ? 0 : read(fd, line, size - 1);
-
-	if (fd >= 0)
-		close(fd);
-	line[n < 0 ? 0 : n] = '\0';
-	line[strcspn(line, "\n")] = '\0';
 }
 
 static void write_line(const char *path, const char *line)
@@ -476,41 +493,92 @@ bool service_down(void)
 	return !strcmp(now, since) || !access(MODULE_DIR "/disable", F_OK);
 }
 
-/* Has init do it, and returns once another process than this one is the service. */
-static void ask_init(const char *what, pid_t but)
+/* Whether another process than this one is what this file is held by, within
+ * READY_WITHIN.
+ */
+static bool wait_holder(const char *path, pid_t but)
 {
 	const struct timespec pause = { .tv_nsec = 50000000 };
-	bool known = !__system_property_set(what, INIT_NAME);
-	char boot[40];
 	pid_t pid;
 	int i;
 
-	for (i = 0; known && i < 100; i++) {
-		pid = service_pid();
+	for (i = 0; i < READY_WITHIN * 20; i++) {
+		pid = holder(path);
 		if (pid && pid != but)
-			return;
+			return true;
 		nanosleep(&pause, NULL);
 	}
-	__system_property_set("ctl.stop", INIT_NAME);
+	return false;
+}
+
+/* Init answers whether it does so. Then it goes on trying, however long that takes. */
+static bool ask_init(const char *what, pid_t but)
+{
+	char boot[40];
+
+	if (!__system_property_set(what, INIT_NAME))
+		return wait_holder(LOCK, but);
 	read_line(BOOT_ID, boot, sizeof(boot));
 	write_line(UNKNOWN, boot);
+	note("init does not know the service");
 	die("init does not start it: it learns of a new module when the phone starts, unless KernelSU was installed with --no-custom-rc");
 }
 
-void service_start(void)
+bool service_start(void)
 {
 	if (service_pid())
 		die("already running, process %d", service_pid());
-	ask_init("ctl.start", 0);
+	return ask_init("ctl.start", 0);
 }
 
 bool service_renew(void)
 {
 	pid_t pid = service_pid();
 
-	if (pid)
-		ask_init("ctl.restart", pid);
-	return pid;
+	return !pid || ask_init("ctl.restart", pid);
+}
+
+/* ---- in the daemon ---- */
+
+#define LOOK_AFTER 3000 /* ms: init needs one second */
+
+static void on_service_ended(struct watch *w, uint32_t events);
+static void look_for_service(struct timer *t);
+static struct watch the_service = { .fd = -1, .ready = on_service_ended };
+static struct timers look_clock = { .ms = LOOK_AFTER,
+				    .fire = look_for_service };
+static struct timer look_timer;
+
+static void on_service_ended(struct watch *w, uint32_t events)
+{
+	(void)events;
+	watch_close(w);
+	timer_set(&look_clock, &look_timer);
+}
+
+static void look_for_service(struct timer *t)
+{
+	static bool said;
+	const pid_t pid = service_pid();
+
+	if (pid) {
+		said = false;
+		the_service.fd = pidfd_open(pid, 0);
+		if (the_service.fd >= 0 && watch_set(&the_service, EPOLLIN))
+			return;
+	} else if (service_wanted() != WANT_OFF) {
+		if (!said)
+			pr_warn("gone, and init has not started it again: asking init to");
+		said = true;
+		__system_property_set("ctl.start", INIT_NAME);
+	}
+	timer_set(&look_clock, t);
+}
+
+void service_look_after(void)
+{
+	timers_add(&look_clock);
+	look_for_service(&look_timer);
 }
 
 void service_reload(void)
@@ -532,24 +600,9 @@ bool service_ready(void)
 	return holder(READY_LOCK);
 }
 
-static bool wait_ready(pid_t but)
-{
-	const struct timespec pause = { .tv_nsec = 50000000 };
-	pid_t pid;
-	int i;
-
-	for (i = 0; i < READY_WITHIN * 20; i++) {
-		pid = holder(READY_LOCK);
-		if (pid && pid != but)
-			return true;
-		nanosleep(&pause, NULL);
-	}
-	return false;
-}
-
 bool service_wait(void)
 {
-	return wait_ready(0);
+	return wait_holder(READY_LOCK, 0);
 }
 
 bool service_exchange(void)
@@ -557,7 +610,7 @@ bool service_exchange(void)
 	pid_t before = holder(DAEMON_LOCK);
 
 	service_reload();
-	return wait_ready(before);
+	return wait_holder(READY_LOCK, before);
 }
 
 void service_daemon(void)

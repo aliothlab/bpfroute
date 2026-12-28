@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the phone does, by the numbers of android/test-plan.md, on the kernel of
 a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]"""
-import itertools, json, os, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback
+import itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import world
 from world import *
@@ -87,6 +87,9 @@ def direct(f, got, to=None, name=UP):
 
 def start(conf=CONF, ready=True):
     write(HOME + "/bpfroute.conf", conf)
+    # what log() has is of this start
+    if not service() and os.path.exists(HOME + "/run/bpfroute.log"):
+        os.rename(HOME + "/run/bpfroute.log", HOME + "/run/bpfroute.log.old")
     r = bpfroute("start")
     return r, not ready or wait_for("ready", lambda: " ready\n" in log())
 
@@ -575,18 +578,13 @@ def without_init():
     """The module is there for the first time, or KernelSU does not tell init of it."""
     bpfroute("stop")
     os.rename(PROPERTIES, PROPERTIES + "-")
-    deaf = None
-    for what in ("does not listen", "listens and does nothing"):
-        r = bpfroute("start")
-        ok("K4", f"if init {what}, it says so and does not start", r[0] and "init does not start it" in r[1] and not left(), (r, left()))
-        if not deaf:
-            deaf = socket.socket(socket.AF_UNIX)
-            deaf.bind(PROPERTIES)
-            deaf.listen(8)
-    deaf.close()
+    r = bpfroute("start")
+    ok("K4", "if init does not know it, it says so and does not start", r[0] and "init does not start it" in r[1] and not left(), (r, left()))
     os.rename(PROPERTIES + "-", PROPERTIES)
-    start()
-    ok("K4", "it starts once init does", usable())
+    write("/run/init-busy", "")
+    r, _ = start()
+    os.unlink("/run/init-busy")
+    ok("K4", "it starts once init does, also if init has much to do", r[0] == 0 and usable(), r)
 
 
 @case("K5")
@@ -659,6 +657,108 @@ def updated():
     ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
     # it is the same version as before
     sh("rm -rf /run/trash")
+
+
+def ctl(what):
+    """As setprop does, of something else than this program."""
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(PROPERTIES)
+    s.sendall(struct.pack("<I32s92s", 1, what.encode(), b"bpfroute"))
+    s.recv(1)
+    s.close()
+
+
+@case("K10")
+def given_up():
+    """What init leaves alone for good: Start() of service.cpp without the program, and ctl.stop."""
+    usable()
+    stays, proxied = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4])
+    old, there = parts(), MODULE + "/bin/bpfroute"
+    os.rename(there, there + "-")
+    killed(old[0])
+    time.sleep(2.5)
+    ok("K10", "without its program init does not start it", not service())
+    os.rename(there + "-", there)
+    ok("K10", "the daemon has init do it", wait_for("the service", service, 10) and "init has not started it again" in log(), log()[-1500:])
+    was = service()
+    ctl("ctl.stop")
+    ok("K10", "so it does if something else has stopped the service", wait_for("the service", lambda: service() not in (0, was), 10), log()[-1500:])
+    ok("K10", "all the while nothing else has changed", parts()[1:] == old[1:] and stays.alive() and proxied.alive(), (old, parts()))
+    bpfroute("stop")
+    time.sleep(5)
+    ok("K10", "what the user has stopped stays so", not left(), left())
+    start()
+
+
+@case("K11")
+def button():
+    """action.sh, as ksud runs it."""
+    def press():
+        return subprocess.run(["busybox", "sh", MODULE + "/action.sh"], capture_output=True, text=True).stdout
+    usable()
+    old, stays = parts(), Held(PROXIED, WEB[4])
+    said = press()
+    ok("K11", "pressed once, it says that it runs and goes on", "没有停止" in said and parts() == old and stays.alive(), said)
+    sh("echo $(($(date +%s) - 31)) > " + HOME + "/run/pressed")
+    said = press()
+    ok("K11", "so it does when the time before is long ago", "没有停止" in said and parts() == old and stays.alive(), said)
+    said = press()
+    ok("K11", "twice stops it", "已停止" in said and not left() and state()["run"] == "off", (said, left()))
+    said = press()
+    ok("K11", "and once starts it", "已启动" in said and usable(), said)
+    said = press()
+    ok("K11", "which does not count for the next one", "没有停止" in said and usable(), said)
+
+
+@case("K12")
+def told_by():
+    """Who has stopped and started it, by the log alone."""
+    bpfroute("stop")
+    for name in ("", ".old"):
+        if os.path.exists(HOME + "/run/bpfroute.log" + name):
+            os.unlink(HOME + "/run/bpfroute.log" + name)
+    # an app of the phone, whose root shell runs the script of the module
+    r, w = os.pipe()
+    boss = os.fork()
+    if not boss:
+        script = f"{BPFROUTE} start; sleep 1; {BPFROUTE} stop; true"
+        os.execvp("busybox", ["busybox", "sh", "-c", script])
+    os.waitpid(boss, 0)
+    lines = log().splitlines()
+    for what in ("start", "stop"):
+        ok("K12", f"{what}: which process, of whom, for which user", [l for l in lines if re.search(rf"service: command {what}, process \d+ of busybox {boss} \(user 0\), of \S+ {os.getpid()} \(user 0\)", l)], lines)
+    ok("K12", "nothing of what else was in the command", not [l for l in lines if "sleep" in l])
+    ok("K12", "it says when it has stopped, as the last line", lines[-1].endswith("service: stopped, every app is direct"), lines[-3:])
+    start()
+    r = bpfroute("log")[1]
+    ok("K12", "and is still there after the next start", "command stop" in r and "command start" in r.split("command stop")[1], r[:1500])
+
+
+@case("K13")
+def shown():
+    """What the app of KernelSU has with the module: module-config.md."""
+    ksud, said = "/data/adb/ksud", "/run/shown"
+    write(ksud, f'#!/bin/busybox sh\n[ "$KSU_MODULE $1 $2 $3 $4 $5" = "bpfroute module config set --temp override.description" ] && echo "$6" >> {said}\n', 0o755)
+
+    def says():
+        with open(said) as f:
+            return [l[:6] for l in f.read().splitlines()]
+    start_mark, on, off, held = "○ 正在启动", "● 正在运行", "○ 已停止，", "◐ 仅拦截："
+    bpfroute("stop")
+    ok("K13", "stopped", says()[-1] == off, says())
+    os.unlink(said)
+    start()
+    ok("K13", "starting, then on", wait_for("it", lambda: says() == [start_mark, on], 5), says())
+    killed(parts()[1])
+    ok("K13", "while the daemon is not there that is said", wait_for("it", lambda: says()[2:] == [start_mark, on], 15), says())
+    got = managed()
+    r = asked("hold")
+    ok("K13", "hold", got and r[0] == 0 and wait_for("it", lambda: says()[-1] == held, 5), (got, r, says(), log()[-1500:]))
+    asked("start")
+    ok("K13", "and on again", wait_for("it", lambda: says()[-1] == on, 5), says())
+    os.unlink(ksud)
+    clean(CONF)
+    start()
 
 
 @case("F5")
@@ -881,7 +981,7 @@ def over_ipv6():
 
 @case("D6")
 def private_name():
-    write("/system/bin/cmd", "#!/bin/busybox sh\n[ \"$*\" = \"settings get global private_dns_mode\" ] && echo hostname\n", 0o755)
+    write("/system/bin/cmd", "#!/bin/busybox sh\n[ \"$*\" = \"settings get global private_dns_mode\" ] && [ -c /proc/self/fd/2 ] && echo hostname\n", 0o755)
     reload(CONF)
     ok("D6", "a host name in Private DNS is told of", wait_for("the line", lambda: "Private DNS has a host name" in log(), 5), log()[-800:])
     os.unlink("/system/bin/cmd")

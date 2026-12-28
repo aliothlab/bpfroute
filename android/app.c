@@ -24,6 +24,7 @@
 #include "control.h"
 #include "load.h"
 #include "managed.h"
+#include "note.h"
 #include "parse.h"
 #include "replace.h"
 #include "rules.h"
@@ -593,7 +594,8 @@ static void go(enum wanted want)
 			exit(EXIT_FAILURE);
 		service_want(want);
 		blame = DOWN;
-		service_start();
+		if (!service_start())
+			fail_with(TIMEOUT);
 	}
 	blame = TIMEOUT;
 	if (!service_wait())
@@ -640,21 +642,22 @@ void app_command(char **argv)
 	static const struct {
 		const char *words[2];
 		void (*run)(void);
+		const char *noted; /* if it changes something */
 	} commands[] = {
-		{ { "state" }, state },
-		{ { "state", "--follow" }, state_follow },
-		{ { "routes" }, show_routes },
-		{ { "routes", "set" }, set_routes },
-		{ { "server" }, show_server },
-		{ { "server", "set" }, set_server },
-		{ { "server", "adopt" }, adopt_server },
-		{ { "server", "test" }, test_server },
-		{ { "start" }, start },
-		{ { "stop" }, stop },
-		{ { "hold" }, hold },
-		{ { "rules" }, show_rules },
-		{ { "flows", "--follow" }, show_app_flows },
-		{ { "flows", "clear" }, clear_flows },
+		{ { "state" }, state, NULL },
+		{ { "state", "--follow" }, state_follow, NULL },
+		{ { "routes" }, show_routes, NULL },
+		{ { "routes", "set" }, set_routes, "app routes set" },
+		{ { "server" }, show_server, NULL },
+		{ { "server", "set" }, set_server, "app server set" },
+		{ { "server", "adopt" }, adopt_server, "app server adopt" },
+		{ { "server", "test" }, test_server, NULL },
+		{ { "start" }, start, "app start" },
+		{ { "stop" }, stop, "app stop" },
+		{ { "hold" }, hold, "app hold" },
+		{ { "rules" }, show_rules, NULL },
+		{ { "flows", "--follow" }, show_app_flows, NULL },
+		{ { "flows", "clear" }, clear_flows, NULL },
 	};
 	size_t i;
 
@@ -666,6 +669,8 @@ void app_command(char **argv)
 		    (argv[1] &&
 		     (strcmp(argv[1], commands[i].words[1]) || argv[2])))
 			continue;
+		if (commands[i].noted)
+			note_command(commands[i].noted);
 		commands[i].run();
 		done();
 		return;

@@ -46,6 +46,9 @@
 #define UNLOCKED "sys.user.0.ce_available"
 
 /* where KernelSU has the module */
-#define MODULE_DIR "/data/adb/modules/bpfroute"
+#define MODULE_ID "bpfroute"
+#define MODULE_DIR "/data/adb/modules/" MODULE_ID
+/* its own program, defs.rs */
+#define KSUD "/data/adb/ksud"
 
 #endif

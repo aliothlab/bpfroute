@@ -16,11 +16,12 @@
  * as it was before once this ends.
  */
 void service_run(const char *config, bool background);
-/* Has init do so, with the configuration in its place. */
-void service_start(void);
+/* Has init do so, with the configuration in its place. false if init has not come to it
+ * within a while, but will.
+ */
+bool service_start(void);
 /* Has init start the service anew and that replace the daemon, by the programs that
- * are in the module now. What is attached stays until it is replaced. false if none
- * runs.
+ * are in the module now. What is attached stays until it is replaced. false as above.
  */
 bool service_renew(void);
 /* The daemon is started anew with the configuration as it is now. What is attached
@@ -29,6 +30,8 @@ bool service_renew(void);
 void service_reload(void);
 /* In the daemon: this is it from now on. */
 void service_daemon(void);
+/* In the daemon: init is asked for the service if that is gone and does not come back. */
+void service_look_after(void);
 /* 0 if none runs */
 pid_t service_pid(void);
 /* In the daemon: the configuration is in use. */

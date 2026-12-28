@@ -32,7 +32,9 @@
 #include "map.h"
 #include "names.h"
 #include "pin.h"
+#include "note.h"
 #include "service.h"
+#include "shown.h"
 #include "settings.h"
 #include "shadowsocks.h"
 #include "flows.h"
@@ -154,6 +156,12 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	starting = false;
 	service_is_ready();
 	pr_info("ready");
+	if (background) {
+		service_look_after();
+		shown_set(conf->key_missing ? SHOWN_NO_KEY :
+			  held		    ? SHOWN_HOLD :
+					      SHOWN_ON);
+	}
 	loop_run();
 }
 
@@ -196,7 +204,8 @@ static void start(void)
 	prog_check_kernel();
 	if (!check_good(CONF_PATH))
 		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
-	service_start();
+	if (!service_start())
+		die("init has not started it yet, it goes on: bpfroute log");
 }
 
 /* The files are root's alone, the keys are among them. */
@@ -251,11 +260,15 @@ int main(int argc, char **argv)
 			pr_warn("starting nevertheless, correct it and run: bpfroute reload");
 		service_run(config, false);
 	} else if (!strcmp(command, "boot") && argc == 2) {
+		note_command(command);
 		if (service_wanted() != WANT_OFF)
 			start();
+		else
+			shown_set(SHOWN_OFF);
 	} else if (!strcmp(command, "start") && argc == 2) {
 		bool held = service_wanted() == WANT_HOLD;
 
+		note_command(command);
 		service_want(WANT_ON);
 		if (held && service_pid())
 			service_reload();
@@ -266,14 +279,18 @@ int main(int argc, char **argv)
 	} else if (!strcmp(command, "check")) {
 		check(config);
 	} else if (!strcmp(command, "reload")) {
+		note_command(command);
 		reload(config);
 	} else if (!strcmp(command, "stop") && argc == 2) {
+		note_command(command);
 		service_want(WANT_OFF);
 		if (!service_stop())
 			die("bpfroute is not running");
 	} else if (!strcmp(command, "renew") && argc == 2) {
 		/* of hotinstall.sh */
-		service_renew();
+		note_command(command);
+		if (!service_renew())
+			die("init has not started it yet, it goes on: bpfroute log");
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {

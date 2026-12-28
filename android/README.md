@@ -206,7 +206,7 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 
 ### 日志
 
-日志在 `/data/adb/bpfroute/run/bpfroute.log`，每次启动和超过 1 MiB 时，旧的改名为 `bpfroute.log.old`。里面有服务器的地址和名字，给别人看请用 `bpfroute log`。
+日志在 `/data/adb/bpfroute/run/bpfroute.log`，超过 1 MiB 时，旧的改名为 `bpfroute.log.old`。里面有服务器的地址和名字，给别人看请用 `bpfroute log`。
 
 写法和级别同 [log.md](../doc/log.md)。只有手机上有的行里，要去管的是：
 
@@ -220,15 +220,23 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
 | `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
+| `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、用户号。上级里有应用时，用户号在 10000 以上的那个就是它，名字是包名 |
+| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用都直连 |
+| `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
+| `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
+| `service: KernelSU does not show the state: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
+| `settings: Private DNS is not known, …` | 读不到系统的“私人 DNS”设置，填了主机名时不会提醒 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
 | `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
 | `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
 | `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
 
-**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
+**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
 
-**断网了怎么办**：KernelSU 的 App 里，模块上的“操作”按钮停止它，再按一次启动。不需要电脑。
+**在 KernelSU 里看和停**：模块列表里，说明的第一句是现在的状态：正在运行、仅拦截、已停止、正在启动。旁边的开关只表示模块已启用，停止以后它仍然是开的。
+
+“操作”按钮：停着时按一次就启动。正在运行时按一次只显示状态，30 秒内再按一次才停止。断网时不需要电脑也能这样停掉它。
 
 ## 知道就好
 

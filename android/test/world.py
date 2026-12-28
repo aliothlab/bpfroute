@@ -482,6 +482,9 @@ class Service:
         self.on = True
         if self.pid:
             return
+        if not os.path.exists(self.args[0]):
+            self.on = False
+            return
         self.began, pid = time.monotonic(), os.fork()
         if not pid:
             group = f"/sys/fs/cgroup/uid_0/pid_{os.getpid()}"
@@ -507,12 +510,17 @@ class Service:
         except FileNotFoundError:
             pass
 
+    def group_populated(self):
+        with open(f"/sys/fs/cgroup/uid_0/pid_{self.pid}/cgroup.events") as f:
+            return "populated 1" in f.read()
+
     def stop(self):
         self.on = False
         if self.pid:
             if "gentle_kill" in self.options:
                 self.kill(signal.SIGTERM)
-                time.sleep(0.2)
+                if self.group_populated():
+                    time.sleep(0.2)
             self.kill(signal.SIGKILL)
             self.group_killed()
 
@@ -546,6 +554,8 @@ def init():
             m = c.recv(128, socket.MSG_WAITALL)
             what, name = (m[a:b].split(b"\0")[0].decode() for a, b in ((4, 36), (36, 128)))
             if name == service.name:
+                if os.path.exists("/run/init-busy"):
+                    time.sleep(8)
                 {"ctl.start": service.start, "ctl.stop": service.stop, "ctl.restart": service.restart}[what]()
             c.close()
         except TimeoutError:
