@@ -57,19 +57,22 @@ LINUX = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
 
 all: $(OUT)/bpfroute $(OUT)/shadowsocks $(OUT)/resolve
 
-$(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h
+# written only when it is another one, and then what has it in it is built again
+$(OUT)/version: FORCE
+	@mkdir -p $(OUT)
+	@echo '$(VERSION)' | cmp -s - $@ || echo '$(VERSION)' > $@
+
+$(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h $(OUT)/version
 	$(CC) $(ALL_CFLAGS) -include paths.h -include bpf/android.h \
 		-include $(OUT)/bpfroute.skel.h \
 		-DSHADOWSOCKS='"./shadowsocks"' $(SOURCES) -o $@ \
 		$(ALL_LDFLAGS) -lbpf -lelf -lz
 
-$(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS)
-	@mkdir -p $(OUT)
+$(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS) $(OUT)/version
 	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
 
 # with the C library of the phone, which knows how to ask netd
-$(OUT)/resolve: resolve.c $(S)/lib/log.c $(HEADERS)
-	@mkdir -p $(OUT)
+$(OUT)/resolve: resolve.c $(S)/lib/log.c $(HEADERS) $(OUT)/version
 	$(CC) $(ALL_CFLAGS) resolve.c $(S)/lib/log.c -o $@ -Wl,-z,relro,-z,now $(LDFLAGS)
 
 $(OUT)/bpfroute.skel.h: $(OUT)/android.o $(OUT)/data.o
@@ -106,4 +109,6 @@ $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o: $(OUT)/%.o: test/%.bpf.c
 clean:
 	rm -rf out
 
-.PHONY: all module test clean
+FORCE:
+
+.PHONY: all module test clean FORCE
