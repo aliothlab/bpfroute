@@ -351,6 +351,33 @@ def addresses(m):
     return out
 
 
+def getaddrinfo(c):
+    """What the C library asks netd for."""
+    uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+    words = c.recv(4096).rstrip(b"\0").decode().split(" ")
+    said(f"netd {words[0]} {words[1]} for {uid}")
+    found = []
+    try:
+        net = open("/run/default").read()
+    except FileNotFoundError:
+        net = ""
+    if net:
+        for kind, f in ((28, 6), (1, 4)):
+            a = query(uid, words[1], kind, net)
+            if isinstance(a, bytes):
+                found += [(f, x) for x in addresses(a)]
+    if not found:
+        c.sendall(b"401\0" + struct.pack("!I", 4) + struct.pack("i", 7))
+    else:
+        out = b"222\0"
+        for f, x in found:
+            raw = socket.inet_pton(AF[f], x)
+            sa = struct.pack("H", AF[f]) + (b"\0\0" + raw + b"\0" * 8 if f == 4 else b"\0" * 6 + raw + b"\0" * 4)
+            out += struct.pack("!I", 1) + struct.pack("!4i", 0, AF[f], 1, 6) + struct.pack("!I", len(sa)) + sa + struct.pack("!I", 0)
+        c.sendall(out + struct.pack("!I", 0))
+    c.close()
+
+
 def netd():
     """The socket that getaddrinfo() of the C library asks."""
     path = "/dev/socket/dnsproxyd"
@@ -361,30 +388,7 @@ def netd():
     os.chmod(path, 0o660)
     s.listen(8)
     while True:
-        c, _ = s.accept()
-        uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-        words = c.recv(4096).rstrip(b"\0").decode().split(" ")
-        said(f"netd {words[0]} {words[1]} for {uid}")
-        found = []
-        try:
-            net = open("/run/default").read()
-        except FileNotFoundError:
-            net = ""
-        if net:
-            for kind, f in ((28, 6), (1, 4)):
-                a = query(uid, words[1], kind, net)
-                if isinstance(a, bytes):
-                    found += [(f, x) for x in addresses(a)]
-        if not found:
-            c.sendall(b"401\0" + struct.pack("!I", 4) + struct.pack("i", 7))
-        else:
-            out = b"222\0"
-            for f, x in found:
-                raw = socket.inet_pton(AF[f], x)
-                sa = struct.pack("H", AF[f]) + (b"\0\0" + raw + b"\0" * 8 if f == 4 else b"\0" * 6 + raw + b"\0" * 4)
-                out += struct.pack("!I", 1) + struct.pack("!4i", 0, AF[f], 1, 6) + struct.pack("!I", len(sa)) + sa + struct.pack("!I", 0)
-            c.sendall(out + struct.pack("!I", 0))
-        c.close()
+        threading.Thread(target=getaddrinfo, args=(s.accept()[0],), daemon=True).start()
 
 
 # ---- apps ----

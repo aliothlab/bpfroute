@@ -555,6 +555,27 @@ def server_away():
     ok("F15", "UDP too", by_proxy(4, got), got)
 
 
+@case("F16")
+def mute_network():
+    link_add(OTHER)
+    link_up(OTHER)
+    os.kill(NETS[OTHER]["resolver"], signal.SIGSTOP)
+    default(OTHER)
+    open("/run/default", "w").write(OTHER)
+    heard()
+    wait_for("the question", lambda: any("ss.example" in l for l in heard()), 5)
+    open("/run/moved", "w").close()
+    said = len(log())
+    open("/run/default", "w").write(UP)
+    default(UP)
+    began = time.time()
+    ok("F16", "the next network is asked at once", wait_for("the news", lambda: any("changed to " + a in log()[said:] for a in MOVED.values()), 20) and time.time() - began < 4, time.time() - began)
+    os.unlink("/run/moved")
+    default(UP)
+    link_down(OTHER)
+    usable()
+
+
 @case("F10", "F12")
 def not_ours():
     fd = tun("phone", "tun0", 65534)

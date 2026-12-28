@@ -139,6 +139,8 @@ static void ask(struct timer *t)
 
 	(void)t;
 	if (child.pid) {
+		/* it asks the network from before, and waits long for it */
+		kill(child.pid, SIGKILL);
 		again = true;
 		return;
 	}
