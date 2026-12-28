@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* What the programs and the daemon of Android share, besides src/bpf/abi.h and
+ * config.h.
+ */
+#ifndef ANDROID_H
+#define ANDROID_H
+
+#include "../../src/bpf/config.h"
+
+/* The bit of the mark that takes a packet to the table of this program. netd uses
+ * the ones below, and says that this one is free: Fwmark.h in system/netd.
+ */
+#define MARK 0x200000
+/* before every rule of netd's, the first of which is at 10000: RouteController.h */
+#define PRIORITY 9000
+/* netd gives an interface the table of its number and 1000 */
+#define TABLE 990
+
+/* UserHandle.java and Process.java: each user has this many numbers, of which
+ * each app has one. A part of the app that is shut in for advertising has the
+ * number of the app and SANDBOX.
+ */
+#define PER_USER 100000
+#define FIRST_SANDBOX 20000
+#define LAST_SANDBOX 29999
+#define SANDBOX 10000
+
+/* Who asks for a name and who connects: the user, never 0 as the source of an
+ * entry may not be.
+ */
+#define WHO(uid) (1ull << 32 | (uid))
+#define WHO_UID(who) ((__u32)(who))
+
+/* besides the outbounds: the relay for DNS */
+#define OUT_RELAY OUT_MAX
+/* in the table of the sockets: of each outbound and of the relay, by protocol */
+#define SOCKET_OF(out, udp) ((__u32)(out) * 2 + (udp))
+#define SOCKETS SOCKET_OF(OUT_RELAY + 1, 0)
+
+#define FLOWS_MAX 16384
+#define QUERIES_MAX 1024
+#define FRAGMENTS_MAX 1024
+#define APPS_MAX 4096
+#define RANGES_MAX 64
+
+/* What was decided for a TCP connection stays with its socket, whatever became of
+ * the configuration that it was decided by. INBOUND: somebody else began it. TURNS:
+ * no packet of it leaves this device.
+ */
+enum { CHOICE_INBOUND, CHOICE_LEAVES, CHOICE_TURNS };
+
+/* config: which configuration it is of. forced: a socket of the daemon, one more
+ * than the outbound that whatever it sends leaves by.
+ */
+struct choice {
+	__u32 config;
+	__u8 way;
+	__u8 forced;
+	__u8 pad[2];
+};
+
+/* What was decided for two ends. A datagram is judged by it as long as it is of
+ * the same socket, and the proxy's socket is found by it. For TCP it says what
+ * the choice says.
+ */
+struct flow_choice {
+	__u64 cookie;
+	__u32 config;
+	__u32 uid;
+	__u32 seen; /* seconds since boot */
+	__u16 rule; /* RULE_MAX: none was asked */
+	__u8 out;
+	__u8 pad;
+};
+
+/* A query as it was sent: the two ends, and the ID that it has over UDP. mark: the
+ * one of the socket, which says to Android which network it is for.
+ */
+struct query {
+	struct dns_query_src src;
+	__u32 mark;
+	__u32 pad;
+};
+
+/* the numbers from this one to that, which other ranges may have as well */
+struct uid_range {
+	__u32 from;
+	__u32 to;
+	__u64 bits;
+};
+
+/* What was changed in the system and is not seen there, and the layout of the
+ * tables that are pinned. It goes with the machine, as they do. accept_local: that
+ * of lo, as it was.
+ */
+struct before {
+	__u32 abi;
+	__u32 accept_local;
+};
+
+#define ANDROID_ABI (ABI << 8 | 1)
+
+#endif
