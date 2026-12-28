@@ -69,7 +69,7 @@ dns {
 route {
 	uid(1051) && dport(853, 443)        -> reject
 	uid(0-9999)                         -> direct
-	app(com.android.captiveportallogin) -> direct
+	app(com.google.android.captiveportallogin, com.android.captiveportallogin) -> direct
 	app(com.qualcomm.qti.cne, vendor.qti.iwlan) -> direct
 	app(com.qti.phone, com.qti.xdivert, org.codeaurora.ims, com.qualcomm.qcrilmsgtunnel) -> direct
 	daddr(@private)                     -> direct
@@ -95,6 +95,7 @@ route {
 
 - `uid(1051) && dport(853, 443) -> reject`：1051 是系统的 DNS。“私人 DNS”在“自动”时，它先试加密查询；拒绝后立即改用普通查询，这样才知道是哪个应用问的哪个域名。
 - `uid(0-9999) -> direct`：系统自己的流量不走代理。
+- `app(com.google.android.captiveportallogin, …)`：Wi‑Fi 的登录页。带谷歌服务的手机上是前一个名字，别的是后一个，`check` 会说另一个没有装，不用管。
 - `app(com.qualcomm.qti.cne, …)` 和 `app(com.qti.phone, …)`：高通芯片的手机上管通话和 Wi‑Fi 通话的系统组件，用户号在 10000 以上，上一行不包括它们。别的手机上 `check` 会说没有装，去掉就好。
 - `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
 
