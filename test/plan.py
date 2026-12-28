@@ -104,7 +104,7 @@ def layering():
 
 
 wrong += layering()
-readme = (root / "README.md").read_text()
+readme = (root / "README.md").read_text() + (root / "android/README.md").read_text()
 keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/parse.c").read_text(), re.M)
 wrong += [f"README.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", readme, re.M)]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}

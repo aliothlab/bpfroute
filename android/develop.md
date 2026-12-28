@@ -1,0 +1,105 @@
+# 手机版怎样开发
+
+## 两个分支
+
+| 分支 | 是什么 | 按什么写 |
+| --- | --- | --- |
+| `main` | Arch 版。没有一行是为手机写的，也不用知道有手机版 | 最新的 Linux，随时改 |
+| `android` | 停在某个 `main` 上的长期分支，加上 `android/` 和下面列出的几处改动 | 手机的内核，现在是 6.6 |
+
+`main` 怎么改，`android` 都不受影响：它有自己的一份 `src/`，照样能编译，装好的模块照样能用。安卓的通用内核和上游 Linux 也是这个关系。
+
+它停在哪里：
+
+```bash
+git merge-base main android
+```
+
+方向只有一个，从 `main` 到 `android`。在 `android` 上发现共用的代码有错，先在 `main` 改好，再挑过来。
+
+## 什么时候才要动手机版
+
+| 情况 | 做什么 |
+| --- | --- |
+| 共用的代码有安全问题，或者手机上会遇到的严重错误 | 只挑那一个提交 |
+| 打包进去的 OpenSSL、libbpf、elfutils、zlib 有影响到这里的安全问题 | 改 `deps.sh` 里的版本，重新编译 |
+| Shadowsocks 2022 协议变了，并且 VPS 上已经换了 | 挑那几个提交，或者合并 |
+| Android 出了新的大版本，或者手机换了内核的大版本 | 先看下面“依赖 Android 的地方”，再跑一遍全部测试 |
+| 想要 `main` 上的某个新功能 | 合并 |
+
+别的都不用动，包括 Arch 换了内核、`main` 用上了新的内核接口、`main` 改了和手机无关的东西。
+
+## 新旧混用
+
+- 手机和 VPS 之间只有 Shadowsocks 2022 协议。协议不变，旧的手机版可以一直连新的服务端，反过来也一样。
+- 手机上的守护进程、内核里的程序、客户端都在同一个模块里，一起换，不会互相不认识。钉在内核里的东西重启就没有了。
+- 配置各写各的。把 `main` 上新的写法抄到旧的手机版，`check` 会指出那一行，`reload` 会继续用原来的。
+- `cn.ip`、`cn.domain` 只是每行一项的列表，随时可以换新的。
+
+## 挑一个修复
+
+```bash
+git switch android
+git cherry-pick -x 提交号
+```
+
+然后编译，跑相关的测试。`-x` 会记下它是 `main` 上的哪一个。以后合并时两边改得一样，不会冲突。
+
+## 合并一次 main
+
+```bash
+git switch android
+git merge main
+make check check-plan
+make -C android NDK=… DEPS=… module test
+```
+
+1. 有冲突时先看 `main` 为什么改。`main` 的写法不动，手机要的不同放进 `android/`。
+2. 编译不过，多半是 `main` 用了 6.6 没有的东西，补在 `android/bpf/older.h` 或 `android/older.h`。
+3. `main` 加了新的配置项或条件时，手机上没有意义的写进 `android/platform.c`，有意义的在 `android/` 里实现。
+4. 在手机的内核上按 [test-plan.md](test-plan.md) 全部跑一遍，Wi‑Fi 和蜂窝各一遍，再发布。
+
+合并用 `merge`，不用 `rebase`：解决过的冲突下次不用再解决，已经推上去的历史也不变。
+
+## 少冲突
+
+冲突只会出在 `android` 改过的 `src/` 里。现在改了哪些：
+
+```bash
+git diff --stat $(git merge-base main android) android -- src
+```
+
+所以在 `android` 上：
+
+- 能不改 `src/` 就不改。编译时 `older.h`、`paths.h` 排在最前面，把旧系统没有的补上，把路径换掉，`src/` 的文件原样使用。`flows.c` 直接包含 `src/show.c`，用它的打印。
+- 非改不可时只改几行，不顺手整理。
+- 不把 `src/` 的文件复制一份到 `android/`：复制的那份得不到 `main` 的修复，也没有人提醒。改在原处，`git merge` 会把两边合起来，合不了就停下来问。
+
+不得不改的有这些：
+
+| 在 `src/` 里 | 为什么 |
+| --- | --- |
+| `net.c` 分出 `routing` `addrs`，一部分移到 `nl` | 手机只用路由规则、地址和 netlink，自己决定哪些接口挂程序 |
+| `dns.c` 分出 `relay` | 查询怎样到转发器、怎样知道是谁问的，两边完全不同；问什么、答什么一样 |
+| `fill.c` 分出 `dest` | 目的地的表一样，来源的表不一样 |
+| `reject.h` 的一部分移到 `lan.bpf.c` | 拒绝的包怎样写一样，送给谁不一样 |
+| `conf` `rule` `lex` 加 `platform` | `app()`、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有 |
+| `cache` | `dns = original` 时，不同网络的回答分开放 |
+| `child` `shadowsocks` `ss/conf` | 重新加载不等待；服务器的地址由守护进程告诉客户端 |
+| `ss/confine.c` | 手机的内核没有 landlock；它的 C 库退出时要 `mprotect` |
+
+前四行只是把代码移到别的文件，内容不变。它们对 Arch 版没有坏处，也没有必须要的好处，所以不放进 `main`。
+
+## 依赖 Android 的地方
+
+Android 升级大版本时逐条对照新的源码：
+
+| 依赖 | 在哪里 | Android 的源码 |
+| --- | --- | --- |
+| 标记的 21 位没有人用 | `bpf/android.h` 的 `MARK` | `system/netd` 的 `Fwmark.h` |
+| `netd` 的规则从 10000 开始 | `PRIORITY` | `RouteController.h` |
+| 用户号怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
+| `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
+| `netd` 不缓存 TTL 为 0 的回答 | `relay.c` | `resolv` 的 `res_cache.cpp` |
+| 地址消失时 `netd` 断开用它的连接 | `test-plan.md` F6 | `NetlinkHandler.cpp` |
+| 已安装应用的列表 | `apps.c` | `/data/system/packages.list` |
