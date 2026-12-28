@@ -206,6 +206,11 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
+| `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由守护进程重新启动，连接没有断 |
+| `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
+| `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
+
+**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以它们互相看着，少了哪个都在几秒内重新启动，直到 `bpfroute stop`。管理进程被杀时连接都不断；另外两个被杀时，走代理的重连，不会改为直连。三个在同一瞬间都被杀时没有谁能恢复，走代理的应用会一直不通，要再启动一次；启动后的日志会说上次是谁杀的。
 
 **断网了怎么办**：KernelSU 的 App 里，模块上的“操作”按钮停止它，再按一次启动。不需要电脑。
 

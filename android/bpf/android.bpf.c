@@ -9,6 +9,7 @@
  * goes nowhere.
  */
 #include "older.h"
+#include <bpf/bpf_core_read.h>
 #include "android.h"
 #include "../../src/bpf/flow.h"
 #include "../../src/bpf/takeover.h"
@@ -726,6 +727,76 @@ int end_proxied(struct bpf_iter__tcp *ctx)
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (was && was->way == CHOICE_TURNS)
 		bpf_sock_destroy(skc);
+	return 0;
+}
+
+/* ---- who ends this program ---- */
+
+#pragma clang attribute push(__attribute__((preserve_access_index)), \
+			     apply_to = record)
+struct task_struct___ending {
+	int tgid;
+	struct task_struct___ending *real_parent;
+	char comm[16];
+};
+#pragma clang attribute pop
+
+/* the service and the daemon, by their numbers; the client is a child of it */
+__s32 kept[2];
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, ENDINGS);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, struct ending);
+} endings SEC(".maps");
+/* how many there were */
+__u32 nendings;
+
+#define SIGILL 4
+#define SIGABRT 6
+#define SIGBUS 7
+#define SIGKILL 9
+#define SIGSEGV 11
+#define ENDS                                                           \
+	(1u << SIGILL | 1u << SIGABRT | 1u << SIGBUS | 1u << SIGKILL | \
+	 1u << SIGSEGV)
+
+/* Android ends what it does not know without a word, and what ended cannot say who
+ * it was. This is only told, nothing can be done about it here: see service.c.
+ */
+SEC("tp_btf/signal_generate")
+int ended_by(__u64 *ctx)
+{
+	int sig = ctx[0];
+	struct task_struct___ending *task = (void *)ctx[2];
+	struct task_struct___ending *by = (void *)bpf_get_current_task();
+	__s32 pid, by_pid = bpf_get_current_pid_tgid() >> 32;
+	struct ending *e;
+	__u32 place;
+
+	if (sig < SIGILL || sig > SIGSEGV || !(ENDS & 1u << sig))
+		return 0;
+	pid = BPF_CORE_READ(task, tgid);
+	if (pid != kept[0] && pid != kept[1] &&
+	    BPF_CORE_READ(task, real_parent, tgid) != kept[1])
+		return 0;
+	/* the service ends the daemon when it is told to */
+	if (sig == SIGKILL && (by_pid == kept[0] || by_pid == kept[1]))
+		return 0;
+	place = __sync_fetch_and_add(&nendings, 1) % ENDINGS;
+	e = bpf_map_lookup_elem(&endings, &place);
+	if (!e)
+		return 0;
+	e->at = bpf_ktime_get_boot_ns() / 1000000000;
+	e->pid = pid;
+	e->sig = sig;
+	e->by_pid = by_pid;
+	e->by_uid = bpf_get_current_uid_gid();
+	BPF_CORE_READ_STR_INTO(&e->name, task, comm);
+	bpf_get_current_comm(e->by, sizeof(e->by));
+	BPF_CORE_READ_STR_INTO(&e->parent, by, real_parent, comm);
 	return 0;
 }
 

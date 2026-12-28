@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the phone does, by the numbers of android/test-plan.md, on the kernel of
 a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]"""
-import os, signal, socket, struct, subprocess, sys, time, traceback
+import os, signal, socket, struct, subprocess, sys, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from world import *
 
@@ -113,7 +113,7 @@ def left():
     for f in (4, 6):
         out += sh(f"ip2 -{f} rule show pref 9000", check=False).stdout.split("\n")[:-1]
         out += sh(f"ip2 -{f} route show table 990", check=False).stdout.split("\n")[:-1]
-    out += [str(p) for n in ("daemon", "guard", "oem_2990") for p in pids(n)]
+    out += [str(p) for n in ("daemon", "guard", "go-on", "oem_2990") for p in pids(n)]
     return out
 
 
@@ -185,6 +185,30 @@ def stopped():
     ok("S6", "stopping once more says so", "not running" in bpfroute("stop")[1])
     start()
     usable()
+
+
+@case("S9")
+def wrong_time():
+    """The server is on the same clock, so it is set while a request is under way."""
+    usable()
+    stays, got = Held(WECHAT, WEB[4]), []
+    set_by = lambda s: time.clock_settime(time.CLOCK_REALTIME, time.time() + s)
+    cap.packets()
+    for late in (3600, -3600):
+        os.kill(server.pid, signal.SIGSTOP)
+        t = threading.Thread(target=lambda: got.append(app(PROXIED, tcp, WEB[4], 443, 5, 4)))
+        t.start()
+        time.sleep(1)
+        set_by(late)
+        os.kill(server.pid, signal.SIGCONT)
+        t.join()
+        set_by(-late)
+    ok("S9", "the server refuses what is an hour off", all(not g or g.startswith("error") for g in got) and "timestamp" in open("/run/server.log").read(), got)
+    ok("S9", "nothing goes outside instead", not cap.packets(WEB[4]))
+    ok("S9", "the system reaches a server of the time", direct(4, app(1000, udp, WEB[4], 80)))
+    ok("S9", "what is direct goes on", stays.alive())
+    old = parts()
+    ok("S9", "it works once the time is right, without a new start", usable() and parts() == old, (old, parts()))
 
 
 @case("S7")
@@ -430,6 +454,140 @@ def daemon_dies():
     os.kill(service, signal.SIGCONT)
     ok("F4", "it is started again", usable())
     ok("F4", "and has ended nothing that is direct", stays.alive())
+
+
+def service():
+    """The one that looks after the daemon, or none."""
+    return (pids("start") + pids("go-on") + [0])[0]
+
+
+def parts():
+    return [service()] + [(pids(n) + [0])[0] for n in ("daemon", "oem_2990")]
+
+
+def killed(*which, sig=signal.SIGKILL):
+    for pid in which:
+        os.kill(pid, sig)
+
+
+def by_whom(pid, name="bpfroute"):
+    """What the log says of it: this process is who did it."""
+    with open("/proc/self/comm") as f:
+        me = f.read().strip()
+    return wait_for("who it was", lambda: f"process {pid} ({name}) ended by SIGKILL of process {os.getpid()} ({me}), user 0, a child of " in log(), 15)
+
+
+@case("K1")
+def service_killed():
+    usable()
+    stays, proxied = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4])
+    before = parts()
+    for again in ("", " once more", " a third time"):
+        old = service()
+        killed(old)
+        ok("K1", "the service is back" + again, wait_for("the service", lambda: service() not in (0, old), 12), parts())
+        ok("K1", "the log goes on and says who it was" + again, by_whom(old) and f"going on as process {service()}" in log(), log()[-1500:])
+        ok("K1", "the others have not noticed" + again, parts()[1:] == before[1:], (before, parts()))
+    ok("K1", "nor has a connection", stays.alive() and proxied.alive())
+    ok("K1", "new ones work", direct(4, app(WECHAT, tcp, WEB[4])) and by_proxy(4, app(PROXIED, tcp, WEB[4])))
+    r = bpfroute("start")
+    ok("K1", "there is only one", r[0] and "already running" in r[1] and len(pids("go-on") + pids("start")) == 1, (r, pids("go-on"), pids("start")))
+    ok("K1", "what a program says still comes into the log", reload(CONF)[1], log()[-1500:])
+
+
+@case("K2")
+def each_killed():
+    """The service is one that was started again, if K1 was before this."""
+    usable()
+    stays = Held(WECHAT, WEB[4])
+    old = parts()
+    cap.packets()
+    killed(old[1])
+    got = app(PROXIED, tcp, WEB[4], 443, 5, 0.5)
+    ok("K2", "without the daemon nothing goes outside", (not got or got.startswith("error")) and not cap.packets(WEB[4]), got)
+    ok("K2", "it is back", usable(), parts())
+    ok("K2", "the service is the same", service() == old[0], (old, parts()))
+    ok("K2", "the log says who it was", by_whom(old[1]), log()[-1500:])
+    old = parts()
+    killed(old[2])
+    ok("K2", "the client is back", wait_for("the client", lambda: parts()[2] not in (0, old[2])) and usable())
+    ok("K2", "and it says who it was", by_whom(old[2], "shadowsocks"), log()[-1500:])
+    ok("K2", "a direct one has gone on", stays.alive())
+    old = service()
+    killed(old)
+    ok("K2", "the new daemon looks after the service as well", wait_for("the service", lambda: service() not in (0, old)), parts())
+
+
+@case("K3")
+def all_killed():
+    """At once: each is stopped before, or one of them would be faster."""
+    usable()
+    stays = Held(WECHAT, WEB[4])
+    old = parts()
+    killed(*old, sig=signal.SIGSTOP)
+    killed(*old)
+    time.sleep(3)
+    ok("K3", "nothing of it runs", parts() == [0, 0, 0], parts())
+    cap.packets()
+    got = [app(PROXIED, tcp, WEB[f], 443, 5, 1) for f in (4, 6)]
+    ok("K3", "what goes by the proxy fails, nothing outside", all(g.startswith("error") for g in got) and not cap.packets(WEB[4], WEB[6]), got)
+    ok("K3", "what is direct goes on", stays.alive() and direct(4, app(WECHAT, tcp, WEB[4])))
+    r = bpfroute("start")
+    ok("K3", "a start is enough", r[0] == 0 and usable(), r)
+    ok("K3", "and says who it was", all(by_whom(p) for p in old[:2]), log()[-1500:])
+    ok("K3", "a direct one has gone on", stays.alive())
+    old = parts()
+    killed(*old, sig=signal.SIGSTOP)
+    killed(*old)
+    time.sleep(1)
+    r = bpfroute("stop")
+    ok("K3", "stopping works without any of them", r[0] == 0 and not left(), (r, left()))
+    ok("K3", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
+    start()
+    usable()
+
+
+@case("K4")
+def group_killed():
+    """An app of the user's or adbd has started it, and Android ends that with all it has started."""
+    bpfroute("stop")
+    group = "/sys/fs/cgroup/uid_10150/pid_4711"
+    os.makedirs(group, exist_ok=True)
+    shell = subprocess.Popen(["sh", "-c", f"echo $$ > {group}/cgroup.procs; {BPFROUTE} start; sleep 999 & wait"], start_new_session=True)
+    ok("K4", "it starts", wait_for("ready", lambda: " ready\n" in log()) and usable())
+    old = parts()
+    with open(group + "/cgroup.procs") as f:
+        there = f.read().split()
+    ok("K4", "nothing of it is in the group", there and not {str(p) for p in old} & set(there), (old, there))
+    os.killpg(shell.pid, signal.SIGKILL)
+    write_now(group + "/cgroup.kill", "1")
+    shell.wait()
+    time.sleep(1)
+    ok("K4", "the end of that is not the end of it", 0 not in old and parts() == old, (old, parts()))
+    for pid in old[:2]:
+        other = [p for p in old[:2] if p != pid][0]
+        ok("K4", "each is in a group of processes of its own", os.getpgid(pid) != os.getpgid(other), old)
+    os.rmdir(group)
+
+
+@case("K5")
+def stopped_after():
+    usable()
+    old = service()
+    killed(old)
+    wait_for("the service", lambda: service() not in (0, old))
+    r = bpfroute("stop")
+    ok("K5", "stops after the service was killed", r[0] == 0 and not left(), (r, left()))
+    time.sleep(3)
+    ok("K5", "and stays so", not left() and parts() == [0, 0, 0], left())
+    start()
+    usable()
+    killed(service())
+    r = bpfroute("stop")
+    time.sleep(3)
+    ok("K5", "or while it is started again", r[0] == 0 and not left() and parts() == [0, 0, 0], (r, left(), parts()))
+    start()
+    usable()
 
 
 @case("F5")

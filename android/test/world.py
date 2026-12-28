@@ -519,6 +519,12 @@ def write(path, text, mode=0o600):
     os.rename(path + "~", path)
 
 
+def write_now(path, text):
+    """Into a file of the kernel's."""
+    with open(path, "w") as f:
+        f.write(text)
+
+
 def bpfroute(*args, timeout=60):
     p = subprocess.run((BPFROUTE,) + args, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout + p.stderr

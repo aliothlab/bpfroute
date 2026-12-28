@@ -104,6 +104,21 @@ struct before {
 #define CHANGED_ALL(id) (id)
 #define CHANGED_ONE(uid) (1u << 31 | (uid))
 
-#define ANDROID_ABI (ABI << 8 | 2)
+/* A process of this program was ended by a signal. at: seconds since the phone
+ * started. by_uid, by and parent: who sent it, its parent.
+ */
+#define ENDINGS 8
+struct ending {
+	__u32 at;
+	__u32 pid;
+	__u32 sig;
+	__u32 by_pid;
+	__u32 by_uid;
+	char name[16];
+	char by[16];
+	char parent[16];
+};
+
+#define ANDROID_ABI (ABI << 8 | 3)
 
 #endif

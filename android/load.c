@@ -19,6 +19,7 @@
 #include "connections.h"
 #include "dest.h"
 #include "dns.h"
+#include "endings.h"
 #include "fault.h"
 #include "link.h"
 #include "load.h"
@@ -274,6 +275,8 @@ void prog_attach(void (*changed)(void))
 	net_watch(changed);
 	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");
 	net_read();
+	if (changed)
+		endings_start();
 	link_finish();
 	unlink(END_PROXIED);
 	if (bpf_program__pin(skel->progs.end_proxied, END_PROXIED))

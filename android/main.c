@@ -25,6 +25,7 @@
 #include "connections.h"
 #include "control.h"
 #include "dns.h"
+#include "endings.h"
 #include "entry.h"
 #include "load.h"
 #include "map.h"
@@ -82,13 +83,11 @@ static void on_child(struct watch *w, uint32_t events)
 		children_reap();
 }
 
-/* The service ends it, and it ends with the service. */
 static void begin(void)
 {
 	static struct watch children = { .ready = on_child };
 	sigset_t mask;
 
-	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	loop_init();
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGCHLD);
@@ -99,13 +98,20 @@ static void begin(void)
 		die("signalfd: %s", strerror(errno));
 }
 
+static void client_started(void)
+{
+	connections_client();
+	endings_say();
+}
+
 static void network_changed(void)
 {
 	names_ask();
 	settings_check();
 }
 
-static void __noreturn run(const char *config, pid_t guard)
+/* background: it goes on if the service is ended by something else */
+static void __noreturn run(const char *config, pid_t guard, bool background)
 {
 	struct utsname os;
 
@@ -114,6 +120,10 @@ static void __noreturn run(const char *config, pid_t guard)
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
 	begin();
+	if (background)
+		service_look_after(config, endings_service);
+	else
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
 	/* before the lists are read: who changes one after that is heard */
 	control_start();
 	read_conf(config, &in_use);
@@ -133,7 +143,7 @@ static void __noreturn run(const char *config, pid_t guard)
 	dns_share_port();
 	loop_tick();
 	if (conf->client_uid)
-		shadowsocks_run(connections_client);
+		shadowsocks_run(client_started);
 	names_start();
 	settings_check();
 	mallopt(M_PURGE, 0);
@@ -148,6 +158,7 @@ static void __noreturn hold(int done)
 	int fd = memfd_create("guard", MFD_CLOEXEC);
 	char path[32];
 
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	begin();
 	if (fd < 0 || write(fd, GUARD, strlen(GUARD)) != strlen(GUARD))
 		die("guard: %s", strerror(errno));
@@ -223,15 +234,23 @@ int main(int argc, char **argv)
 {
 	const char *command = argc > 1 ? argv[1] : "";
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
-	bool part = !strcmp(command, "daemon") || !strcmp(command, "guard");
+	bool part = !strncmp(command, "daemon", 6) ||
+		    !strcmp(command, "guard") || !strcmp(command, "go-on");
 
+	/* else it is "exe": run_self() of service.c */
+	if (part)
+		prctl(PR_SET_NAME, "bpfroute");
 	log_init("bpfroute", false, part ? LOG_INFO : LOG_WARNING);
 	libbpf_set_print(libbpf_print);
 	if (argc > 3 && !part)
 		die(USAGE);
 	directories();
 	if (!strcmp(command, "daemon") && argc == 4) {
-		run(config, atoi(argv[3]));
+		run(config, atoi(argv[3]), true);
+	} else if (!strcmp(command, "daemon-run") && argc == 4) {
+		run(config, atoi(argv[3]), false);
+	} else if (!strcmp(command, "go-on") && argc == 4) {
+		service_go_on(config, atoi(argv[3]));
 	} else if (!strcmp(command, "guard") && argc == 3) {
 		hold(atoi(argv[2]));
 	} else if (!strcmp(command, "start") || !strcmp(command, "run")) {

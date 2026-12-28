@@ -14,6 +14,10 @@
  * without who started it, and its lines go to LOG_FILE.
  */
 void service_run(const char *config, bool background);
+/* In the place of one that something else has ended, with the daemon that it had. */
+void service_go_on(const char *config, pid_t daemon);
+/* In the daemon: it is started again if it ends. now: is told its number then. */
+void service_look_after(const char *config, void (*now)(pid_t pid));
 /* 0 if none runs */
 pid_t service_pid(void);
 /* false if none ran; true once it has ended */

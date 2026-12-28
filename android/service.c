@@ -1,19 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Android starts its services from files that only the maker of the system writes,
  * and has no journal for others. This takes the place of both. It reads nothing
- * from outside and holds nothing of the kernel's, so there is little that can end
- * it; if something does, the daemon ends as well and the programs stay.
+ * from outside and holds nothing of the kernel's, so there is little in it that can
+ * fail.
+ *
+ * But a phone ends processes that it does not know, and nothing refuses that: what
+ * would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER on arm64,
+ * which the kernels of phones do not have. So the two look after each other. If the
+ * daemon ends, this starts it again. If this ends, the daemon starts it again, and
+ * goes on meanwhile. Only bpfroute stop ends both.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/pidfd.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -25,19 +33,35 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
+/* held by the service and by the daemon for as long as they run */
 #define LOCK RUN_DIR "/lock"
+#define DAEMON_LOCK RUN_DIR "/daemon"
 #define LOG_OLD LOG_FILE ".old"
 #define LOG_MOST (1 << 20)
+/* The lines come by this and not by a pipe, which would end with who reads it. */
+#define LINES RUN_DIR "/lines"
+/* The groups of processes that Android makes, for adbd and for each app, are ended
+ * as a whole: libprocessgroup. This one is not. The other is there on phones that
+ * have the memory of apps in groups of their own.
+ */
+#define NO_GROUP "/sys/fs/cgroup/cgroup.procs"
+#define NO_MEMORY_GROUP "/dev/memcg/cgroup.procs"
 
 static const char *config;
 static int log_file = -1;
 static off_t log_size;
+static bool foreground;
 static struct child guard;
 static bool start(struct supervised *s);
 static struct supervised daemon_ = { .name = "daemon",
 				     .start = start,
 				     .again = 1,
 				     .early = 30 };
+
+/* A daemon that was there before this process. It is not a child of it. */
+static void on_daemon_ended(struct watch *w, uint32_t events);
+static struct watch adopted = { .fd = -1, .ready = on_daemon_ended };
+static pid_t adopt;
 
 /* This program once more, as another part of the service. */
 static pid_t run_self(struct child *c, char *const argv[])
@@ -49,6 +73,9 @@ static pid_t run_self(struct child *c, char *const argv[])
 		return pid;
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
+	/* who ends a group of processes ends one of the two at most */
+	if (!foreground)
+		setsid();
 	execv("/proc/self/exe", argv);
 	die("/proc/self/exe: %s", strerror(errno));
 }
@@ -56,10 +83,28 @@ static pid_t run_self(struct child *c, char *const argv[])
 static bool start(struct supervised *s)
 {
 	char pid[16];
-	char *argv[] = { "bpfroute", "daemon", (char *)config, pid, NULL };
+	char *argv[] = { "bpfroute", foreground ? "daemon-run" : "daemon",
+			 (char *)config, pid, NULL };
 
+	if (adopt) {
+		s->child.pid = adopt;
+		adopt = 0;
+		return true;
+	}
 	snprintf(pid, sizeof(pid), "%d", guard.pid);
 	return run_self(&s->child, argv) > 0;
+}
+
+static void on_daemon_ended(struct watch *w, uint32_t events)
+{
+	(void)events;
+	watch_close(w);
+	/* what it ended with only its parent is told */
+	if (!daemon_.restarts)
+		pr_warn("daemon: ended, restarting");
+	daemon_.restarts = true;
+	daemon_.child.pid = 0;
+	daemon_.child.exited(&daemon_.child, 0);
 }
 
 static void guard_exited(struct child *c, int status)
@@ -98,7 +143,10 @@ static void end(struct child *c)
 	if (!c->pid)
 		return;
 	kill(c->pid, SIGKILL);
-	waitpid(c->pid, NULL, 0);
+	if (c == &daemon_.child && adopted.fd >= 0)
+		poll(&(struct pollfd){ adopted.fd, POLLIN, 0 }, 1, -1);
+	else
+		waitpid(c->pid, NULL, 0);
 }
 
 static void on_signal(struct watch *w, uint32_t events)
@@ -145,10 +193,10 @@ static void watch_signals(void)
 static void log_open(void)
 {
 	log_file =
-		open(LOG_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		open(LOG_FILE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
 	if (log_file < 0)
 		die(LOG_FILE ": %s", strerror(errno));
-	log_size = 0;
+	log_size = lseek(log_file, 0, SEEK_END);
 }
 
 /* Whole lines come, each by one write: every process here says them so. */
@@ -186,18 +234,17 @@ static void on_lines(struct watch *w, uint32_t events)
 static void keep_log(void)
 {
 	static struct watch lines = { .ready = on_lines };
-	int fds[2], none;
+	int none = open("/dev/null", O_RDWR | O_CLOEXEC);
 
-	rename(LOG_FILE, LOG_OLD);
 	log_open();
-	none = open("/dev/null", O_RDWR | O_CLOEXEC);
-	if (none < 0 || pipe2(fds, O_CLOEXEC | O_NONBLOCK) ||
-	    dup2(none, STDIN_FILENO) < 0 || dup2(none, STDOUT_FILENO) < 0 ||
-	    dup2(fds[1], STDERR_FILENO) < 0)
+	if (mkfifo(LINES, 0600) && errno != EEXIST)
+		die(LINES ": %s", strerror(errno));
+	/* for both, so that it is never without a writer */
+	lines.fd = open(LINES, O_RDWR | O_CLOEXEC | O_NONBLOCK);
+	if (none < 0 || lines.fd < 0 || dup2(none, STDIN_FILENO) < 0 ||
+	    dup2(none, STDOUT_FILENO) < 0 || dup2(lines.fd, STDERR_FILENO) < 0)
 		die("log: %s", strerror(errno));
 	close(none);
-	close(fds[1]);
-	lines.fd = fds[0];
 	if (!watch_set(&lines, EPOLLIN))
 		die("log: %s", strerror(errno));
 }
@@ -207,41 +254,73 @@ static struct flock whole(short type)
 	return (struct flock){ .l_type = type, .l_whence = SEEK_SET };
 }
 
-static int lock_open(void)
+static int lock_open(const char *path)
 {
-	int fd = open(LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
 
 	if (fd < 0)
-		die(LOCK ": %s", strerror(errno));
+		die("%s: %s", path, strerror(errno));
 	return fd;
 }
 
-pid_t service_pid(void)
+/* Not for one's own: that would be let go by this. */
+static pid_t holder(const char *path)
 {
 	struct flock lock = whole(F_WRLCK);
 	int fd;
 
-	if (access(LOCK, F_OK))
+	if (access(path, F_OK))
 		return 0;
-	fd = lock_open();
+	fd = lock_open(path);
 	if (fcntl(fd, F_GETLK, &lock))
-		die(LOCK ": %s", strerror(errno));
+		die("%s: %s", path, strerror(errno));
 	close(fd);
 	return lock.l_type == F_UNLCK ? 0 : lock.l_pid;
 }
 
-bool service_stop(void)
+static bool take(const char *path)
 {
 	struct flock lock = whole(F_WRLCK);
-	pid_t pid = service_pid();
-	int fd;
 
-	if (!pid)
-		return false;
-	fd = lock_open();
-	if (kill(pid, SIGTERM) || fcntl(fd, F_SETLKW, &lock))
+	return !fcntl(lock_open(path), F_SETLK, &lock);
+}
+
+/* Returns once it has ended. */
+static void end_holder(const char *path, pid_t pid, int sig)
+{
+	struct flock lock = whole(F_WRLCK);
+	int fd = lock_open(path);
+
+	if ((kill(pid, sig) && errno != ESRCH) || fcntl(fd, F_SETLKW, &lock))
 		die("process %d: %s", pid, strerror(errno));
 	close(fd);
+}
+
+pid_t service_pid(void)
+{
+	return holder(LOCK);
+}
+
+bool service_stop(void)
+{
+	const struct timespec pause = { .tv_nsec = 100000000 };
+	pid_t pid = service_pid(), daemon = 0;
+	int i;
+
+	/* the daemon is just starting it again */
+	for (i = 0; !pid && (daemon = holder(DAEMON_LOCK)) && i < 100; i++) {
+		nanosleep(&pause, NULL);
+		pid = service_pid();
+	}
+	if (pid) {
+		end_holder(LOCK, pid, SIGTERM);
+		return true;
+	}
+	if (daemon)
+		end_holder(DAEMON_LOCK, daemon, SIGKILL);
+	if (!prog_attached())
+		return daemon;
+	prog_unload();
 	return true;
 }
 
@@ -258,11 +337,41 @@ static void stay(void)
 		close(fd);
 }
 
+/* Whoever started this may end, with all that is in its group. */
+static void leave_group(const char *none)
+{
+	int fd = open(none, O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0 || write(fd, "0", 1) != 1)
+		pr_warn("%s: %s, this ends with who started it", none,
+			strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
+static void take_care(void)
+{
+	stay();
+	if (!adopt)
+		guard_start();
+	supervise(&daemon_);
+	loop_run();
+}
+
+/* Who finds the lock taken may tell this to end: that has to be heard then. */
+static void begin(void)
+{
+	loop_init();
+	watch_signals();
+	if (!take(LOCK))
+		die("already running, process %d", service_pid());
+	log_set_level(LOG_INFO);
+}
+
 void service_run(const char *path, bool background)
 {
-	struct flock lock = whole(F_WRLCK);
-
 	config = path;
+	foreground = !background;
 	if (service_pid())
 		die("already running, process %d", service_pid());
 	if (background) {
@@ -276,15 +385,71 @@ void service_run(const char *path, bool background)
 			return;
 		}
 	}
-	if (fcntl(lock_open(), F_SETLK, &lock))
-		die("already running, process %d", service_pid());
-	log_set_level(LOG_INFO);
-	loop_init();
-	if (background)
+	begin();
+	if (background) {
+		rename(LOG_FILE, LOG_OLD);
 		keep_log();
-	stay();
-	watch_signals();
-	guard_start();
-	supervise(&daemon_);
-	loop_run();
+		leave_group(NO_GROUP);
+		if (!access(NO_MEMORY_GROUP, F_OK))
+			leave_group(NO_MEMORY_GROUP);
+	}
+	take_care();
+}
+
+void service_go_on(const char *path, pid_t daemon)
+{
+	config = path;
+	adopt = daemon;
+	begin();
+	keep_log();
+	adopted.fd = pidfd_open(daemon, 0);
+	if (adopted.fd < 0 || !watch_set(&adopted, EPOLLIN))
+		die("process %d: %s", daemon, strerror(errno));
+	pr_warn("ended by another program, going on as process %d", getpid());
+	take_care();
+}
+
+/* The other side of it, in the daemon. */
+
+static void (*service_now)(pid_t pid);
+
+static bool start_service(struct supervised *s)
+{
+	char daemon[16];
+	char *argv[] = { "bpfroute", "go-on", (char *)config, daemon, NULL };
+
+	snprintf(daemon, sizeof(daemon), "%d", getpid());
+	if (run_self(&s->child, argv) < 0)
+		return false;
+	service_now(s->child.pid);
+	return true;
+}
+
+static void on_service_ended(struct watch *w, uint32_t events)
+{
+	static struct supervised service = { .name = "service",
+					     .start = start_service,
+					     .again = 1,
+					     .early = 5 };
+
+	(void)events;
+	watch_close(w);
+	/* from here on it is a child of this one */
+	supervise(&service);
+}
+
+void service_look_after(const char *path, void (*now)(pid_t pid))
+{
+	static struct watch service = { .ready = on_service_ended };
+	pid_t pid = service_pid();
+
+	if (!take(DAEMON_LOCK))
+		die("already running, process %d", holder(DAEMON_LOCK));
+	config = path;
+	service_now = now;
+	service.fd = pid ? pidfd_open(pid, 0) : -1;
+	if (service.fd < 0)
+		on_service_ended(&service, 0);
+	else if (!watch_set(&service, EPOLLIN))
+		die("service: %s", strerror(errno));
 }
