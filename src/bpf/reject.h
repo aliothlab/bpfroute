@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What a LAN host is told of a packet that goes nowhere. The packet itself is
- * made into the answer and leaves by the interface it came in on.
+/* What a sender is told of a packet that goes nowhere. The packet itself is made
+ * into the answer, and stands behind an Ethernet header; to send it is left to
+ * the caller.
  */
 #ifndef BPF_REJECT_H
 #define BPF_REJECT_H
@@ -9,9 +10,7 @@
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
-#include "maps.h"
 #include "packet.h"
-#include "publish.h"
 
 #define IP_DF 0x4000
 #define TTL 64
@@ -106,19 +105,6 @@ static __always_inline int ip_header(void *h, const struct pkt *p,
 	return sizeof(*ip);
 }
 
-static __always_inline int send_back(struct __sk_buff *skb,
-				     const struct mac *mac)
-{
-	__u8 eth[2 * ETH_ALEN];
-
-	if (bpf_skb_load_bytes(skb, 0, eth + ETH_ALEN, ETH_ALEN))
-		return TCX_DROP;
-	__builtin_memcpy(eth, mac->a, ETH_ALEN);
-	if (bpf_skb_store_bytes(skb, 0, eth, sizeof(eth), 0))
-		return TCX_DROP;
-	return bpf_redirect(skb->ifindex, 0);
-}
-
 /* The header that answers a segment with so many bytes of data. */
 static __always_inline void reset_header(struct tcphdr *rst,
 					 const struct tcphdr *th, __u32 data)
@@ -139,8 +125,7 @@ static __always_inline void reset_header(struct tcphdr *rst,
 /* RFC 9293 3.10.7.1: the reset a segment gets that belongs to no connection.
  * The segment itself becomes the answer.
  */
-static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
-				 const struct mac *mac)
+static __always_inline bool reset(struct __sk_buff *skb, const struct pkt *p)
 {
 	union {
 		struct iphdr v4;
@@ -155,19 +140,19 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 
 	if (bpf_skb_load_bytes(skb, p->l4, &th, sizeof(th)) || th.rst ||
 	    bpf_skb_load_bytes(skb, p->l3 + (p->v6 ? 4 : 2), &len, sizeof(len)))
-		return TCX_DROP;
+		return false;
 	total = bpf_ntohs(len);
 	headers = (p->v6 ? 0 : sizeof(ip.v4)) + th.doff * 4;
 	if (th.doff < 5 || total < headers ||
 	    p->l3 + (p->v6 ? sizeof(ip.v6) : 0) + total > skb->len)
-		return TCX_DROP;
+		return false;
 
 	reset_header(&rst, &th, total - headers);
 	ph = pseudo_sum(&p->key.daddr, &p->key.saddr, IPPROTO_TCP, sizeof(rst));
 	sum = bpf_csum_diff(NULL, 0, (void *)&rst, sizeof(rst), 0);
 	hl = ip_header(&ip, p, &p->key.daddr, IPPROTO_TCP, sizeof(rst));
 	if (ph < 0 || sum < 0 || hl < 0)
-		return TCX_DROP;
+		return false;
 	rst.check = (__force __sum16)fold(ph);
 
 	/* A sum the device made of the bytes that came goes when the length
@@ -180,8 +165,8 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 	    bpf_skb_store_bytes(skb, p->l3, &ip, hl, 0) ||
 	    bpf_skb_store_bytes(skb, p->l4, &rst, sizeof(rst), 0) ||
 	    bpf_l4_csum_replace(skb, check, 0, fold(sum) + 2 * fold(ph), 0))
-		return TCX_DROP;
-	return send_back(skb, mac);
+		return false;
+	return true;
 }
 
 /* The ICMP header in front of a quote of so many bytes, and its checksum. */
@@ -209,69 +194,62 @@ static __always_inline bool unreachable_header(struct icmp *icmp,
 	return true;
 }
 
-/* Port unreachable, from this host's address on the interface. The packet is
+/* Port unreachable, from this address. If it leaves this host, the packet is
  * first cut down to its IP header: that drops a checksum left to the device,
  * which would otherwise be written into the quote later.
  */
-static __always_inline int write_unreachable(struct __sk_buff *skb,
-					     const struct pkt *p,
-					     const struct mac *mac,
-					     struct answer *a)
+static __always_inline bool write_unreachable(struct __sk_buff *skb,
+					      const struct pkt *p,
+					      const struct ip *own, bool leaves,
+					      struct answer *a)
 {
-	__u32 ifindex = skb->ifindex, head, quote, whole;
-	struct dev_addrs dev;
-	const struct ip *own;
+	__u32 head, quote, whole;
 	struct icmp *icmp;
 	__be16 len;
 
-	if (!published(&dev_addrs, &ifindex, &dev))
-		return TCX_DROP;
-	own = p->v6 ? &dev.v6 : &dev.v4;
-	if (is_zero(own) ||
-	    bpf_skb_load_bytes(skb, p->l3 + (p->v6 ? 4 : 2), &len, sizeof(len)))
-		return TCX_DROP;
+	if (bpf_skb_load_bytes(skb, p->l3 + (p->v6 ? 4 : 2), &len, sizeof(len)))
+		return false;
 	whole = bpf_ntohs(len) + (p->v6 ? sizeof(struct ipv6hdr) : 0);
 	if (whole < p->l4 - p->l3 + 8 || p->l3 + whole > skb->len)
-		return TCX_DROP;
+		return false;
 	quote = p->v6 ? QUOTE6 : QUOTE4;
 	if (whole < quote)
 		quote = whole;
 	if (quote < sizeof(struct iphdr) + 8 || quote > QUOTE6)
-		return TCX_DROP;
+		return false;
 	head = (p->v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) +
 	       sizeof(*icmp);
 	icmp = (void *)a->b + head - sizeof(*icmp);
 
 	if (bpf_skb_load_bytes(skb, p->l3, a->b + head, quote) ||
-	    bpf_skb_change_tail(skb, p->l4, 0) ||
+	    (leaves && bpf_skb_change_tail(skb, p->l4, 0)) ||
 	    bpf_skb_change_tail(skb, ETH_HLEN + head + quote, 0) ||
 	    ip_header(a->b, p, own, p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP,
 		      sizeof(*icmp) + quote) < 0)
-		return TCX_DROP;
+		return false;
 	__builtin_memset(a->b + head + quote, 0, 4);
-	if (!unreachable_header(icmp, p, own, quote) ||
-	    bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
-		return TCX_DROP;
-	return send_back(skb, mac);
+	if (!unreachable_header(icmp, p, own, quote))
+		return false;
+	return !bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0);
 }
 
 /* With PREEMPT_RT the packet of another host may come in between on the same
  * CPU. It must not get into this answer; it goes unanswered, like those that
  * come faster than they are answered.
  */
-static __always_inline int port_unreachable(struct __sk_buff *skb,
-					    const struct pkt *p,
-					    const struct mac *mac)
+static __always_inline bool port_unreachable(struct __sk_buff *skb,
+					     const struct pkt *p,
+					     const struct ip *own, bool leaves)
 {
 	__u32 zero = 0;
 	struct answer *a = bpf_map_lookup_elem(&answer, &zero);
-	int verdict;
+	bool written;
 
 	if (!a || __sync_lock_test_and_set(&a->taken, 1))
-		return TCX_DROP;
-	verdict = write_unreachable(skb, p, mac, a);
+		return false;
+	written = write_unreachable(skb, p, own, leaves, a);
 	__sync_lock_test_and_set(&a->taken, 0);
-	return verdict;
+	return written;
 }
 
 static __always_inline bool one_host(const struct ip *ip)
@@ -287,22 +265,25 @@ static __always_inline bool one_host(const struct ip *ip)
 	return bpf_ntohl(ip->a[0]) >> 24 != 0xff;
 }
 
-/* The sender is told that its packet goes nowhere: a reset for a TCP segment,
- * port unreachable for anything else. RFC 1122 3.2.2 and RFC 4443 2.4: no
- * answer to what was not sent by one host to one host.
+/* RFC 1122 3.2.2 and RFC 4443 2.4: no answer to what was not sent by one host to
+ * one host.
  */
-__noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
-		      int kind, const struct mac *mac __arg_nonnull)
+static __always_inline bool answerable(struct __sk_buff *skb,
+				       const struct pkt *p)
+{
+	return skb->pkt_type == PACKET_HOST && one_host(&p->key.saddr) &&
+	       one_host(&p->key.daddr);
+}
+
+/* a reset answers a TCP segment that is there as a whole, port unreachable
+ * anything else
+ */
+static __always_inline bool resets(const struct pkt *p, int kind)
 {
 	__u32 plain = p->v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 
-	if (skb->pkt_type != PACKET_HOST || !one_host(&p->key.saddr) ||
-	    !one_host(&p->key.daddr))
-		return TCX_DROP;
-	if (p->key.proto == IPPROTO_TCP && kind == PKT_WHOLE &&
-	    p->l4 - p->l3 == plain)
-		return reset(skb, p, mac);
-	return port_unreachable(skb, p, mac);
+	return p->key.proto == IPPROTO_TCP && kind == PKT_WHOLE &&
+	       p->l4 - p->l3 == plain;
 }
 
 #endif

@@ -181,6 +181,42 @@ static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
 	noted_add(&udp_local_addrs, &key, &at);
 }
 
+/* The answer goes back by the interface that the packet came in on. */
+static __always_inline int send_back(struct __sk_buff *skb,
+				     const struct mac *mac)
+{
+	__u8 eth[2 * ETH_ALEN];
+
+	if (bpf_skb_load_bytes(skb, 0, eth + ETH_ALEN, ETH_ALEN))
+		return TCX_DROP;
+	__builtin_memcpy(eth, mac->a, ETH_ALEN);
+	if (bpf_skb_store_bytes(skb, 0, eth, sizeof(eth), 0))
+		return TCX_DROP;
+	return bpf_redirect(skb->ifindex, 0);
+}
+
+/* The LAN host is told that its packet goes nowhere, by a reset or, from this
+ * host's address on the interface, port unreachable.
+ */
+__noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
+		      int kind, const struct mac *mac __arg_nonnull)
+{
+	__u32 ifindex = skb->ifindex;
+	const struct ip *own;
+	struct dev_addrs dev;
+
+	if (!answerable(skb, p))
+		return TCX_DROP;
+	if (resets(p, kind))
+		return reset(skb, p) ? send_back(skb, mac) : TCX_DROP;
+	if (!published(&dev_addrs, &ifindex, &dev))
+		return TCX_DROP;
+	own = p->v6 ? &dev.v6 : &dev.v4;
+	if (is_zero(own) || !port_unreachable(skb, p, own, true))
+		return TCX_DROP;
+	return send_back(skb, mac);
+}
+
 /* A rule of dns takes the query over: it goes to the relay, by the address of
  * this host on the interface it came in on.
  */
