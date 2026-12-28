@@ -37,6 +37,10 @@ __u32 nranges;
 __u32 nfirst;
 /* by which outbound leaves what a rule with lan-only lets through */
 __u8 to_lan;
+/* There is no client: what is for a proxy is refused, and goes nowhere else. */
+__u8 held;
+/* the ports of the servers, in the order of the network */
+__be16 server_ports_of[OUT_MAX];
 
 /* Every connection that was there before has been looked at: one that nothing is
  * known of began elsewhere.
@@ -383,7 +387,7 @@ static __always_inline int send(struct __sk_buff *skb, struct pkt *p, int kind,
 			return TCX_DROP;
 		}
 	}
-	if (out == OUT_REJECT)
+	if (out == OUT_REJECT || (held && proxy(out)))
 		return refuse(skb, p, kind);
 	return stays(out) ? turn_back(skb, p) : pass(skb);
 }
@@ -927,6 +931,215 @@ int end_proxied(struct bpf_iter__tcp *ctx)
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (was && was->way == CHOICE_TURNS)
 		bpf_sock_destroy(skc);
+	return 0;
+}
+
+/* ---- what the app that shows all this asks for ---- */
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, RULE_MAX);
+	__type(key, __u32);
+	__type(value, struct route_text);
+} route_texts SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct in_use);
+} in_use SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct server_health);
+} health SEC(".maps");
+
+/* the processes of the system that have connected, by the cookies of the sockets */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, COMMS_MAX);
+	__type(key, __u64);
+	__type(value, char[16]);
+} comms SEC(".maps");
+
+extern int CONFIG_HZ __kconfig;
+
+#pragma clang attribute push(__attribute__((preserve_access_index)), \
+			     apply_to = record)
+struct sock___owned {
+	struct {
+		__u32 val;
+	} sk_uid;
+	int sk_err;
+};
+
+struct inet_connection_sock___waits {
+	__u8 icsk_retransmits;
+	struct {
+		__u32 lrcvtime;
+	} icsk_ack;
+};
+
+struct tcp_sock___counts {
+	__u64 bytes_received;
+	__u64 bytes_acked;
+	__u32 lsndtime;
+};
+
+struct task_struct___leads {
+	struct task_struct___leads *group_leader;
+	char comm[16];
+};
+
+struct seq_file;
+struct bpf_iter_meta___seq {
+	struct seq_file *seq;
+};
+
+struct bpf_iter__tcp___seq {
+	struct bpf_iter_meta___seq *meta;
+	struct sock_common *sk_common;
+};
+#pragma clang attribute pop
+
+static __always_inline __u32 seconds_from(__u32 jiffies)
+{
+	return ((__u32)bpf_jiffies64() - jiffies) / CONFIG_HZ;
+}
+
+static __always_inline bool to_server(const struct flow_key *key)
+{
+	__u32 i;
+
+	for (i = 0; i < OUT_MAX; i++)
+		if (server_ports_of[i] && server_ports_of[i] == key->dport)
+			return !addr_is_local(&key->daddr);
+	return false;
+}
+
+/* One of the client's connections to a server, as it is or as it was until now. gone:
+ * the other end has closed it, or it never was one.
+ */
+static __always_inline void look_at_server(struct tcp_sock *sk, int state,
+					   bool gone)
+{
+	struct inet_connection_sock___waits *icsk = (void *)sk;
+	struct tcp_sock___counts *tp = (void *)sk;
+	struct sock___owned *owned = (void *)sk;
+	__u32 zero = 0, now = since_start(), at;
+	struct flow_key key;
+	struct server_health *h;
+
+	if (owned->sk_uid.val != cfg.client_uid)
+		return;
+	other_end(&key, &sk->inet_conn.icsk_inet.sk.__sk_common);
+	h = bpf_map_lookup_elem(&health, &zero);
+	if (!h || !to_server(&key))
+		return;
+	if (state == TCP_SYN_SENT) {
+		if (icsk->icsk_retransmits || gone)
+			h->unreachable = now;
+	} else if (tp->bytes_received) {
+		at = now - seconds_from(icsk->icsk_ack.lrcvtime);
+		if ((__s32)(at - h->answered) > 0)
+			h->answered = at;
+		if (h->answered >= h->silent)
+			h->nsilent = 0;
+	} else if (tp->bytes_acked > 1 &&
+		   (gone || seconds_from(tp->lsndtime) >= ANSWER_WITHIN)) {
+		h->silent = now;
+		h->nsilent++;
+	}
+}
+
+#define TCP_ESTABLISHED 1
+#define TCP_FIN_WAIT1 4
+#define TCP_FIN_WAIT2 5
+#define TCP_CLOSE_WAIT 8
+#define TCP_CLOSING 11
+#define ECONNABORTED 103
+
+/* Whether a connection has come to where nothing more is heard from the other end. An
+ * app may close it long before there can be an answer, which says nothing yet.
+ */
+static __always_inline bool all_heard(int was, int now)
+{
+	if (now != TCP_CLOSE)
+		return now == TCP_CLOSE_WAIT;
+	return was == TCP_SYN_SENT || was == TCP_ESTABLISHED ||
+	       was == TCP_FIN_WAIT1 || was == TCP_FIN_WAIT2 ||
+	       was == TCP_CLOSING;
+}
+
+SEC("tp_btf/inet_sock_set_state")
+int server_answers(__u64 *ctx)
+{
+	struct tcp_sock *sk;
+	int was = ctx[1], now = ctx[2], err;
+
+	if (!cfg.client_uid || !all_heard(was, now))
+		return 0;
+	sk = bpf_skc_to_tcp_sock((void *)ctx[0]);
+	if (!sk)
+		return 0;
+	/* netd ends those of a network that has gone */
+	err = ((struct sock___owned *)sk)->sk_err;
+	if (err != ECONNABORTED)
+		look_at_server(sk, was, err || now == TCP_CLOSE_WAIT);
+	return 0;
+}
+
+/* those that are open now */
+SEC("iter/tcp")
+int servers_now(struct bpf_iter__tcp *ctx)
+{
+	struct sock_common *skc = ctx->sk_common;
+	struct tcp_sock *sk = skc ? bpf_skc_to_tcp_sock(skc) : NULL;
+
+	if (sk && cfg.client_uid &&
+	    (skc->skc_state == TCP_SYN_SENT ||
+	     skc->skc_state == TCP_ESTABLISHED))
+		look_at_server(sk, skc->skc_state, false);
+	return 0;
+}
+
+/* Attached while somebody looks. The packet does not say which process of the system
+ * it is from, and all have the same number.
+ */
+SEC("tp_btf/inet_sock_set_state")
+int system_connects(__u64 *ctx)
+{
+	struct sock *sk = (void *)ctx[0];
+	struct sock___owned *owned = (void *)sk;
+	struct task_struct___leads *task = (void *)bpf_get_current_task_btf();
+	char comm[16] = {};
+	__u64 cookie;
+
+	if (ctx[2] != TCP_SYN_SENT || owned->sk_uid.val != SYSTEM)
+		return 0;
+	cookie = bpf_get_socket_cookie(sk);
+	BPF_CORE_READ_STR_INTO(&comm, task, group_leader, comm);
+	bpf_map_update_elem(&comms, &cookie, comm, BPF_ANY);
+	return 0;
+}
+
+/* The cookies of those that were judged and are open, one after the other. */
+SEC("iter/tcp")
+int open_now(struct bpf_iter__tcp___seq *ctx)
+{
+	struct seq_file *seq = ctx->meta->seq;
+	struct sock_common *skc = ctx->sk_common;
+	struct tcp_sock *sk = skc ? bpf_skc_to_tcp_sock(skc) : NULL;
+	__u64 cookie;
+
+	if (!sk || skc->skc_state == TCP_CLOSE ||
+	    !bpf_sk_storage_get(&choices, sk, NULL, 0))
+		return 0;
+	cookie = bpf_get_socket_cookie(sk);
+	bpf_seq_write(seq, &cookie, sizeof(cookie));
 	return 0;
 }
 

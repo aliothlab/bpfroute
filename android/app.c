@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* See app.h. The commands that change something read all of it first, check it, and
+ * write each file beside the one that is there: only then do they take their places.
+ */
+#define _GNU_SOURCE
+#define pr_fmt(...) "app: " __VA_ARGS__
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <wchar.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#include "address.h"
+#include "app.h"
+#include "apps.h"
+#include "check.h"
+#include "conf.h"
+#include "control.h"
+#include "load.h"
+#include "managed.h"
+#include "parse.h"
+#include "replace.h"
+#include "rules.h"
+#include "service.h"
+#include "trial.h"
+#include "unlocked.h"
+#include "value.h"
+#include "bpf/android.h"
+#include "lib/compiler.h"
+#include "lib/log.h"
+#include "lib/strscpy.h"
+
+/* Why a command has failed: the word for the program, and what its log may say, which
+ * has no address and no key. What it has printed besides may have.
+ */
+#define FAILURES(X)                                                            \
+	X(FAILED, "failed", "something else went wrong, see bpfroute log")     \
+	X(SYNTAX, "syntax", "a line of the input is wrong, or end is missing") \
+	X(TOO_MANY, "too-many", "more apps than the tables take")              \
+	X(SYSTEM_UID, "system-uid", "a part of the system cannot be closed")   \
+	X(NO_SERVER, "no-server", "there is no server yet")                    \
+	X(CUSTOM, "custom", "the configuration has rules of its own")          \
+	X(CONFIG, "config", "the configuration has a mistake")                 \
+	X(NO_APP, "no-app", "the directory of the app is not there")           \
+	X(LOCKED, "locked", "the phone has not been unlocked yet")             \
+	X(DOWN, "down", "init does not know the service")                      \
+	X(KERNEL, "kernel", "the kernel cannot run it")                        \
+	/* in the order of enum trial */                                       \
+	X(UNRESOLVED, "unresolved", "the name of the server is not found")     \
+	X(UNREACHABLE, "unreachable", "no connection to the server")           \
+	X(SILENT, "silent", "the server does not answer to this key")          \
+	X(TIMEOUT, "timeout", "not done within 30 seconds, it goes on")
+
+enum failure {
+#define X(id, word, text) id,
+	FAILURES(X)
+#undef X
+};
+
+static const struct {
+	const char *word, *text;
+} failures[] = {
+#define X(id, word, text) [id] = { word, text },
+	FAILURES(X)
+#undef X
+};
+
+/* What is at fault if the program ends from here on. */
+static enum failure blame;
+static pid_t self;
+
+/* Whatever ends the program does so by exit(). A child has its own end. */
+static void say_failure(void)
+{
+	if (getpid() == self && blame < ARRAY_SIZE(failures))
+		printf("{\"t\":\"error\",\"code\":\"%s\",\"message\":\"%s\"}\n",
+		       failures[blame].word, failures[blame].text);
+}
+
+static void __noreturn fail_with(enum failure why)
+{
+	blame = why;
+	exit(EXIT_FAILURE);
+}
+
+static void done(void)
+{
+	blame = ARRAY_SIZE(failures);
+}
+
+void app_string(const char *s)
+{
+	size_t n;
+
+	if (!s) {
+		fputs("null", stdout);
+		return;
+	}
+	putchar('"');
+	for (; *s; s += n) {
+		n = mbrlen(s, MB_CUR_MAX, &(mbstate_t){});
+		if (n > MB_CUR_MAX)
+			n = 1; /* not UTF-8: a name can have any bytes */
+		if (*s == '"' || *s == '\\')
+			printf("\\%c", *s);
+		else if (n == 1 && (*s < 0x20 || *s > 0x7e))
+			printf("\\u%04x", (unsigned char)*s);
+		else
+			fwrite(s, 1, n, stdout);
+	}
+	putchar('"');
+}
+
+#define EVERY_MS 1000
+
+bool app_goes_on(void)
+{
+	struct pollfd in = { .fd = STDIN_FILENO, .events = POLLIN };
+	struct timespec now, end;
+	char none[64];
+	int left;
+
+	if (fflush(stdout))
+		return false;
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += EVERY_MS / 1000;
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		left = (end.tv_sec - now.tv_sec) * 1000 +
+		       (end.tv_nsec - now.tv_nsec) / 1000000;
+		if (left <= 0 || !poll(&in, 1, left))
+			return true;
+		if (read(STDIN_FILENO, none, sizeof(none)) <= 0)
+			return false;
+	}
+}
+
+/* ---- the configuration as it is ---- */
+
+static struct conf now;
+
+static bool there(const char *path)
+{
+	return !access(path, F_OK);
+}
+
+/* False if there is none. */
+static bool read_now(void)
+{
+	static bool was_read;
+
+	if (!was_read && there(CONF_PATH)) {
+		blame = CONFIG;
+		check_read(CONF_PATH, &now);
+		blame = FAILED;
+		was_read = true;
+	}
+	return was_read;
+}
+
+static const struct conf_out *server_now(void)
+{
+	int out = read_now() ? managed_server(&now) : -1;
+
+	return out < 0 ? NULL : &now.outs[out];
+}
+
+static void need_server(void)
+{
+	if (!read_now() || !now.client_uid)
+		fail_with(NO_SERVER);
+}
+
+static char *text_now(void)
+{
+	char *text = NULL;
+	size_t size = 0;
+	FILE *f = fopen(CONF_PATH, "re");
+
+	if (!f || getdelim(&text, &size, '\0', f) < 0)
+		die(CONF_PATH ": %s", strerror(errno));
+	fclose(f);
+	return text;
+}
+
+/* ---- which app goes where ---- */
+
+struct entry {
+	char name[256]; /* as the lists have it, with the user */
+	int list;
+};
+
+struct entries {
+	struct entry *e;
+	size_t n;
+};
+
+static const struct entry *find_entry(const struct entries *all,
+				      const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < all->n; i++)
+		if (!strcmp(all->e[i].name, name))
+			return &all->e[i];
+	return NULL;
+}
+
+/* Of a rule that comes later it is not. */
+static void add_entry(void *ctx, int list, const char *name, int user)
+{
+	struct entries *all = ctx;
+	char full[sizeof(all->e->name)];
+
+	if (snprintf(full, sizeof(full), "%s@%d", name, user) >=
+	    (int)sizeof(full))
+		return;
+	if (find_entry(all, full))
+		return;
+	if (!(all->n & (all->n - 1))) {
+		all->e = reallocarray(all->e, all->n ? 2 * all->n : 1,
+				      sizeof(*all->e));
+		if (!all->e)
+			die("out of memory");
+	}
+	all->e[all->n].list = list;
+	strscpy(all->e[all->n++].name, full, sizeof(all->e->name));
+}
+
+static void write_lists(const struct entries *all)
+{
+	char *text;
+	size_t len, i;
+	FILE *f;
+	int list;
+
+	for (list = 0; list < LISTS; list++) {
+		f = open_memstream(&text, &len);
+		for (i = 0; f && i < all->n; i++)
+			if (all->e[i].list == list)
+				fprintf(f, "%s\n", all->e[i].name);
+		if (!f || fclose(f))
+			die("out of memory");
+		replace_write(managed_list(list), text, len);
+		free(text);
+	}
+}
+
+static void lists_done(void)
+{
+	int list;
+
+	for (list = 0; list < LISTS; list++)
+		replace_done(managed_list(list));
+}
+
+static void show_routes(void)
+{
+	struct entries all = {};
+	bool conf_there = read_now();
+	size_t i;
+
+	if (conf_there)
+		managed_import(&now, add_entry, &all);
+	printf("{\"t\":\"routes\",\"default\":\"%s\",\"apps\":[",
+	       !conf_there || managed_default_proxy(&now) ? "proxy" : "direct");
+	for (i = 0; i < all.n; i++)
+		printf("%s{\"app\":\"%s\",\"route\":\"%s\"}", i ? "," : "",
+		       all.e[i].name, list_words[all.e[i].list]);
+	puts("]}");
+}
+
+/* The next line of the input as WORD VALUE. False at its end, which has to be said:
+ * half of it must not be taken for the whole.
+ */
+static bool next_line(const char **word, char **value)
+{
+	static char *line;
+	static size_t size;
+	char *space;
+
+	if (getline(&line, &size, stdin) < 0)
+		fail_with(SYNTAX);
+	line[strcspn(line, "\r\n")] = '\0';
+	*word = line;
+	if (!strcmp(line, "end"))
+		return false;
+	space = strchr(line, ' ');
+	if (!space || !space[1])
+		fail_with(SYNTAX);
+	*space = '\0';
+	*value = space + 1;
+	return true;
+}
+
+static void is_system(void *ctx, const char *name, __u32 uid)
+{
+	const struct entries *all = ctx;
+	size_t len = strlen(name), i;
+
+	for (i = 0; uid < FIRST_APP && i < all->n; i++)
+		if ((all->e[i].list == LIST_BLOCK ||
+		     all->e[i].list == LIST_LAN) &&
+		    !strncmp(all->e[i].name, name, len) &&
+		    all->e[i].name[len] == '@')
+			fail_with(SYSTEM_UID);
+}
+
+/* Whether what is not in a list goes by the proxy. */
+static bool read_routes(struct entries *all)
+{
+	const char *word;
+	struct app_bits app;
+	int proxy = -1, list;
+	char *value;
+
+	while (next_line(&word, &value)) {
+		if (!strcmp(word, "default")) {
+			if (proxy >= 0 ||
+			    (strcmp(value, "proxy") && strcmp(value, "direct")))
+				fail_with(SYNTAX);
+			proxy = !strcmp(value, "proxy");
+			continue;
+		}
+		for (list = 0; list < LISTS && strcmp(word, list_words[list]);
+		     list++)
+			;
+		if (list == LISTS || !parse_app(value, &app) || app.user < 0 ||
+		    find_entry(all, value))
+			fail_with(SYNTAX);
+		add_entry(all, list, app.name, app.user);
+		free(app.name);
+		if (all->n > APPS_MAX)
+			fail_with(TOO_MANY);
+	}
+	if (proxy < 0)
+		fail_with(SYNTAX);
+	apps_installed(is_system, all);
+	return proxy;
+}
+
+/* What was written is used by whoever runs. */
+static void exchange(void)
+{
+	if (!service_pid())
+		return;
+	blame = TIMEOUT;
+	if (!service_exchange())
+		exit(EXIT_FAILURE);
+	blame = FAILED;
+}
+
+static void write_conf(const char *text)
+{
+	replace_write(CONF_PATH, text, strlen(text));
+	blame = CONFIG;
+	if (!check_good(CONF_PATH ".new"))
+		exit(EXIT_FAILURE);
+	blame = FAILED;
+}
+
+static void set_routes(void)
+{
+	struct entries all = {};
+	bool proxy = read_routes(&all), other;
+
+	replace_alone();
+	need_server();
+	if (!managed(&now))
+		fail_with(CUSTOM);
+	other = proxy != managed_default_proxy(&now);
+	write_lists(&all);
+	if (other)
+		write_conf(managed_edit(text_now(), NULL, proxy));
+	lists_done();
+	if (other) {
+		replace_done(CONF_PATH);
+		exchange();
+	} else {
+		control_apps_changed();
+	}
+}
+
+/* ---- the server ---- */
+
+static void show_server(void)
+{
+	const struct conf_out *o = server_now();
+
+	fputs("{\"t\":\"server\",\"host\":", stdout);
+	if (!o) {
+		puts("null}");
+		return;
+	}
+	app_string(o->host ?: ip_str(&o->server.ip));
+	printf(",\"port\":%u,\"method\":\"2022-blake3-aes-256-gcm\",\"key\":\"%s\"}\n",
+	       ntohs(o->server.port),
+	       strcmp(o->key, APP_KEY) ? "module" : "app");
+}
+
+/* What the user has typed. The name or the address stands in the configuration as it
+ * is here, so it may have nothing in it that means something there.
+ */
+static void read_server(struct server *server, char key[KEY_TEXT + 1])
+{
+	char name[256];
+	const char *word;
+	struct ip ip;
+	__u16 port;
+	char *value, *end;
+	unsigned long n;
+
+	*server = (struct server){ .key = APP_KEY };
+	key[0] = '\0';
+	while (next_line(&word, &value)) {
+		if (!strcmp(word, "host") && !*server->host &&
+		    strlen(value) < sizeof(server->host) &&
+		    (ip_parse(value, &ip) || parse_domain(value, name))) {
+			strscpy(server->host, value, sizeof(server->host));
+		} else if (!strcmp(word, "port") && !*server->port) {
+			n = strtoul(value, &end, 10);
+			port = n;
+			if (*end || !port || port != n)
+				fail_with(SYNTAX);
+			sprintf(server->port, "%u", port);
+		} else if (!strcmp(word, "key") && !*key &&
+			   conf_good_key(value)) {
+			strscpy(key, value, KEY_TEXT + 1);
+		} else {
+			fail_with(SYNTAX);
+		}
+	}
+	if (!*server->host || !*server->port || !*key)
+		fail_with(SYNTAX);
+}
+
+#define KEY_NEW APP_KEY ".new"
+
+static void need_app(void)
+{
+	struct stat dir;
+
+	if (!unlocked())
+		fail_with(LOCKED);
+	if (lstat(APP_DIR, &dir) || !S_ISDIR(dir.st_mode))
+		fail_with(NO_APP);
+}
+
+/* As the app itself would have written it. */
+static void write_key(const char *key)
+{
+	char label[256];
+	struct stat dir;
+	ssize_t n;
+	int fd;
+
+	if (lstat(APP_DIR, &dir))
+		die("the key: %s", strerror(errno));
+	n = lgetxattr(APP_DIR, "security.selinux", label, sizeof(label));
+	unlink(KEY_NEW);
+	fd = open(KEY_NEW, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+		  0600);
+	if (fd < 0 || dprintf(fd, "%s\n", key) != KEY_TEXT + 1 ||
+	    (n > 0 && fsetxattr(fd, "security.selinux", label, n, 0)) ||
+	    fchown(fd, dir.st_uid, dir.st_gid) || fsync(fd))
+		die("the key: %s", strerror(errno));
+	close(fd);
+}
+
+static void key_done(void)
+{
+	if (rename(KEY_NEW, APP_KEY))
+		die("the key: %s", strerror(errno));
+}
+
+/* The one before is still there as FILE.old. */
+static void keep_old(void)
+{
+	unlink(CONF_PATH ".old");
+	if (link(CONF_PATH, CONF_PATH ".old"))
+		die(CONF_PATH ".old: %s", strerror(errno));
+}
+
+/* A configuration with this server and its key, in the place of the one before, which
+ * may be none. What it says besides stays.
+ */
+static void put_server(const struct server *server, const char *key)
+{
+	const bool was = read_now(), edit = was && managed(&now);
+	const bool proxy = !was || managed_default_proxy(&now);
+	const struct conf_out *before = server_now();
+	struct entries all = {};
+
+	if (was && !edit && !managed_can(&now))
+		fail_with(CUSTOM);
+	need_app();
+	if (edit) {
+		write_conf(managed_edit(text_now(), server, proxy));
+	} else {
+		write_conf(managed_new(was ? &now : NULL, server, proxy));
+		managed_import(was ? &now : NULL, add_entry, &all);
+		write_lists(&all);
+	}
+	write_key(key);
+	if (was && !edit)
+		keep_old();
+	if (!edit)
+		lists_done();
+	key_done();
+	replace_done(CONF_PATH);
+	exchange();
+	if (before && strcmp(before->key, APP_KEY) && unlink(before->key))
+		pr_warn("%s: %s", before->key, strerror(errno));
+}
+
+static void set_server(void)
+{
+	struct server server;
+	char key[KEY_TEXT + 1];
+
+	read_server(&server, key);
+	replace_alone();
+	put_server(&server, key);
+	explicit_bzero(key, sizeof(key));
+}
+
+/* The same server, with its key where only an unlocked phone has it. */
+static void adopt_server(void)
+{
+	struct server server = { .key = APP_KEY };
+	const struct conf_out *o;
+	char key[KEY_TEXT + 1];
+	const char *why;
+
+	replace_alone();
+	o = server_now();
+	need_server();
+	/* one of several */
+	if (!o)
+		fail_with(CUSTOM);
+	if (managed(&now) && !strcmp(o->key, APP_KEY))
+		return;
+	if (!conf_read_key(o->key, key, &why))
+		die("the key: %s", why);
+	snprintf(server.host, sizeof(server.host), "%s",
+		 o->host ?: ip_str(&o->server.ip));
+	snprintf(server.port, sizeof(server.port), "%u", ntohs(o->server.port));
+	put_server(&server, key);
+	explicit_bzero(key, sizeof(key));
+}
+
+static void test_server(void)
+{
+	struct server server;
+	char key[KEY_TEXT + 1];
+	enum trial came;
+	int ms;
+
+	read_server(&server, key);
+	came = trial(server.host, server.port, key, &ms);
+	explicit_bzero(key, sizeof(key));
+	if (came != TRIAL_OK)
+		fail_with(UNRESOLVED + (came - TRIAL_UNRESOLVED));
+	printf("{\"t\":\"test\",\"ok\":true,\"ms\":%d}\n", ms);
+}
+
+/* ---- on and off ---- */
+
+static void go(enum wanted want)
+{
+	const enum wanted was = service_wanted();
+
+	need_server();
+	if (service_pid()) {
+		service_want(want);
+		if (was != want) {
+			exchange();
+			return;
+		}
+	} else {
+		if (service_down())
+			fail_with(DOWN);
+		blame = KERNEL;
+		prog_check_kernel();
+		blame = CONFIG;
+		if (!check_good(CONF_PATH))
+			exit(EXIT_FAILURE);
+		service_want(want);
+		blame = DOWN;
+		service_start();
+	}
+	blame = TIMEOUT;
+	if (!service_wait())
+		exit(EXIT_FAILURE);
+}
+
+static void start(void)
+{
+	go(WANT_ON);
+}
+
+static void hold(void)
+{
+	go(WANT_HOLD);
+}
+
+static void stop(void)
+{
+	service_want(WANT_OFF);
+	service_stop();
+}
+
+static void clear_flows(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_BOOTTIME, &t);
+	if (prog_there())
+		prog_clear(t.tv_sec);
+}
+
+static void state(void)
+{
+	show_state(false);
+}
+
+static void state_follow(void)
+{
+	show_state(true);
+}
+
+void app_command(char **argv)
+{
+	static const struct {
+		const char *words[2];
+		void (*run)(void);
+	} commands[] = {
+		{ { "state" }, state },
+		{ { "state", "--follow" }, state_follow },
+		{ { "routes" }, show_routes },
+		{ { "routes", "set" }, set_routes },
+		{ { "server" }, show_server },
+		{ { "server", "set" }, set_server },
+		{ { "server", "adopt" }, adopt_server },
+		{ { "server", "test" }, test_server },
+		{ { "start" }, start },
+		{ { "stop" }, stop },
+		{ { "hold" }, hold },
+		{ { "rules" }, show_rules },
+		{ { "flows", "--follow" }, show_app_flows },
+		{ { "flows", "clear" }, clear_flows },
+	};
+	size_t i;
+
+	self = getpid();
+	atexit(say_failure);
+	for (i = 0; i < ARRAY_SIZE(commands); i++) {
+		if (!argv[0] || strcmp(argv[0], commands[i].words[0]) ||
+		    !commands[i].words[1] != !argv[1] ||
+		    (argv[1] &&
+		     (strcmp(argv[1], commands[i].words[1]) || argv[2])))
+			continue;
+		commands[i].run();
+		done();
+		return;
+	}
+	die("unknown command");
+}

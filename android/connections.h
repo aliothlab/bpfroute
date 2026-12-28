@@ -30,5 +30,11 @@ void connections_apps_changed(const struct changed_app *apps, size_t n);
 void connections_client(void);
 /* From any process: ends what goes through a proxy, by the pinned program. */
 void connections_end_proxied(void);
+/* From any process: what is so of the connections to a server now is noted in the
+ * table health.
+ */
+void connections_ask_servers(void);
+/* From any process: the cookie of each TCP connection that is open and was judged. */
+void connections_each_open(void (*each)(void *ctx, __u64 cookie), void *ctx);
 
 #endif

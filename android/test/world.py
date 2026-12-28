@@ -6,7 +6,7 @@ What stands for Android is written after its source: the marks and the rules of
 netd (RouteController.cpp, Fwmark.h), who owns the socket of a query
 (resolv_private.h), what netd says to getaddrinfo() (DnsProxyListener.cpp).
 """
-import ctypes, fcntl, ipaddress, os, pwd, select, signal, socket, struct, subprocess, sys, threading, time
+import ctypes, fcntl, ipaddress, mmap, os, pwd, select, signal, socket, struct, subprocess, sys, threading, time
 
 HOME = "/data/adb/bpfroute"
 MODULE = "/data/adb/modules/bpfroute"
@@ -168,7 +168,9 @@ def question(m):
     return ".".join(name), struct.unpack("!H", m[at + 1:at + 3])[0], at + 5
 
 
-ZONE = {"web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.example": WEB, "www.cn.example": {4: "203.0.113.11", 6: "2001:db8:113::11"},
+# what probe.c asks for, by its server
+PROBED = "connectivitycheck.gstatic.com"
+ZONE = {PROBED: WEB, "web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.example": WEB, "www.cn.example": {4: "203.0.113.11", 6: "2001:db8:113::11"},
         "only4.example": {4: WEB[4]}, "portal.example": NEAR}
 
 
@@ -231,6 +233,9 @@ def web_tcp(c, peer):
                 break
             first = first or d[:5]
             total += len(d)
+            if first == b"GET /":
+                c.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                break
             if first == b"echo ":
                 c.sendall(d)
             if first == b"late ":
@@ -238,7 +243,8 @@ def web_tcp(c, peer):
                 c.sendall(b"late")
                 time.sleep(0.3)
                 c.sendall(b"more")
-        c.sendall(f"from {peer[0]} to {c.getsockname()[0]} {total}".encode())
+        if first != b"GET /":
+            c.sendall(f"from {peer[0]} to {c.getsockname()[0]} {total}".encode())
     except OSError:
         pass
     c.close()
@@ -425,6 +431,40 @@ def tag(s, uid):
 # ---- init ----
 
 PROPERTIES = "/dev/socket/property_service"
+UNLOCKED = "sys.user.0.ce_available"
+
+
+class Property:
+    """The properties as processes read them, of which there is one: prop_area.h, prop_info.h
+    and system_properties.cpp of bionic, where a file has all of them."""
+
+    def __init__(self, name):
+        parts, root, backup = name.split("."), 20, 92
+        data, at = b"", root + backup
+        node = lambda n, prop, children: struct.pack("5I", len(n), prop, 0, 0, children) + n.encode() + b"\0" * (4 - len(n) % 4)
+        places = []
+        for part in parts:
+            places.append(at)
+            at += len(node(part, 0, 0))
+        self.info = 128 + at
+        for i, part in enumerate(parts):
+            data += node(part, at if i == len(parts) - 1 else 0, places[i + 1] if i + 1 < len(parts) else 0)
+        data = struct.pack("5I", 0, 0, 0, 0, places[0]) + b"\0" * backup + data + struct.pack("I92s", 0, b"") + name.encode() + b"\0"
+        used = len(data)
+        with open("/dev/__properties__", "w+b") as f:
+            f.write((struct.pack("4I", used, 0, 0x504F5250, 0xFC6ED0AB) + b"\0" * 112 + data).ljust(8192, b"\0"))
+            f.flush()
+            os.chmod(f.name, 0o444)
+            self.map = mmap.mmap(f.fileno(), 8192)
+
+    def set(self, value):
+        """The value, its serial, and that of all, which wakes who waits for any."""
+        self.map[self.info + 4:self.info + 96] = value.encode().ljust(92, b"\0")
+        serial = struct.unpack("I", self.map[self.info:self.info + 4])[0]
+        self.map[self.info:self.info + 4] = struct.pack("I", len(value) << 24 | (serial + 2 & 0xFFFFFF))
+        self.map[4:8] = struct.pack("I", struct.unpack("I", self.map[4:8])[0] + 1)
+        word = ctypes.c_uint.from_buffer(self.map, 4)
+        libc.syscall({"x86_64": 202, "aarch64": 98}[os.uname().machine], ctypes.byref(word), 1, 0x7FFFFFFF, None, None, 0)
 
 
 class Service:
@@ -700,6 +740,10 @@ def begin():
                         ("ipv4/ping_group_range", "0 2147483647"), ("ipv4/fwmark_reflect", "1"), ("ipv6/fwmark_reflect", "1")):
         sysctl(name, value)
     rules()
+    write("/etc/resolv.conf", f"nameserver {PUBLIC}\n", 0o644)
+    global phone
+    phone = Property(UNLOCKED)
+    phone.set("true")
     daemon(network)
     daemon(netd)
     tags()

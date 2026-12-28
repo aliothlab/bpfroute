@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the phone does, by the numbers of android/test-plan.md, on the kernel of
 a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]"""
-import os, signal, socket, struct, subprocess, sys, threading, time, traceback
+import itertools, json, os, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import world
 from world import *
 
 UP = sys.argv[1]
@@ -56,6 +57,7 @@ com.example.app 10123 0 /data/user/0/x default none 0 1
 com.tencent.mm 10124 0 /data/user/0/x default none 0 1
 com.example.second 10125 0 /data/user/0/x default none 0 1
 com.example.refused 10126 0 /data/user/0/x default none 0 1
+com.android.phone 1001 0 /data/user/0/x default:privapp none 0 1
 """
 cases, results = [], []
 me = lambda f, name=UP: NETS[name]["me"][f]
@@ -938,7 +940,7 @@ class HeldUdp:
         return self.s.recv(4096).decode()
 
 
-@case("N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9")
+@case("N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8")
 def lists():
     at = [HOME + "/straight.list", HOME + "/tunneled.list"]
     shown = lambda: [l for l in subprocess.run((BPFROUTE, "apps"), capture_output=True, text=True).stdout.splitlines() if l.startswith("app\t")]
@@ -1024,12 +1026,6 @@ def lists():
     start(LISTS)
     ok("N7", "and holds then", usable() and direct(4, app(SECOND, tcp, WEB[4])) and by_proxy(4, app(PROXIED, tcp, WEB[4])))
 
-    app(SECOND, udp, WEB[6])
-    code, text = bpfroute("flows", "tab")
-    rows = [l.split("\t") for l in text.splitlines()]
-    ok("N9", "a line has six fields", code == 0 and rows and all(len(r) == 6 and r[0].isdigit() and r[3].isdigit() and r[5].isdigit() for r in rows), text)
-    ok("N9", "of a connection", any(r[:5] == [str(PROXIED), "tcp", WEB[4], "443", "vps"] for r in rows), text)
-    ok("N9", "of a datagram", any(r[:5] == [str(SECOND), "udp", WEB[6], "443", "direct"] and int(r[5]) < 5 for r in rows), text)
     for a in at:
         os.unlink(a)
     reload(CONF)
@@ -1174,6 +1170,474 @@ def attempt(uid, whom):
         return ""
     except OSError as e:
         return __import__("errno").errorcode.get(e.errno, "timeout")
+
+
+# ---- the app that shows and sets it: interface.md ----
+
+PHONE = """global {
+	not-ready = reject
+	uplink = wlan*, rmnet_data*, v4-*
+	dns-cache = 1024
+}
+outbound {
+	direct {
+		type = direct
+		dns = original
+	}
+	vps {
+		type = shadowsocks
+		server = ss.example
+		server_port = 8443
+		server_resolver = direct
+		key = vps.key
+		port = 34685
+		dns = 1.1.1.1
+	}
+}
+set {
+	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
+	app mine { file(mine.list) }
+}
+dns {
+	dport(53) -> hijack
+}
+route {
+	uid(1051) && dport(853, 443)        -> reject
+	uid(0-9999)                         -> direct
+	app(com.android.captiveportallogin, com.example.absent) -> direct
+	app(com.tencent.mm)                 -> direct
+	app(com.example.refused@0)          -> reject
+	app(@mine)                          -> vps
+	app(com.tencent.mm@10)              -> vps
+	daddr(@private)                     -> direct
+	final                               -> vps
+}
+"""
+APP_UID = 10140
+APP_DIR = "/data/user/0/io.github.aliothlab.approuting/no_backup"
+APP_KEY = APP_DIR + "/server.key"
+LABEL = b"u:object_r:app_data_file:s0:c140,c256,c512,c768\0"
+FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "uid(1051) && dport(853, 443) -> reject", "daddr(@private) -> direct",
+         "app(@direct) -> direct", "app(@proxy) -> proxy", "uid(0-9999) -> direct"]
+
+
+def asked(*words, input=""):
+    """Its status, and what it printed: an object a line."""
+    p = subprocess.run((BPFROUTE, "app") + words, input=input, capture_output=True, text=True, timeout=60)
+    return p.returncode, [json.loads(l) for l in p.stdout.splitlines()]
+
+
+def code(answer):
+    """The word for what is wrong, None if nothing is."""
+    status, lines = answer
+    failed = bool(lines) and lines[-1]["t"] == "error"
+    return lines[-1]["code"] if failed and status else None if not status and not failed else f"{answer}"
+
+
+def state():
+    return asked("state")[1][0]
+
+
+def lines_of(*lines, end=True):
+    return "".join(l + "\n" for l in lines + (("end",) if end else ()))
+
+
+def server_is(host="ss.example", port=8443, key=KEY, *more):
+    return lines_of(f"host {host}", f"port {port}", f"key {key}", *more)
+
+
+def routes(*lines, default="proxy"):
+    return asked("routes", "set", input=lines_of(f"default {default}", *lines))
+
+
+class Follow:
+    """A command that goes on until its standard input is closed."""
+
+    def __init__(self, *words):
+        self.p = subprocess.Popen((BPFROUTE, "app") + words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.lines = []
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for l in self.p.stdout:
+            self.lines.append(json.loads(l))
+
+    def has(self, f, seconds=6):
+        """The first line that f holds for, or None."""
+        until = time.time() + seconds
+        while time.time() < until:
+            for l in list(self.lines):
+                if f(l):
+                    return l
+            time.sleep(0.05)
+
+    def close(self):
+        self.p.stdin.close()
+        return self.p.wait(3)
+
+
+def app_there():
+    """What the package manager and the app itself make."""
+    os.makedirs(APP_DIR, exist_ok=True)
+    os.chown(APP_DIR, APP_UID, APP_UID)
+    os.chmod(APP_DIR, 0o700)
+    os.setxattr(APP_DIR, "security.selinux", LABEL)
+    os.makedirs("/data/user_de/0", exist_ok=True)
+    os.makedirs("/data/user_de/10/com.tencent.mm", exist_ok=True)
+
+
+def clean(conf=None):
+    """As if nobody had ever set anything, or with this file."""
+    bpfroute("stop")
+    for name in os.listdir(HOME):
+        if name not in ("run", "vps.key"):
+            os.unlink(HOME + "/" + name)
+    write(HOME + "/vps.key", KEY + "\n")
+    shutil.rmtree("/data/user/0", ignore_errors=True)
+    if conf:
+        write(HOME + "/bpfroute.conf", conf)
+
+
+def managed():
+    """Set by the app from nothing, and it runs."""
+    clean()
+    app_there()
+    return asked("server", "set", input=server_is())[0] == 0 and asked("start")[0] == 0 and usable()
+
+
+@case("G1")
+def first_time():
+    clean()
+    app_there()
+    s = state()
+    ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "run", "net", "server", "key", "since")] == ["state", 1, "off", False, None, None, None], s)
+    ok("G1", "there is no server to show, no rule and no app", asked("server") == (0, [{"t": "server", "host": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
+       and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": []}]))
+    ok("G1", "it cannot start, nor be given apps", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(routes("block com.example.app@0")) == "no-server" and code(asked("server", "adopt")) == "no-server")
+    ok("G1", "nor is anything written", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
+    r = asked("server", "set", input=server_is())
+    ok("G1", "a server is taken", r == (0, []), r)
+    st = os.stat(APP_KEY)
+    ok("G1", "its key is a file of the app's, for it alone", open(APP_KEY).read() == KEY + "\n" and (st.st_uid, st.st_gid, st.st_mode & 0o777) == (APP_UID, APP_UID, 0o600) and os.getxattr(APP_KEY, "security.selinux") == LABEL, st)
+    text = open(HOME + "/bpfroute.conf").read()
+    ok("G1", "and stands nowhere else", KEY not in text and not [n for n in os.listdir(HOME) if n != "run" and n != "vps.key" and KEY in open(HOME + "/" + n).read()] and not os.path.exists(APP_KEY + ".new"), text)
+    ok("G1", "it is shown", asked("server")[1] == [{"t": "server", "host": "ss.example", "port": 8443, "method": "2022-blake3-aes-256-gcm", "key": "app"}], asked("server"))
+    ok("G1", "what every phone needs is direct, if it is there", asked("routes")[1][0]["apps"] == [{"app": "com.android.captiveportallogin@0", "route": "direct"}], asked("routes"))
+    s = state()
+    ok("G1", "it is off, and has its key", (s["run"], s["key"]) == ("off", "ok"), s)
+    began = int(time.time())
+    r = asked("start")
+    s = state()
+    ok("G1", "when start returns it is on", code(r) is None and s["run"] == "on" and s["net"] and began <= s["since"] <= time.time(), (r, s))
+    ok("G1", "starting once more changes nothing", asked("start") == (0, []) and state()["since"] == s["since"])
+    ok("G1", "apps go by the proxy, the system does not", usable() and direct(4, app(1000, tcp, WEB[4])))
+
+
+@case("G2")
+def adopted():
+    clean(PHONE)
+    app_there()
+    write(HOME + "/mine.list", "com.example.second\ncom.example.app@0\n")
+    start(PHONE)
+    usable()
+    before = asked("routes")[1][0]
+    want = [("com.android.captiveportallogin@0", "direct"), ("com.example.absent@0", "direct"), ("com.tencent.mm@0", "direct"), ("com.tencent.mm@10", "direct"),
+            ("com.example.refused@0", "block"), ("com.example.second@0", "proxy"), ("com.example.app@0", "proxy")]
+    ok("G2", "a file that somebody wrote is shown, each app where the first rule has it", before["default"] == "proxy" and [(a["app"], a["route"]) for a in before["apps"]] == want, before)
+    ok("G2", "with its server, whose key is not the app's", asked("server")[1][0]["key"] == "module")
+    ok("G2", "it can only be changed once it is adopted", code(routes("block com.example.app@0")) == "custom")
+    shutil.rmtree("/data/user/0")
+    r = asked("server", "adopt")
+    ok("G2", "without the app's directory it is not", code(r) == "no-app", r)
+    app_there()
+    world.phone.set("false")
+    r = asked("server", "adopt")
+    ok("G2", "nor on a phone that is locked", code(r) == "locked", r)
+    world.phone.set("true")
+    ok("G2", "and all is as it was", open(HOME + "/bpfroute.conf").read() == PHONE and os.path.exists(HOME + "/vps.key") and state()["run"] == "on")
+    stays = Held(WECHAT, WEB[4])
+    r = asked("server", "adopt")
+    ok("G2", "adopted", code(r) is None, (r, log()[-1500:]))
+    text = open(HOME + "/bpfroute.conf").read()
+    at = [text.find("\t" + l + "\n") for l in FIXED]
+    ok("G2", "the rules stand in their order", -1 not in at and at == sorted(at) and "\tfinal -> proxy\n" in text, text)
+    ok("G2", "what it said besides is there", all(l in text for l in ("uplink = wlan*, rmnet_data*, v4-*\n", "dns-cache = 1024", "port = 34685", "dns = 1.1.1.1:53", "server = ss.example")), text)
+    ok("G2", "each app is where it was", asked("routes")[1][0]["default"] == "proxy" and sorted((a["app"], a["route"]) for a in asked("routes")[1][0]["apps"]) == sorted(want), asked("routes"))
+    ok("G2", "the key has moved", asked("server")[1][0]["key"] == "app" and not os.path.exists(HOME + "/vps.key") and open(APP_KEY).read() == KEY + "\n")
+    ok("G2", "the file before is kept", open(HOME + "/bpfroute.conf.old").read() == PHONE)
+    ok("G2", "it is in use when the command returns", usable() and direct(4, app(WECHAT, tcp, WEB[4])) and app(10126, tcp, WEB[4]) == "error ECONNREFUSED")
+    ok("G2", "what is direct has gone on", stays.alive())
+    was = parts(), os.stat(HOME + "/bpfroute.conf").st_ino
+    ok("G2", "once more does nothing", asked("server", "adopt") == (0, []) and (parts(), os.stat(HOME + "/bpfroute.conf").st_ino) == was)
+    for what, text in (("a rule for a domain", PHONE.replace("	daddr(@private) ", "	domain(cn.example) -> direct\n	daddr(@private) ")),
+                       ("one for a port", PHONE.replace("	daddr(@private) ", "	dport(123) -> direct\n	daddr(@private) ")),
+                       ("two servers", PHONE.replace("	vps {", "	other {\n		type = shadowsocks\n		server = 192.0.2.1\n		server_port = 1\n		key = vps.key\n		port = 34686\n		dns = 1.1.1.1\n	}\n	vps {").replace("	app(@mine) ", "	app(com.example.other) -> other\n	app(@mine) "))):
+        clean(text)
+        app_there()
+        ok("G2", f"{what} is left to who wrote it", [code(asked("server", "adopt")), code(routes()), code(asked("server", "set", input=server_is()))] == ["custom"] * 3 and open(HOME + "/bpfroute.conf").read() == text and not os.path.exists(APP_KEY),
+           [asked("server", "adopt"), routes(), asked("server", "set", input=server_is())])
+
+
+@case("G3")
+def routes_set():
+    ok("G3", "it runs", managed())
+    old = parts()
+    stays, turns, mine = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4]), Held(SECOND, WEB[4])
+    r = routes("direct com.example.app@0", "block com.example.refused@0", "lan-only com.example.later@0", "proxy com.tencent.mm@0", "direct com.tencent.mm@10")
+    ok("G3", "taken", r == (0, []), r)
+    ok("G3", "it holds at once", direct(4, app(PROXIED, tcp, WEB[4])) and app(10126, tcp, WEB[4]) == "error ECONNREFUSED" and direct(4, app(1010124, tcp, WEB[4])))
+    ok("G3", "only what goes elsewhere now has ended", stays.alive() and mine.alive() and not turns.alive() and parts() == old, (stays.alive(), mine.alive(), old, parts()))
+    got = asked("routes")[1][0]
+    ok("G3", "it is shown", got == {"t": "routes", "default": "proxy", "apps": [{"app": a, "route": r} for a, r in (("com.example.refused@0", "block"), ("com.example.later@0", "lan-only"), ("com.example.app@0", "direct"), ("com.tencent.mm@10", "direct"), ("com.tencent.mm@0", "proxy"))]}, got)
+    was = got, open(HOME + "/bpfroute.conf").read()
+    for what, text, says in (("half of it", lines_of("default direct", end=False), "syntax"), ("nothing", "", "syntax"), ("without a default", lines_of(), "syntax"),
+                             ("two defaults", lines_of("default proxy", "default direct"), "syntax"), ("a word that is none", lines_of("default proxy", "allow com.example.app@0"), "syntax"),
+                             ("no package", lines_of("default proxy", "block com/x@0"), "syntax"), ("no user", lines_of("default proxy", "block com.example.app"), "syntax"),
+                             ("one app twice", lines_of("default proxy", "block com.example.app@0", "direct com.example.app@0"), "syntax"),
+                             ("a part of the system closed", lines_of("default proxy", "block com.android.phone@0"), "system-uid"), ("or to the LAN alone", lines_of("default proxy", "lan-only com.android.phone@10"), "system-uid"),
+                             ("too many", lines_of("default proxy", *(f"block com.example.n{i}@0" for i in range(4097))), "too-many")):
+        r = asked("routes", "set", input=text)
+        ok("G3", f"{what}: {says}", code(r) == says, r)
+    ok("G3", "nothing of that has changed anything", (asked("routes")[1][0], open(HOME + "/bpfroute.conf").read()) == was and parts() == old)
+    direct_one = Held(PROXIED, WEB[4])
+    r = routes("direct com.example.app@0", "proxy com.example.second@0", default="direct")
+    ok("G3", "the default changes with a new daemon", r == (0, []) and parts()[1] != old[1] and parts()[0] == old[0], (r, old, parts()))
+    ok("G3", "and holds when the command returns", direct(4, app(10130, tcp, WEB[4])) and direct_one.alive() and wait_for("the proxy", lambda: by_proxy(4, app(SECOND, tcp, WEB[4], 80, 5, 2))), log()[-1500:])
+    ok("G3", "it is shown as well", asked("routes")[1][0]["default"] == "direct")
+    asked("stop")
+    ok("G3", "it can be changed while nothing runs", routes("block com.example.app@0") == (0, []) and asked("start")[0] == 0 and usable(SECOND) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED")
+
+
+@case("G4")
+def another_server():
+    ok("G4", "it runs", managed())
+    was = open(HOME + "/bpfroute.conf").read(), open(APP_KEY).read()
+    other = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    for what, text in (("no key", lines_of("host a.example", "port 1")), ("a key that is none", server_is(key="abc")), ("half of it", server_is()[:-4]), ("no port", server_is(port=0)), ("port 65536", server_is(port=65536)),
+                       ("no name", server_is(host="a_b/c")), ("something else in the name", server_is(host="a.example}")), ("a line of something else", server_is("ss.example", 8443, KEY, "method x"))):
+        r = asked("server", "set", input=text)
+        ok("G4", f"{what} is refused", code(r) == "syntax", r)
+    tests = [("this one", server_is(), None), ("by its address", server_is(SERVER[4]), None), ("by its other address", server_is(SERVER[6]), None), ("a name that is not there", server_is("none.example"), "unresolved"),
+             ("nobody there", server_is(port=8444), "unreachable"), ("another key", server_is(key=other), "silent"), ("somebody else there", server_is(WEB[4], 443), "silent")]
+    for what, text, says in tests:
+        began = time.monotonic()
+        r = asked("server", "test", input=text)
+        ok("G4", f"a test of {what}: {says or 'ok'}", code(r) == says and (says or r[1][0]["ok"] is True and 0 <= r[1][0]["ms"] < 5000) and time.monotonic() - began < 10, (r, time.monotonic() - began))
+    ok("G4", "none of it has changed anything", (open(HOME + "/bpfroute.conf").read(), open(APP_KEY).read()) == was and state()["run"] == "on")
+    text = was[0].replace("	uid(0-9999) -> direct\n", "	uid(0-9999) -> direct\n	# mine\n	dport(123) -> direct\n")
+    write(HOME + "/bpfroute.conf", text)
+    r = asked("server", "set", input=server_is(SERVER[4], 8443, other))
+    now = open(HOME + "/bpfroute.conf").read()
+    ok("G4", "another one is taken, and only it is changed in the file", r == (0, []) and now == text.replace("server = ss.example", f"server = {SERVER[4]}") and open(APP_KEY).read() == other + "\n", (r, now))
+    wait_for("the client", lambda: 0 not in parts())
+    got = app(PROXIED, tcp, WEB[4], 443, 5, 2)
+    s = wait_for("the state", lambda: state()["server"] == "silent", 12) and state()
+    ok("G4", "it does not know this key, and that is said", got.startswith("error") or not got, got)
+    ok("G4", "in the state too", s and s["server"] == "silent" and s["run"] == "on", state())
+    r = asked("server", "set", input=server_is())
+    ok("G4", "and back", r == (0, []) and usable() and wait_for("the state", lambda: state()["server"] == "ok", 5), (r, state()))
+
+
+@case("G5")
+def on_and_off():
+    ok("G5", "it runs", managed())
+    follow = Follow("state", "--follow")
+    ok("G5", "who follows hears it at once", follow.has(lambda l: l["run"] == "on"), follow.lines)
+    stays, proxied = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4])
+    cap.packets()
+    r = asked("hold")
+    ok("G5", "held", r == (0, []) and state()["run"] == "hold", (r, state()))
+    got = [app(PROXIED, tcp, WEB[f], 443, 5, 2) for f in (4, 6)] + [app(PROXIED, asks, WEB[4])]
+    ok("G5", "what is for the proxy is refused", got == ["error ECONNREFUSED"] * 3 and not proxied.alive(), got)
+    ok("G5", "nothing of it is outside, nor to the server but the end of what was", not cap.packets(WEB[4], WEB[6]) and not [p for p in cap.packets(SERVER[4], SERVER[6]) if p[0] != 6 or p[2] & 2])
+    ok("G5", "the rest goes on", direct(4, app(1000, tcp, WEB[4])) and app(PROXIED, tcp, NETS[UP]["gw"][4]).startswith("from"))
+    ok("G5", "there is no client", not pids("oem_2990"))
+    killed(*[p for p in parts() if p])
+    ok("G5", "killed, it comes back held", wait_for("it", lambda: state()["run"] == "hold", 15) and app(PROXIED, tcp, WEB[4], 443, 5, 2) == "error ECONNREFUSED", state())
+    since = state()["since"]
+    r = asked("start")
+    ok("G5", "and on again", r == (0, []) and state()["run"] == "on" and usable(), (r, state()))
+    ok("G5", "since when the user started it stays", state()["since"] == since)
+    wait_for("the follower", lambda: follow.lines[-1]["run"] == "on", 3)
+    asked("stop")
+    s = state()
+    ok("G5", "stopped, nothing is left", s["run"] == "off" and s["since"] is None and not left(), (s, left()))
+    ok("G5", "who follows has heard of all of it", follow.has(lambda l: l["run"] == "off") and [k for k, _ in itertools.groupby(l["run"] for l in follow.lines if l["run"] in ("on", "hold", "off"))] == ["on", "hold", "on", "off"], follow.lines)
+    ok("G5", "and ends with its input", follow.close() == 0)
+    boot = lambda: subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True, text=True)
+    boot()
+    ok("G5", "stopped by the user, it does not start with the phone", not left() and state()["run"] == "off", left())
+    asked("hold")
+    asked("stop")
+    r = asked("start")
+    ok("G5", "started by the user, it does", r == (0, []) and usable())
+    bpfroute("stop")
+    os.unlink(HOME + "/wanted")
+    boot()
+    ok("G5", "as it does if nobody has said anything", usable() and state()["run"] == "on")
+    asked("stop")
+    os.rename(PROPERTIES, PROPERTIES + "-")
+    r = asked("start")
+    ok("G5", "init does not know it: down", code(r) == "down" and state()["run"] == "down" and code(asked("start")) == "down" and not left(), (r, state()))
+    os.rename(PROPERTIES + "-", PROPERTIES)
+    os.unlink(HOME + "/run/unknown")
+    write(MODULE + "/disable", "")
+    ok("G5", "so is a module that is switched off", state()["run"] == "down" and code(asked("start")) == "down")
+    os.unlink(MODULE + "/disable")
+    ok("G5", "and once it is not, it starts", asked("start") == (0, []) and usable())
+    text = open(HOME + "/bpfroute.conf").read()
+    asked("stop")
+    write(HOME + "/bpfroute.conf", text.replace("final -> proxy", "final -> nowhere"))
+    ok("G5", "a mistake in the file is said, and it does not start", code(asked("start")) == "config" and not left(), left())
+    bpfroute("start")
+    ok("G5", "started nevertheless, it is bad", wait_for("bad", lambda: state()["run"] == "bad" and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED", 8), state())
+    write(HOME + "/bpfroute.conf", text)
+    bpfroute("reload")
+    ok("G5", "and on once it is corrected", wait_for("on", lambda: state()["run"] == "on", 15) and usable())
+
+
+@case("G6")
+def locked():
+    ok("G6", "it runs", managed())
+    asked("stop")
+    write("/run/key", open(APP_KEY).read())
+    os.unlink(APP_KEY)
+    world.phone.set("false")
+    cap.packets()
+    os.unlink(HOME + "/wanted")
+    p = subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True, text=True)
+    s = wait_for("it", lambda: state()["run"] == "on", 15) and state()
+    ok("G6", "before the phone is unlocked it runs without the key", s and s["key"] == "locked", (p, s, log()[-1500:]))
+    got = [app(PROXIED, tcp, WEB[f], 443, 5, 2) for f in (4, 6)]
+    ok("G6", "what is for the proxy is refused, nothing outside", got == ["error ECONNREFUSED"] * 2 and not cap.packets(WEB[4], WEB[6]), got)
+    stays = Held(1000, WEB[4])
+    ok("G6", "the rest is there", direct(4, app(1000, tcp, WEB[4])) and direct(4, app(10090, tcp, WEB[4], 80)))
+    ok("G6", "a server cannot be set yet", code(asked("server", "set", input=server_is())) == "locked")
+    world.phone.set("false")
+    time.sleep(1)
+    ok("G6", "another property changes nothing", state()["key"] == "locked" and pids("unlocked"))
+    shutil.copy("/run/key", APP_KEY)
+    os.chown(APP_KEY, APP_UID, APP_UID)
+    os.chmod(APP_KEY, 0o600)
+    world.phone.set("true")
+    ok("G6", "unlocked, it goes by the proxy by itself", usable() and state()["key"] == "ok", (state(), log()[-1500:]))
+    ok("G6", "what is direct has gone on", stays.alive() and not pids("unlocked"))
+    os.chmod(APP_KEY, 0o644)
+    r = bpfroute("check")
+    ok("G6", "a key that others can read is refused", r[0] and "others can read" in r[1], r)
+    os.unlink(APP_KEY)
+    r = bpfroute("reload")
+    ok("G6", "a key that the app has lost is missing", wait_for("missing", lambda: (state()["run"], state()["key"]) == ("on", "missing"), 15) and wait_for("held", lambda: app(PROXIED, tcp, WEB[4], 443, 5, 2) == "error ECONNREFUSED", 5), (r, state()))
+    r = asked("server", "set", input=server_is())
+    ok("G6", "set again, it is there", r == (0, []) and usable(), r)
+
+
+@case("G7")
+def rules_shown():
+    ok("G7", "it runs", managed())
+    routes("block com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
+    r, lines = asked("rules")
+    texts = [(l["text"], l["kind"]) for l in lines[1:]]
+    want = [("app(com.example.refused) -> reject", "app"), (FIXED[2], "dns"), (FIXED[3], "lan"), ("app(com.tencent.mm) -> direct", "app"), ("app(com.tencent.mm@10) -> direct", "app"), (FIXED[6], "system"), ("final -> proxy", "final")]
+    ok("G7", "each rule in its order, each app on its own", r == 0 and texts == want and [l["n"] for l in lines[1:]] == list(range(1, 8)), lines)
+    gen = lines[0]["gen"]
+    ok("G7", "its number stays while they do", asked("rules")[1][0]["gen"] == gen)
+    routes("block com.example.refused@0", "direct com.tencent.mm@10", "direct com.tencent.mm@0")
+    ok("G7", "and is another one for another order", asked("rules")[1][0]["gen"] != gen)
+    routes("block com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
+    ok("G7", "the same for the same", asked("rules")[1][0]["gen"] == gen)
+    write(HOME + "/bpfroute.conf", open(HOME + "/bpfroute.conf").read().replace("	uid(0-9999) ->", "	dport(123) -> direct\n	uid(0-9999) ->"))
+    bpfroute("reload")
+    ok("G7", "one that somebody has written is told apart", wait_for("it", lambda: [l for l in asked("rules")[1] if l.get("kind") == "conf"] == [{"t": "rule", "n": 6, "text": "dport(123) -> direct", "kind": "conf"}], 10), asked("rules"))
+
+
+@case("G8")
+def activity():
+    ok("G8", "it runs", managed())
+    routes("block com.example.refused@0", "direct com.tencent.mm@0")
+    isinstance(query(PROXIED, "web.example", net=UP), bytes)
+    app(PROXIED, tcp, WEB[4])
+    app(WECHAT, asks, WEB[6])
+    before = Held(PROXIED, WEB[6])
+    time.sleep(1.1)
+    began = time.time()
+    follow = Follow("flows", "--follow")
+    ok("G8", "it comes to now", follow.has(lambda l: l["t"] == "now"))
+    first = follow.lines[:follow.lines.index({"t": "now"})]
+    hello, gen = first[0], asked("rules")[1][0]["gen"]
+    ok("G8", "first the outbounds", hello["t"] == "hello" and hello["v"] == 1 and hello["outs"] == {"0": {"name": "direct", "type": "direct"}, "1": {"name": "proxy", "type": "shadowsocks"}, "254": {"name": "reject", "type": "reject"}}, hello)
+    find = lambda lines, **want: [l for l in lines if l["t"] == "begin" and all(l[k] == v for k, v in want.items())]
+    ended = lambda l: follow.has(lambda e: e["t"] == "end" and e["id"] == l["id"], 3)
+    old = find(first, uid=PROXIED, proto="tcp", dst=WEB[4], dport=443)
+    ok("G8", "then what was before, with the name that it was asked by", old and old[-1]["name"] == "web.example" and old[-1]["out"] == 1 and began - 30 < old[-1]["ts"] <= began and ended(old[-1])["ts"] is None, old)
+    ok("G8", "by the rule that it went by", old and (old[-1]["rule"], old[-1]["gen"]) == (6, gen), (old, asked("rules")))
+    live, dgram = find(first, dst=WEB[6], uid=PROXIED), find(first, dst=WEB[6], uid=WECHAT, proto="udp")
+    ok("G8", "one that is open has no end", len(live) == 1 and live[0]["name"] is None and not ended(live[0]), live)
+    ok("G8", "a datagram of an app, by its rule", dgram and dgram[0]["out"] == 0 and dgram[0]["rule"] == 4 and not ended(dgram[0]), dgram)
+    ok("G8", "the oldest first", [l["ts"] for l in first if l["t"] == "begin"] == sorted(l["ts"] for l in first if l["t"] == "begin"))
+    ok("G8", "nothing of this program and no query", not find(first, uid=CLIENT_UID) and not find(first, dport=53) and not find(first, dst=SERVER[6]), first)
+
+    new = lambda **want: follow.has(lambda l: bool(find([l], **want)) and l["id"] > max(x.get("id", 0) for x in first), 5)
+    app(10126, tcp, WEB[4])
+    l = new(uid=10126)
+    ok("G8", "one that is refused is there, and over", l and l["out"] == 254 and l["rule"] == 1 and abs(ended(l)["ts"] - time.time()) < 5, l)
+    before.s.close()
+    l = ended(live[0])
+    ok("G8", "the open one ends when it does", l and abs(l["ts"] - time.time()) < 5, l)
+
+    def of_system():
+        libc.prctl(15, b"dl.worker", 0, 0, 0)
+        return tcp(WEB[4], 80)
+    whole = lambda: app(1000, of_system)
+    whole()
+    l = new(uid=1000, dport=80)
+    ok("G8", "of a part of the system it is said which", l and l["comm"] == "dl.worker" and l["for_uid"] is None and l["out"] == 0, l)
+    held = Held(SECOND, WEB[4], whom=PROXIED)
+    l = new(uid=SECOND)
+    ok("G8", "for whom another app connects", l and l["for_uid"] == PROXIED and l["comm"] is None and l["out"] == 1, l)
+    routes("block com.example.second@0", "direct com.tencent.mm@0")
+    ok("G8", "ended by a change it is over", ended(l), l)
+    app(SECOND, tcp, NEAR[4])
+    l = new(uid=SECOND, dst=NEAR[4])
+    ok("G8", "after it the rules have another number", l and l["gen"] == asked("rules")[1][0]["gen"] != gen and l["rule"] == 1, l)
+
+    n = len(follow.lines)
+    asked("flows", "clear")
+    time.sleep(1.2)
+    app(WECHAT, tcp, NEAR[4], 80)
+    other = Follow("flows", "--follow")
+    ok("G8", "cleared, only what comes after is shown", other.has(lambda l: l["t"] == "now") and {l["dst"] for l in other.lines if l["t"] == "begin"} == {NEAR[4]}, other.lines)
+    ok("G8", "who followed goes on", follow.has(lambda l: l.get("uid") == WECHAT and l["dst"] == NEAR[4]) and len([l for l in follow.lines if l["t"] == "hello"]) == 1, follow.lines[n:])
+    ok("G8", "it ends with its input", other.close() == 0)
+
+    routes("direct com.tencent.mm@0", default="direct")
+    ok("G8", "a new configuration begins anew", follow.has(lambda l: [x["t"] for x in follow.lines].count("hello") == 2 and [x["t"] for x in follow.lines].count("now") == 2), follow.lines[-5:])
+    asked("stop")
+    ok("G8", "so does nothing at all", follow.has(lambda l: l["t"] == "hello" and l["outs"] == {}) and follow.has(lambda l: [x["t"] for x in follow.lines].count("now") == 3), follow.lines[-5:])
+    asked("start")
+    ok("G8", "and what comes then", follow.has(lambda l: [x["t"] for x in follow.lines].count("hello") == 4, 10), follow.lines[-5:])
+    ok("G8", "it ends as well", follow.close() == 0)
+
+
+@case("G9")
+def words():
+    r = subprocess.run((BPFROUTE, "app", "nothing"), capture_output=True, text=True)
+    ok("G9", "a word that is none fails, as an object", r.returncode and json.loads(r.stdout)["code"] == "failed", r)
+    managed()
+    r = asked("server", "test", input=server_is("none.example"))
+    ok("G9", "what is said of a failure has no name of a server", "none.example" not in json.dumps(r[1]), r)
+    results_of = []
+
+    def one(i):
+        results_of.append(routes(f"direct com.example.n{i}@0", *(f"block com.example.m{i}x{k}@0" for k in range(300))))
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    got = asked("routes")[1][0]["apps"]
+    whose = [a["app"].split(".n")[1].split("@")[0] for a in got if a["route"] == "direct"]
+    ok("G9", "of several at once one is the last, as a whole", all(r == (0, []) for r in results_of) and len(got) == 301 and len(whose) == 1 and all(f".m{whose[0]}x" in a["app"] for a in got if a["route"] == "block"), (len(got), whose))
+    clean()
+    start(CONF)
+    usable()
 
 
 @case("L2")

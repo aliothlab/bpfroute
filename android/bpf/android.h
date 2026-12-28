@@ -39,6 +39,7 @@
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
+#define SYSTEM 1000
 #define MEDIA 1013
 struct tag {
 	__u32 uid;
@@ -109,12 +110,61 @@ struct uid_range {
 
 /* What was changed in the system and is not seen there, and the layout of the
  * tables that are pinned. It goes with the machine, as they do. accept_local: that
- * of lo, as it was.
+ * of lo, as it was. since: the time of the clock when the user started this.
+ * cleared: flows that began until then are not to be shown, by the time since the
+ * phone started.
  */
 struct before {
 	__u32 abi;
 	__u32 accept_local;
+	__u64 since;
+	__u32 cleared;
+	__u32 pad;
 };
+
+/* A rule as it stands in the configuration, for who asks. file: that of the set of
+ * apps, if the rule asks for one and for nothing else.
+ */
+#define ROUTE_TEXT 120
+#define SET_FILE 128
+struct route_text {
+	char s[ROUTE_TEXT];
+	char file[SET_FILE];
+	__u32 kind;
+};
+/* RULE_OWN: of the client, before all others */
+enum {
+	RULE_CONF,
+	RULE_APP,
+	RULE_DNS,
+	RULE_LAN,
+	RULE_SYSTEM,
+	RULE_FINAL,
+	RULE_OWN
+};
+
+/* the configuration in use. id: that of struct config */
+struct in_use {
+	__u32 id;
+	__u32 nroutes;
+	__u32 held;
+	__u32 nouts;
+};
+
+/* How the servers have answered of late, by the connections that were there anyway:
+ * when the last one had an answer, could not be made, and had none. In seconds since
+ * the phone started, 0 for never. silent: how many of the last kind there were since
+ * one of the first.
+ */
+struct server_health {
+	__u32 answered;
+	__u32 unreachable;
+	__u32 silent;
+	__u32 nsilent;
+};
+/* how long after something was sent there has to be an answer */
+#define ANSWER_WITHIN 5
+#define COMMS_MAX 256
 
 /* An app whose conditions have changed, by its number in one table or the other. */
 #define CHANGED_ALL(id) (id)

@@ -17,6 +17,11 @@ bool apps_changed(void);
  */
 bool apps_in(const struct app_set *set,
 	     void (*each)(void *ctx, const struct app_bits *app), void *ctx);
+/* Each package, with its number without that of a user. False and errno if that
+ * cannot be read.
+ */
+bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
+		    void *ctx);
 /* Says which of them are not installed and which share their number with others. */
 void apps_check(const struct conf *c);
 /* What a number stands for, good until the next call. */

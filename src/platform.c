@@ -12,6 +12,18 @@ const struct missing missing[] = {
 	{},
 };
 
+bool platform_owns_key(__u32 uid)
+{
+	(void)uid;
+	return false;
+}
+
+bool platform_key_comes(const char *file)
+{
+	(void)file;
+	return false;
+}
+
 /* The marks, the priority and the table are the user's to choose: what else has
  * rules here is not known.
  */

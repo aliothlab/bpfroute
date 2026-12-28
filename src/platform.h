@@ -18,6 +18,13 @@ struct missing {
 
 extern const struct missing missing[];
 
+/* Whether a file with a key may belong to this user, besides root and who runs this. */
+bool platform_owns_key(__u32 uid);
+/* Whether this file with a key may come later. Until then nobody is served by the
+ * outbound that it is for.
+ */
+bool platform_key_comes(const char *file);
+
 /* before the file is read */
 void platform_defaults(struct conf *c);
 

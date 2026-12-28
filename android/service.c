@@ -30,6 +30,7 @@
 #include "endings.h"
 #include "load.h"
 #include "parse.h"
+#include "replace.h"
 #include "service.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -37,6 +38,15 @@
 /* held by the service and by the daemon for as long as they run */
 #define LOCK RUN_DIR "/lock"
 #define DAEMON_LOCK RUN_DIR "/daemon"
+/* by the daemon, once its configuration is in use */
+#define READY_LOCK RUN_DIR "/ready"
+/* a word, or it is not there and this is to run */
+#define WANTED CONF_DIR "/wanted"
+/* since when init did not know the service: the start of the phone, by its number */
+#define UNKNOWN RUN_DIR "/unknown"
+#define BOOT_ID "/proc/sys/kernel/random/boot_id"
+/* seconds that a new configuration may take, with the check of the kernel's */
+#define READY_WITHIN 30
 #define LOG_MOST (1 << 20)
 /* The lines come by this and not by a pipe, which would end with who reads it. */
 #define LINES RUN_DIR "/lines"
@@ -319,7 +329,7 @@ bool service_stop(void)
 	daemon = holder(DAEMON_LOCK);
 	if (daemon)
 		end_holder(DAEMON_LOCK, daemon, SIGKILL);
-	ran = prog_attached();
+	ran = prog_there();
 	if (ran)
 		prog_unload();
 	return pid || daemon || ran;
@@ -417,11 +427,61 @@ void service_run(const char *path, bool background)
 	loop_run();
 }
 
+static void read_line(const char *path, char *line, size_t size)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? 0 : read(fd, line, size - 1);
+
+	if (fd >= 0)
+		close(fd);
+	line[n < 0 ? 0 : n] = '\0';
+	line[strcspn(line, "\n")] = '\0';
+}
+
+static void write_line(const char *path, const char *line)
+{
+	char text[64];
+	int n = snprintf(text, sizeof(text), "%s\n", line);
+
+	replace_write(path, text, n);
+	replace_done(path);
+}
+
+static const char *const wanted_words[] = { "on", "hold", "off" };
+
+enum wanted service_wanted(void)
+{
+	char word[8];
+
+	read_line(WANTED, word, sizeof(word));
+	return !strcmp(word, wanted_words[WANT_HOLD]) ? WANT_HOLD :
+	       !strcmp(word, wanted_words[WANT_OFF])  ? WANT_OFF :
+							WANT_ON;
+}
+
+void service_want(enum wanted what)
+{
+	if (what != service_wanted())
+		write_line(WANTED, wanted_words[what]);
+}
+
+bool service_down(void)
+{
+	char now[40], since[40];
+
+	if (service_pid())
+		return false;
+	read_line(BOOT_ID, now, sizeof(now));
+	read_line(UNKNOWN, since, sizeof(since));
+	return !strcmp(now, since) || !access(MODULE_DIR "/disable", F_OK);
+}
+
 /* Has init do it, and returns once another process than this one is the service. */
 static void ask_init(const char *what, pid_t but)
 {
 	const struct timespec pause = { .tv_nsec = 50000000 };
 	bool known = !__system_property_set(what, INIT_NAME);
+	char boot[40];
 	pid_t pid;
 	int i;
 
@@ -432,6 +492,8 @@ static void ask_init(const char *what, pid_t but)
 		nanosleep(&pause, NULL);
 	}
 	__system_property_set("ctl.stop", INIT_NAME);
+	read_line(BOOT_ID, boot, sizeof(boot));
+	write_line(UNKNOWN, boot);
 	die("init does not start it: it learns of a new module when the phone starts, unless KernelSU was installed with --no-custom-rc");
 }
 
@@ -449,6 +511,53 @@ bool service_renew(void)
 	if (pid)
 		ask_init("ctl.restart", pid);
 	return pid;
+}
+
+void service_reload(void)
+{
+	pid_t pid = service_pid();
+
+	if (pid && kill(pid, SIGHUP))
+		die("process %d: %s", pid, strerror(errno));
+}
+
+void service_is_ready(void)
+{
+	if (!take(READY_LOCK))
+		die(READY_LOCK ": %s", strerror(errno));
+}
+
+bool service_ready(void)
+{
+	return holder(READY_LOCK);
+}
+
+static bool wait_ready(pid_t but)
+{
+	const struct timespec pause = { .tv_nsec = 50000000 };
+	pid_t pid;
+	int i;
+
+	for (i = 0; i < READY_WITHIN * 20; i++) {
+		pid = holder(READY_LOCK);
+		if (pid && pid != but)
+			return true;
+		nanosleep(&pause, NULL);
+	}
+	return false;
+}
+
+bool service_wait(void)
+{
+	return wait_ready(0);
+}
+
+bool service_exchange(void)
+{
+	pid_t before = holder(DAEMON_LOCK);
+
+	service_reload();
+	return wait_ready(before);
 }
 
 void service_daemon(void)

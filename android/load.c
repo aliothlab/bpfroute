@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -29,13 +30,13 @@
 #include "records.h"
 #include "relay.h"
 #include "routing.h"
+#include "rules.h"
 #include "stats.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
-#define END_PROXIED PIN_DIR "/end_proxied"
 
 /* The first with tcx, which lets others have programs on the same interface. */
 #define LINUX_MAJOR 6
@@ -72,10 +73,36 @@ static struct before before_read(void)
 	return b;
 }
 
+bool prog_there(void)
+{
+	return before_read().abi && !access(LINK_DIR "/to_socket", F_OK);
+}
+
 bool prog_attached(void)
 {
-	return before_read().abi == ANDROID_ABI &&
-	       !access(LINK_DIR "/to_socket", F_OK);
+	return before_read().abi == ANDROID_ABI && prog_there();
+}
+
+time_t prog_since(void)
+{
+	return before_read().since;
+}
+
+__u32 prog_cleared(void)
+{
+	return before_read().cleared;
+}
+
+void prog_clear(__u32 now)
+{
+	struct before b = before_read();
+	int fd = bpf_obj_get(PIN_DIR "/before");
+	__u32 zero = 0;
+
+	b.cleared = now;
+	if (fd < 0 || bpf_map_update_elem(fd, &zero, &b, BPF_ANY))
+		die(PIN_DIR "/before: %s", strerror(errno));
+	close(fd);
 }
 
 static char accept_local_read(void)
@@ -110,6 +137,8 @@ static void change_system(struct before b)
 	b.abi = ANDROID_ABI;
 	if (!b.accept_local)
 		b.accept_local = accept_local_read();
+	if (!b.since)
+		b.since = time(NULL);
 	map_set(skel->maps.before, &zero, &b);
 	accept_local_write('1');
 }
@@ -238,6 +267,7 @@ static void fill_outbounds(void)
 
 	for (i = 0; i < (__u32)conf->nouts; i++) {
 		o = (struct outbound){ .port = conf->outs[i].port };
+		skel->bss->server_ports_of[i] = conf->outs[i].server.port;
 		out = i;
 		memset(name, 0, sizeof(name));
 		memcpy(name, conf->outs[i].name, OUT_NAME);
@@ -259,7 +289,17 @@ static void pin_again(struct bpf_map *map)
 		die("%s: %s", path, strerror(errno));
 }
 
-void prog_load(struct conf *c)
+static void pin_program(struct bpf_program *prog)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), PIN_DIR "/%s", bpf_program__name(prog));
+	unlink(path);
+	if (bpf_program__pin(prog, path))
+		die("%s: %s", path, strerror(errno));
+}
+
+void prog_load(struct conf *c, bool held)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	struct before before = before_read();
@@ -302,6 +342,7 @@ void prog_load(struct conf *c)
 	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
 	fill_ranges();
 	fill_first();
+	skel->bss->held = held;
 	fill_outbounds();
 	records_init(&(struct record_maps){
 		.domains = bpf_map__fd(skel->maps.domains),
@@ -322,6 +363,7 @@ void prog_load(struct conf *c)
 	while (!cfg->id)
 		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
 			die("getrandom: %s", strerror(errno));
+	rules_put(held);
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	fault_maps(bpf_map__fd(skel->maps.outbounds),
 		   bpf_map__fd(skel->maps.proxy_socks),
@@ -348,14 +390,25 @@ void prog_attach(void (*changed)(void))
 	net_watch(changed);
 	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");
 	net_read();
-	if (changed)
+	if (changed) {
 		endings_start();
+		link_attach(skel->progs.server_answers, AT_TRACE, 0,
+			    "server_answers");
+	}
 	link_finish();
-	unlink(END_PROXIED);
-	if (bpf_program__pin(skel->progs.end_proxied, END_PROXIED))
-		die(END_PROXIED ": %s", strerror(errno));
+	pin_program(skel->progs.end_proxied);
+	pin_program(skel->progs.servers_now);
+	pin_program(skel->progs.open_now);
+	pin_program(skel->progs.system_connects);
 	pin_again(skel->maps.outbound_names);
+	pin_again(skel->maps.outbounds);
+	pin_again(skel->maps.domains);
 	pin_again(skel->maps.flows);
+	pin_again(skel->maps.health);
+	pin_again(skel->maps.comms);
+	pin_again(skel->maps.route_texts);
+	pin_again(skel->maps.uplinks);
+	pin_again(skel->maps.in_use);
 	close(ns);
 }
 

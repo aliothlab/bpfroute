@@ -83,12 +83,16 @@ git diff --stat $(git merge-base main android) android -- src
 | `dns.c` 分出 `relay` | 查询怎样到转发器、怎样知道是谁问的，两边完全不同；问什么、答什么一样 |
 | `fill.c` 分出 `dest` | 目的地的表一样，来源的表不一样 |
 | `reject.h` 的一部分移到 `lan.bpf.c` | 拒绝的包怎样写一样，送给谁不一样 |
-| `conf` `rule` `lex` `value` 加 `platform` | `app()` 和放在文件里的名单、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有 |
+| `conf` `rule` `lex` `value` 加 `platform` | `app()` 和放在文件里的名单、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有；密钥可以是 App 的文件，手机解锁之前读不到时先不服务走代理的 |
 | `cache` | `dns = original` 时，不同网络的回答分开放 |
 | `child` `shadowsocks` `ss/conf` | 重新加载不等待；服务器的地址由守护进程告诉客户端 |
 | `ss/confine.c` | 手机的内核没有 landlock；它的 C 库退出时要 `mprotect` |
 
 前四行只是把代码移到别的文件，内容不变。它们对 Arch 版没有坏处，也没有必须要的好处，所以不放进 `main`。
+
+## 改给 App 的接口
+
+App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。删掉或改变已有的，`v` 加一，两边一起改。
 
 ## 依赖 Android 的地方
 
@@ -102,4 +106,5 @@ Android 升级大版本时逐条对照新的源码：
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
 | `netd` 不缓存 TTL 为 0 的回答 | `relay.c` | `resolv` 的 `res_cache.cpp` |
 | 地址消失时 `netd` 断开用它的连接 | `test-plan.md` F6 | `NetlinkHandler.cpp` |
+| 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
 | 已安装应用的列表 | `apps.c` | `/data/system/packages.list` |

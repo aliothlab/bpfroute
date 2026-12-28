@@ -77,9 +77,21 @@ static bool base64(char c)
 	       (c >= '0' && c <= '9') || c == '+' || c == '/';
 }
 
+bool conf_good_key(const char *text)
+{
+	int i;
+
+	/* 256 bits: the last character has four of them */
+	for (i = 0; i < KEY_TEXT - 1; i++)
+		if (!base64(text[i]))
+			return false;
+	return !strcmp(text + i, "=") &&
+	       strchr("AEIMQUYcgkosw048", text[i - 1]);
+}
+
 bool conf_read_key(const char *file, char key[KEY_TEXT + 1], const char **why)
 {
-	int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK), i;
+	int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
 	struct stat st;
 	char end;
 	bool ok;
@@ -89,18 +101,16 @@ bool conf_read_key(const char *file, char key[KEY_TEXT + 1], const char **why)
 		*why = strerror(errno);
 	else if (!S_ISREG(st.st_mode))
 		*why = "not a file";
-	else if ((st.st_uid && st.st_uid != geteuid()) || st.st_mode & 077)
+	else if ((st.st_uid && st.st_uid != geteuid() &&
+		  !platform_owns_key(st.st_uid)) ||
+		 st.st_mode & 077)
 		*why = "others can read or change this key: chown root and chmod 600";
 	ok = !*why && read(fd, key, KEY_TEXT) == KEY_TEXT &&
 	     (!read(fd, &end, 1) || (end == '\n' && !read(fd, &end, 1)));
 	if (fd >= 0)
 		close(fd);
-	/* 256 bits: the last character has four of them */
-	for (i = 0; ok && i < KEY_TEXT - 1; i++)
-		ok = base64(key[i]);
 	key[KEY_TEXT] = '\0';
-	if (*why || (ok && key[KEY_TEXT - 1] == '=' &&
-		     strchr("AEIMQUYcgkosw048", key[KEY_TEXT - 2])))
+	if (*why || (ok && conf_good_key(key)))
 		return !*why;
 	*why = "not a key, one is made by: openssl rand -base64 32";
 	return false;
@@ -115,8 +125,11 @@ static void read_key(void *to)
 	if (asprintf(&file, "%s%s", lex.word[0] == '/' ? "" : CONF_DIR "/",
 		     lex.word) < 0)
 		lex_fail("out of memory");
-	if (!conf_read_key(file, key, &why))
-		lex_fail("%s: %s", file, why);
+	if (!conf_read_key(file, key, &why)) {
+		if (!platform_key_comes(file))
+			lex_fail("%s: %s", file, why);
+		into->key_missing = true;
+	}
 	explicit_bzero(key, sizeof(key));
 	lex_next();
 	lex_end_line();

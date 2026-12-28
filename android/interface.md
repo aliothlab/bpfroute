@@ -1,0 +1,135 @@
+# App 与模块的接口，第 1 版
+
+App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入，不拼进命令。
+
+- 程序：`/data/adb/modules/bpfroute/bin/bpfroute`
+- App 的包名：`io.github.aliothlab.approuting`（只装在主用户）
+- 输出：UTF-8，每行一个 JSON 对象。读的一方跳过不认识的字段和 `t`。不知道的写 `null`，不猜。
+- 成功退出 0。失败退出非 0，标准输出最后一行是 `{"t":"error","code":"…","message":"…"}`；`code` 是固定的词，App 按它选文案，`message` 只进日志，不含地址和密钥。
+- 写操作要么全部生效，要么完全不变。正在运行时，命令返回时已经生效；没有运行时只改文件。
+- 同时执行的写操作一个接一个，不会互相覆盖。
+
+## 状态
+
+`bpfroute app state`，一次；`bpfroute app state --follow`，先给现在的，之后每次变化给一行，标准输入关闭时退出。
+
+```json
+{"t":"state","v":1,"version":"f4eca8b","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
+```
+
+| 字段 | 值 |
+| --- | --- |
+| `v` | 接口版本。破坏兼容时加一 |
+| `run` | `off` 用户停止了；`starting`；`on`；`hold` 仅拦截；`bad` 配置有错，仍按上一份或保护状态运行；`down` 模块在 KernelSU 里被停用，或者 init 还不认识这个服务（刚装好、还没有重启手机） |
+| `net` | 有没有可用的 uplink |
+| `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。只由真实流量得出，不定时探测 |
+| `key` | `ok`；`locked` 首次解锁前读不到；`missing` App 数据被清除或文件不存在；`null` 还没有设置服务器 |
+| `since` | 用户开启的时刻，Unix 秒。中途进程被杀、重新加载都不变。`run` 是 `off` 时为 `null` |
+
+- 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，使用代理的应用不能联网。解锁后自己恢复，App 不用做什么。
+- 开关的状态保存下来：用户停止以后，重启手机也不会自己启动。
+
+## 去向
+
+`bpfroute app routes`
+
+```json
+{"t":"routes","default":"proxy","apps":[{"app":"com.tencent.mm@0","route":"direct"},{"app":"com.foo@0","route":"lan-only"}]}
+```
+
+- 每个用户分开写，`@0` 不省略。共用 uid 的只写其中任意一个包名也算全部，读出来时列出写进去的那些。
+- 现有手写配置里的 `app(…)` 也读出来，这样原来直连的应用不用重设。没有配置时是 `default` 为 `proxy`、`apps` 为空。
+
+`bpfroute app routes set`，从标准输入读整份：
+
+```
+default proxy
+direct com.tencent.mm@0
+block com.sina.weibo@0
+lan-only com.foo@0
+proxy com.bar@0
+end
+```
+
+没有 `end` 就不改。uid 小于 10000 的 `block`、`lan-only` 拒绝：`code` 为 `system-uid`。只断开去向变了的连接。
+
+- 名单的变化不重新加载。`default` 变了要重新加载，1 秒左右，走代理的连接都会重连一次。
+- 还没有服务器时不能写，`code` 为 `no-server`。
+- 包名没有安装也可以写，装上以后生效。整份至多 4096 个，超过时 `code` 为 `too-many`；写错的一行 `code` 为 `syntax`。
+
+## 服务器
+
+`bpfroute app server` → `{"t":"server","host":"…","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module"}`；没有时 `host` 为 `null`。`key` 是 `module`（在 /data/adb）或 `app`（在 App 的目录）。
+
+`bpfroute app server set`，标准输入：
+
+```
+host vps.example.com
+port 8443
+key BASE64
+end
+```
+
+密钥由模块写进 App 解锁后才能读的目录 `/data/user/0/io.github.aliothlab.approuting/no_backup/server.key`，属主是 App 的 uid，权限 0600，带正确的 SELinux 标签；配置里只写路径，`/data/adb` 里原来的密钥文件在切换成功后删除。App 从自己的目录读它来显示和修改。属主和标签照抄 `no_backup` 目录的，所以这个目录要先由 App 建好（`getNoBackupFilesDir()` 会建）；没有时 `code` 为 `no-app`，首次解锁前为 `locked`。
+
+`bpfroute app server adopt`：地址不变，只把现在 `/data/adb` 里的密钥搬到上面的目录。首次选择 BPF、模块里已有配置时执行一次。
+
+- 它同时把配置改写成固定的样子（下面“当前规则”的次序），原来 `app(…)` 的去向都保留，旧文件留作 `/data/adb/bpfroute/bpfroute.conf.old`。
+- 手写配置里还有别的规则（按域名、IP 等）时不改，`code` 为 `custom`：这种配置由用户照 README 自己改一次，之后 App 就能管。
+- 已经是固定的样子、密钥也已经在 App 的目录时，什么都不做，退出 0。所以每次选择 BPF 时都可以执行。
+
+`bpfroute app server test`，标准输入同 `set`，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 10 秒。
+
+## 开关
+
+`bpfroute app start`、`bpfroute app stop`、`bpfroute app hold`。做完才退出。`hold`：使用代理的应用不能联网，其余照旧；切换运行模式时用。
+
+错误：`down` 同 `state` 的 `down`、`kernel` 内核不支持、`config` 配置有错、`no-server` 没有服务器、`timeout` 30 秒内没有做完（仍在继续，看 `state`）。已经是那个状态时直接退出 0。
+
+## 当前规则
+
+`bpfroute app rules`，先是 `rules`，然后每条一行，次序就是匹配的次序。没有在运行时只有第一行，`gen` 为 `null`：
+
+```json
+{"t":"rules","gen":305419896}
+{"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
+```
+
+`kind`：`app` 由去向生成；`dns`、`lan`、`system`、`final`；`conf` 配置文件里手写的其他规则。
+
+- 每个单独设置的应用一行，`n` 是显示的次序。
+- `gen` 由全部规则的内容得出，任何一条变了它就变。
+
+## 网络活动
+
+`bpfroute app flows --follow`，标准输入关闭时退出。每秒至多给一批，页面关着时手机上没有任何额外的程序在运行。依次是：
+
+1. `{"t":"hello","v":1,"version":"…","outs":{"0":{"name":"direct","type":"direct"},…}}`
+2. 内核里还记着的连接，旧的在前，每条一个 `begin`，已经结束的紧跟一个 `end`。
+3. `{"t":"now"}`：以上是打开之前的，以下是新的。
+4. 新的 `begin` 和 `end`。
+
+```json
+{"t":"begin","id":7,"ts":1798460000,"proto":"tcp","dst":"203.0.113.7","dport":443,"uid":10342,"for_uid":null,"comm":null,"out":1,"rule":6,"gen":305419896,"name":"example.com"}
+{"t":"end","id":7,"ts":1798460030}
+```
+
+| 字段 | 值 |
+| --- | --- |
+| `out` | `hello.outs` 里的编号。拒绝也是其中一个，`type` 为 `reject` |
+| `rule` `gen` | `rules` 里的 `n` 和当时的 `gen`。`gen` 和手里的不同时重新读一次 `rules`。规则已经换过、对不上时两个都是 `null` |
+| `for_uid` | 替哪个应用建立的，来自系统的流量标记。没有标记、或者小于 10000 时为 `null` |
+| `comm` | 只在 `uid` 是 1000、页面打开以后开始的 TCP 连接上有，别的为 `null` |
+| `name` | 这个应用查询到 `dst` 时用的域名，没有查过为 `null` |
+| `end` 的 `ts` | 打开之前就结束的为 `null` |
+
+- 被拒绝的在 `begin` 后面紧跟 `end`。UDP 沉默 120 秒算结束。
+- 被接管的 DNS 查询不列出，和 `doc/monitor.md` 一样不列本程序自己的连接。
+- 重新加载以后，`outs` 可能不同，这时再给一次 `hello`，前面的 `id` 全部作废，从头再来一遍。
+- 没有在运行时给 `hello`（`outs` 为空）和 `now`，启动后同样从 `hello` 再来一遍。
+
+`bpfroute app flows clear`：以后不再列出现在已经有的记录，已经建立的连接不断。
+
+## 没有 root 或模块时
+
+命令本身不存在时 shell 退出 127（KernelSU 没有授权时 `su` 不存在，也是 127 或打不开）。模块装了但版本太旧、不认识 `app` 时，退出 1，标准输出为空：App 按“需要更新模块”处理。

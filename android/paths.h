@@ -36,4 +36,16 @@
 #define SERVER_USER CLIENT_USER
 #define MONITOR_USER CLIENT_USER
 
+/* The app that shows and sets all this. Where it keeps what can only be read once the
+ * user has unlocked the phone: its own directory, which it makes itself.
+ */
+#define APP_NAME "io.github.aliothlab.approuting"
+#define APP_DIR "/data/user/0/" APP_NAME "/no_backup"
+#define APP_KEY APP_DIR "/server.key"
+/* "true" once that has been: StorageManagerService.java */
+#define UNLOCKED "sys.user.0.ce_available"
+
+/* where KernelSU has the module */
+#define MODULE_DIR "/data/adb/modules/bpfroute"
+
 #endif

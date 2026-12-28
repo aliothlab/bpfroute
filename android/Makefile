@@ -39,12 +39,13 @@ SHARED = address addrs answers cache child conf dest dns domain entry fault \
 	 hosts lex link map message nl parse pin publish records routing rule \
 	 shadowsocks stats table upstream value vcalloc worker
 LIB = $(wildcard $(S)/lib/*.c)
-SOURCES = $(filter-out resolve.c,$(wildcard *.c)) $(LIB) \
+SOURCES = $(filter-out resolve.c probe.c,$(wildcard *.c)) $(LIB) \
 	  $(filter $(SHARED:%=$(S)/%.c),$(wildcard $(S)/*.c))
 HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
 
-SS_SOURCES = $(LIB) $(wildcard $(S)/ss/*.c)
-SS_HEADERS = older.h $(wildcard $(S)/ss/*.h $(S)/lib/*.h) $(S)/bpf/origin.h
+# main.c is in probe.c
+SS_SOURCES = probe.c $(LIB) $(filter-out %/main.c,$(wildcard $(S)/ss/*.c))
+SS_HEADERS = older.h trial.h $(S)/ss/main.c $(wildcard $(S)/ss/*.h $(S)/lib/*.h) $(S)/bpf/origin.h
 
 # The headers want to know the version of Android, which a target of bpf has not.
 BPF_CFLAGS = -std=gnu23 -O2 -g -Wall -Wextra -mcpu=v3 -target bpf -include bpf/older.h \
@@ -64,7 +65,7 @@ $(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h
 
 $(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS)
 	@mkdir -p $(OUT)
-	$(CC) $(ALL_CFLAGS) $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
+	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
 
 # with the C library of the phone, which knows how to ask netd
 $(OUT)/resolve: resolve.c $(S)/lib/log.c $(HEADERS)

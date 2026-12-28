@@ -28,22 +28,32 @@ static struct timer next;
 static unsigned int tries;
 static bool started;
 
-/* Reading is what makes the program run. */
-static bool go_through(int prog)
+/* Reading is what makes the program run. each: gets what it says, if anything. */
+static bool go_through_all(int prog,
+			   void (*each)(void *ctx, const void *said, size_t n),
+			   void *ctx)
 {
 	int link = bpf_link_create(prog, 0, BPF_TRACE_ITER, NULL);
 	int iter = link < 0 ? -1 : bpf_iter_create(link);
 	bool ok = iter >= 0;
-	char none[64];
+	__u64 said[512];
 	ssize_t n;
 
-	while (ok && (n = read(iter, none, sizeof(none))))
+	while (ok && (n = read(iter, said, sizeof(said)))) {
 		ok = n > 0 || errno == EAGAIN || errno == EINTR;
+		if (n > 0 && each)
+			each(ctx, said, n);
+	}
 	if (iter >= 0)
 		close(iter);
 	if (link >= 0)
 		close(link);
 	return ok;
+}
+
+static bool go_through(int prog)
+{
+	return go_through_all(prog, NULL, NULL);
 }
 
 void connections_settle(void)
@@ -165,13 +175,50 @@ void connections_client(void)
 	timer_set(&looks, &next);
 }
 
-void connections_end_proxied(void)
+static bool go_through_pinned(const char *path,
+			      void (*each)(void *ctx, const void *said,
+					   size_t n),
+			      void *ctx)
 {
-	int prog = bpf_obj_get(PIN_DIR "/end_proxied");
+	int prog = bpf_obj_get(path);
+	bool ok = prog >= 0 && go_through_all(prog, each, ctx);
 
-	if (prog >= 0 && !go_through(prog))
-		pr_warn("failed to end those through a proxy: %s",
-			strerror(errno));
 	if (prog >= 0)
 		close(prog);
+	return ok;
+}
+
+void connections_end_proxied(void)
+{
+	if (!go_through_pinned(PIN_DIR "/end_proxied", NULL, NULL) &&
+	    errno != ENOENT)
+		pr_warn("failed to end those through a proxy: %s",
+			strerror(errno));
+}
+
+void connections_ask_servers(void)
+{
+	go_through_pinned(PIN_DIR "/servers_now", NULL, NULL);
+}
+
+struct cookies {
+	void (*each)(void *ctx, __u64 cookie);
+	void *ctx;
+};
+
+/* One is written at once, and a reader gets whole ones: its room is of whole ones. */
+static void each_cookie(void *ctx, const void *said, size_t n)
+{
+	const struct cookies *cookies = ctx;
+	const __u64 *cookie = said;
+
+	for (; n >= sizeof(*cookie); n -= sizeof(*cookie))
+		cookies->each(cookies->ctx, *cookie++);
+}
+
+void connections_each_open(void (*each)(void *ctx, __u64 cookie), void *ctx)
+{
+	struct cookies cookies = { each, ctx };
+
+	go_through_pinned(PIN_DIR "/open_now", each_cookie, &cookies);
 }

@@ -6,18 +6,30 @@
 #define LOAD_H
 
 #include <stdbool.h>
+#include <time.h>
 #include "conf.h"
 
 /* Ends the program with a word of what is missing if this kernel cannot run it. */
 void prog_check_kernel(void);
 /* whether programs of a run before decide now */
 bool prog_attached(void);
+/* The same, also of another version of this program. */
+bool prog_there(void);
+/* When the user has started it, by the clock; 0 if nothing is there. */
+time_t prog_since(void);
+/* Up to when what was decided is not to be shown, in seconds since the phone started;
+ * and that it is so.
+ */
+__u32 prog_cleared(void);
+void prog_clear(__u32 now);
 /* Ends the program with the rule that is wrong if one with lan-only is not among the
  * first, which ask only who sends.
  */
 void prog_check_rules(const struct conf *c);
-/* The prefixes of c are gone afterwards. */
-void prog_load(struct conf *c);
+/* The prefixes of c are gone afterwards. held: there is no client, so what is for a
+ * proxy is refused.
+ */
+void prog_load(struct conf *c, bool held);
 void prog_attach(void (*changed)(void));
 /* what a child has of the programs is given back */
 void prog_release(void);

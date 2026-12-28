@@ -17,9 +17,10 @@
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include "address.h"
+#include "app.h"
 #include "apps.h"
+#include "check.h"
 #include "child.h"
 #include "conf.h"
 #include "connections.h"
@@ -38,15 +39,15 @@
 #include "journal.h"
 #include "lists.h"
 #include "parse.h"
+#include "unlocked.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
-#define USAGE                                                \
-	"usage: bpfroute run|check [CONFIG]\n"               \
-	"       bpfroute start|stop|reload|stat|log|flush\n" \
-	"       bpfroute flows [tab]\n"                      \
+#define USAGE                                                      \
+	"usage: bpfroute run|check [CONFIG]\n"                     \
+	"       bpfroute start|stop|reload|stat|flows|log|flush\n" \
 	"       bpfroute apps [set]"
 
 /* What holds until a configuration does: the system has its connections, for calls
@@ -66,14 +67,6 @@ __printf(2, 0) static int libbpf_print(enum libbpf_print_level level,
 	if (level == LIBBPF_WARN)
 		log_lines(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);
 	return 0;
-}
-
-static void read_conf(const char *path, struct conf *c)
-{
-	conf_read(path, c);
-	if (!c->nuplinks)
-		die("%s: missing uplink in section global", path);
-	prog_check_rules(c);
 }
 
 static void on_child(struct watch *w, uint32_t events)
@@ -116,6 +109,7 @@ static void network_changed(void)
 static void __noreturn run(const char *config, pid_t guard, bool background)
 {
 	struct utsname os;
+	bool held;
 
 	log_set_level(conf_log_level(config));
 	uname(&os);
@@ -127,13 +121,14 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	service_daemon();
 	/* before the lists are read: who changes one after that is heard */
 	control_start();
-	read_conf(config, &in_use);
+	check_read(config, &in_use);
 	conf = &in_use;
 	log_set_level(conf->log_level);
 	apps_check(conf);
-	if (conf->client_uid)
+	held = service_wanted() == WANT_HOLD || conf->key_missing;
+	if (conf->client_uid && !held)
 		shadowsocks_init();
-	prog_load(&in_use);
+	prog_load(&in_use, held);
 	loop_tick();
 	apps_start();
 	/* It would put its programs on what comes next. */
@@ -143,12 +138,21 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	connections_start();
 	dns_share_port();
 	loop_tick();
-	if (conf->client_uid)
+	if (conf->client_uid && !held)
 		shadowsocks_run(client_started);
-	names_start();
+	if (held)
+		pr_notice("rejecting what is for a proxy: %s",
+			  conf->key_missing ?
+				  "the key of a server cannot be read" :
+				  "told to hold");
+	else
+		names_start();
+	if (conf->key_missing)
+		unlocked_wait();
 	settings_check();
 	mallopt(M_PURGE, 0);
 	starting = false;
+	service_is_ready();
 	pr_info("ready");
 	loop_run();
 }
@@ -164,10 +168,10 @@ static void __noreturn hold(int done)
 	if (fd < 0 || write(fd, GUARD, strlen(GUARD)) != strlen(GUARD))
 		die("guard: %s", strerror(errno));
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-	read_conf(path, &in_use);
+	check_read(path, &in_use);
 	conf = &in_use;
 	log_set_level(LOG_WARNING);
-	prog_load(&in_use);
+	prog_load(&in_use, false);
 	apps_start();
 	prog_attach(NULL);
 	starting = false;
@@ -177,37 +181,22 @@ static void __noreturn hold(int done)
 	loop_run();
 }
 
-static void check(const char *config)
-{
-	static struct conf c;
-
-	read_conf(config, &c);
-	apps_check(&c);
-}
-
-/* As check(), but whatever it says this process goes on. */
-static bool good(const char *config)
-{
-	pid_t pid = fork();
-	int status;
-
-	if (!pid) {
-		check(config);
-		exit(0);
-	}
-	return pid > 0 && waitpid(pid, &status, 0) == pid && !status;
-}
-
 static void reload(const char *config)
 {
-	pid_t pid = service_pid();
-
-	if (!pid)
+	if (!service_pid())
 		die("bpfroute is not running");
-	if (!good(config))
+	if (!check_good(config))
 		die("still running with the configuration before");
-	if (kill(pid, SIGHUP))
-		die("process %d: %s", pid, strerror(errno));
+	service_reload();
+}
+
+/* As the user left it: of service.sh, when the phone starts. */
+static void start(void)
+{
+	prog_check_kernel();
+	if (!check_good(CONF_PATH))
+		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
+	service_start();
 }
 
 /* The files are root's alone, the keys are among them. */
@@ -243,7 +232,7 @@ int main(int argc, char **argv)
 		prctl(PR_SET_NAME, "bpfroute");
 	log_init("bpfroute", false, part ? LOG_INFO : LOG_WARNING);
 	libbpf_set_print(libbpf_print);
-	if (argc > 3 && !part)
+	if (argc > 3 && !part && strcmp(command, "app"))
 		die(USAGE);
 	directories();
 	if (!strcmp(command, "daemon") && argc == 4) {
@@ -254,19 +243,32 @@ int main(int argc, char **argv)
 		service_run(CONF_PATH, true);
 	} else if (!strcmp(command, "guard") && argc == 3) {
 		hold(atoi(argv[2]));
-	} else if ((!strcmp(command, "start") && argc == 2) ||
-		   !strcmp(command, "run")) {
+	} else if (!strcmp(command, "unlocked") && argc == 2) {
+		unlocked_wait_here();
+	} else if (!strcmp(command, "run")) {
 		prog_check_kernel();
-		if (!good(config))
+		if (!check_good(config))
 			pr_warn("starting nevertheless, correct it and run: bpfroute reload");
-		if (!strcmp(command, "run"))
-			service_run(config, false);
-		service_start();
+		service_run(config, false);
+	} else if (!strcmp(command, "boot") && argc == 2) {
+		if (service_wanted() != WANT_OFF)
+			start();
+	} else if (!strcmp(command, "start") && argc == 2) {
+		bool held = service_wanted() == WANT_HOLD;
+
+		service_want(WANT_ON);
+		if (held && service_pid())
+			service_reload();
+		else
+			start();
+	} else if (!strcmp(command, "app")) {
+		app_command(argv + 2);
 	} else if (!strcmp(command, "check")) {
 		check(config);
 	} else if (!strcmp(command, "reload")) {
 		reload(config);
 	} else if (!strcmp(command, "stop") && argc == 2) {
+		service_want(WANT_OFF);
 		if (!service_stop())
 			die("bpfroute is not running");
 	} else if (!strcmp(command, "renew") && argc == 2) {
@@ -276,15 +278,13 @@ int main(int argc, char **argv)
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {
 		show_flows();
-	} else if (!strcmp(command, "flows") && !strcmp(config, "tab")) {
-		show_flows_tab();
 	} else if (!strcmp(command, "apps") && argc == 2) {
-		read_conf(CONF_PATH, &in_use);
+		check_read(CONF_PATH, &in_use);
 		lists_show(&in_use);
 	} else if (!strcmp(command, "apps") && !strcmp(config, "set")) {
 		/* that a list is not there yet is why this is run */
 		log_set_level(LOG_ERR);
-		read_conf(CONF_PATH, &in_use);
+		check_read(CONF_PATH, &in_use);
 		log_set_level(LOG_WARNING);
 		lists_set(&in_use);
 	} else if (!strcmp(command, "log") && argc == 2) {

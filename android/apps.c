@@ -39,9 +39,8 @@ struct entry {
 static struct entry *known;
 static size_t nknown;
 
-/* Each package with its number; false if the list cannot be read. */
-static bool each_package(void (*each)(void *ctx, const char *name, __u32 uid),
-			 void *ctx)
+bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
+		    void *ctx)
 {
 	FILE *f = fopen(PACKAGES_DIR "/" PACKAGES, "re");
 	char *line = NULL, name[256];
@@ -205,7 +204,7 @@ static void read_packages(void)
 	/* those that the configuration names by their number stay */
 	for (i = 0; i < conf->nuids; i++)
 		add(&now, conf->uids[i].id, false, conf->uids[i].bits);
-	if (conf->napps + nlisted && !each_package(add_package, &now)) {
+	if (conf->napps + nlisted && !apps_installed(add_package, &now)) {
 		pr_ratelimited(LOG_WARNING,
 			       PACKAGES_DIR "/" PACKAGES
 					    ": %s, app() stays as it is",
@@ -338,7 +337,7 @@ void apps_check(const struct conf *c)
 		if (b < a)
 			continue;
 		s = (struct sharing){ .name = a->name, .conf = c, .app = a };
-		if (!each_package(find_number, &s)) {
+		if (!apps_installed(find_number, &s)) {
 			pr_warn(PACKAGES_DIR "/" PACKAGES ": %s",
 				strerror(errno));
 			return;
@@ -347,7 +346,7 @@ void apps_check(const struct conf *c)
 			pr_warn("app(%s): not installed", a->name);
 			continue;
 		}
-		each_package(find_others, &s);
+		apps_installed(find_others, &s);
 		if (*s.others)
 			pr_warn("app(%s): has the same number as %s, which the rule means as well",
 				a->name, s.others);
@@ -369,7 +368,7 @@ const char *app_name(__u32 uid)
 	struct passwd *system = s.uid < 10000 ? getpwuid(s.uid) : NULL;
 
 	if (s.uid >= 10000)
-		each_package(find_name, &s);
+		apps_installed(find_name, &s);
 	else if (system)
 		snprintf(s.others, sizeof(s.others), "%s", system->pw_name);
 	if (!*s.others)

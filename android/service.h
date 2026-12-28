@@ -23,10 +23,31 @@ void service_start(void);
  * runs.
  */
 bool service_renew(void);
+/* The daemon is started anew with the configuration as it is now. What is attached
+ * stays until it is replaced.
+ */
+void service_reload(void);
 /* In the daemon: this is it from now on. */
 void service_daemon(void);
 /* 0 if none runs */
 pid_t service_pid(void);
+/* In the daemon: the configuration is in use. */
+void service_is_ready(void);
+bool service_ready(void);
+/* Until it is; false if that takes longer than a while. */
+bool service_wait(void);
+/* service_reload(), and until the next daemon is ready */
+bool service_exchange(void);
+/* What the user wants, which holds when the phone starts again, too. HOLD: what is for
+ * a proxy goes nowhere, without its client.
+ */
+enum wanted { WANT_ON, WANT_HOLD, WANT_OFF };
+enum wanted service_wanted(void);
+void service_want(enum wanted what);
+/* KernelSU has the module switched off, or init does not know the service since the
+ * phone started.
+ */
+bool service_down(void);
 /* false if none ran; true once it has ended */
 bool service_stop(void);
 

@@ -172,15 +172,16 @@ route {
 | 命令 | 作用 |
 | --- | --- |
 | `bpfroute check` | 检查配置，没有问题就什么都不说 |
-| `bpfroute start` | 启动，手机启动时自动做 |
+| `bpfroute start` | 启动，以后手机启动时自动启动 |
 | `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。结果没变的直连连接不断，走代理的会重连 |
-| `bpfroute stop` | 停止，网络恢复成没有它的样子 |
+| `bpfroute stop` | 停止，网络恢复成没有它的样子。重启手机也不会自己启动，直到 `bpfroute start` |
 | `bpfroute flows` | 最近的连接：哪个应用、去哪里、走了哪个出站 |
 | `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
 | `bpfroute apps set` | 换名单，见下面 |
 | `bpfroute stat` | 出错的计数，正常时全是 0，含义见 [stat.md](../doc/stat.md) |
 | `bpfroute log` | 日志，去掉了地址和服务器的名字，可以直接贴给别人看 |
 | `bpfroute flush` | 忘掉域名和地址的对应，清空 DNS 缓存 |
+| `bpfroute app …` | 给 App 用的，见下面 |
 
 ### 换名单
 
@@ -195,18 +196,15 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 - 命令返回时已经生效。只有去向变了的应用断开重连，别的连接都不断，客户端也不重新启动。
 - 没有在运行时只换文件，启动后生效。
 
-### 给程序用的格式
+### 交给 App 管
 
-一行一项，中间是制表符，次序不固定，以后只会加新的行，不会改已有的：
+`bpfroute app …` 读写状态、服务器、每个应用的去向、当前的规则和网络活动，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
 
-| 命令 | 行 |
-| --- | --- |
-| `bpfroute apps` | `set`、名单、文件 |
-| | `rule`、名单、出站、规则原文 |
-| | `app`、名单、包名或 `包名@用户` |
-| `bpfroute flows tab` | 用户号、`tcp` 或 `udp`、地址、端口、出站、多少秒以前。TCP 的是连接开始的时间 |
+App 只管固定样子的配置：一个服务器，规则是上面例子里的那几条，加上每个应用的去向。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
 
-出错时退出码不是 0，原因在标准错误里。
+接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直连的应用照常，走代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能走代理。
+
+### 日志
 
 日志在 `/data/adb/bpfroute/run/bpfroute.log`，每次启动和超过 1 MiB 时，旧的改名为 `bpfroute.log.old`。里面有服务器的地址和名字，给别人看请用 `bpfroute log`。
 
@@ -220,6 +218,8 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 | `apps: app(…): has the same number as …` | 后面这几个和它共用一个用户号，规则里没有写，但对它们也成立 |
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
+| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
+| `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
 | `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |

@@ -7,15 +7,13 @@
 #define _GNU_SOURCE
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <sys/file.h>
 #include "apps.h"
 #include "control.h"
 #include "lists.h"
+#include "replace.h"
 #include "value.h"
 #include "bpf/android.h"
 #include "lib/log.h"
@@ -120,32 +118,9 @@ static void read_lists(const struct conf *c, struct text *lists)
 	die("the last line is not end, nothing is changed");
 }
 
-static char *name_new(const struct app_set *set)
-{
-	char *name;
-
-	if (asprintf(&name, "%s.new", set->file) < 0)
-		die("out of memory");
-	return name;
-}
-
-static void write_new(const struct app_set *set, const struct text *t)
-{
-	char *name = name_new(set);
-	int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-
-	if (fd < 0 || (t->len && write(fd, t->s, t->len) != (ssize_t)t->len) ||
-	    fsync(fd))
-		die("%s: %s", name, strerror(errno));
-	close(fd);
-	free(name);
-}
-
 void lists_set(const struct conf *c)
 {
 	struct text *lists = calloc(c->napp_sets + 1, sizeof(*lists));
-	int one_at_a_time = open(CONF_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	char *name;
 	size_t i;
 
 	if (!lists)
@@ -154,16 +129,11 @@ void lists_set(const struct conf *c)
 		die(CONF_PATH
 		    ": no set of apps, which is: set { app NAME { file(FILE) } }");
 	read_lists(c, lists);
-	if (one_at_a_time < 0 || flock(one_at_a_time, LOCK_EX))
-		die(CONF_DIR ": %s", strerror(errno));
+	replace_alone();
 	for (i = 0; i < c->napp_sets; i++)
-		write_new(&c->app_sets[i], &lists[i]);
-	for (i = 0; i < c->napp_sets; i++) {
-		name = name_new(&c->app_sets[i]);
-		if (rename(name, c->app_sets[i].file))
-			die("%s: %s", c->app_sets[i].file, strerror(errno));
-		free(name);
-	}
+		replace_write(c->app_sets[i].file, lists[i].s, lists[i].len);
+	for (i = 0; i < c->napp_sets; i++)
+		replace_done(c->app_sets[i].file);
 	if (!control_apps_changed())
 		pr_warn("bpfroute is not running, this holds once it is");
 }

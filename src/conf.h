@@ -162,6 +162,7 @@ struct conf {
 	size_t nuplinks;
 
 	struct conf_out outs[OUT_MAX];
+	bool key_missing; /* of one of them, and it may come */
 	int nouts;
 	struct conf_in *ins;
 	size_t nins;

@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* bpfroute app state: how it is with the service, the network and the server, by what
+ * is there without asking anybody. The server is judged by the connections that the
+ * apps have made anyway.
+ */
+#define _GNU_SOURCE
+#define pr_fmt(...) "state: " __VA_ARGS__
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <bpf/bpf.h>
+#include "address.h"
+#include "app.h"
+#include "check.h"
+#include "conf.h"
+#include "connections.h"
+#include "hosts.h"
+#include "load.h"
+#include "managed.h"
+#include "pin.h"
+#include "rules.h"
+#include "service.h"
+#include "unlocked.h"
+#include "bpf/android.h"
+#include "lib/log.h"
+
+/* What the file says that matters here. host: empty if there is no server of the
+ * user, or an address.
+ */
+struct facts {
+	bool good;
+	bool server;
+	char host[256];
+	char key[256];
+};
+
+/* Whatever is wrong with it ends a process of its own. */
+static struct facts facts_read(void)
+{
+	static struct conf c;
+	struct facts facts = {};
+	int fds[2], out;
+	pid_t pid;
+
+	if (pipe2(fds, O_CLOEXEC))
+		die("pipe: %s", strerror(errno));
+	pid = fork();
+	if (!pid) {
+		log_set_level(LOG_CRIT);
+		check_read(CONF_PATH, &c);
+		facts.good = true;
+		out = managed_server(&c);
+		if (out >= 0) {
+			facts.server = true;
+			snprintf(facts.host, sizeof(facts.host), "%s",
+				 c.outs[out].host ?: "");
+			snprintf(facts.key, sizeof(facts.key), "%s",
+				 c.outs[out].key);
+		}
+		_exit(write(fds[1], &facts, sizeof(facts)) != sizeof(facts));
+	}
+	close(fds[1]);
+	if (pid < 0 || read(fds[0], &facts, sizeof(facts)) != sizeof(facts))
+		facts = (struct facts){};
+	close(fds[0]);
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+	return facts;
+}
+
+static const char *run_state(enum wanted wanted, const struct facts *facts)
+{
+	struct in_use in_use;
+
+	if (wanted == WANT_OFF)
+		return "off";
+	/* what is wanted may not be so yet */
+	if (service_ready() && rules_in_use(&in_use) &&
+	    (wanted == WANT_ON || in_use.held))
+		return wanted == WANT_HOLD ? "hold" : "on";
+	if (service_pid() || prog_there())
+		return facts->good ? "starting" : "bad";
+	return service_down() ? "down" : "off";
+}
+
+/* An interface to the network that is up and has an address of more than its link. */
+static bool has_network(void)
+{
+	int uplinks = bpf_obj_get(CONFIG_DIR "/uplinks");
+	const unsigned int up = IFF_UP | IFF_RUNNING;
+	struct ifaddrs *all = NULL, *a;
+	const struct sockaddr_in6 *in6;
+	__u32 index, value;
+	bool found = false;
+
+	if (uplinks < 0)
+		return false;
+	if (getifaddrs(&all))
+		all = NULL;
+	for (a = all; a && !found; a = a->ifa_next) {
+		if (!a->ifa_addr || (a->ifa_flags & up) != up)
+			continue;
+		in6 = (const void *)a->ifa_addr;
+		if (a->ifa_addr->sa_family != AF_INET &&
+		    (a->ifa_addr->sa_family != AF_INET6 ||
+		     IN6_IS_ADDR_LINKLOCAL(&in6->sin6_addr)))
+			continue;
+		index = if_nametoindex(a->ifa_name);
+		found = !bpf_map_lookup_elem(uplinks, &index, &value);
+	}
+	freeifaddrs(all);
+	close(uplinks);
+	return found;
+}
+
+/* So many connections without an answer after one that had one: a single app may have
+ * asked for something that does not answer.
+ */
+#define SILENT_TIMES 3
+
+static const char *server_state(const struct facts *facts)
+{
+	int fd = bpf_obj_get(CONFIG_DIR "/health");
+	struct server_health h = {};
+	struct ip ip = {};
+	__u32 zero = 0;
+
+	if (fd < 0 || !facts->server)
+		return NULL;
+	connections_ask_servers();
+	if (bpf_map_lookup_elem(fd, &zero, &h))
+		h = (struct server_health){};
+	close(fd);
+	if (*facts->host) {
+		hosts_find(HOSTS_PATH, facts->host, &ip);
+		if (is_zero(&ip))
+			return "unresolved";
+	}
+	if (h.unreachable > h.answered && h.unreachable >= h.silent)
+		return "unreachable";
+	if (h.silent > h.answered && (!h.answered || h.nsilent >= SILENT_TIMES))
+		return "silent";
+	return h.answered ? "ok" : NULL;
+}
+
+static const char *key_state(const struct facts *facts)
+{
+	if (!facts->server)
+		return NULL;
+	if (!access(facts->key, F_OK))
+		return "ok";
+	return strcmp(facts->key, APP_KEY) || unlocked() ? "missing" : "locked";
+}
+
+struct state {
+	const char *run, *server, *key;
+	bool net;
+	long long since;
+};
+
+static bool same(const char *a, const char *b)
+{
+	return a == b || (a && b && !strcmp(a, b));
+}
+
+/* Read again if the file is another one, or if what is wrong may be elsewhere. */
+static const struct facts *facts_now(void)
+{
+	static struct facts facts;
+	static struct stat was;
+	struct stat now = {};
+
+	if (stat(CONF_PATH, &now))
+		facts = (struct facts){};
+	else if (!facts.good || now.st_ino != was.st_ino ||
+		 now.st_mtim.tv_sec != was.st_mtim.tv_sec ||
+		 now.st_mtim.tv_nsec != was.st_mtim.tv_nsec)
+		facts = facts_read();
+	was = now;
+	return &facts;
+}
+
+void show_state(bool follow)
+{
+	struct state was = {}, now;
+	const struct facts *facts;
+	bool on;
+
+	do {
+		facts = facts_now();
+		now = (struct state){ .run = run_state(service_wanted(),
+						       facts) };
+		on = strcmp(now.run, "off") && strcmp(now.run, "down");
+		now.key = key_state(facts);
+		now.server = on ? server_state(facts) : NULL;
+		now.net = on && has_network();
+		now.since = on ? prog_since() : 0;
+		if (same(was.run, now.run) && same(was.key, now.key) &&
+		    same(was.server, now.server) && was.net == now.net &&
+		    was.since == now.since)
+			continue;
+		was = now;
+		printf("{\"t\":\"state\",\"v\":1,\"version\":\"" VERSION
+		       "\",\"run\":\"%s\",\"net\":%s,\"server\":",
+		       now.run, now.net ? "true" : "false");
+		app_string(now.server);
+		fputs(",\"key\":", stdout);
+		app_string(now.key);
+		if (now.since)
+			printf(",\"since\":%lld}\n", now.since);
+		else
+			puts(",\"since\":null}");
+	} while (follow && app_goes_on());
+}

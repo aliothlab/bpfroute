@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* shadowsocks probe: one request as the client makes it, from ADDRESS PORT KEY on the
+ * standard input. It ends as enum trial of trial.h says, and prints how many
+ * milliseconds it took. It is in the program of the client, which has all that it
+ * takes; whatever else that one does is as in src/ss.
+ */
+int shadowsocks_main(int argc, char **argv);
+#define main shadowsocks_main
+#include "../src/ss/main.c"
+#undef main
+#include <poll.h>
+#include <time.h>
+#include <arpa/inet.h>
+#include "proto.h"
+#include "trial.h"
+
+/* It answers with nothing but its headers, and is what the phone itself asks when a
+ * network has come: NetworkStack, config_captive_portal_http_url.
+ */
+#define HOST "connectivitycheck.gstatic.com"
+#define REQUEST                                     \
+	"GET /generate_204 HTTP/1.1\r\nHost: " HOST \
+	"\r\nConnection: close\r\n\r\n"
+#define CONNECT_MS 3000
+#define ANSWER_MS 5500
+
+static long long now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000ll + t.tv_nsec / 1000000;
+}
+
+static bool wait_for(int fd, short events, long long until)
+{
+	long long left = until - now_ms();
+
+	return left > 0 &&
+	       poll(&(struct pollfd){ fd, events, 0 }, 1, left) == 1;
+}
+
+/* -1 if there is none within that time */
+static int reach(const struct sockaddr_in6 *to)
+{
+	int fd =
+		socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	int err = 0;
+	socklen_t len = sizeof(err);
+
+	if (fd < 0)
+		return -1;
+	if (connect(fd, (const void *)to, sizeof(*to)) &&
+	    (errno != EINPROGRESS ||
+	     !wait_for(fd, POLLOUT, now_ms() + CONNECT_MS) ||
+	     getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) || err)) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* Only who has the key can make the head of the answer. */
+static bool answered(int fd, const struct key *key)
+{
+	struct target target = { .name = HOST, .addr.sin6_port = htons(80) };
+	uint8_t out[REQUEST_MAX + sizeof(REQUEST)], in[RESPONSE_FIRST];
+	const long long until = now_ms() + ANSWER_MS;
+	struct iovec request = { (void *)REQUEST, strlen(REQUEST) };
+	struct aead there, back;
+	size_t len, got = 0, next;
+	ssize_t n;
+
+	len = request_make(key, &there, &target, request, out);
+	/* the first of a connection has room */
+	if (!len || send(fd, out, len, MSG_NOSIGNAL) != (ssize_t)len)
+		return false;
+	while (got < sizeof(in)) {
+		if (!wait_for(fd, POLLIN, until))
+			return false;
+		n = recv(fd, in + got, sizeof(in) - got, 0);
+		if (n <= 0)
+			return false;
+		got += n;
+	}
+	return response_first(key, out, &back, in, &next).reason ==
+	       REFUSAL_NONE;
+}
+
+static int probe(void)
+{
+	char line[256], address[64], port[8], text[64];
+	struct sockaddr_in6 to = { .sin6_family = AF_INET6 };
+	const long long began = now_ms();
+	struct in_addr v4;
+	struct key key;
+	int fd;
+
+	prctl(PR_SET_DUMPABLE, 0);
+	crypto_init();
+	if (!fgets(line, sizeof(line), stdin) ||
+	    sscanf(line, "%63s %7s %63s", address, port, text) != 3 ||
+	    !key_set(&key, text, strlen(text)))
+		die("probe: ADDRESS PORT KEY expected");
+	explicit_bzero(line, sizeof(line));
+	explicit_bzero(text, sizeof(text));
+	if (inet_pton(AF_INET, address, &v4) == 1) {
+		to.sin6_addr.s6_addr32[2] = htonl(0xffff);
+		to.sin6_addr.s6_addr32[3] = v4.s_addr;
+	} else if (inet_pton(AF_INET6, address, &to.sin6_addr) != 1) {
+		die("probe: %s: not an address", address);
+	}
+	to.sin6_port = htons(atoi(port));
+	fd = reach(&to);
+	if (fd < 0)
+		return TRIAL_UNREACHABLE;
+	if (!answered(fd, &key))
+		return TRIAL_SILENT;
+	printf("%lld\n", now_ms() - began);
+	return TRIAL_OK;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 2 && !strcmp(argv[1], "probe"))
+		return probe();
+	return shadowsocks_main(argc, argv);
+}
