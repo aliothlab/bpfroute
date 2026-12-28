@@ -31,6 +31,7 @@
 #include "place.h"
 #include "records.h"
 #include "relay.h"
+#include "routing.h"
 #include "sockets.h"
 #include "state.h"
 #include "stats.h"
@@ -112,12 +113,12 @@ static void note_routing(void)
 						.priority = conf->rule_priority,
 						.table = conf->rule_table };
 
-	net_set_routing(&now);
+	routing_set(&now, ~0U);
 	if (!state.before.table)
 		state.before = was;
 	else if (!same_routing(&was, &state.before) &&
 		 !same_routing(&was, &now))
-		net_remove_routing(&was);
+		routing_remove(&was);
 	if (same_routing(&state.before, &now))
 		state.before.table = 0;
 	state.now = now;
@@ -146,7 +147,7 @@ static void note_exits(void)
 
 static void drop_routing_before(void)
 {
-	net_remove_routing(&state.before);
+	routing_remove(&state.before);
 	exits_replaced();
 	state.before = (struct routing){};
 	memset(state.exits_before, 0, sizeof(state.exits_before));
@@ -423,9 +424,9 @@ void prog_unload(void)
 		pin_clear(dirs[i]);
 		rmdir(dirs[i]);
 	}
-	net_set_routing(&(struct routing){});
-	net_remove_routing(&state.now);
-	net_remove_routing(&state.before);
+	routing_set(&(struct routing){}, ~0U);
+	routing_remove(&state.now);
+	routing_remove(&state.before);
 	if (state.accept_local == LOCAL_WAS_OFF)
 		write_accept_local('0');
 	state_remove();

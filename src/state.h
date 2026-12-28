@@ -7,15 +7,9 @@
 #include <net/if.h>
 #include <linux/types.h>
 #include "bpf/abi.h"
+#include "routing.h"
 
 enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
-
-/* the routing rule and the routes of a configuration, none if table is 0 */
-struct routing {
-	__u32 mark;
-	__u32 priority;
-	__u32 table;
-};
 
 /* The interface that an outbound has for itself, and the rule and the table that
  * lead there; the next priority is taken as well. None if mark is 0. gen: as in

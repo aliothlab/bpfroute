@@ -5,11 +5,13 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <linux/if_arp.h>
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 #include "address.h"
 #include "nl.h"
 #include "lib/log.h"
+#include "lib/loop.h"
 
 int nl_open(int protocol, __u32 groups)
 {
@@ -51,6 +53,117 @@ int nl_request(int protocol, struct nlmsghdr *h)
 	}
 	close(fd);
 	return err;
+}
+
+/* As much as the kernel puts into one message at most, netlink_dump(). Not static:
+ * what is read here may have to be asked about, which reads as well.
+ */
+#define NL_BUFFER 32768
+
+/* false when the kernel has nothing more to say about a dump */
+static bool nl_read(int fd, int flags, void (*each)(struct nlmsghdr *h),
+		    void (*lost)(void), bool *interrupted)
+{
+	struct sockaddr_nl from;
+	socklen_t len = sizeof(from);
+	char buf[NL_BUFFER];
+	struct nlmsghdr *h;
+	ssize_t n;
+
+	n = recvfrom(fd, buf, sizeof(buf), flags, (struct sockaddr *)&from,
+		     &len);
+	if (n < 0 && errno == ENOBUFS) {
+		pr_ratelimited(
+			LOG_NOTICE,
+			"netlink receive buffer overrun, reading everything again");
+		*interrupted = true;
+		if (lost)
+			lost();
+		return true;
+	}
+	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+		return true;
+	if (n <= 0)
+		die("netlink: %s", strerror(errno));
+	if (from.nl_pid)
+		return true;
+	for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n)) {
+		if (h->nlmsg_flags & NLM_F_DUMP_INTR)
+			*interrupted = true;
+		if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR)
+			return false;
+		each(h);
+	}
+	return true;
+}
+
+void nl_dump(int type, void (*each)(struct nlmsghdr *h))
+{
+	struct {
+		struct nlmsghdr h;
+		struct rtgenmsg g;
+	} req = {
+		.h = { .nlmsg_len = sizeof(req),
+		       .nlmsg_type = type,
+		       .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP },
+		.g = { .rtgen_family = AF_UNSPEC },
+	};
+	bool interrupted;
+	int fd, tries = 0;
+
+	do {
+		fd = nl_open(NETLINK_ROUTE, 0);
+		interrupted = false;
+		if (send(fd, &req, sizeof(req), 0) < 0)
+			die("netlink: %s", strerror(errno));
+		while (nl_read(fd, 0, each, NULL, &interrupted))
+			;
+		close(fd);
+	} while (interrupted && ++tries < 5);
+}
+
+static void (*on_change)(struct nlmsghdr *h);
+static void (*on_lost)(void);
+
+static void on_changes(struct watch *w, uint32_t events)
+{
+	bool interrupted;
+
+	(void)events;
+	nl_read(w->fd, MSG_DONTWAIT, on_change, on_lost, &interrupted);
+}
+
+static struct watch changes = { .fd = -1, .ready = on_changes };
+
+void nl_watch(const int *groups, void (*each)(struct nlmsghdr *h),
+	      void (*lost)(void))
+{
+	on_change = each;
+	on_lost = lost;
+	changes.fd = nl_open(NETLINK_ROUTE, 0);
+	for (; *groups; groups++)
+		if (setsockopt(changes.fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP,
+			       groups, sizeof(*groups)))
+			die("netlink: %s", strerror(errno));
+	if (!watch_set(&changes, EPOLLIN))
+		die("netlink: %s", strerror(errno));
+}
+
+__u8 nl_framing(unsigned short type)
+{
+	switch (type) {
+	case ARPHRD_ETHER:
+		return UPLINK_ETHER;
+	case ARPHRD_NONE:
+	case ARPHRD_PPP:
+	case ARPHRD_RAWIP:
+	case ARPHRD_TUNNEL:
+	case ARPHRD_TUNNEL6:
+	case ARPHRD_SIT:
+		return UPLINK_IP;
+	default:
+		return 0;
+	}
 }
 
 /* That one has gone, or that there is no room for it, is nothing to tell. */

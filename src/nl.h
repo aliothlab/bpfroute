@@ -35,6 +35,21 @@ int nl_request(int protocol, struct nlmsghdr *h);
  */
 bool nl_absent(int err, int family);
 
+/* Everything of one kind that is there, RTM_GET*. A list that changed while the
+ * kernel sent it is asked for again.
+ */
+void nl_dump(int type, void (*each)(struct nlmsghdr *h));
+/* Every change from now on in the groups, RTNLGRP_*, the last of which is 0. lost:
+ * there were more than the kernel could keep.
+ */
+void nl_watch(const int *groups, void (*each)(struct nlmsghdr *h),
+	      void (*lost)(void));
+
+/* How a packet leaves an interface of this type, ARPHRD_*: behind an Ethernet
+ * header, as it is, or 0: in some other way that is not known here.
+ */
+__u8 nl_framing(unsigned short type);
+
 /* The kernel asks a neighbour whether it is there, by ARP or neighbour discovery,
  * unless it heard from it just now.
  */
