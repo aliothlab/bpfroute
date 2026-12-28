@@ -37,6 +37,7 @@ static struct iface {
 	__u32 index;
 	char name[IF_NAMESIZE];
 	bool attached;
+	bool ether;
 	bool seen;
 	__u8 told;
 } ifaces[IFACES_MAX];
@@ -71,6 +72,44 @@ static struct iface *place(__u32 index)
 	return free;
 }
 
+/* The route of routing.c is one of lo, and a link-local address is looked for on its
+ * own link alone. The kernel removes this one with the interface, and whenever that
+ * goes down.
+ */
+void net_take_link_local(__u32 index, bool take)
+{
+	static const __u8 prefix[16] = { 0xfe, 0x80 };
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
+		       .nlmsg_type = take ? RTM_NEWROUTE : RTM_DELROUTE,
+		       .nlmsg_flags = take ? NLM_F_CREATE | NLM_F_EXCL : 0 },
+		.route = { .rtm_family = AF_INET6,
+			   .rtm_dst_len = 10,
+			   .rtm_protocol = RTPROT_KERNEL,
+			   .rtm_scope = RT_SCOPE_HOST,
+			   .rtm_type = RTN_LOCAL },
+	};
+	int err;
+
+	nl_put(&req, RTA_TABLE, &(__u32){ TABLE }, sizeof(__u32));
+	nl_put(&req, RTA_DST, prefix, sizeof(prefix));
+	nl_put(&req, RTA_OIF, &index, sizeof(index));
+	err = nl_request(NETLINK_ROUTE, &req.h);
+	/* without IPv6 on the link there is no such address either */
+	if (err && !nl_absent(err, AF_INET6))
+		pr_debug("interface %u: route local fe80::/10 table %u: %s",
+			 index, TABLE, strerror(err));
+}
+
+static void take_link_local(void)
+{
+	struct iface *i;
+
+	for (i = ifaces; i < ifaces + IFACES_MAX; i++)
+		if (i->attached && i->ether)
+			net_take_link_local(i->index, true);
+}
+
 static void drop(struct iface *i)
 {
 	link_detach("uplink_%u", i->index);
@@ -99,6 +138,8 @@ static void attach(struct iface *i, __u32 how)
 	if (map_set(skel->maps.uplinks, &i->index, &how) &&
 	    link_attach(prog, AT_TCX, i->index, "uplink_%u", i->index)) {
 		i->attached = true;
+		i->ether = how == UPLINK_ETHER;
+		take_link_local();
 		i->told = TOLD_NOTHING;
 		iface_log(LOG_INFO, i->name, "attached as %s",
 			  how == UPLINK_IP ? "layer 3 uplink" : "uplink");
@@ -187,6 +228,7 @@ static void on_netlink(struct nlmsghdr *h)
 		on_link(h);
 		break;
 	case RTM_NEWADDR:
+		take_link_local();
 		if (addrs_note(h, &ip) && !(h->nlmsg_flags & NLM_F_MULTI) &&
 		    on_change)
 			on_change();

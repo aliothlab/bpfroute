@@ -53,7 +53,8 @@ static bool set(int fd, int level, int option)
 	return !setsockopt(fd, level, option, &on, sizeof(on));
 }
 
-/* These take IPv4 too: IPV6_TRANSPARENT is the same bit, where it was going has an
+/* Of a link-local address where it was going says the link too, which is kept in
+ * asker->local. These take IPv4 too: IPV6_TRANSPARENT is the same bit, where it was going has an
  * option for each.
  */
 bool relay_options(int udp, int tcp)
@@ -130,6 +131,7 @@ size_t relay_receive(int fd, struct asker *asker, __u8 *msg, size_t size)
 			memcpy(&asker->to.ip, &to6.sin6_addr,
 			       sizeof(asker->to.ip));
 			asker->to.port = to6.sin6_port;
+			asker->local.sin6_scope_id = to6.sin6_scope_id;
 		}
 	}
 	memcpy(&id, msg, sizeof(id));
@@ -149,6 +151,7 @@ bool relay_accepted(int fd, struct asker *asker)
 		return false;
 	memcpy(&asker->to.ip, &local.sin6_addr, sizeof(asker->to.ip));
 	asker->to.port = local.sin6_port;
+	asker->local.sin6_scope_id = local.sin6_scope_id;
 	return asked_by(&key, asker);
 }
 
@@ -184,7 +187,9 @@ void relay_prepare(__u8 *m, size_t n)
 void relay_answer(int fd, const struct asker *asker, __u8 *msg, size_t n)
 {
 	struct sockaddr_in6 from = { .sin6_family = AF_INET6,
-				     .sin6_port = asker->to.port };
+				     .sin6_port = asker->to.port,
+				     .sin6_scope_id =
+					     asker->local.sin6_scope_id };
 	int s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 
 	(void)fd;

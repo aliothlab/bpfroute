@@ -392,6 +392,40 @@ def names():
     ok("D3", "who waits for another asks once more and is answered", all(isinstance(a, bytes) for a in s), s)
 
 
+@case("D9")
+def link_local():
+    """Of the router, as home networks tell it by a router advertisement: every link has the same."""
+    if UP != "wlan0":
+        ok("D9", "Wi-Fi only # SKIP", True)
+        return
+    router = f"{ROUTER}%{UP}"
+    bpfroute("flush")
+    heard()
+    a = query(PROXIED, "cn.example", net=UP, server=router)
+    asked = heard()
+    ok("D9", "answered", isinstance(a, bytes) and addresses(a) == [WEB[4]] and times(a) == [(1, 0)], a)
+    ok("D9", "it was asked there, by this", any(f"dns {ROUTER}%to-{UP} udp cn.example 1" in l for l in asked), asked)
+    got = app(PROXIED, tcp, WEB[4])
+    ok("D9", "and noted of who asked", direct(4, got), got)
+    got = app(SECOND, tcp, WEB[4])
+    ok("D9", "not of others", by_proxy(4, got), got)
+    a = query(PROXIED, "web.example", net=UP, server=router)
+    asked = heard()
+    ok("D9", "a name by the proxy is not asked for there", isinstance(a, bytes) and addresses(a) == [WEB[4]] and [l for l in asked if "web.example" in l] == [f"dns {PUBLIC} udp web.example 1 from {PUBLIC}"], (a, asked))
+    a = query(PROXIED, "www.cn.example", net=UP, server=router, tcp=True)
+    ok("D9", "over TCP", isinstance(a, bytes) and addresses(a) == ["203.0.113.11"] and times(a) == [(1, 0)], a)
+    a = query(PROXIED, "web.example", net=UP, server=router, tcp=True)
+    ok("D9", "over TCP by the proxy", isinstance(a, bytes) and addresses(a) == [WEB[4]], a)
+    ok("D9", "nothing of that at the router either", not [l for l in heard() if "web.example" in l and ROUTER in l], "")
+    sh(f"ip2 addr flush dev {UP}; ip2 link set {UP} down")
+    link_up(UP)
+    time.sleep(1)
+    heard()
+    a = query(PROXIED, "none.cn.example", net=UP, server=router)
+    ok("D9", "the interface was down for a moment", isinstance(a, bytes) and times(a) == [(6, 0)] and any("none.cn.example" in l for l in heard()), a)
+    usable()
+
+
 @case("D5")
 def private():
     for port in (853, 443):

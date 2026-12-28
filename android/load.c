@@ -301,7 +301,7 @@ void prog_unload(void)
 	DIR *dir = opendir(LINK_DIR);
 	struct dirent *e;
 	char path[300];
-	unsigned int i;
+	unsigned int i, uplink;
 	int n = 0;
 
 	routing_set(&(struct routing){}, MARK);
@@ -311,6 +311,8 @@ void prog_unload(void)
 			continue;
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
 		link_unpin(path);
+		if (sscanf(e->d_name, "uplink_%u", &uplink) == 1)
+			net_take_link_local(uplink, false);
 		n++;
 	}
 	if (dir)

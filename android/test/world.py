@@ -19,6 +19,7 @@ WEB = {4: "203.0.113.10", 6: "2001:db8:113::10"}     # by the proxy
 NEAR = {4: "198.51.100.10", 6: "2001:db8:100::10"}   # in the set of addresses that are not
 SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
 MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # where it is later
+ROUTER = "fe80::1"                                   # the link-local address of every router
 PUBLIC = "1.1.1.1"                                   # resolver of the proxy
 NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1002},
         "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1003}}
@@ -85,7 +86,7 @@ def link_add(name):
         os.close(b)
     else:
         sh(f"ip2 -n phone link add {name} type veth peer name to-{name} netns net")
-    sh(f"ip2 -n net addr add {net['gw'][4]}/24 dev to-{name}; ip2 -n net link set to-{name} up; ip2 -n net addr add {net['gw'][6]}/64 dev to-{name} nodad")
+    sh(f"ip2 -n net addr add {net['gw'][4]}/24 dev to-{name}; ip2 -n net link set to-{name} up; ip2 -n net addr add {net['gw'][6]}/64 dev to-{name} nodad; ip2 -n net addr add {ROUTER}/64 dev to-{name} nodad")
     net["resolver"] = gateway(name)
 
 
@@ -204,7 +205,7 @@ def resolver(f, address):
     t = socket.socket(AF[f])
     for s in (u, t):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((address, 53))
+        s.bind(socket.getaddrinfo(address, 53)[0][4])
     t.listen(16)
     while True:
         for s in select.select([u, t], [], [])[0]:
@@ -278,7 +279,7 @@ def gateway(name):
     def all_of_it():
         enter("net")
         gw = NETS[name]["gw"]
-        for f, args in ((resolver, (6, gw[6])), (web, (4, gw[4], 853)), (web, (4, gw[4], 443))):
+        for f, args in ((resolver, (6, gw[6])), (resolver, (6, f"{ROUTER}%to-{name}")), (web, (4, gw[4], 853)), (web, (4, gw[4], 443))):
             threading.Thread(target=f, args=args, daemon=True).start()
         resolver(4, gw[4])
     return daemon(all_of_it)
@@ -294,7 +295,7 @@ def netd_query(uid, netid, server, m, tcp=False, timeout=4):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x30000 | netid)
     os.fchown(s.fileno(), uid, -1)
     try:
-        s.connect((server, 53))
+        s.connect(socket.getaddrinfo(server, 53)[0][4])
         if tcp:
             s.sendall(struct.pack("!H", len(m)) + m)
             d = b""

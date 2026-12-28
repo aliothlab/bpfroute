@@ -199,8 +199,24 @@ static __noinline bool frame(struct __sk_buff *skb, struct pkt *p)
 	return !bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0);
 }
 
+/* A link-local address is one of its link, so there it comes back from. */
+static __noinline int turn_back_there(struct __sk_buff *skb)
+{
+	struct ethhdr eth;
+
+	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)))
+		return TCX_DROP;
+	__builtin_memcpy(eth.h_dest, eth.h_source, ETH_ALEN);
+	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0))
+		return TCX_DROP;
+	skb->mark |= MARK;
+	return bpf_redirect(skb->ifindex, BPF_F_INGRESS);
+}
+
 static __always_inline int turn_back(struct __sk_buff *skb, struct pkt *p)
 {
+	if (link_local(&p->key.daddr))
+		return turn_back_there(skb);
 	if (!frame(skb, p))
 		return TCX_DROP;
 	skb->mark |= MARK;
@@ -454,6 +470,19 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb,
 	return f && stays(f->out);
 }
 
+/* The resolver of a home network often is the link-local address of the router. Of all
+ * that goes to such an address only a query that is taken over is judged. A mobile
+ * network has none: there is no router on its link.
+ */
+static __noinline bool asks_router(const struct flow_key *key, __u32 uid)
+{
+	static const struct program none;
+
+	return key->dport == bpf_htons(53) && link_local(&key->daddr) &&
+	       hijacks(uid_bits(uid) | dst_bits(&key->daddr, key->dport,
+						key->proto, WHO(uid), &none));
+}
+
 static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 {
 	__u32 uid;
@@ -478,7 +507,8 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 		return bpf_map_lookup_elem(&local_addrs, &p.key.saddr) ?
 			       pass(skb) :
 			       TCX_DROP;
-	if (addr_is_local(&p.key.daddr))
+	if (addr_is_local(&p.key.daddr) &&
+	    (kind == PKT_REST || !l3 || !asks_router(&p.key, uid)))
 		return pass(skb);
 	if (kind == PKT_REST)
 		return fragment(skb, &p);
@@ -507,7 +537,7 @@ SEC("sk_lookup")
 int to_socket(struct bpf_sk_lookup *ctx)
 {
 	__be32 remote4 = ctx->remote_ip4, local4 = ctx->local_ip4;
-	bool datagram = ctx->protocol == IPPROTO_UDP;
+	bool datagram = ctx->protocol == IPPROTO_UDP, there;
 	__u16 port = ctx->local_port;
 	struct flow_key key = {};
 	struct flow_choice *f;
@@ -515,8 +545,6 @@ int to_socket(struct bpf_sk_lookup *ctx)
 	long err = -EINVAL;
 	__u32 place;
 
-	if (ctx->ingress_ifindex != LOOPBACK_IFINDEX)
-		return SK_PASS;
 	key.saddr.a[0] = ctx->remote_ip6[0];
 	key.saddr.a[1] = ctx->remote_ip6[1];
 	key.saddr.a[2] = ctx->remote_ip6[2];
@@ -529,12 +557,18 @@ int to_socket(struct bpf_sk_lookup *ctx)
 		map4(&key.saddr, remote4);
 		map4(&key.daddr, local4);
 	}
-	if (addr_is_local(&key.daddr))
+	/* see turn_back_there() */
+	there = link_local(&key.daddr);
+	if (there ? ctx->ingress_ifindex == LOOPBACK_IFINDEX :
+		    ctx->ingress_ifindex != LOOPBACK_IFINDEX ||
+			    addr_is_local(&key.daddr))
 		return SK_PASS;
 	key.sport = ctx->remote_port;
 	key.dport = bpf_htons(port);
 	key.proto = ctx->protocol;
 	f = bpf_map_lookup_elem(&flows, &key);
+	if (there && (!f || f->out != OUT_RELAY))
+		return SK_PASS;
 	if (!f || f->config != cfg.id || f->out > OUT_RELAY) {
 		count(STAT_NO_FLOW);
 		return SK_DROP;
