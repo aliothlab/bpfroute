@@ -2,7 +2,7 @@
 # The version for Android phones: make -C android NDK=... DEPS=...
 # DEPS has the libraries, which android/deps.sh builds.
 ARCH ?= aarch64
-API ?= 35
+API ?= 37
 NDK ?= $(error NDK is where the Android NDK is)
 DEPS ?= $(error DEPS is where deps.sh put the libraries for $(ARCH))
 BPFTOOL ?= bpftool
@@ -46,7 +46,9 @@ HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
 SS_SOURCES = $(LIB) $(wildcard $(S)/ss/*.c)
 SS_HEADERS = older.h $(wildcard $(S)/ss/*.h $(S)/lib/*.h) $(S)/bpf/origin.h
 
+# The headers want to know the version of Android, which a target of bpf has not.
 BPF_CFLAGS = -std=gnu23 -O2 -g -Wall -Wextra -mcpu=v3 -target bpf -include bpf/older.h \
+	     -D__ANDROID_MIN_SDK_VERSION__=$(API) \
 	     -isystem $(DEPS)/include -isystem $(LINUX) \
 	     -isystem $(LINUX)/$(ARCH)-linux-android \
 	     -ffile-prefix-map=$(CURDIR)=.

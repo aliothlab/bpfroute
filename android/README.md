@@ -238,7 +238,7 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 ## 编译
 
-要 Android NDK r29、`bpftool`、`zip`。先编译一次依赖的库：
+要 Android NDK r30、`bpftool`、`zip`。先编译一次依赖的库：
 
 ```bash
 android/deps.sh NDK aarch64 SOURCES DEPS

@@ -14,10 +14,10 @@ test $# -eq 4 || { sed -n '3,11s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 ndk=$(realpath "$1") arch=$2
 mkdir -p "$3" "$4"
 sources=$(realpath "$3") prefix=$(realpath "$4")
-api=35
+api=37
 
 elfutils=elfutils-0.197
-zlib=zlib-1.3.1
+zlib=zlib-1.4
 openssl=openssl-4.1.1
 libbpf=v1.8.0
 
@@ -39,8 +39,8 @@ fetch() # FILE URL SHA256
 fetch $elfutils.tar.bz2 \
 	https://sourceware.org/elfutils/ftp/${elfutils#*-}/$elfutils.tar.bz2 \
 	1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904
-fetch $zlib.tar.gz https://zlib.net/fossils/$zlib.tar.gz \
-	9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+fetch $zlib.tar.gz https://zlib.net/$zlib.tar.gz \
+	02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
 fetch $openssl.tar.gz https://www.openssl.org/source/$openssl.tar.gz \
 	cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
 test -e "$sources/libbpf" ||
@@ -62,7 +62,7 @@ tar xf "$sources/$zlib.tar.gz"
 )
 
 # Only libelf of it. Its configure wants argp, fts and obstack, which bionic
-# does not have and libelf does not use.
+# does not have and libelf does not use. Its crc32() is that of zlib as well.
 tar xf "$sources/$elfutils.tar.bz2"
 (
 	cd $elfutils
@@ -89,7 +89,7 @@ tar xf "$sources/$elfutils.tar.bz2"
 	# bionic's <libintl.h> is not there either
 	mkdir -p compat
 	echo '#define dgettext(d, s) (s)' > compat/libintl.h
-	for f in libelf/*.c lib/crc32.c lib/next_prime.c lib/eu-search.c; do
+	for f in libelf/*.c lib/next_prime.c lib/eu-search.c; do
 		case $f in
 		*/dwelf_*|*_lzma.c) continue ;;
 		esac
