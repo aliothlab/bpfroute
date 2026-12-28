@@ -409,22 +409,90 @@ def bpf(command, attr):
     return r
 
 
+def table(kind, key, value, flags=0, path=None):
+    fd = bpf(0, ctypes.create_string_buffer(struct.pack("5I", kind, key, value, 1000, flags), 128))
+    if path:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        text = ctypes.create_string_buffer(path.encode())
+        bpf(6, ctypes.create_string_buffer(struct.pack("QI", ctypes.addressof(text), fd), 128))
+    return fd
+
+
+def element(command, fd, key, value=b""):
+    """2: update, 3: delete"""
+    k, v = ctypes.create_string_buffer(key, len(key)), ctypes.create_string_buffer(value)
+    bpf(command, ctypes.create_string_buffer(struct.pack("IIQQQ", fd, 0, ctypes.addressof(k), ctypes.addressof(v) if value else 0, 0), 128))
+
+
 def tags():
     """The table that netbpfload makes: netd.h."""
-    fd = bpf(0, ctypes.create_string_buffer(struct.pack("5I", 1, 8, 8, 10000, 0), 128))
-    os.makedirs(os.path.dirname(TAGS), exist_ok=True)
-    path = ctypes.create_string_buffer(TAGS.encode())
-    bpf(6, ctypes.create_string_buffer(struct.pack("QI", ctypes.addressof(path), fd), 128))
-    return fd
+    return table(1, 8, 8, path=TAGS)
+
+
+class LocalNetwork:
+    """What Android 17 does with who has no permission for the local network: the
+    tables of netd.h with what ConnectivityService.updateLocalNetworkAccess() puts
+    into them, and local.bpf.c."""
+    ALLOWED = "/sys/fs/bpf/netd_shared/map_netd_local_net_uid_host_allowlist_map"
+
+    def __init__(self, name, *permitted):
+        access, self.allowed, may = table(11, 28, 1, 1), table(11, 28, 1, 1, self.ALLOWED), table(1, 4, 1)
+        index = struct.pack("I", socket.if_nametoindex(name))
+        for f, bits in ((4, 24 + 96), (6, 64)):
+            gw = socket.inet_pton(AF[6], ("::ffff:" if f == 4 else "") + NETS[name]["gw"][f])
+            element(2, access, struct.pack("I", 32 + bits) + index + gw + bytes(4), b"\0")
+            for proto in (6, 17):   # what the network says is its resolver stays open
+                element(2, access, struct.pack("I", 32 + 128 + 32) + index + gw + struct.pack("=H", proto) + struct.pack("!H", 53), b"\1")
+        for uid in permitted:
+            element(2, may, struct.pack("I", uid), b"\1")
+        with open("/test/local.o", "rb") as f:
+            o = f.read()
+        shoff, = struct.unpack_from("<Q", o, 40)
+        n, names = struct.unpack_from("<HH", o, 60)
+        head = [struct.unpack_from("<IIQQQQ", o, shoff + 64 * i) for i in range(n)]
+        text = lambda h: o[head[names][4] + h[0]:].split(b"\0")[0].decode()
+        self.links, cgroup = [], os.open("/sys/fs/cgroup", os.O_RDONLY)
+        for way, attach in (("ingress", 0), ("egress", 1)):
+            code = bytearray(next(o[h[4]:h[4] + h[5]] for h in head if text(h) == "cgroup_skb/" + way))
+            at = 0
+            while at < len(code):
+                imm, = struct.unpack_from("<I", code, at + 4)
+                wide = code[at] == 0x18
+                if imm >> 16 == 0x5152:   # a table, by its descriptor: BPF_PSEUDO_MAP_FD
+                    assert wide
+                    code[at + 1] |= 0x10
+                    struct.pack_into("<I4xI", code, at + 4, (access, self.allowed, may)[imm & 3], 0)
+                at += 16 if wide else 8
+            insns, gpl, said = ctypes.create_string_buffer(bytes(code)), ctypes.create_string_buffer(b"GPL"), ctypes.create_string_buffer(1 << 16)
+            attr = ctypes.create_string_buffer(struct.pack("IIQQIIQ", 8, len(code) // 8, ctypes.addressof(insns), ctypes.addressof(gpl), 1, len(said), ctypes.addressof(said)) + bytes(20) + struct.pack("I", attach), 128)
+            try:
+                prog = bpf(5, attr)
+            except OSError as e:
+                raise RuntimeError(said.value.decode()[-3000:]) from e
+            self.links.append(bpf(28, ctypes.create_string_buffer(struct.pack("4I", prog, cgroup, attach, 0), 128)))
+            os.close(prog)
+
+    def system_starts(self):
+        """BpfNetMaps.initBpfMaps() empties it."""
+        following = ctypes.create_string_buffer(28)
+        while True:
+            try:
+                bpf(4, ctypes.create_string_buffer(struct.pack("IIQQ", self.allowed, 0, 0, ctypes.addressof(following)), 128))
+            except OSError:
+                return
+            element(3, self.allowed, following.raw)
+
+    def end(self):
+        for fd in self.links:
+            os.close(fd)
+        os.unlink(self.ALLOWED)
 
 
 def tag(s, uid):
     """What TrafficStats.setThreadStatsUid() leads to when a socket is made."""
     path = ctypes.create_string_buffer(TAGS.encode())
     fd = bpf(7, ctypes.create_string_buffer(struct.pack("Q", ctypes.addressof(path)), 128))
-    key = ctypes.create_string_buffer(s.getsockopt(socket.SOL_SOCKET, 57, 8))
-    value = ctypes.create_string_buffer(struct.pack("II", uid, 0))
-    bpf(2, ctypes.create_string_buffer(struct.pack("IIQQQ", fd, 0, ctypes.addressof(key), ctypes.addressof(value), 0), 128))
+    element(2, fd, s.getsockopt(socket.SOL_SOCKET, 57, 8), struct.pack("II", uid, 0))
     os.close(fd)
 
 
@@ -485,16 +553,20 @@ class Service:
         if not os.path.exists(self.args[0]):
             self.on = False
             return
+        r, w = os.pipe()
         self.began, pid = time.monotonic(), os.fork()
         if not pid:
-            group = f"/sys/fs/cgroup/uid_0/pid_{os.getpid()}"
-            os.makedirs(group)
-            write_now(group + "/cgroup.procs", "0")
+            os.read(r, 1)   # until its group is there
+            write_now(f"/sys/fs/cgroup/uid_0/pid_{os.getpid()}/cgroup.procs", "0")
             os.setsid()
             none = os.open("/dev/null", os.O_RDWR)
             for fd in range(3):
                 os.dup2(none, fd)
             os.execv(self.args[0], self.args)
+        os.makedirs(f"/sys/fs/cgroup/uid_0/pid_{pid}")
+        os.write(w, b"1")
+        os.close(r)
+        os.close(w)
         self.pid = pid
 
     def kill(self, sig):

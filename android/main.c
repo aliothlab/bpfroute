@@ -29,6 +29,7 @@
 #include "endings.h"
 #include "entry.h"
 #include "load.h"
+#include "local.h"
 #include "map.h"
 #include "names.h"
 #include "pin.h"
@@ -103,6 +104,8 @@ static void client_started(void)
 
 static void network_changed(void)
 {
+	if (conf->client_uid)
+		local_allow(conf->client_uid);
 	names_ask();
 	settings_check();
 }
@@ -128,6 +131,8 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	log_set_level(conf->log_level);
 	apps_check(conf);
 	held = service_wanted() == WANT_HOLD || conf->key_missing;
+	if (conf->client_uid)
+		local_allow(conf->client_uid);
 	if (conf->client_uid && !held)
 		shadowsocks_init();
 	prog_load(&in_use, held);

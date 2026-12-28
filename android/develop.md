@@ -106,5 +106,8 @@ Android 升级大版本时逐条对照新的源码：
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
 | `netd` 不缓存 TTL 为 0 的回答 | `relay.c` | `resolv` 的 `res_cache.cpp` |
 | 地址消失时 `netd` 断开用它的连接 | `test-plan.md` F6 | `NetlinkHandler.cpp` |
+| 用户号没有权限时不能访问局域网，例外的表的键 | `local.c`、`test/local.bpf.c` | `Connectivity` 的 `bpf/progs/netd.c`、`netd.h` |
+| 系统在有网络之前清空例外的表，只删有接口号的 | `local.c` | `BpfNetMaps.java` |
+| 小于 10000 的用户号经回环收发不需要权限。源码里已经有 `USE_LOOPBACK_INTERFACE`，注释说 27Q2 开始执行：那时客户端也要有 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
 | 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
 | 已安装应用的列表 | `apps.c` | `/data/system/packages.list` |

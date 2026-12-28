@@ -909,6 +909,39 @@ def mute_network():
     usable()
 
 
+@case("F17", "A11")
+def server_nearby():
+    gw = NETS[UP]["gw"]
+    bpfroute("stop")
+    system = LocalNetwork(UP, WECHAT)
+    without = [app(SECOND, tcp, gw[f], 443, 5, 2) for f in (4, 6)]
+    ok("A11", "without the permission there is nothing of the local network", not any(g.startswith("from") for g in without) and app(WECHAT, tcp, gw[4]).startswith("from"), without)
+    got = app(CLIENT_UID, tcp, gw[4], 443, 5, 2)
+    ok("F17", "so it would be for the client", not got.startswith("from"), got)
+    for f in (4, 6):
+        system.system_starts()
+        r = asked("server", "test", input=server_is(gw[f]))
+        ok("F17", f"IPv{f}: a test of a server there", r[0] == 0 and r[1][0]["ok"] is True, r)
+        system.system_starts()
+        bpfroute("stop")
+        start(CONF.replace("ss.example", gw[f]).replace("\t\tserver_resolver = direct\n", ""))
+        ok("F17", f"IPv{f}: the proxy is reached", usable())
+        cap.packets()
+        got = [app(PROXIED, t, WEB[4]) for t in (tcp, udp)]
+        ok("F17", f"IPv{f}: by TCP and by UDP", all(by_proxy(4, g) for g in got) and not went(cap, WEB[4]), got)
+        system.system_starts()
+        got = app(PROXIED, tcp, WEB[4], 443, 5, 2)
+        default(UP)
+        ok("F17", f"IPv{f}: the system has started again: with its network it is back", not got.startswith("from") and usable(), got)
+    got = [app(SECOND, tcp, gw[f], 443, 5, 2) for f in (4, 6)]
+    ok("A11", "nor has this program given it to the app", got == without, got)
+    ok("F17", "nothing about it is in the log", "local network" not in log(), log()[-1500:])
+    bpfroute("stop")
+    system.end()
+    start()
+    usable()
+
+
 @case("F10", "F12")
 def not_ours():
     fd = tun("phone", "tun0", 65534)

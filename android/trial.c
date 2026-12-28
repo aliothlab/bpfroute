@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include "address.h"
 #include "conf.h"
+#include "local.h"
 #include "trial.h"
 #include "value.h"
 #include "lib/log.h"
@@ -72,6 +73,7 @@ enum trial trial(const char *host, const char *port, const char *key, int *ms)
 	struct ip ip;
 	int status;
 
+	local_allow(user_id(CLIENT_USER));
 	if (!ip_parse(host, &ip) &&
 	    (run(resolve, "", RESOLVE_WITHIN, answer, sizeof(answer)) ||
 	     !ip_parse(answer, &ip)))
