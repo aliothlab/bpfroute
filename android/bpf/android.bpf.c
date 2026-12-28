@@ -741,8 +741,13 @@ struct task_struct___ending {
 };
 #pragma clang attribute pop
 
-/* the service and the daemon, by their numbers; the client is a child of it */
-__s32 kept[2];
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, ENDING_OF);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, __s32);
+} noted_of SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -773,17 +778,22 @@ int ended_by(__u64 *ctx)
 	struct task_struct___ending *task = (void *)ctx[2];
 	struct task_struct___ending *by = (void *)bpf_get_current_task();
 	__s32 pid, by_pid = bpf_get_current_pid_tgid() >> 32;
+	const __s32 *service, *daemon;
 	struct ending *e;
 	__u32 place;
 
 	if (sig < SIGILL || sig > SIGSEGV || !(ENDS & 1u << sig))
 		return 0;
-	pid = BPF_CORE_READ(task, tgid);
-	if (pid != kept[0] && pid != kept[1] &&
-	    BPF_CORE_READ(task, real_parent, tgid) != kept[1])
+	service = bpf_map_lookup_elem(&noted_of, &(__u32){ ENDING_SERVICE });
+	daemon = bpf_map_lookup_elem(&noted_of, &(__u32){ ENDING_DAEMON });
+	if (!service || !daemon)
 		return 0;
-	/* the service ends the daemon when it is told to */
-	if (sig == SIGKILL && (by_pid == kept[0] || by_pid == kept[1]))
+	pid = BPF_CORE_READ(task, tgid);
+	if (pid != *service && pid != *daemon &&
+	    BPF_CORE_READ(task, real_parent, tgid) != *daemon)
+		return 0;
+	/* a new client is started when what it is to do has changed */
+	if (sig == SIGKILL && (by_pid == *service || by_pid == *daemon))
 		return 0;
 	place = __sync_fetch_and_add(&nendings, 1) % ENDINGS;
 	e = bpf_map_lookup_elem(&endings, &place);

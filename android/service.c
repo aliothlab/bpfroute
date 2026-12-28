@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Android starts its services from files that only the maker of the system writes,
- * and has no journal for others. This takes the place of both. It reads nothing
- * from outside and holds nothing of the kernel's, so there is little in it that can
- * fail.
+/* This starts the daemon, starts it again if it ends, and has its lines in a file,
+ * since Android has no journal for others. It reads nothing from outside and holds
+ * nothing of the kernel's, so there is little in it that can fail.
  *
  * But a phone ends processes that it does not know, and nothing refuses that: what
  * would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER on arm64,
- * which the kernels of phones do not have. So the two look after each other. If the
- * daemon ends, this starts it again. If this ends, the daemon starts it again, and
- * goes on meanwhile. Only bpfroute stop ends both.
+ * which the kernels of phones do not have. So init has this as a service of its own,
+ * see module/initrc, and starts it again. A daemon that still runs is taken over
+ * then, and goes on meanwhile. Only bpfroute stop ends both.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
@@ -24,9 +23,11 @@
 #include <sys/pidfd.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <sys/wait.h>
 #include "child.h"
 #include "conf.h"
+#include "endings.h"
 #include "load.h"
 #include "parse.h"
 #include "service.h"
@@ -36,10 +37,11 @@
 /* held by the service and by the daemon for as long as they run */
 #define LOCK RUN_DIR "/lock"
 #define DAEMON_LOCK RUN_DIR "/daemon"
-#define LOG_OLD LOG_FILE ".old"
 #define LOG_MOST (1 << 20)
 /* The lines come by this and not by a pipe, which would end with who reads it. */
 #define LINES RUN_DIR "/lines"
+/* what module/initrc calls it */
+#define INIT_NAME "bpfroute"
 /* The groups of processes that Android makes, for adbd and for each app, are ended
  * as a whole: libprocessgroup. This one is not. The other is there on phones that
  * have the memory of apps in groups of their own.
@@ -51,6 +53,7 @@ static const char *config;
 static int log_file = -1;
 static off_t log_size;
 static bool foreground;
+static bool alone; /* without init */
 static struct child guard;
 static bool start(struct supervised *s);
 static struct supervised daemon_ = { .name = "daemon",
@@ -73,7 +76,7 @@ static pid_t run_self(struct child *c, char *const argv[])
 		return pid;
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
-	/* who ends a group of processes ends one of the two at most */
+	/* init ends the group of processes of what it starts, with it */
 	if (!foreground)
 		setsid();
 	execv("/proc/self/exe", argv);
@@ -167,8 +170,11 @@ static void on_signal(struct watch *w, uint32_t events)
 	default:
 		pr_info("shutting down");
 		end(&guard);
-		end(&daemon_.child);
-		prog_unload();
+		/* else whoever stops it does the rest, or it is to go on */
+		if (foreground) {
+			end(&daemon_.child);
+			prog_unload();
+		}
 		exit(0);
 	}
 }
@@ -303,25 +309,21 @@ pid_t service_pid(void)
 
 bool service_stop(void)
 {
-	const struct timespec pause = { .tv_nsec = 100000000 };
-	pid_t pid = service_pid(), daemon = 0;
-	int i;
+	pid_t pid, daemon;
+	bool ran;
 
-	/* the daemon is just starting it again */
-	for (i = 0; !pid && (daemon = holder(DAEMON_LOCK)) && i < 100; i++) {
-		nanosleep(&pause, NULL);
-		pid = service_pid();
-	}
-	if (pid) {
+	/* first, or init starts it once more */
+	__system_property_set("ctl.stop", INIT_NAME);
+	pid = service_pid();
+	if (pid)
 		end_holder(LOCK, pid, SIGTERM);
-		return true;
-	}
+	daemon = holder(DAEMON_LOCK);
 	if (daemon)
 		end_holder(DAEMON_LOCK, daemon, SIGKILL);
-	if (!prog_attached())
-		return daemon;
-	prog_unload();
-	return true;
+	ran = prog_attached();
+	if (ran)
+		prog_unload();
+	return pid || daemon || ran;
 }
 
 /* What the kernel ends when there is no memory left are others, as with the
@@ -349,107 +351,100 @@ static void leave_group(const char *none)
 		close(fd);
 }
 
-static void take_care(void)
+/* The daemon of the one before, if that was ended by something else. */
+static bool take_over(void)
 {
-	stay();
+	adopt = holder(DAEMON_LOCK);
 	if (!adopt)
-		guard_start();
-	supervise(&daemon_);
-	loop_run();
+		return false;
+	adopted.fd = pidfd_open(adopt, 0);
+	if (adopted.fd < 0) {
+		adopt = 0;
+		return false;
+	}
+	if (!watch_set(&adopted, EPOLLIN))
+		die("process %d: %s", adopt, strerror(errno));
+	return true;
 }
 
-/* Who finds the lock taken may tell this to end: that has to be heard then. */
-static void begin(void)
+static void say_alone(void)
 {
-	loop_init();
-	watch_signals();
-	if (!take(LOCK))
-		die("already running, process %d", service_pid());
-	log_set_level(LOG_INFO);
+	pr_warn("init does not look after this, a new start is needed if the phone ends it: KernelSU 3.2.5 or later is needed");
 }
 
 void service_run(const char *path, bool background)
 {
+	bool again;
+
 	config = path;
 	foreground = !background;
-	if (service_pid())
+	loop_init();
+	/* who finds the lock taken may tell this to end, which has to be heard */
+	watch_signals();
+	if (!take(LOCK))
 		die("already running, process %d", service_pid());
+	log_set_level(LOG_INFO);
+	again = prog_attached();
 	if (background) {
-		switch (fork()) {
-		case -1:
-			die("fork: %s", strerror(errno));
-		case 0:
-			setsid();
-			break;
-		default:
-			return;
-		}
-	}
-	begin();
-	if (background) {
-		rename(LOG_FILE, LOG_OLD);
+		if (!again)
+			rename(LOG_FILE, LOG_OLD);
 		keep_log();
 		leave_group(NO_GROUP);
 		if (!access(NO_MEMORY_GROUP, F_OK))
 			leave_group(NO_MEMORY_GROUP);
 	}
-	take_care();
+	stay();
+	if (alone)
+		say_alone();
+	if (again) {
+		pr_warn("ended by another program, going on as process %d",
+			getpid());
+		endings_note(ENDING_SERVICE);
+	}
+	if (!take_over())
+		guard_start();
+	supervise(&daemon_);
+	loop_run();
 }
 
-void service_go_on(const char *path, pid_t daemon)
+/* false if init does not know of it, as a KernelSU told it nothing that is too old or
+ * was made not to, or if it cannot start it
+ */
+static bool start_by_init(void)
 {
-	config = path;
-	adopt = daemon;
-	begin();
-	keep_log();
-	adopted.fd = pidfd_open(daemon, 0);
-	if (adopted.fd < 0 || !watch_set(&adopted, EPOLLIN))
-		die("process %d: %s", daemon, strerror(errno));
-	pr_warn("ended by another program, going on as process %d", getpid());
-	take_care();
-}
+	const struct timespec pause = { .tv_nsec = 50000000 };
+	int i;
 
-/* The other side of it, in the daemon. */
-
-static void (*service_now)(pid_t pid);
-
-static bool start_service(struct supervised *s)
-{
-	char daemon[16];
-	char *argv[] = { "bpfroute", "go-on", (char *)config, daemon, NULL };
-
-	snprintf(daemon, sizeof(daemon), "%d", getpid());
-	if (run_self(&s->child, argv) < 0)
+	if (__system_property_set("ctl.start", INIT_NAME))
 		return false;
-	service_now(s->child.pid);
-	return true;
+	for (i = 0; i < 100; i++) {
+		if (service_pid())
+			return true;
+		nanosleep(&pause, NULL);
+	}
+	__system_property_set("ctl.stop", INIT_NAME);
+	return service_pid();
 }
 
-static void on_service_ended(struct watch *w, uint32_t events)
+void service_start(void)
 {
-	static struct supervised service = { .name = "service",
-					     .start = start_service,
-					     .again = 1,
-					     .early = 5 };
-
-	(void)events;
-	watch_close(w);
-	/* from here on it is a child of this one */
-	supervise(&service);
+	if (service_pid())
+		die("already running, process %d", service_pid());
+	if (start_by_init())
+		return;
+	say_alone();
+	alone = true;
+	switch (fork()) {
+	case -1:
+		die("fork: %s", strerror(errno));
+	case 0:
+		setsid();
+		service_run(CONF_PATH, true);
+	}
 }
 
-void service_look_after(const char *path, void (*now)(pid_t pid))
+void service_daemon(void)
 {
-	static struct watch service = { .ready = on_service_ended };
-	pid_t pid = service_pid();
-
 	if (!take(DAEMON_LOCK))
 		die("already running, process %d", holder(DAEMON_LOCK));
-	config = path;
-	service_now = now;
-	service.fd = pid ? pidfd_open(pid, 0) : -1;
-	if (service.fd < 0)
-		on_service_ended(&service, 0);
-	else if (!watch_set(&service, EPOLLIN))
-		die("service: %s", strerror(errno));
 }

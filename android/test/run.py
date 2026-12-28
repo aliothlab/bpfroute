@@ -113,7 +113,7 @@ def left():
     for f in (4, 6):
         out += sh(f"ip2 -{f} rule show pref 9000", check=False).stdout.split("\n")[:-1]
         out += sh(f"ip2 -{f} route show table 990", check=False).stdout.split("\n")[:-1]
-    out += [str(p) for n in ("daemon", "guard", "go-on", "oem_2990") for p in pids(n)]
+    out += [str(p) for n in ("service", "daemon", "guard", "oem_2990") for p in pids(n)]
     return out
 
 
@@ -438,8 +438,7 @@ def client_dies():
 @case("F4", "D8")
 def daemon_dies():
     stays = Held(WECHAT, WEB[4])
-    service = pids("start")[0]
-    os.kill(service, signal.SIGSTOP)
+    os.kill(service(), signal.SIGSTOP)
     os.kill(pids("daemon")[0], signal.SIGKILL)
     wait_for("the client to go", lambda: not pids("oem_2990"), 5)
     cap.packets()
@@ -451,14 +450,14 @@ def daemon_dies():
     ok("F4", "one that is refused is", app(10126, tcp, WEB[4]) == "error ECONNREFUSED")
     a = query(PROXIED, "www.cn.example", net=UP)
     ok("D8", "no answer, and nobody else is asked", not isinstance(a, bytes) and not [l for l in heard() if "www.cn" in l], a)
-    os.kill(service, signal.SIGCONT)
+    os.kill(service(), signal.SIGCONT)
     ok("F4", "it is started again", usable())
     ok("F4", "and has ended nothing that is direct", stays.alive())
 
 
 def service():
     """The one that looks after the daemon, or none."""
-    return (pids("start") + pids("go-on") + [0])[0]
+    return (pids("service") + [0])[0]
 
 
 def parts():
@@ -491,7 +490,7 @@ def service_killed():
     ok("K1", "nor has a connection", stays.alive() and proxied.alive())
     ok("K1", "new ones work", direct(4, app(WECHAT, tcp, WEB[4])) and by_proxy(4, app(PROXIED, tcp, WEB[4])))
     r = bpfroute("start")
-    ok("K1", "there is only one", r[0] and "already running" in r[1] and len(pids("go-on") + pids("start")) == 1, (r, pids("go-on"), pids("start")))
+    ok("K1", "there is only one", r[0] and "already running" in r[1] and len(pids("service")) == 1, (r, pids("service")))
     ok("K1", "what a program says still comes into the log", reload(CONF)[1], log()[-1500:])
 
 
@@ -513,48 +512,36 @@ def each_killed():
     ok("K2", "the client is back", wait_for("the client", lambda: parts()[2] not in (0, old[2])) and usable())
     ok("K2", "and it says who it was", by_whom(old[2], "shadowsocks"), log()[-1500:])
     ok("K2", "a direct one has gone on", stays.alive())
-    old = service()
-    killed(old)
-    ok("K2", "the new daemon looks after the service as well", wait_for("the service", lambda: service() not in (0, old)), parts())
-
 
 @case("K3")
 def all_killed():
     """At once: each is stopped before, or one of them would be faster."""
     usable()
     stays = Held(WECHAT, WEB[4])
-    old = parts()
-    killed(*old, sig=signal.SIGSTOP)
-    killed(*old)
-    time.sleep(3)
-    ok("K3", "nothing of it runs", parts() == [0, 0, 0], parts())
-    cap.packets()
-    got = [app(PROXIED, tcp, WEB[f], 443, 5, 1) for f in (4, 6)]
-    ok("K3", "what goes by the proxy fails, nothing outside", all(g.startswith("error") for g in got) and not cap.packets(WEB[4], WEB[6]), got)
-    ok("K3", "what is direct goes on", stays.alive() and direct(4, app(WECHAT, tcp, WEB[4])))
-    r = bpfroute("start")
-    ok("K3", "a start is enough", r[0] == 0 and usable(), r)
-    ok("K3", "and says who it was", all(by_whom(p) for p in old[:2]), log()[-1500:])
-    ok("K3", "a direct one has gone on", stays.alive())
-    old = parts()
-    killed(*old, sig=signal.SIGSTOP)
-    killed(*old)
-    time.sleep(1)
-    r = bpfroute("stop")
-    ok("K3", "stopping works without any of them", r[0] == 0 and not left(), (r, left()))
-    ok("K3", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
-    start()
-    usable()
+    for again in ("", " once more"):
+        old = parts()
+        cap.packets()
+        killed(*old, sig=signal.SIGSTOP)
+        killed(*old)
+        got = [app(PROXIED, tcp, WEB[f], 443, 5, 0.3) for f in (4, 6)]
+        there = parts()
+        ok("K3", "until they are back nothing goes outside" + again, all(not g or g.startswith(("error", f"from {WEB[f]} to {WEB[f]} ")) for f, g in zip((4, 6), got)) and not cap.packets(WEB[4], WEB[6]), got)
+        ok("K3", "all are back by themselves" + again, wait_for("all", lambda: 0 not in parts() and not set(parts()) & set(old)) and usable(), (there, parts(), log()[-1500:]))
+        ok("K3", "the log says who it was" + again, all(by_whom(p) for p in old[:2]) and "rejecting new" not in log().rsplit("ended by another program", 1)[1], log()[-1500:])
+    ok("K3", "what is direct has gone on", stays.alive())
 
 
 @case("K4")
-def group_killed():
-    """An app of the user's or adbd has started it, and Android ends that with all it has started."""
+def without_init():
+    """A KernelSU that is too old: then an app of the user's or adbd has started it, and Android ends that with all it has started."""
     bpfroute("stop")
+    os.rename(PROPERTIES, PROPERTIES + "-")
     group = "/sys/fs/cgroup/uid_10150/pid_4711"
     os.makedirs(group, exist_ok=True)
-    shell = subprocess.Popen(["sh", "-c", f"echo $$ > {group}/cgroup.procs; {BPFROUTE} start; sleep 999 & wait"], start_new_session=True)
+    shell = subprocess.Popen(["sh", "-c", f"echo $$ > {group}/cgroup.procs; {BPFROUTE} start 2> /run/start; sleep 999 & wait"], start_new_session=True)
     ok("K4", "it starts", wait_for("ready", lambda: " ready\n" in log()) and usable())
+    ok("K4", "and says what is missing", all("KernelSU 3.2.5" in t for t in (open("/run/start").read(), log())), open("/run/start").read())
+    parts = lambda: [(pids(n) + [0])[0] for n in ("start", "daemon", "oem_2990")]
     old = parts()
     with open(group + "/cgroup.procs") as f:
         there = f.read().split()
@@ -564,30 +551,54 @@ def group_killed():
     shell.wait()
     time.sleep(1)
     ok("K4", "the end of that is not the end of it", 0 not in old and parts() == old, (old, parts()))
-    for pid in old[:2]:
-        other = [p for p in old[:2] if p != pid][0]
-        ok("K4", "each is in a group of processes of its own", os.getpgid(pid) != os.getpgid(other), old)
+    ok("K4", "each is in a group of processes of its own", os.getpgid(old[0]) != os.getpgid(old[1]), old)
     os.rmdir(group)
+    r = bpfroute("stop")
+    ok("K4", "it stops", r[0] == 0 and not left() and parts() == [0, 0, 0], (r, left(), parts()))
+    deaf = socket.socket(socket.AF_UNIX)
+    deaf.bind(PROPERTIES)
+    deaf.listen(8)
+    start()
+    ok("K4", "nor does it need one that says yes and does nothing", usable() and pids("start"), log()[-1500:])
+    bpfroute("stop")
+    deaf.close()
+    os.rename(PROPERTIES + "-", PROPERTIES)
+    start()
+    usable()
 
 
 @case("K5")
 def stopped_after():
+    for what, how in (("the service", lambda old: killed(old[0])), ("all of them", lambda old: (killed(*old, sig=signal.SIGSTOP), killed(*old)))):
+        for wait in (0, 0.3, 3):
+            usable()
+            how(parts())
+            time.sleep(wait)
+            r = bpfroute("stop")
+            time.sleep(3)
+            ok("K5", f"stops {wait} s after {what} was killed, and stays so", r[0] == 0 and not left(), (r, left(), log()[-1500:]))
+            ok("K5", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
+            start()
     usable()
-    old = service()
-    killed(old)
-    wait_for("the service", lambda: service() not in (0, old))
-    r = bpfroute("stop")
-    ok("K5", "stops after the service was killed", r[0] == 0 and not left(), (r, left()))
-    time.sleep(3)
-    ok("K5", "and stays so", not left() and parts() == [0, 0, 0], left())
-    start()
+
+
+@case("K7")
+def asked_to_end():
+    """By something else, with a signal that can be heard."""
     usable()
-    killed(service())
-    r = bpfroute("stop")
-    time.sleep(3)
-    ok("K5", "or while it is started again", r[0] == 0 and not left() and parts() == [0, 0, 0], (r, left(), parts()))
-    start()
-    usable()
+    stays, proxied, old = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4]), parts()
+    killed(old[0], sig=signal.SIGTERM)
+    ok("K7", "the service is back", wait_for("the service", lambda: service() not in (0, old[0]), 12), parts())
+    ok("K7", "nothing was undone", parts()[1:] == old[1:] and stays.alive() and proxied.alive(), (old, parts()))
+
+
+@case("K8")
+def too_old_to_look_after():
+    def install(ksud, kernel):
+        script = f'ui_print() {{ :; }}; set_perm_recursive() {{ :; }}; abort() {{ echo "$1"; exit 1; }}; KSU=true ARCH=arm64 MODPATH={MODULE} KSU_VER_CODE={ksud} KSU_KERNEL_VER_CODE={kernel}; . {MODULE}/customize.sh'
+        return subprocess.run(["busybox", "sh", "-c", script], capture_output=True, text=True).stdout
+    ok("K8", "a KernelSU without this is named", all("3.2.5" in install(*v) for v in ((32505, 32506), (32506, 32505))))
+    ok("K8", "one with it is taken", install(32506, 32506) == "", install(32506, 32506))
 
 
 @case("F5")
@@ -628,15 +639,14 @@ def another_network():
     ok("F6", "and back", usable() and wait_for("removed", lambda: f"{OTHER}: removed" in log(), 5))
     # one that ends within 10 s of its start is left for longer
     time.sleep(10)
-    service = pids("start")[0]
-    os.kill(service, signal.SIGSTOP)
+    os.kill(service(), signal.SIGSTOP)
     os.kill(pids("daemon")[0], signal.SIGKILL)
     link_add(OTHER)
     link_up(OTHER)
     default(OTHER)
     gap, near = Held(PROXIED, WEB[4]), Held(WECHAT, WEB[4])
     ok("F7", "without the daemon nothing is judged there", gap.alive())
-    os.kill(service, signal.SIGCONT)
+    os.kill(service(), signal.SIGCONT)
     ok("F7", "what began there ends when it is back", wait_for("the end", lambda: not gap.alive(), 20), log()[-1500:])
     ok("F7", "unless it is to be direct", near.alive())
     link_down(OTHER)
@@ -966,6 +976,16 @@ def lists():
         os.unlink(a)
     reload(CONF)
     usable()
+
+
+@case("L2")
+def log_to_show():
+    reload(CONF)
+    usable()
+    text, known = bpfroute("log")[1], [*WEB.values(), *SERVER.values(), "ss.example", "1.1.1.1"]
+    ok("L2", "there are addresses and a name to leave out", "ss.example" in log() and any(a in log() for a in SERVER.values()))
+    ok("L2", "none is left", not [k for k in known if k in text], text[-1500:])
+    ok("L2", "the rest is as it was", "server <server> resolved to <address>" in text and " ready\n" in text and len(text.splitlines()) >= len(log().splitlines()), text[-1500:])
 
 
 @case("L1")

@@ -119,6 +119,9 @@ struct ending {
 	char parent[16];
 };
 
-#define ANDROID_ABI (ABI << 8 | 3)
+/* the processes that it is noted of; the client is a child of the daemon */
+enum { ENDING_SERVICE, ENDING_DAEMON, ENDING_OF };
+
+#define ANDROID_ABI (ABI << 8 | 4)
 
 #endif

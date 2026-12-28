@@ -391,6 +391,90 @@ def netd():
         threading.Thread(target=getaddrinfo, args=(s.accept()[0],), daemon=True).start()
 
 
+# ---- init ----
+
+PROPERTIES = "/dev/socket/property_service"
+
+
+class Service:
+    """As Service::Start(), StopOrReset() and Reap() of init/service.cpp have it."""
+
+    def __init__(self, rc):
+        with open(rc) as f:
+            lines = [l.split() for l in f if l.strip() and l[0] != "#"]
+        self.name, self.args = lines[0][1], lines[0][2:]
+        self.options = {l[0]: l[1:] for l in lines[1:]}
+        self.period = int(self.options.get("restart_period", ["5"])[0])
+        self.pid, self.began, self.on = 0, 0, False
+
+    def start(self):
+        self.on = True
+        if self.pid:
+            return
+        self.began, pid = time.monotonic(), os.fork()
+        if not pid:
+            group = f"/sys/fs/cgroup/uid_0/pid_{os.getpid()}"
+            os.makedirs(group)
+            write_now(group + "/cgroup.procs", "0")
+            os.setsid()
+            none = os.open("/dev/null", os.O_RDWR)
+            for fd in range(3):
+                os.dup2(none, fd)
+            os.execv(self.args[0], self.args)
+        self.pid = pid
+
+    def kill(self, sig):
+        for kill in (os.kill, os.killpg):
+            try:
+                kill(self.pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def group_killed(self):
+        try:
+            write_now(f"/sys/fs/cgroup/uid_0/pid_{self.pid}/cgroup.kill", "1")
+        except FileNotFoundError:
+            pass
+
+    def stop(self):
+        self.on = False
+        if self.pid:
+            if "gentle_kill" in self.options:
+                self.kill(signal.SIGTERM)
+                time.sleep(0.2)
+            self.kill(signal.SIGKILL)
+            self.group_killed()
+
+    def look(self):
+        """What the loop of init does: reap, and start again what is due."""
+        if self.pid and os.waitpid(self.pid, os.WNOHANG)[0]:
+            self.group_killed()
+            self.pid = 0
+        if self.on and not self.pid and time.monotonic() >= self.began + self.period:
+            self.start()
+
+
+def init():
+    """Starts and looks after what the module tells it to, when asked by a property."""
+    service = Service(MODULE + "/initrc/bpfroute.rc")
+    os.makedirs("/dev/socket", exist_ok=True)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(PROPERTIES)
+    s.listen(8)
+    s.settimeout(0.05)
+    while True:
+        try:
+            c, _ = s.accept()
+            m = c.recv(128, socket.MSG_WAITALL)
+            what, name = (m[a:b].split(b"\0")[0].decode() for a, b in ((4, 36), (36, 128)))
+            if name == service.name:
+                {"ctl.start": service.start, "ctl.stop": service.stop}[what]()
+            c.close()
+        except TimeoutError:
+            pass
+        service.look()
+
+
 # ---- apps ----
 
 def app(uid, f, *args):
@@ -578,3 +662,5 @@ def begin():
     rules()
     daemon(network)
     daemon(netd)
+    daemon(init)
+    wait_for("init", lambda: os.path.exists(PROPERTIES))

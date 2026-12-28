@@ -6,7 +6,7 @@
 
 ## 要求
 
-- 手机已经用 KernelSU 取得 root。
+- 手机已经用 KernelSU 取得 root，3.2.5 或更新的版本：从它开始，模块可以让 init 看着自己的进程。
 - 内核 6.6 或更新，谷歌通用内核（GKI）自带需要的全部功能。
 - arm64。
 
@@ -165,6 +165,7 @@ route {
 | `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
 | `bpfroute apps set` | 换名单，见下面 |
 | `bpfroute stat` | 出错的计数，正常时全是 0，含义见 [stat.md](../doc/stat.md) |
+| `bpfroute log` | 日志，去掉了地址和服务器的名字，可以直接贴给别人看 |
 | `bpfroute flush` | 忘掉域名和地址的对应，清空 DNS 缓存 |
 
 ### 换名单
@@ -193,7 +194,7 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 出错时退出码不是 0，原因在标准错误里。
 
-日志在 `/data/adb/bpfroute/run/bpfroute.log`，超过 1 MiB 时旧的改名为 `bpfroute.log.old`。
+日志在 `/data/adb/bpfroute/run/bpfroute.log`，每次启动和超过 1 MiB 时，旧的改名为 `bpfroute.log.old`。里面有服务器的地址和名字，给别人看请用 `bpfroute log`。
 
 写法和级别同 [log.md](../doc/log.md)。只有手机上有的行里，要去管的是：
 
@@ -206,11 +207,12 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
-| `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由守护进程重新启动，连接没有断 |
+| `init does not look after this, …` | KernelSU 太旧，或者手机的镜像是带 `--no-custom-rc` 做的：能用，但管理进程被杀后不会自己恢复 |
+| `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
 | `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
 | `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
 
-**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以它们互相看着，少了哪个都在几秒内重新启动，直到 `bpfroute stop`。管理进程被杀时连接都不断；另外两个被杀时，走代理的重连，不会改为直连。三个在同一瞬间都被杀时没有谁能恢复，走代理的应用会一直不通，要再启动一次；启动后的日志会说上次是谁杀的。
+**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
 
 **断网了怎么办**：KernelSU 的 App 里，模块上的“操作”按钮停止它，再按一次启动。不需要电脑。
 

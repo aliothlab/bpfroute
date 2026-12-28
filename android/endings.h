@@ -3,15 +3,13 @@
 #ifndef ENDINGS_H
 #define ENDINGS_H
 
-#include <sys/types.h>
-
-/* The programs are loaded: from now on it is noted. Says what was noted before. */
+/* In the daemon, with the programs loaded: from now on it is noted. */
 void endings_start(void);
-/* The service is this process now, 0 if none is known. Says what became of the one
- * before.
+/* It is noted of this process from now on, which is that one: ENDING_*. Says what
+ * was noted before.
  */
-void endings_service(pid_t pid);
-/* A process of the daemon's was started, maybe again. */
+void endings_note(int of);
+/* Says what was noted since the last time. */
 void endings_say(void);
 
 #endif

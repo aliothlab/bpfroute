@@ -90,7 +90,7 @@ module: all
 	$(STRIP) -s -o $(OUT)/module/bin/resolve $(OUT)/resolve
 	sed 's/@VERSION@/$(VERSION)/; s/@CODE@/$(shell git rev-list --count HEAD)/' \
 		module/module.prop.in > $(OUT)/module/module.prop
-	cp module/*.sh $(OUT)/module/
+	cp -r module/*.sh module/initrc $(OUT)/module/
 	rm -f $(OUT)/bpfroute-$(VERSION).zip
 	cd $(OUT)/module && zip -qrX ../bpfroute-$(VERSION).zip .
 

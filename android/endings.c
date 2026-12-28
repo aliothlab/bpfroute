@@ -8,23 +8,22 @@
 #include "endings.h"
 #include "link.h"
 #include "map.h"
+#include "pin.h"
 #include "service.h"
 #include "bpf/android.h"
 #include "lib/log.h"
 
-static bool loaded;
-
+/* By their names, as the service loads nothing. */
 void endings_say(void)
 {
 	static const struct ending none;
 	struct ending e, first;
 	struct timespec now;
 	__u32 i, at = 0;
-	int fd;
+	int fd = bpf_obj_get(PIN_DIR "/endings");
 
-	if (!loaded)
+	if (fd < 0)
 		return;
-	fd = bpf_map__fd(skel->maps.endings);
 	clock_gettime(CLOCK_BOOTTIME, &now);
 	/* the oldest of those that are left, until there is none */
 	for (;;) {
@@ -36,25 +35,35 @@ void endings_say(void)
 				at = i;
 			}
 		if (!first.at || bpf_map_update_elem(fd, &at, &none, 0))
-			return;
+			break;
 		pr_warn("process %u (%s) ended by SIG%s of process %u (%s), user %u, a child of %s, %lld s ago",
 			first.pid, first.name, sigabbrev_np(first.sig) ?: "RT",
 			first.by_pid, first.by, first.by_uid, first.parent,
 			(long long)now.tv_sec - first.at);
 	}
+	close(fd);
 }
 
-void endings_service(pid_t pid)
+static void note(int of, pid_t pid)
 {
-	if (loaded)
-		skel->bss->kept[0] = pid;
+	int fd = bpf_obj_get(PIN_DIR "/noted_of");
+
+	if (fd < 0)
+		return;
+	if (bpf_map_update_elem(fd, &of, &pid, 0))
+		pr_warn("map noted_of: %s", strerror(errno));
+	close(fd);
+}
+
+void endings_note(int of)
+{
+	note(of, getpid());
 	endings_say();
 }
 
 void endings_start(void)
 {
-	loaded = true;
-	skel->bss->kept[1] = getpid();
 	link_attach(skel->progs.ended_by, AT_TRACE, 0, "ended_by");
-	endings_service(service_pid());
+	note(ENDING_SERVICE, service_pid());
+	endings_note(ENDING_DAEMON);
 }

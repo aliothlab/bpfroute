@@ -9,15 +9,17 @@
 #include <sys/types.h>
 
 #define LOG_FILE RUN_DIR "/bpfroute.log"
+#define LOG_OLD LOG_FILE ".old"
 
-/* Returns when it has been stopped and all is as it was. background: it goes on
- * without who started it, and its lines go to LOG_FILE.
+/* It is this process until that is ended. background: as init starts it, its lines go
+ * to LOG_FILE, and what it started goes on if something else ends it. Else all is
+ * as it was before once this ends.
  */
 void service_run(const char *config, bool background);
-/* In the place of one that something else has ended, with the daemon that it had. */
-void service_go_on(const char *config, pid_t daemon);
-/* In the daemon: it is started again if it ends. now: is told its number then. */
-void service_look_after(const char *config, void (*now)(pid_t pid));
+/* Has init do so, with the configuration in its place. */
+void service_start(void);
+/* In the daemon: this is it from now on. */
+void service_daemon(void);
 /* 0 if none runs */
 pid_t service_pid(void);
 /* false if none ran; true once it has ended */

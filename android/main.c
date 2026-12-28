@@ -35,6 +35,7 @@
 #include "settings.h"
 #include "shadowsocks.h"
 #include "flows.h"
+#include "journal.h"
 #include "lists.h"
 #include "parse.h"
 #include "bpf/android.h"
@@ -42,10 +43,10 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-#define USAGE                                        \
-	"usage: bpfroute start|run|check [CONFIG]\n" \
-	"       bpfroute stop|reload|stat|flush\n"   \
-	"       bpfroute flows [tab]\n"              \
+#define USAGE                                                \
+	"usage: bpfroute run|check [CONFIG]\n"               \
+	"       bpfroute start|stop|reload|stat|log|flush\n" \
+	"       bpfroute flows [tab]\n"                      \
 	"       bpfroute apps [set]"
 
 /* What holds until a configuration does: the system has its connections, for calls
@@ -120,10 +121,9 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
 	begin();
-	if (background)
-		service_look_after(config, endings_service);
-	else
+	if (!background)
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
+	service_daemon();
 	/* before the lists are read: who changes one after that is heard */
 	control_start();
 	read_conf(config, &in_use);
@@ -235,7 +235,7 @@ int main(int argc, char **argv)
 	const char *command = argc > 1 ? argv[1] : "";
 	const char *config = argc > 2 ? argv[2] : CONF_PATH;
 	bool part = !strncmp(command, "daemon", 6) ||
-		    !strcmp(command, "guard") || !strcmp(command, "go-on");
+		    !strcmp(command, "guard") || !strcmp(command, "service");
 
 	/* else it is "exe": run_self() of service.c */
 	if (part)
@@ -249,15 +249,18 @@ int main(int argc, char **argv)
 		run(config, atoi(argv[3]), true);
 	} else if (!strcmp(command, "daemon-run") && argc == 4) {
 		run(config, atoi(argv[3]), false);
-	} else if (!strcmp(command, "go-on") && argc == 4) {
-		service_go_on(config, atoi(argv[3]));
+	} else if (!strcmp(command, "service") && argc == 2) {
+		service_run(CONF_PATH, true);
 	} else if (!strcmp(command, "guard") && argc == 3) {
 		hold(atoi(argv[2]));
-	} else if (!strcmp(command, "start") || !strcmp(command, "run")) {
+	} else if ((!strcmp(command, "start") && argc == 2) ||
+		   !strcmp(command, "run")) {
 		prog_check_kernel();
 		if (!good(config))
 			pr_warn("starting nevertheless, correct it and run: bpfroute reload");
-		service_run(config, !strcmp(command, "start"));
+		if (!strcmp(command, "run"))
+			service_run(config, false);
+		service_start();
 	} else if (!strcmp(command, "check")) {
 		check(config);
 	} else if (!strcmp(command, "reload")) {
@@ -280,6 +283,8 @@ int main(int argc, char **argv)
 		read_conf(CONF_PATH, &in_use);
 		log_set_level(LOG_WARNING);
 		lists_set(&in_use);
+	} else if (!strcmp(command, "log") && argc == 2) {
+		journal_show();
 	} else if (!strcmp(command, "flush") && argc == 2) {
 		show_flush();
 	} else {
