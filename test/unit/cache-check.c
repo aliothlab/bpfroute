@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include "../../src/cache.h"
 #include "../../src/lib/compiler.h"
 
@@ -210,8 +211,17 @@ static void test_key(void)
 	check("and not after", !get(&k, 1010));
 
 	cache_put(&k.key, a, n, 1000);
-	k.key.out = 1;
+	k.key.of.out = 1;
 	check("another outbound has its own", !get(&k, 1001));
+	k.key.of = (struct cache_of){ .mark = 1 };
+	check("another network has its own", !get(&k, 1001));
+	k.key.of = (struct cache_of){ .to.ip.a[3] = htonl(1) };
+	check("another resolver has its own", !get(&k, 1001));
+	k.key.of = (struct cache_of){ .to = { .ip.a[3] = htonl(2),
+					      .port = htons(53) },
+				      .mark = 0x30064 };
+	cache_put(&k.key, a, n, 1000);
+	check("that of a network is found", get(&k, 1001) == n);
 	other = ask("www.example.com", 28, 0);
 	check("another type has its own", !get(&other, 1001));
 	other = ask("www.example.com", 1, 1232);
@@ -361,13 +371,13 @@ static void test_random(void)
 		for (i = random() % 6; i; i--)
 			a[random() % n] = random();
 		len = random() % 8 ? n : (size_t)(random() % (n + 40));
-		k.key.out = random() % 3;
+		k.key.of.out = random() % 3;
 		cache_put(&k.key, a, len, 1000);
 		for (i = random() % 6; i; i--)
 			q[random() % k.n] = random();
 		cache_key(&k.key, q,
 			  random() % 4 ? k.n : (size_t)(random() % 80), k.end);
-		k.key.out = random() % 3;
+		k.key.of.out = random() % 3;
 		if (k.key.len)
 			get(&k, 1000 + random() % 100);
 	}

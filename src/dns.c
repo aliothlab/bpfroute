@@ -113,6 +113,17 @@ static struct pending *free_place(bool lan)
 	return NULL;
 }
 
+static struct cache_of cached_for(__u8 out, const struct asker *asker)
+{
+	struct cache_of of = { .out = out };
+
+	if (conf->outs[out].original) {
+		of.to = asker->to;
+		of.mark = asker->mark;
+	}
+	return of;
+}
+
 static void on_query(struct watch *src, uint32_t events)
 {
 	struct asker asker;
@@ -135,7 +146,7 @@ static void on_query(struct watch *src, uint32_t events)
 	}
 	if (conf->dns_cache && !upstream_caches(out, &asker)) {
 		forget_if_told();
-		key.out = out;
+		key.of = cached_for(out, &asker);
 		cache_key(&key, msg, n, end);
 	}
 	kept = key.len ? cache_get(&key, msg, since_boot(), msg) : 0;

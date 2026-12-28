@@ -28,7 +28,7 @@ struct entry {
 	__u32 hash;
 	__u16 key_len;
 	__u16 len;
-	__u8 out;
+	struct cache_of of;
 	__u8 flags;
 	time_t born;
 	time_t dies;
@@ -55,10 +55,12 @@ static __u32 seed;
 
 static __u32 hash_of(const struct cache_key *key)
 {
+	const __u32 *words = (const void *)&key->of;
 	__u32 h = seed;
 	size_t i;
 
-	h = (h ^ key->out) * 16777619u;
+	for (i = 0; i < sizeof(key->of) / sizeof(*words); i++)
+		h = (h ^ words[i]) * 16777619u;
 	h = (h ^ key->flags) * 16777619u;
 	for (i = 0; i < key->len; i++)
 		h = (h ^ key->question[i]) * 16777619u;
@@ -114,8 +116,9 @@ static int find(const struct cache_key *key, __u32 hash)
 
 	for (i = slots[hash & mask]; i; i = e->chain) {
 		e = &entries[i];
-		if (e->hash == hash && e->out == key->out &&
-		    e->flags == key->flags && e->key_len == key->len &&
+		if (e->hash == hash && e->flags == key->flags &&
+		    e->key_len == key->len &&
+		    !memcmp(&e->of, &key->of, sizeof(e->of)) &&
 		    !memcmp(e->data, key->question, key->len))
 			return i;
 	}
@@ -352,7 +355,7 @@ void cache_put(const struct cache_key *key, const __u8 *answer, size_t n,
 	e->hash = hash;
 	e->key_len = key->len;
 	e->len = n;
-	e->out = key->out;
+	e->of = key->of;
 	e->flags = key->flags;
 	e->born = now;
 	e->dies = now + ttl;
