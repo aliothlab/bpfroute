@@ -1,0 +1,567 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A phone and the network around it, in two network namespaces of a virtual
+machine that runs a kernel as phones have it.
+
+What stands for Android is written after its source: the marks and the rules of
+netd (RouteController.cpp, Fwmark.h), who owns the socket of a query
+(resolv_private.h), what netd says to getaddrinfo() (DnsProxyListener.cpp).
+"""
+import ctypes, fcntl, ipaddress, os, pwd, select, signal, socket, struct, subprocess, sys, threading, time
+
+HOME = "/data/adb/bpfroute"
+MODULE = "/data/adb/modules/bpfroute"
+BPFROUTE = MODULE + "/bin/bpfroute"
+PACKAGES = "/data/system/packages.list"
+CLIENT_UID = 2990
+
+AF = {4: socket.AF_INET, 6: socket.AF_INET6}
+WEB = {4: "203.0.113.10", 6: "2001:db8:113::10"}     # by the proxy
+NEAR = {4: "198.51.100.10", 6: "2001:db8:100::10"}   # in the set of addresses that are not
+SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
+PUBLIC = "1.1.1.1"                                   # resolver of the proxy
+NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1002},
+        "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1003}}
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def sh(command, check=True):
+    return subprocess.run(command, shell=True, check=check, capture_output=not check, text=True)
+
+
+def enter(ns):
+    fd = os.open(f"/run/netns/{ns}", os.O_RDONLY)
+    if libc.setns(fd, 0x40000000):
+        raise OSError(ctypes.get_errno(), "setns")
+    os.close(fd)
+
+
+def sysctl(name, value=None):
+    with open("/proc/sys/net/" + name, "r" if value is None else "w") as f:
+        return f.read().strip() if value is None else f.write(value)
+
+
+def daemon(f, *args):
+    """f in a process of its own, for good."""
+    pid = os.fork()
+    if not pid:
+        try:
+            f(*args)
+        except BaseException as e:
+            print("world:", f.__name__, repr(e), flush=True)
+        os._exit(1)
+    return pid
+
+
+def tun(ns, name, kind):
+    enter(ns)
+    fd = os.open("/dev/net/tun", os.O_RDWR)
+    fcntl.ioctl(fd, 0x400454CA, struct.pack("16sH22x", name.encode(), 0x1001))
+    fcntl.ioctl(fd, 0x400454CD, kind)
+    enter("phone")
+    return fd
+
+
+def copy(a, b):
+    while True:
+        try:
+            os.write(b, os.read(a, 65536))
+        except OSError:
+            time.sleep(0.01)
+
+
+def cable(a, b):
+    threading.Thread(target=copy, args=(a, b), daemon=True).start()
+    copy(b, a)
+
+
+def link_add(name):
+    """An interface as Wi-Fi has it, or one without an Ethernet header, and what leads there."""
+    net = NETS[name]
+    if name.startswith("rmnet"):
+        a, b = tun("phone", name, 519), tun("net", "to-" + name, 519)
+        net["pid"] = daemon(cable, a, b)
+        os.close(a)
+        os.close(b)
+    else:
+        sh(f"ip2 -n phone link add {name} type veth peer name to-{name} netns net")
+    sh(f"ip2 -n net addr add {net['gw'][4]}/24 dev to-{name}; ip2 -n net link set to-{name} up; ip2 -n net addr add {net['gw'][6]}/64 dev to-{name} nodad")
+    net["resolver"] = gateway(name)
+
+
+def link_up(name):
+    net = NETS[name]
+    sh(f"ip2 -n phone addr add {net['me'][4]}/24 dev {name}; ip2 -n phone link set {name} up; ip2 -n phone addr add {net['me'][6]}/64 dev {name} nodad")
+    for f in (4, 6):
+        sh(f"ip2 -{f} -n phone route add {'192.168.50.0/24' if f == 4 else '2001:db8:50::/64'} dev {name} table {net['table']}" if name == "wlan0" else
+           f"ip2 -{f} -n phone route add {'10.64.0.0/24' if f == 4 else '2001:db8:64::/64'} dev {name} table {net['table']}")
+        sh(f"ip2 -{f} -n phone route add default via {net['gw'][f]} dev {name} table {net['table']}")
+
+
+def link_down(name):
+    os.kill(NETS[name]["resolver"], signal.SIGKILL)
+    os.waitpid(NETS[name]["resolver"], 0)
+    if name.startswith("rmnet"):
+        os.kill(NETS[name]["pid"], signal.SIGKILL)
+        os.waitpid(NETS[name]["pid"], 0)
+    else:
+        sh(f"ip2 -n phone link del {name}")
+
+
+def sockets(address, destroy=False):
+    """How many TCP connections with this end somebody holds open; netd ends those of
+    an address that goes: NetlinkHandler.cpp. sock_diag(7)."""
+    want, n = ipaddress.ip_address(address), 0
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4)
+    ask = lambda kind, flags, body: s.send(struct.pack("=IHHII", 16 + len(body), kind, flags, 0, 0) + body)
+    for family in (socket.AF_INET, socket.AF_INET6):
+        # ESTABLISHED, SYN_SENT and CLOSE_WAIT
+        ask(20, 0x301, struct.pack("=BBBBI48x", family, 6, 0, 0, 1 << 1 | 1 << 2 | 1 << 8))
+        found, more = [], True
+        while more:
+            m = s.recv(65536)
+            while len(m) >= 16:
+                length, kind = struct.unpack_from("=IH", m)
+                if kind != 20:
+                    more = False
+                    break
+                found.append(m[20:68])
+                m = m[(length + 3) & ~3:]
+        for sockid in found:
+            at = ipaddress.ip_address(sockid[4:20] if family == socket.AF_INET6 else sockid[4:8])
+            if (getattr(at, "ipv4_mapped", None) or at) != want:
+                continue
+            n += 1
+            if destroy:
+                ask(21, 5, struct.pack("=BBBBI", family, 6, 0, 0, 0xffffffff) + sockid)
+                s.recv(4096)
+    s.close()
+    return n
+
+
+def rules():
+    """What netd sets when it starts: everything but the rule of the kernel at 0 goes first."""
+    for f in (4, 6):
+        sh(f"ip2 -{f} -n phone rule flush; ip2 -{f} -n phone rule add pref 32000 unreachable", check=False)
+        for net in NETS.values():
+            sh(f"ip2 -{f} -n phone rule add pref 16000 fwmark {0x10000 | net['netid']:#x}/0x1ffff lookup {net['table']}")
+
+
+def default(name):
+    """The default network: RULE_PRIORITY_DEFAULT_NETWORK."""
+    for f in (4, 6):
+        sh(f"ip2 -{f} -n phone rule del pref 31000", check=False)
+        if name:
+            sh(f"ip2 -{f} -n phone rule add pref 31000 fwmark 0/0xffff lookup {NETS[name]['table']}")
+
+
+# ---- the network ----
+
+def question(m):
+    at, name = 12, []
+    while m[at]:
+        name.append(m[at + 1:at + 1 + m[at]].decode().lower())
+        at += 1 + m[at]
+    return ".".join(name), struct.unpack("!H", m[at + 1:at + 3])[0], at + 5
+
+
+ZONE = {"web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.example": WEB, "www.cn.example": {4: "203.0.113.11", 6: "2001:db8:113::11"},
+        "only4.example": {4: WEB[4]}, "portal.example": NEAR}
+
+
+def respond(m, ttl=300):
+    name, kind, end = question(m)
+    f = {1: 4, 28: 6}.get(kind)
+    known = ZONE.get(name)
+    if known and f in known:
+        data = socket.inet_pton(AF[f], known[f])
+        return m[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + m[12:end] + b"\xc0\x0c" + struct.pack("!HHIH", kind, 1, ttl, len(data)) + data
+    soa = b"\0" + struct.pack("!HHIH", 6, 1, ttl, 22) + b"\0\0" + struct.pack("!5I", 1, 2, 3, 4, ttl)
+    return m[:2] + (b"\x81\x80" if known else b"\x81\x83") + b"\0\1\0\0\0\1\0\0" + m[12:end] + soa
+
+
+def said(line):
+    fd = os.open("/run/said", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+    os.write(fd, line.encode() + b"\n")
+    os.close(fd)
+
+
+def heard():
+    """What the network was asked since the last time."""
+    try:
+        with open("/run/said") as f:
+            lines = f.read().split("\n")[:-1]
+        os.unlink("/run/said")
+    except FileNotFoundError:
+        lines = []
+    return lines
+
+
+def resolver(f, address):
+    u = socket.socket(AF[f], socket.SOCK_DGRAM)
+    t = socket.socket(AF[f])
+    for s in (u, t):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((address, 53))
+    t.listen(16)
+    while True:
+        for s in select.select([u, t], [], [])[0]:
+            if s is u:
+                m, peer = u.recvfrom(4096)
+                said(f"dns {address} udp {question(m)[0]} {question(m)[1]} from {peer[0]}")
+                u.sendto(respond(m), peer)
+            else:
+                c, peer = t.accept()
+                m = c.recv(4096)
+                said(f"dns {address} tcp {question(m[2:])[0]} {question(m[2:])[1]} from {peer[0]}")
+                a = respond(m[2:])
+                c.sendall(struct.pack("!H", len(a)) + a)
+                c.close()
+
+
+def web_tcp(c, peer):
+    total, first = 0, b""
+    try:
+        while True:
+            d = c.recv(1 << 20)
+            if not d:
+                break
+            first = first or d[:5]
+            total += len(d)
+            if first == b"echo ":
+                c.sendall(d)
+            if first == b"late ":
+                time.sleep(4)
+                c.sendall(b"late")
+                time.sleep(0.3)
+                c.sendall(b"more")
+        c.sendall(f"from {peer[0]} to {c.getsockname()[0]} {total}".encode())
+    except OSError:
+        pass
+    c.close()
+
+
+def web(f, address, port):
+    t = socket.socket(AF[f])
+    u = socket.socket(AF[f], socket.SOCK_DGRAM)
+    for s in (t, u):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((address, port))
+    t.listen(256)
+
+    def datagrams():
+        while True:
+            d, peer = u.recvfrom(65535)
+            u.sendto(f"from {peer[0]} to {address} {len(d)}".encode(), peer)
+    threading.Thread(target=datagrams, daemon=True).start()
+    while True:
+        c, peer = t.accept()
+        threading.Thread(target=web_tcp, args=(c, peer), daemon=True).start()
+
+
+def network():
+    enter("net")
+    todo = [(resolver, (4, PUBLIC))]
+    for f in (4, 6):
+        for a in (WEB[f], NEAR[f], ZONE["www.cn.example"][f]):
+            todo += [(web, (f, a, port)) for port in (80, 443, 853)]
+    for target, args in todo:
+        threading.Thread(target=target, args=args, daemon=True).start()
+    while True:
+        time.sleep(999)
+
+
+def gateway(name):
+    """Its resolver, and something that would take an encrypted query."""
+    def all_of_it():
+        enter("net")
+        gw = NETS[name]["gw"]
+        for f, args in ((resolver, (6, gw[6])), (web, (4, gw[4], 853)), (web, (4, gw[4], 443))):
+            threading.Thread(target=f, args=args, daemon=True).start()
+        resolver(4, gw[4])
+    return daemon(all_of_it)
+
+
+# ---- netd ----
+
+def netd_query(uid, netid, server, m, tcp=False, timeout=4):
+    """One query as netd sends it: the socket is the app's, the mark says for which network."""
+    f = 6 if ":" in server else 4
+    s = socket.socket(AF[f], socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x30000 | netid)
+    os.fchown(s.fileno(), uid, -1)
+    try:
+        s.connect((server, 53))
+        if tcp:
+            s.sendall(struct.pack("!H", len(m)) + m)
+            d = b""
+            while len(d) < 2 or len(d) < 2 + struct.unpack("!H", d[:2])[0]:
+                more = s.recv(4096)
+                if not more:
+                    return None
+                d += more
+            return d[2:]
+        s.send(m)
+        while True:
+            d = s.recv(4096)
+            if d[:2] == m[:2]:
+                return d
+    except OSError as e:
+        return e
+    finally:
+        s.close()
+
+
+number = 0
+
+
+def query(uid, name, kind=1, net="wlan0", f=4, tcp=False, server=None, edns=False):
+    global number
+    number = number + 1 & 0xFFFF
+    m = struct.pack("!H", number ^ 0x5A5A) + b"\1\0\0\1\0\0\0\0" + (b"\0\1" if edns else b"\0\0")
+    m += b"".join(bytes([len(l)]) + l.encode() for l in name.split(".")) + b"\0" + struct.pack("!HH", kind, 1)
+    if edns:
+        m += b"\0" + struct.pack("!HHIH", 41, 1232, 0, 0)
+    return netd_query(uid, NETS[net]["netid"], server or NETS[net]["gw"][f], m, tcp)
+
+
+def times(m):
+    """The time to live of every record."""
+    at, out = question(m)[2], []
+    for _ in range(sum(struct.unpack("!3H", m[6:12]))):
+        while m[at] and m[at] < 0xC0:
+            at += 1 + m[at]
+        at += 2 if m[at] else 1
+        kind, _, ttl, n = struct.unpack("!HHIH", m[at:at + 10])
+        out.append((kind, ttl))
+        at += 10 + n
+    return out
+
+
+def addresses(m):
+    at, out = question(m)[2], []
+    for _ in range(struct.unpack("!H", m[6:8])[0]):
+        at += 2
+        kind, _, ttl, n = struct.unpack("!HHIH", m[at:at + 10])
+        out.append(socket.inet_ntop(AF[4 if n == 4 else 6], m[at + 10:at + 10 + n]))
+        at += 10 + n
+    return out
+
+
+def netd():
+    """The socket that getaddrinfo() of the C library asks."""
+    path = "/dev/socket/dnsproxyd"
+    os.makedirs("/dev/socket", exist_ok=True)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(path)
+    os.chown(path, 0, 3003)
+    os.chmod(path, 0o660)
+    s.listen(8)
+    while True:
+        c, _ = s.accept()
+        uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        words = c.recv(4096).rstrip(b"\0").decode().split(" ")
+        said(f"netd {words[0]} {words[1]} for {uid}")
+        found = []
+        try:
+            net = open("/run/default").read()
+        except FileNotFoundError:
+            net = ""
+        if net:
+            for kind, f in ((28, 6), (1, 4)):
+                a = query(uid, words[1], kind, net)
+                if isinstance(a, bytes):
+                    found += [(f, x) for x in addresses(a)]
+        if not found:
+            c.sendall(b"401\0" + struct.pack("!I", 4) + struct.pack("i", 7))
+        else:
+            out = b"222\0"
+            for f, x in found:
+                raw = socket.inet_pton(AF[f], x)
+                sa = struct.pack("H", AF[f]) + (b"\0\0" + raw + b"\0" * 8 if f == 4 else b"\0" * 6 + raw + b"\0" * 4)
+                out += struct.pack("!I", 1) + struct.pack("!4i", 0, AF[f], 1, 6) + struct.pack("!I", len(sa)) + sa + struct.pack("!I", 0)
+            c.sendall(out + struct.pack("!I", 0))
+        c.close()
+
+
+# ---- apps ----
+
+def app(uid, f, *args):
+    """What f returns when it runs as this user."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.setgroups([3003])
+            os.setgid(uid)
+            os.setuid(uid)
+            d = f(*args)
+        except OSError as e:
+            d = f"error {e.errno and __import__('errno').errorcode.get(e.errno) or 'timeout'}"
+        except Exception as e:
+            d = repr(e)
+        os.write(w, d.encode())
+        os._exit(0)
+    os.close(w)
+    d = b""
+    while True:
+        more = os.read(r, 65536)
+        if not more:
+            break
+        d += more
+    os.close(r)
+    os.waitpid(pid, 0)
+    return d.decode()
+
+
+def family(address):
+    return AF[6 if ":" in address else 4]
+
+
+def tcp(address, port=443, n=5, timeout=8):
+    s = socket.socket(family(address))
+    s.settimeout(timeout)
+    s.connect((address, port))
+    s.sendall(b"x" * n)
+    s.shutdown(socket.SHUT_WR)
+    d = b""
+    while True:
+        more = s.recv(4096)
+        if not more:
+            return d.decode()
+        d += more
+
+
+def udp(address, port=443, n=5, connected=False, timeout=5):
+    s = socket.socket(family(address), socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    if connected:
+        s.connect((address, port))
+        s.send(b"x" * n)
+        return s.recv(4096).decode()
+    s.sendto(b"x" * n, (address, port))
+    d, peer = s.recvfrom(4096)
+    return d.decode() + ("" if peer[:2] == (address, port) else f" WRONG SOURCE {peer}")
+
+
+class Held:
+    """A connection that stays, of this user."""
+
+    def __init__(self, uid, address, port=443):
+        self.s = socket.socket(family(address))
+        self.s.settimeout(8)
+        os.fchown(self.s.fileno(), uid, -1)
+        self.s.connect((address, port))
+        self.alive()
+
+    def alive(self):
+        try:
+            self.s.sendall(b"echo ")
+            got = b""
+            while len(got) < 5:
+                d = self.s.recv(5 - len(got))
+                if not d:
+                    return False
+                got += d
+            return got == b"echo "
+        except OSError:
+            return False
+
+
+class Capture:
+    """What passes the far end of an interface."""
+
+    def __init__(self, name):
+        self.name = name
+        enter("net")
+        self.s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3))
+        self.s.bind(("to-" + name, 0))
+        enter("phone")
+        self.s.setsockopt(socket.SOL_SOCKET, 33, 1 << 24)
+        self.s.settimeout(0.5)
+        self.s.setblocking(False)
+
+    def packets(self, *to, wait=0.4):
+        """Those from the phone to one of these addresses since the last time."""
+        time.sleep(wait)
+        me = [socket.inet_pton(AF[f], NETS[self.name]["me"][f]) for f in (4, 6)]
+        to = [socket.inet_pton(family(a), a) for a in to]
+        out = []
+        while True:
+            try:
+                d = self.s.recv(65535)
+            except OSError:
+                return out
+            if d[0] >> 4 == 4:
+                a, b, proto, at = d[12:16], d[16:20], d[9], (d[0] & 15) * 4
+            elif d[0] >> 4 == 6:
+                a, b, proto, at = d[8:24], d[24:40], d[6], 40
+            else:
+                continue
+            if a in me and b in to:
+                out.append((proto, struct.unpack("!H", d[at + 2:at + 4])[0], d[at + 13] if proto == 6 else 0))
+
+
+# ---- the program ----
+
+def write(path, text, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + "~", "w") as f:
+        f.write(text)
+    os.chmod(path + "~", mode)
+    os.rename(path + "~", path)
+
+
+def bpfroute(*args, timeout=60):
+    p = subprocess.run((BPFROUTE,) + args, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout + p.stderr
+
+
+def log():
+    try:
+        with open(HOME + "/run/bpfroute.log") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def wait_for(what, f, seconds=30):
+    until = time.time() + seconds
+    while time.time() < until:
+        if f():
+            return True
+        time.sleep(0.05)
+    print("# waited in vain for", what, flush=True)
+    return False
+
+
+def pids(name):
+    out = []
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                with open(f"/proc/{p}/cmdline") as f:
+                    if name in f.read().split("\0"):
+                        out.append(int(p))
+            except OSError:
+                pass
+    return out
+
+
+def stat():
+    return {l.split()[0]: int(l.split()[1]) for l in bpfroute("stat")[1].splitlines() if len(l.split()) > 1 and l.split()[1].isdigit()}
+
+
+def begin():
+    sh("ip2 netns add phone; ip2 netns add net; ip2 -n phone link set lo up; ip2 -n net link set lo up")
+    for f, bits in ((4, 32), (6, 128)):
+        for a in (WEB, NEAR, SERVER, ZONE["www.cn.example"]):
+            sh(f"ip2 -n net addr add {a[f]}/{bits} dev lo")
+    sh(f"ip2 -n net addr add {PUBLIC}/32 dev lo")
+    enter("phone")
+    for name, value in (("ipv4/conf/all/rp_filter", "0"), ("ipv4/conf/default/rp_filter", "0"), ("ipv4/conf/lo/rp_filter", "0"), ("ipv4/tcp_fwmark_accept", "1"),
+                        ("ipv4/fwmark_reflect", "1"), ("ipv6/fwmark_reflect", "1")):
+        sysctl(name, value)
+    rules()
+    daemon(network)
+    daemon(netd)
