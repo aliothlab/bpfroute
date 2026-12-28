@@ -853,6 +853,8 @@ static __u8 target(bool dns)
 		into->hijacks |= out == DNS_HIJACK;
 	} else if (lex_is("reject")) {
 		out = OUT_REJECT;
+	} else if (lex_is("lan-only") && lex_exists("target", "lan-only")) {
+		out = OUT_LAN_ONLY;
 	} else {
 		if (lex.tok != T_WORD)
 			lex_fail("expected an outbound or reject");

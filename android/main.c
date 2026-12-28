@@ -73,6 +73,7 @@ static void read_conf(const char *path, struct conf *c)
 	conf_read(path, c);
 	if (!c->nuplinks)
 		die("%s: missing uplink in section global", path);
+	prog_check_rules(c);
 }
 
 static void on_child(struct watch *w, uint32_t events)

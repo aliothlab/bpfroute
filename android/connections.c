@@ -64,6 +64,11 @@ struct leaving {
 	size_t n;
 };
 
+static bool is_of(const struct changed_app *app, __u32 uid)
+{
+	return app->uid == (app->all ? uid % PER_USER : uid);
+}
+
 static void of_changed(void *ctx, const void *key, const void *value)
 {
 	const struct flow_key *k = key;
@@ -74,8 +79,8 @@ static void of_changed(void *ctx, const void *key, const void *value)
 	if (k->proto != IPPROTO_UDP || f->out == OUT_RELAY)
 		return;
 	for (i = 0; i < l->napps; i++)
-		if (l->apps[i].uid ==
-		    (l->apps[i].all ? f->uid % PER_USER : f->uid))
+		if (is_of(&l->apps[i], f->uid) ||
+		    is_of(&l->apps[i], f->for_uid))
 			break;
 	if (i == l->napps)
 		return;

@@ -1036,6 +1036,146 @@ def lists():
     usable()
 
 
+CLOSED = CONF.replace("""	domain cn { cn.example }
+""", """	domain cn { cn.example }
+	app block { file(block.list) }
+	app lan-only { file(lan-only.list) }
+""").replace("""route {
+""", """route {
+	app(@block) -> reject
+	app(@lan-only) -> lan-only
+""")
+MDNS = "224.0.0.251"
+
+
+def ping(address):
+    s = socket.socket(family(address), socket.SOCK_DGRAM, 58 if ":" in address else 1)
+    s.settimeout(1)
+    s.connect((address, 0))
+    s.send(struct.pack("!BBHHH", 128 if ":" in address else 8, 0, 0, 0, 1) + b"x" * 8)
+    return "answered " + str(s.recv(99)[0])
+
+
+def asks(address):
+    """By a socket that is connected, only such a one hears of errors: udp(7)."""
+    return udp(address, connected=True)
+
+
+def multicast():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(me(4)))
+    s.sendto(b"x", (MDNS, 5353))
+    return "sent"
+
+
+def listens(uid):
+    """An app that waits for others, and how one of them can reach it."""
+    def server():
+        os.setgid(uid)
+        os.setuid(uid)
+        s = socket.create_server((me(4), 5555))
+        while True:
+            c, _ = s.accept()
+            try:
+                while c.recv(5):
+                    c.sendall(b"echo ")
+            except OSError:
+                pass
+            c.close()
+    pid = daemon(server)
+    time.sleep(0.5)
+
+    def visit():
+        enter("net")
+        s = socket.create_connection((me(4), 5555), 2)
+        s.sendall(b"echo ")
+        return s.recv(99).decode()
+    return pid, visit
+
+
+@case("B1", "B2", "B3", "B4", "B5", "B6")
+def closed():
+    r, up = reload(CLOSED)
+    apps_set()
+    ok("B1", "it starts", up and usable(), (r, log()[-2000:]))
+    gw = NETS[UP]["gw"][4]
+    everything = [("TCP", tcp, WEB[4]), ("TCP over IPv6", tcp, WEB[6]), ("UDP", asks, WEB[4]), ("UDP over IPv6", asks, WEB[6]), ("TCP in the LAN", tcp, gw), ("ICMP", ping, WEB[4]), ("ICMP over IPv6", ping, WEB[6])]
+    before = {what: app(PROXIED, f, to) for what, f, to in everything}
+    ok("B1", "before, all of it works", not [g for g in before.values() if "error" in g or not g], before)
+    lan, far, mine = Held(PROXIED, NEAR[4]), Held(PROXIED, WEB[4]), Held(SECOND, WEB[4])
+    pid, visit = listens(PROXIED)
+    ok("B3", "before, others reach the app", app(0, visit) == "echo ")
+    enter("net")
+    guest = socket.create_connection((me(4), 5555), 3)
+    enter("phone")
+    r = apps_set("block com.example.app")
+    ok("B4", "what the app had ends at once", r == (0, "") and not lan.alive() and not far.alive(), r)
+    try:
+        guest.sendall(b"echo ")
+        heard_of = guest.recv(9)
+    except OSError as e:
+        heard_of = e
+    ok("B4", "so does what others began", heard_of != b"echo ", heard_of)
+    guest.close()
+    ok("B4", "that of another app goes on", mine.alive())
+    cap.packets(), heard()
+    began = time.monotonic()
+    after = {what: app(PROXIED, f, to) for what, f, to in everything}
+    ok("B1", "the app hears of each that it is refused, at once", all(g.startswith("error E") for g in after.values()) and time.monotonic() - began < 4, (after, time.monotonic() - began))
+    a = [query(PROXIED, "near.example", net=UP, f=f) for f in (4, 6)]
+    ok("B1", "its queries are refused", all(isinstance(x, OSError) for x in a), a)
+    if UP == "wlan0":
+        a = query(PROXIED, "near.example", server=f"{ROUTER}%wlan0")
+        ok("B1", "also those to a link-local resolver", isinstance(a, ConnectionRefusedError), a)
+    app(PROXIED, multicast)
+    ok("B1", "nothing is seen outside, not even to a group", not cap.packets(WEB[4], WEB[6], gw, NEAR[4], MDNS, ROUTER) and not heard())
+    lo = lambda: (lambda s: (s.connect(s.getsockname()), s.send(b"x"), s.recv(9).decode())[2])((lambda s: (s.bind(("127.0.0.1", 0)), s.settimeout(2), s)[2])(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)))
+    ok("B1", "within the device it talks as before", app(PROXIED, lo) == "x", app(PROXIED, lo))
+    got = app(0, visit)
+    ok("B3", "nobody reaches it", got.startswith("error"), got)
+
+    r = apps_set("lan-only com.example.app")
+    got = {what: app(PROXIED, f, to) for what, f, to in everything}
+    ok("B2", "in the LAN it is direct", r == (0, "") and got.pop("TCP in the LAN").startswith(f"from {me(4)} "), (r, got))
+    ok("B2", "everything else is refused", all(g.startswith("error E") for g in got.values()), got)
+    ok("B2", "so are its queries, wherever to", all(isinstance(query(PROXIED, "near.example", net=UP, f=f), OSError) for f in (4, 6)) and (UP != "wlan0" or isinstance(query(PROXIED, "near.example", server=f"{ROUTER}%wlan0"), OSError)))
+    ok("B2", "outside there is none of it", not cap.packets(WEB[4], WEB[6]) and not heard())
+    app(PROXIED, multicast)
+    ok("B2", "it still finds what is there", cap.packets(MDNS))
+    ok("B3", "one in the LAN reaches it", app(0, visit) == "echo ")
+    os.kill(pid, signal.SIGKILL)
+    out = subprocess.run((BPFROUTE, "apps"), capture_output=True, text=True).stdout
+    ok("B2", "apps names the target", "rule\tlan-only\tlan-only\tapp(@lan-only) -> lan-only" in out and "rule\tblock\treject\tapp(@block) -> reject" in out, out)
+
+    apps_set()
+    held_for = Held(SECOND, WEB[4], whom=PROXIED)
+    stays = Held(SECOND, WEB[4], whom=1051)
+    apps_set("block com.example.app")
+    ok("B5", "what another app has open for this one ends", not held_for.alive() and stays.alive())
+    ok("B5", "nor can it open one", attempt(SECOND, PROXIED) == "ECONNREFUSED", attempt(SECOND, PROXIED))
+    ok("B5", "one that is not for it goes on", attempt(SECOND, WECHAT) == attempt(SECOND, 0) == attempt(SECOND, 1051) == "", (attempt(SECOND, WECHAT), attempt(SECOND, 0)))
+    ok("B5", "what the system itself does is not anybody's", attempt(1000, PROXIED) == "", attempt(1000, PROXIED))
+    apps_set("block com.example.second")
+    ok("B5", "who opens it counts as well", attempt(SECOND, WECHAT) == "ECONNREFUSED", attempt(SECOND, WECHAT))
+    apps_set()
+
+    for where, text in (("below another rule", CLOSED.replace("	app(@lan-only) -> lan-only\n", "").replace("	daddr(@near) ||", "	app(@lan-only) -> lan-only\n	daddr(@near) ||")),
+                        ("with another condition", CLOSED.replace("app(@lan-only) ->", "app(@lan-only) && dport(80) ->"))):
+        write(HOME + "/bpfroute.conf", text)
+        r = bpfroute("check")
+        ok("B6", f"lan-only {where} is refused, with the rule", r[0] and "a rule with lan-only takes only app() and uid(), and stands above all others" in r[1] and "-> lan-only" in r[1], r)
+    reload(CONF)
+    usable()
+
+
+def attempt(uid, whom):
+    try:
+        Held(uid, WEB[4], whom=whom)
+        return ""
+    except OSError as e:
+        return __import__("errno").errorcode.get(e.errno, "timeout")
+
+
 @case("L2")
 def log_to_show():
     reload(CONF)

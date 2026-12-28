@@ -392,6 +392,36 @@ def netd():
         threading.Thread(target=getaddrinfo, args=(s.accept()[0],), daemon=True).start()
 
 
+TAGS = "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
+
+
+def bpf(command, attr):
+    """bpf(2), attr with 128 bytes."""
+    r = libc.syscall({"x86_64": 321, "aarch64": 280}[os.uname().machine], command, attr, 128)
+    if r < 0:
+        raise OSError(ctypes.get_errno(), "bpf")
+    return r
+
+
+def tags():
+    """The table that netbpfload makes: netd.h."""
+    fd = bpf(0, ctypes.create_string_buffer(struct.pack("5I", 1, 8, 8, 10000, 0), 128))
+    os.makedirs(os.path.dirname(TAGS), exist_ok=True)
+    path = ctypes.create_string_buffer(TAGS.encode())
+    bpf(6, ctypes.create_string_buffer(struct.pack("QI", ctypes.addressof(path), fd), 128))
+    return fd
+
+
+def tag(s, uid):
+    """What TrafficStats.setThreadStatsUid() leads to when a socket is made."""
+    path = ctypes.create_string_buffer(TAGS.encode())
+    fd = bpf(7, ctypes.create_string_buffer(struct.pack("Q", ctypes.addressof(path)), 128))
+    key = ctypes.create_string_buffer(s.getsockopt(socket.SOL_SOCKET, 57, 8))
+    value = ctypes.create_string_buffer(struct.pack("II", uid, 0))
+    bpf(2, ctypes.create_string_buffer(struct.pack("IIQQQ", fd, 0, ctypes.addressof(key), ctypes.addressof(value), 0), 128))
+    os.close(fd)
+
+
 # ---- init ----
 
 PROPERTIES = "/dev/socket/property_service"
@@ -546,10 +576,12 @@ def udp(address, port=443, n=5, connected=False, timeout=5):
 class Held:
     """A connection that stays, of this user."""
 
-    def __init__(self, uid, address, port=443):
+    def __init__(self, uid, address, port=443, whom=0):
         self.s = socket.socket(family(address))
         self.s.settimeout(8)
         os.fchown(self.s.fileno(), uid, -1)
+        if whom:
+            tag(self.s, whom)
         self.s.connect((address, port))
         self.alive()
 
@@ -665,10 +697,11 @@ def begin():
     sh(f"ip2 -n net addr add {PUBLIC}/32 dev lo")
     enter("phone")
     for name, value in (("ipv4/conf/all/rp_filter", "0"), ("ipv4/conf/default/rp_filter", "0"), ("ipv4/conf/lo/rp_filter", "0"), ("ipv4/tcp_fwmark_accept", "1"),
-                        ("ipv4/fwmark_reflect", "1"), ("ipv6/fwmark_reflect", "1")):
+                        ("ipv4/ping_group_range", "0 2147483647"), ("ipv4/fwmark_reflect", "1"), ("ipv6/fwmark_reflect", "1")):
         sysctl(name, value)
     rules()
     daemon(network)
     daemon(netd)
+    tags()
     daemon(init)
     wait_for("init", lambda: os.path.exists(PROPERTIES))

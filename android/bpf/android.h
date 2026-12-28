@@ -31,6 +31,20 @@
 #define WHO(uid) (1ull << 32 | (uid))
 #define WHO_UID(who) ((__u32)(who))
 
+/* netd notes for a socket whose traffic it is, which an app of the system says if it
+ * acts for another one: setThreadStatsUid() of TrafficStats. It says so of its own
+ * queries as well, with a number of the system's. UidTagValue, COOKIE_UID_MAP_SIZE
+ * and AID_MEDIA, whose downloads are such: netd.h, android_filesystem_config.h.
+ */
+#define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
+#define TAGS_MAX 10000
+#define FIRST_APP 10000
+#define MEDIA 1013
+struct tag {
+	__u32 uid;
+	__u32 tag;
+};
+
 /* besides the outbounds: the relay for DNS */
 #define OUT_RELAY OUT_MAX
 /* in the table of the sockets: of each outbound and of the relay, by protocol */
@@ -69,7 +83,9 @@ struct flow_choice {
 	__u64 cookie;
 	__u32 config;
 	__u32 uid;
-	__u32 seen; /* seconds since boot */
+	__u32 for_uid; /* 0: it does not say for whom */
+	__u32 began; /* seconds since the phone started, those asleep as well */
+	__u32 seen;
 	__u16 rule; /* RULE_MAX: none was asked */
 	__u8 out;
 	__u8 pad;
@@ -122,6 +138,6 @@ struct ending {
 /* the processes that it is noted of; the client is a child of the daemon */
 enum { ENDING_SERVICE, ENDING_DAEMON, ENDING_OF };
 
-#define ANDROID_ABI (ABI << 8 | 4)
+#define ANDROID_ABI (ABI << 8 | 5)
 
 #endif

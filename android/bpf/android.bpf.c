@@ -30,6 +30,14 @@
 struct uid_range ranges[RANGES_MAX];
 __u32 nranges;
 
+/* The first rules that look at nothing but who sends. If one of them closes the
+ * network to an app, that holds for whatever the app sends, also for what else is
+ * not judged. 0 if none of them does.
+ */
+__u32 nfirst;
+/* by which outbound leaves what a rule with lan-only lets through */
+__u8 to_lan;
+
 /* Every connection that was there before has been looked at: one that nothing is
  * known of began elsewhere.
  */
@@ -96,6 +104,13 @@ struct {
 	__type(value, struct before);
 } before SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, TAGS_MAX);
+	__type(key, __u64);
+	__type(value, struct tag);
+} tags SEC(".maps");
+
 extern int bpf_sock_destroy(struct sock_common *sock) __ksym;
 
 /* ---- who, and where to ---- */
@@ -107,7 +122,10 @@ static __always_inline __u32 app_of(__u32 uid)
 	return id >= FIRST_SANDBOX && id <= LAST_SANDBOX ? uid - SANDBOX : uid;
 }
 
-static __noinline __u64 uid_bits(__u32 uid)
+/* As any function that is not static the verifier looks at it, and at those below that
+ * are none, once and not again for every call.
+ */
+__weak __noinline __u64 uid_bits(__u32 uid)
 {
 	__u32 id = uid % PER_USER, i;
 	__u64 bits = 0, *more;
@@ -125,6 +143,75 @@ static __noinline __u64 uid_bits(__u32 uid)
 	if (more)
 		bits |= *more;
 	return bits;
+}
+
+/* For which app one of the system's has made this socket, 0 if it does not say. */
+__weak __noinline __u32 for_whom(__u64 cookie, __u32 uid)
+{
+	struct tag *t = bpf_map_lookup_elem(&tags, &cookie);
+	__u32 whom;
+
+	if (!t || (uid % PER_USER < FIRST_APP && uid % PER_USER != MEDIA))
+		return 0;
+	whom = app_of(t->uid);
+	return whom % PER_USER < FIRST_APP || whom == uid ? 0 : whom;
+}
+
+/* the rule that closes the network to this app, or RULE_MAX */
+__weak __noinline __u32 closes(__u32 uid)
+{
+	__u64 bits;
+	__u32 i;
+
+	if (!nfirst)
+		return RULE_MAX;
+	bits = uid_bits(uid);
+	for (i = 0; i < RULE_MAX; i++) {
+		if (i >= nfirst)
+			break;
+		if ((bits & routes[i].match) == routes[i].match)
+			return routes[i].out == OUT_REJECT ||
+					       routes[i].out == OUT_LAN_ONLY ?
+				       i :
+				       RULE_MAX;
+	}
+	return RULE_MAX;
+}
+
+/* The same for who sends and for whom: the one that lets through less. */
+__weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid)
+{
+	__u32 rule = closes(uid), other;
+
+	if (!for_uid || (rule < RULE_MAX && out_of(rule) == OUT_REJECT))
+		return rule;
+	other = closes(for_uid);
+	return other < RULE_MAX ? other : rule;
+}
+
+/* RFC 1918 and RFC 4193 */
+static __always_inline bool in_lan(const struct ip *ip)
+{
+	__u32 top;
+
+	if (!is_v4(ip))
+		return bpf_ntohl(ip->a[0]) >> 25 == 0xfc >> 1;
+	top = bpf_ntohl(ip->a[3]);
+	return top >> 24 == 10 || top >> 20 == 0xac1 || top >> 16 == 0xc0a8;
+}
+
+/* What such a rule makes of it. A resolver in the LAN asks others outside, so it is
+ * not for who is to stay inside.
+ */
+static __noinline __u8 closed(__u32 rule, const struct flow_key *key)
+{
+	bool asks = key->dport == bpf_htons(53) || key->dport == bpf_htons(853);
+
+	return out_of(rule) == OUT_LAN_ONLY && !asks &&
+			       (in_lan(&key->daddr) ||
+				addr_is_local(&key->daddr)) ?
+		       to_lan :
+		       OUT_REJECT;
 }
 
 static __always_inline bool by_client(__u32 uid)
@@ -147,14 +234,19 @@ static __always_inline __u8 way_of(__u8 out)
  * conditions on what it begins with that hold.
  */
 static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
-			      __u64 content, __u8 *out)
+			      __u32 for_uid, __u64 content, __u8 *out)
 {
 	static const struct program none;
-	__u64 matched =
+	__u32 rule = closes_either(uid, for_uid);
+	__u64 matched;
+
+	if (rule < RULE_MAX) {
+		*out = closed(rule, key);
+		return rule;
+	}
+	matched =
 		uid_bits(uid) | content |
 		dst_bits(&key->daddr, key->dport, key->proto, WHO(uid), &none);
-	__u32 rule;
-
 	if (hijacks(matched)) {
 		*out = OUT_RELAY;
 		return RULE_MAX;
@@ -164,20 +256,19 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 	return rule;
 }
 
-static __always_inline bool note(struct __sk_buff *skb,
-				 const struct flow_key *key, __u32 uid,
-				 __u32 rule, __u8 out)
+static __always_inline __u32 since_start(void)
 {
-	struct flow_choice f = {
-		.cookie = bpf_get_socket_cookie(skb),
-		.config = cfg.id,
-		.uid = uid,
-		.seen = seconds(),
-		.rule = rule,
-		.out = out,
-	};
+	return bpf_ktime_get_boot_ns() / 1000000000;
+}
 
-	if (!bpf_map_update_elem(&flows, key, &f, BPF_ANY))
+/* f: with all but the time */
+static __always_inline bool note(const struct flow_key *key,
+				 struct flow_choice *f)
+{
+	f->config = cfg.id;
+	f->began = since_start();
+	f->seen = f->began;
+	if (!bpf_map_update_elem(&flows, key, f, BPF_ANY))
 		return true;
 	count(STAT_INSERT_FAILED);
 	return false;
@@ -185,42 +276,37 @@ static __always_inline bool note(struct __sk_buff *skb,
 
 /* ---- what becomes of a packet ---- */
 
-/* Puts it behind an Ethernet header, as lo has them. */
-static __noinline bool frame(struct __sk_buff *skb, struct pkt *p)
+/* Puts it behind the Ethernet header with which it comes in again. By which interface
+ * is returned, 0 if that fails: lo, but a link-local address is one of its link.
+ */
+static __noinline __u32 frame(struct __sk_buff *skb, struct pkt *p)
 {
-	struct ethhdr eth = { .h_proto = skb->protocol };
+	struct ethhdr eth = {};
+	__u32 to = LOOPBACK_IFINDEX;
 
-	if (!p->l3) {
+	if (p->l3 && link_local(&p->key.daddr)) {
+		if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)))
+			return 0;
+		__builtin_memcpy(eth.h_dest, eth.h_source, ETH_ALEN);
+		to = skb->ifindex;
+	} else if (!p->l3) {
 		if (bpf_skb_change_head(skb, ETH_HLEN, 0))
-			return false;
+			return 0;
 		p->l3 += ETH_HLEN;
 		p->l4 += ETH_HLEN;
 	}
-	return !bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0);
-}
-
-/* A link-local address is one of its link, so there it comes back from. */
-static __noinline int turn_back_there(struct __sk_buff *skb)
-{
-	struct ethhdr eth;
-
-	if (bpf_skb_load_bytes(skb, 0, &eth, sizeof(eth)))
-		return TCX_DROP;
-	__builtin_memcpy(eth.h_dest, eth.h_source, ETH_ALEN);
-	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0))
-		return TCX_DROP;
-	skb->mark |= MARK;
-	return bpf_redirect(skb->ifindex, BPF_F_INGRESS);
+	eth.h_proto = skb->protocol;
+	return bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0) ? 0 : to;
 }
 
 static __always_inline int turn_back(struct __sk_buff *skb, struct pkt *p)
 {
-	if (link_local(&p->key.daddr))
-		return turn_back_there(skb);
-	if (!frame(skb, p))
+	__u32 to = frame(skb, p);
+
+	if (!to)
 		return TCX_DROP;
 	skb->mark |= MARK;
-	return bpf_redirect(LOOPBACK_IFINDEX, BPF_F_INGRESS);
+	return bpf_redirect(to, BPF_F_INGRESS);
 }
 
 /* The app hears at once that its packet goes nowhere, in the name of where it was
@@ -229,12 +315,27 @@ static __always_inline int turn_back(struct __sk_buff *skb, struct pkt *p)
 static __noinline int refuse(struct __sk_buff *skb, struct pkt *p, int kind)
 {
 	struct ip own = p->key.daddr;
+	__u32 to;
 
-	if (!answerable(skb, p) || !frame(skb, p) ||
-	    !(resets(p, kind) ? reset(skb, p) :
-				port_unreachable(skb, p, &own, false)))
+	if (!answerable(skb, p))
 		return TCX_DROP;
-	return bpf_redirect(LOOPBACK_IFINDEX, BPF_F_INGRESS);
+	to = frame(skb, p);
+	if (!to || !(resets(p, kind) ? reset(skb, p) :
+				       port_unreachable(skb, p, &own, false)))
+		return TCX_DROP;
+	return bpf_redirect(to, BPF_F_INGRESS);
+}
+
+/* Whether the network is closed to who sends this: asked of what is not judged. */
+static __noinline bool shut(struct __sk_buff *skb, const struct pkt *p,
+			    __u32 uid)
+{
+	__u32 rule;
+
+	if (!nfirst)
+		return false;
+	rule = closes_either(uid, for_whom(bpf_get_socket_cookie(skb), uid));
+	return rule < RULE_MAX && closed(rule, &p->key) == OUT_REJECT;
 }
 
 static __always_inline int pass(struct __sk_buff *skb)
@@ -354,8 +455,12 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 			       struct bpf_sock *sk, __u32 uid)
 {
 	struct choice c = { .config = cfg.id }, *there = NULL;
-	__u32 rule = RULE_MAX;
+	struct flow_choice f = { .cookie = bpf_get_socket_cookie(skb),
+				 .uid = uid };
 	__u8 out;
+
+	f.rule = RULE_MAX;
+	f.for_uid = for_whom(f.cookie, uid);
 
 	if (sk)
 		there = bpf_sk_storage_get(&choices, sk, NULL, 0);
@@ -363,8 +468,9 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		c.forced = there->forced;
 		out = c.forced - 1;
 	} else {
-		rule = judge(&p->key, uid, 0, &out);
+		f.rule = judge(&p->key, uid, f.for_uid, 0, &out);
 	}
+	f.out = out;
 	c.way = way_of(out);
 	c.out = out;
 	if (out == OUT_RELAY && !note_asker(skb, p, uid)) {
@@ -378,7 +484,7 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		count(STAT_NO_STORAGE);
 		return TCX_DROP;
 	}
-	if (!note(skb, &p->key, uid, rule, out))
+	if (!note(&p->key, &f))
 		return TCX_DROP;
 	return send(skb, p, PKT_WHOLE, out);
 }
@@ -396,7 +502,8 @@ static __noinline int tcp(struct __sk_buff *skb, struct pkt *p, __u32 uid)
 	if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN)
 		return connects(skb, p, sk, uid);
 	if (flags & TCP_SYN)
-		return pass(skb);
+		return shut(skb, p, uid) ? refuse(skb, p, PKT_WHOLE) :
+					   pass(skb);
 	if (sk)
 		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (c)
@@ -414,10 +521,11 @@ static __noinline int tcp(struct __sk_buff *skb, struct pkt *p, __u32 uid)
 static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 			  __u32 uid)
 {
-	__u64 cookie = bpf_get_socket_cookie(skb);
+	struct flow_choice *f, made = { .cookie = bpf_get_socket_cookie(skb),
+					.uid = uid,
+					.rule = RULE_MAX };
 	struct bpf_sock *sk = skb->sk;
-	struct flow_choice *f;
-	__u32 now = seconds(), rule = RULE_MAX;
+	__u32 now = since_start();
 	struct choice *c;
 	__u8 out;
 
@@ -430,18 +538,21 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 	    sk->src_port != bpf_ntohs(p->key.sport))
 		return send(skb, p, kind, OUT_LOCAL);
 	f = bpf_map_lookup_elem(&flows, &p->key);
-	if (f && f->cookie == cookie && f->config == cfg.id && f->uid == uid &&
-	    now - f->seen <= UDP_IDLE) {
+	if (f && f->cookie == made.cookie && f->config == cfg.id &&
+	    f->uid == uid && now - f->seen <= UDP_IDLE) {
 		out = f->out;
 		if (f->seen != now)
 			f->seen = now;
 	} else {
+		made.for_uid = for_whom(made.cookie, uid);
 		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
 		if (c && c->forced)
 			out = c->forced - 1;
 		else
-			rule = judge(&p->key, uid, content_bits(skb, p), &out);
-		if (!note(skb, &p->key, uid, rule, out))
+			made.rule = judge(&p->key, uid, made.for_uid,
+					  content_bits(skb, p), &out);
+		made.out = out;
+		if (!note(&p->key, &made))
 			return TCX_DROP;
 	}
 	if (out == OUT_RELAY && !note_asker(skb, p, uid)) {
@@ -497,9 +608,12 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 		count(STAT_MALFORMED);
 		return TCX_DROP;
 	}
-	if (kind == PKT_OTHER)
-		return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
 	uid = app_of(bpf_get_socket_uid(skb));
+	if (kind == PKT_OTHER) {
+		if (shut(skb, &p, uid))
+			return refuse(skb, &p, kind);
+		return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
+	}
 	/* It speaks to its server from here, and to an app in the name of others: if
 	 * the app's address has gone, that finds its way out.
 	 */
@@ -508,8 +622,11 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 			       pass(skb) :
 			       TCX_DROP;
 	if (addr_is_local(&p.key.daddr) &&
-	    (kind == PKT_REST || !l3 || !asks_router(&p.key, uid)))
-		return pass(skb);
+	    (kind == PKT_REST || !l3 || !asks_router(&p.key, uid))) {
+		if (!shut(skb, &p, uid))
+			return pass(skb);
+		return kind == PKT_REST ? TCX_DROP : refuse(skb, &p, kind);
+	}
 	if (kind == PKT_REST)
 		return fragment(skb, &p);
 	if (p.key.proto == IPPROTO_TCP)
@@ -557,7 +674,7 @@ int to_socket(struct bpf_sk_lookup *ctx)
 		map4(&key.saddr, remote4);
 		map4(&key.daddr, local4);
 	}
-	/* see turn_back_there() */
+	/* see frame() */
 	there = link_local(&key.daddr);
 	if (there ? ctx->ingress_ifindex == LOOPBACK_IFINDEX :
 		    ctx->ingress_ifindex != LOOPBACK_IFINDEX ||
@@ -634,10 +751,15 @@ int client_tcp(struct bpf_iter__tcp *ctx)
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
+typedef struct {
+	__s64 counter;
+} atomic64_t;
+
 struct sock_common___other_end {
 	__be32 skc_daddr;
 	__be16 skc_dport;
 	struct in6_addr skc_v6_daddr;
+	atomic64_t skc_cookie;
 };
 #pragma clang attribute pop
 
@@ -658,6 +780,32 @@ static __always_inline void other_end(struct flow_key *key,
 	key->proto = IPPROTO_TCP;
 }
 
+static __always_inline __u32 for_whom_sock(struct sock_common *skc, __u32 uid)
+{
+	struct sock_common___other_end *there = (void *)skc;
+
+	return for_whom(there->skc_cookie.counter, uid);
+}
+
+/* What others began ends if the network is closed to the app now. */
+static __always_inline void end_closed(struct sock_common *skc,
+				       const struct flow_key *key, __u32 uid)
+{
+	__u32 rule = closes_either(uid, for_whom_sock(skc, uid));
+
+	if (rule < RULE_MAX && !addr_is_local(&key->daddr) &&
+	    closed(rule, key) == OUT_REJECT)
+		bpf_sock_destroy(skc);
+}
+
+/* Also if that is not known: nothing has come yet from who began it. */
+static __always_inline bool on_uplink(struct tcp_sock *sk)
+{
+	__u32 ifindex = sk->inet_conn.icsk_inet.sk.sk_rx_dst_ifindex;
+
+	return !ifindex || bpf_map_lookup_elem(&uplinks, &ifindex);
+}
+
 /* Those that listen come first. A connection to a port of theirs was begun by the
  * other end. One of this device's that is not to leave as it is, or that did not
  * by the configuration before, ends here: its app connects again.
@@ -667,7 +815,7 @@ int settle(struct bpf_iter__tcp *ctx)
 {
 	struct choice now = { .config = cfg.id }, *was;
 	struct sock_common *skc = ctx->sk_common;
-	__u32 uid = app_of(ctx->uid), ifindex;
+	__u32 uid = app_of(ctx->uid);
 	struct tcp_sock *sk;
 	struct flow_key key;
 	__u16 port;
@@ -687,20 +835,24 @@ int settle(struct bpf_iter__tcp *ctx)
 	if (!sk)
 		return 0;
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
-	if (was && (was->config == cfg.id || was->way == CHOICE_INBOUND))
+	if (was && was->config == cfg.id)
 		return 0;
+	if (was && was->way == CHOICE_INBOUND) {
+		other_end(&key, skc);
+		end_closed(skc, &key, uid);
+		return 0;
+	}
 	/* until it is answered, where it leaves is not to be seen */
-	ifindex = sk->inet_conn.icsk_inet.sk.sk_rx_dst_ifindex;
-	if (!was && skc->skc_state != TCP_SYN_SENT &&
-	    !bpf_map_lookup_elem(&uplinks, &ifindex))
+	if (!was && skc->skc_state != TCP_SYN_SENT && !on_uplink(sk))
 		return 0;
 	other_end(&key, skc);
 	if (addr_is_local(&key.daddr))
 		return 0;
 	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
 		now.way = CHOICE_INBOUND;
+		end_closed(skc, &key, uid);
 	} else {
-		judge(&key, uid, 0, &out);
+		judge(&key, uid, for_whom_sock(skc, uid), 0, &out);
 		now.way = way_of(out);
 		now.out = out;
 	}
@@ -714,6 +866,14 @@ int settle(struct bpf_iter__tcp *ctx)
 	return 0;
 }
 
+static __noinline bool has_changed(__u32 uid)
+{
+	__u32 all = CHANGED_ALL(uid % PER_USER), one = CHANGED_ONE(uid);
+
+	return bpf_map_lookup_elem(&changed, &all) ||
+	       bpf_map_lookup_elem(&changed, &one);
+}
+
 /* The rules are the same, but some apps meet other conditions than before. Only what
  * is theirs is looked at, and of it only that ends which would leave otherwise now:
  * the client is the same, so what goes by it can go on.
@@ -722,25 +882,31 @@ SEC("iter/tcp")
 int settle_apps(struct bpf_iter__tcp *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
-	__u32 uid = app_of(ctx->uid), all, one = CHANGED_ONE(uid);
+	__u32 uid = app_of(ctx->uid), for_uid;
 	struct flow_key key;
 	struct tcp_sock *sk;
 	struct choice *was;
 	__u8 out;
 
-	all = CHANGED_ALL(uid % PER_USER);
-	if (!skc || (!bpf_map_lookup_elem(&changed, &all) &&
-		     !bpf_map_lookup_elem(&changed, &one)))
+	if (!skc)
+		return 0;
+	for_uid = for_whom_sock(skc, uid);
+	if (!has_changed(uid) && (!for_uid || !has_changed(for_uid)))
 		return 0;
 	sk = bpf_skc_to_tcp_sock(skc);
 	if (!sk)
 		return 0;
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
-	if (!was || was->way == CHOICE_INBOUND || was->forced ||
-	    was->out == OUT_RELAY)
-		return 0;
 	other_end(&key, skc);
-	judge(&key, uid, 0, &out);
+	/* nothing is known of one that others began and the app has not answered */
+	if (!was || was->way == CHOICE_INBOUND) {
+		if (was || on_uplink(sk))
+			end_closed(skc, &key, uid);
+		return 0;
+	}
+	if (was->forced || was->out == OUT_RELAY)
+		return 0;
+	judge(&key, uid, for_uid, 0, &out);
 	if (out != was->out)
 		bpf_sock_destroy(skc);
 	return 0;

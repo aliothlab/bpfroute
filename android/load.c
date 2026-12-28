@@ -143,6 +143,77 @@ static void leave_out(void)
 		bpf_map__set_autocreate(maps[i], false);
 }
 
+/* the conditions that are on who sends alone */
+static __u64 who_bits(const struct conf *c)
+{
+	__u64 bits = 0;
+	size_t i;
+
+	for (i = 0; i < c->nuids; i++)
+		bits |= c->uids[i].bits;
+	for (i = 0; i < c->nranges; i++)
+		bits |= c->ranges[i].bits;
+	for (i = 0; i < c->napps; i++)
+		bits |= c->apps[i].bits;
+	for (i = 0; i < c->napp_sets; i++)
+		bits |= c->app_sets[i].bits;
+	return bits;
+}
+
+/* The first rules that ask nothing else. closing: up to the last of them that closes
+ * the network, or 0.
+ */
+static int first_rules(const struct conf *c, int *closing)
+{
+	__u64 who = who_bits(c);
+	int i;
+
+	*closing = 0;
+	for (i = 0; i < c->nroutes; i++) {
+		if (!c->routes[i].match || c->routes[i].match & ~who)
+			break;
+		if (c->routes[i].out == OUT_REJECT ||
+		    c->routes[i].out == OUT_LAN_ONLY)
+			*closing = i + 1;
+	}
+	return i;
+}
+
+void prog_check_rules(const struct conf *c)
+{
+	int closing, i = first_rules(c, &closing);
+
+	for (; i < c->nroutes; i++)
+		if (c->routes[i].out == OUT_LAN_ONLY)
+			die("%s: a rule with lan-only takes only app() and uid(), and stands above all others",
+			    c->route_text[i]);
+}
+
+static void fill_first(void)
+{
+	int closing, i;
+
+	first_rules(conf, &closing);
+	skel->bss->nfirst = closing;
+	for (i = 0; i < conf->nouts && conf->outs[i].port; i++)
+		;
+	skel->bss->to_lan = i < conf->nouts ? i : OUT_LOCAL;
+}
+
+/* Android has that table, or it is empty. */
+static void open_tags(void)
+{
+	LIBBPF_OPTS(bpf_obj_get_opts, opts, .file_flags = BPF_F_RDONLY);
+	int fd = bpf_obj_get_opts(TAGS, &opts);
+
+	if (fd < 0 || bpf_map__reuse_fd(skel->maps.tags, fd))
+		pr_warn(TAGS
+			": %s, for whom the apps of the system connect is not known",
+			strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
 static void fill_ranges(void)
 {
 	size_t i;
@@ -219,6 +290,7 @@ void prog_load(struct conf *c)
 	set_size(skel->maps.by_uid, APPS_MAX);
 	set_size(skel->maps.proxy_socks, SOCKETS);
 	leave_out();
+	open_tags();
 	if (bpfroute_bpf__load(skel))
 		die("BPF program load failed: %s", strerror(errno));
 	bpf_object__for_each_program(prog, skel->obj)
@@ -229,6 +301,7 @@ void prog_load(struct conf *c)
 	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
 	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
 	fill_ranges();
+	fill_first();
 	fill_outbounds();
 	records_init(&(struct record_maps){
 		.domains = bpf_map__fd(skel->maps.domains),

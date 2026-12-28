@@ -12,6 +12,10 @@
 void prog_check_kernel(void);
 /* whether programs of a run before decide now */
 bool prog_attached(void);
+/* Ends the program with the rule that is wrong if one with lan-only is not among the
+ * first, which ask only who sends.
+ */
+void prog_check_rules(const struct conf *c);
 /* The prefixes of c are gone afterwards. */
 void prog_load(struct conf *c);
 void prog_attach(void (*changed)(void));

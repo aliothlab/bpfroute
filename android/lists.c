@@ -31,6 +31,13 @@ static void show_app(void *ctx, const struct app_bits *app)
 	free(app->name);
 }
 
+static const char *target_name(const struct conf *c, __u8 out)
+{
+	return out == OUT_REJECT   ? "reject" :
+	       out == OUT_LAN_ONLY ? "lan-only" :
+				     c->outs[out].name;
+}
+
 void lists_show(const struct conf *c)
 {
 	const struct app_set *set;
@@ -41,7 +48,7 @@ void lists_show(const struct conf *c)
 		for (i = 0; i < c->nroutes; i++)
 			if (c->routes[i].match & set->bits)
 				printf("rule\t%s\t%s\t%s\n", set->name,
-				       c->outs[c->routes[i].out].name,
+				       target_name(c, c->routes[i].out),
 				       c->route_text[i]);
 		if (!apps_in(set, show_app, (void *)set))
 			die("%s: %s", set->file, strerror(errno));

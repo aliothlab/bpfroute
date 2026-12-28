@@ -50,7 +50,7 @@ static struct flows read_flows(void (*each)(void *ctx, const void *k,
 	struct flows flows = { .names = pin_open("config/outbound_names") };
 	struct timespec now;
 
-	clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+	clock_gettime(CLOCK_BOOTTIME, &now);
 	flows.now = now.tv_sec;
 	if (!entries_each(pin_open("config/flows"), sizeof(struct flow_key),
 			  sizeof(struct flow_choice), each, &flows))
