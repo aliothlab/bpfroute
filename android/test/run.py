@@ -899,7 +899,7 @@ def page_of_the_module():
     ok("K11", "there is a page and no button that does something at once", os.path.exists(MODULE + "/webroot/index.html") and not os.path.exists(MODULE + "/action.sh"))
     old, stays = parts(), Held(PROXIED, WEB[4])
     said = [does("app state"), does("app language")]
-    ok("K11", "to look at it changes nothing", [r.returncode for r in said] == [0, 0] and json.loads(said[0].stdout)["run"] == "on" and parts() == old and stays.alive(), said)
+    ok("K11", "to look at it changes nothing", [r.returncode for r in said] == [0, 0] and [json.loads(l)["t"] for l in said[0].stdout.splitlines()] == ["state", "troubles"] and json.loads(said[0].stdout.splitlines()[0])["run"] == "on" and parts() == old and stays.alive(), said)
     r = does("app stop")
     ok("K11", "off by one press", r.returncode == 0 and not left() and state()["run"] == "off", (r, left()))
     r = does("app start")
@@ -1783,6 +1783,61 @@ def renewed():
     ok("G10", "the file before is kept", open(HOME + "/bpfroute.conf.old").read() == old)
 
 
+@case("G11")
+def troubles():
+    ok("G11", "it runs", managed())
+    said = lambda: asked("state")[1][1]
+    none = {"t": "troubles", "apps": []}
+    ok("G11", "no app has any", said() == none, said())
+    follow = Follow("state", "--follow")
+    follow.has(lambda l: l["t"] == "troubles")
+    seen = lambda uid: [a for a in said()["apps"] if a["uid"] == uid]
+    query(SECOND, "near.example", net=UP)
+
+    def asks(address, port):
+        s = socket.create_connection((address, port), 5)
+        s.sendall(b"hello")
+        return s.recv(99).decode()
+
+    def fails(uid, address, port=444):
+        """Nobody is there, and the server says so by its end, while others have an answer."""
+        got = app(uid, asks, address, port)
+        app(PROXIED, tcp, WEB[4])
+        time.sleep(1.1)
+        return got
+
+    got = [fails(SECOND, NEAR[4]) for _ in range(4)]
+    ok("G11", "one place that does not answer is not said", all(not g or g.startswith("error") for g in got) and not seen(SECOND), (got, said()))
+    fails(SECOND, WEB[4])
+    began = int(time.time())
+    fails(SECOND, NEAR[4])
+    now = seen(SECOND)
+    ok("G11", "several are, with how many, since when and the last name", len(now) == 1 and now[0]["count"] >= 5 and began - 60 < now[0]["since"] <= began and now[0]["name"] == "near.example", (now, said()))
+    ok("G11", "nobody else is", [a["uid"] for a in said()["apps"]] == [SECOND], said())
+    ok("G11", "who follows hears it", follow.has(lambda l: l["t"] == "troubles" and [a["uid"] for a in l["apps"]] == [SECOND]), follow.lines)
+    app(SECOND, tcp, WEB[4])
+    ok("G11", "one answer, and it is over", wait_for("none", lambda: said() == none, 5) and follow.has(lambda l: l is follow.lines[-1] and l == none), (said(), follow.lines))
+    for _ in range(2):
+        fails(SECOND, NEAR[4])
+        fails(SECOND, WEB[4])
+    ok("G11", "again", wait_for("it", lambda: seen(SECOND), 5), said())
+    routes("direct com.example.second@0")
+    ok("G11", "it is over too if the app goes another way", said() == none, said())
+    routes()
+
+    server.kill()
+    server.wait()
+    for _ in range(4):
+        for a in (NEAR[4], WEB[4]):
+            app(PROXIED, tcp, a, 443, 5, 2)
+    ok("G11", "the server is what is wrong: no app is said", said() == none, said())
+    serve()
+    ok("G11", "nor when it is back", usable() and said() == none, said())
+    asked("stop")
+    ok("G11", "nor once it is off", said() == none and follow.has(lambda l: l["t"] == "state" and l["run"] == "off"))
+    follow.close()
+
+
 @case("G2")
 def adopted():
     clean(PHONE)
@@ -2047,27 +2102,42 @@ def activity():
     ok("G8", "nothing of this program and no query", not find(first, uid=CLIENT_UID) and not find(first, dport=53) and not find(first, dst=SERVER[6]), first)
 
     new = lambda **want: follow.has(lambda l: bool(find([l], **want)) and l["id"] > max(x.get("id", 0) for x in first), 5)
+    of_refused = lambda **want: follow.has(lambda l: l["t"] == "refused" and all(l[k] == v for k, v in want.items()), 5)
     app(10126, tcp, WEB[4])
-    l = new(uid=10126)
-    ok("G8", "one that is refused is there, and over", l and l["out"] == 254 and l["rule"] == 1 and abs(ended(l)["ts"] - time.time()) < 5, l)
+    l = of_refused(uid=10126)
+    ok("G8", "what is refused is there", l and l["out"] == 254 and l["rule"] == 1 and l["gen"] == gen and l["count"] == 1 and (l["proto"], l["dst"], l["dport"]) == ("tcp", WEB[4], 443) and abs(l["ts"] - time.time()) < 5 and l["last"] == l["ts"], l)
+    for _ in range(300):
+        app(10126, tcp, WEB[4])
+    app(10126, asks, WEB[4])
+    again = of_refused(uid=10126, count=301)
+    ok("G8", "the same again and again is one, which counts", again and again["id"] == l["id"] and again["ts"] == l["ts"] and again["last"] >= l["last"] and len([x for x in follow.lines if x["t"] == "refused" and x["dport"] == 443 and x["proto"] == "tcp"]) < 20, (again, follow.lines[-3:]))
+    ok("G8", "a datagram is another one", of_refused(uid=10126, proto="udp", count=1), follow.lines[-3:])
+    ok("G8", "nothing of it is a flow", not new(uid=10126))
     before.s.close()
     l = ended(live[0])
     ok("G8", "the open one ends when it does", l and abs(l["ts"] - time.time()) < 5, l)
 
-    def of_system():
-        libc.prctl(15, b"dl.worker", 0, 0, 0)
-        return tcp(WEB[4], 80)
-    whole = lambda: app(1000, of_system)
+    def and_stays(f, *args):
+        got = f(*args)
+        time.sleep(2.5)
+        return got
+    whole = lambda: app(ITSELF, tcp, WEB[4], 80)
+    with open("/proc/self/cmdline") as f:
+        name = f.read().split("\0")[0]
+    for uid, f, port in ((ITSELF, tcp, 80), (10130, tcp, 80), (10130, udp, 853)):
+        app(uid, and_stays, f, WEB[4], port)
+        l = new(uid=uid, dport=port)
+        ok("G8", f"which process it is, of user {uid}, {f.__name__}", l and l["process"] == name and l["for_uid"] is None and l["out"] == 1, l)
     whole()
-    l = new(uid=1000, dport=80)
-    ok("G8", "of a part of the system it is said which", l and l["comm"] == "dl.worker" and l["for_uid"] is None and l["out"] == 1, l)
+    l = new(uid=ITSELF, dport=80, process=None)
+    ok("G8", "one that has gone has no name", l, follow.lines[-3:])
     held = Held(SECOND, WEB[4], whom=PROXIED)
     l = new(uid=SECOND)
-    ok("G8", "for whom another app connects", l and l["for_uid"] == PROXIED and l["comm"] is None and l["out"] == 1, l)
+    ok("G8", "for whom another app connects", l and l["for_uid"] == PROXIED and l["process"] is None and l["out"] == 1, l)
     routes("block com.example.second@0", "direct com.tencent.mm@0")
     ok("G8", "ended by a change it is over", ended(l), l)
     app(SECOND, tcp, NEAR[4])
-    l = new(uid=SECOND, dst=NEAR[4])
+    l = of_refused(uid=SECOND, dst=NEAR[4])
     ok("G8", "after it the rules have another number", l and l["gen"] == asked("rules")[1][0]["gen"] != gen and l["rule"] == 1, l)
 
     n = len(follow.lines)
@@ -2075,7 +2145,7 @@ def activity():
     time.sleep(1.2)
     app(WECHAT, tcp, NEAR[4], 80)
     other = Follow("flows", "--follow")
-    ok("G8", "cleared, only what comes after is shown", other.has(lambda l: l["t"] == "now") and {l["dst"] for l in other.lines if l["t"] == "begin"} == {NEAR[4]}, other.lines)
+    ok("G8", "cleared, only what comes after is shown", other.has(lambda l: l["t"] == "now") and {l["dst"] for l in other.lines if l["t"] == "begin"} == {NEAR[4]} and not [l for l in other.lines if l["t"] == "refused"], other.lines)
     ok("G8", "who followed goes on", follow.has(lambda l: l.get("uid") == WECHAT and l["dst"] == NEAR[4]) and len([l for l in follow.lines if l["t"] == "hello"]) == 1, follow.lines[n:])
     ok("G8", "it ends with its input", other.close() == 0)
 
@@ -2086,6 +2156,33 @@ def activity():
     asked("start")
     ok("G8", "and what comes then", follow.has(lambda l: [x["t"] for x in follow.lines].count("hello") == 4, 10), follow.lines[-5:])
     ok("G8", "it ends as well", follow.close() == 0)
+
+
+@case("G12")
+def packages():
+    """The one with the number 10359 is what the app itself is not told of."""
+    at = "/data/app/~~yZ1==/me.weishu.kernelsu-x9Q==/base.apk"
+    write(PACKAGES, """com.example.app 10123 0 /data/user/0/x default none 0 1
+me.weishu.kernelsu 10359 0 /data/user/0/x default:targetSdkVersion=37 3003 0 32767 1 dev.imranr.obtainium
+com.example.second 10125 0 /data/user/0/x default 3002,3003,1015 0 1
+com.example.near 10126 0 /data/user/0/x default 30031,13003 0 1
+""", 0o640)
+    first = lambda path: {"app": "me.weishu.kernelsu", "uid": 10359, "path": path}
+    second = {"app": "com.example.second", "uid": 10125, "path": None}
+    ok("G12", "without an answer of the system there is no path", asked("packages") == (0, [{"t": "packages", "apps": [first(None), second]}]), asked("packages"))
+    # as system_server has it, the other end stays open for longer than the command
+    write("/system/bin/cmd", f"""#!/bin/busybox sh
+[ "$*" = "package list packages -f -U" ] && [ -p /proc/self/fd/1 ] || exit 1
+echo "package:/data/app/other=me.weishu.kernelsu.more uid:10400"
+i=0; while [ $i -lt 900 ]; do echo "package:/product/app/Example$i/Example$i.apk=com.example.of.the.system.n$i uid:1000"; i=$((i + 1)); done
+echo "package:{at}=me.weishu.kernelsu uid:10359,1010359"
+sleep 20 &
+""", 0o755)
+    began = time.monotonic()
+    r = asked("packages")
+    ok("G12", "those that may use the network, each with its file", r == (0, [{"t": "packages", "apps": [first(at), second]}]) and time.monotonic() - began < 5, (r, time.monotonic() - began))
+    os.unlink("/system/bin/cmd")
+    write(PACKAGES, LIST, 0o640)
 
 
 @case("G9")

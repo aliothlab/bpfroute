@@ -673,8 +673,10 @@ static void clear_flows(void)
 	struct timespec t;
 
 	clock_gettime(CLOCK_BOOTTIME, &t);
-	if (prog_there())
-		prog_clear(t.tv_sec);
+	if (!prog_there())
+		return;
+	prog_clear(t.tv_sec);
+	app_refusals_clear();
 }
 
 static void state(void)
@@ -718,6 +720,7 @@ void app_command(char **argv)
 		{ { "stop" }, stop, "app stop" },
 		{ { "hold" }, hold, "app hold" },
 		{ { "rules" }, show_rules, NULL },
+		{ { "packages" }, show_packages, NULL },
 		{ { "flows", "--follow" }, show_app_flows, NULL },
 		{ { "flows", "clear" }, clear_flows, NULL },
 	};

@@ -121,4 +121,5 @@ Android 升级大版本时逐条对照新的源码：
 | 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
 | App 单独设置的语言由 `cmd locale get-app-locales` 给出 | `language.c` | `LocaleManagerShellCommand.java` |
 | 系统语言改变时写入 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |
-| 已安装应用的列表 | `apps.c` | `/data/system/packages.list` |
+| 已安装应用的列表，每行第 6 项是权限组，联网的是 3003 | `apps.c`、`packages.c` | `Settings.java` 的 `writePackageListLPrInternal()` |
+| `cmd package list packages -f -U` 每行的写法 | `packages.c` | `PackageManagerShellCommand.java` |

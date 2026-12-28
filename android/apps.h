@@ -22,6 +22,10 @@ bool apps_in(const struct app_set *set,
  */
 bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
 		    void *ctx);
+/* The same, with the numbers of its groups, "3003,1015" or "none". */
+bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
+			      const char *groups),
+		 void *ctx);
 /* Says which of them are not installed and which share their number with others. */
 void apps_check(const struct conf *c);
 /* What a number stands for, good until the next call. */

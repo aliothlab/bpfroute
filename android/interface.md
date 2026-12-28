@@ -29,6 +29,18 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 - 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，使用代理的应用不能联网。解锁后自己恢复，App 不用做什么。
 - 开关的状态保存下来：用户停止以后，重启手机也不会自己启动。
 
+`state` 后面总有一行 `troubles`：哪些应用经代理的连接得不到回应。`--follow` 时，两行各自在内容变化时再给。
+
+```json
+{"t":"troubles","apps":[{"uid":10342,"since":1798460000,"count":5,"name":"example.com"}]}
+```
+
+- `apps` 是现在的全部，没有时为空数组。没有在运行时也为空。
+- 应用的 TCP 连接发出了数据，对端没有回应任何数据就结束，或者 10 秒没有回应，算一次；同时服务器要回应过别的连接，否则是服务器、网络或密钥的问题，看 `state`，不算在应用头上。连续 3 次、去往至少 2 个地址才列出。
+- 应用经代理收到任何数据，或者它的去向改了，就不再列出。
+- `since` 是第一次的时刻，`name` 是最后一次的域名，不知道时为 `null`。系统替别的应用建立的，算那个应用的。
+- 连接有回应、但应用自己说地区不支持的，这里看不出来。
+
 ## 语言
 
 `bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。模块自己的界面用它；App 不用执行，`app state --follow` 结束时会做同样的检查。
@@ -117,7 +129,7 @@ end
 4. 新的 `begin` 和 `end`。
 
 ```json
-{"t":"begin","id":7,"ts":1798460000,"proto":"tcp","dst":"203.0.113.7","dport":443,"uid":10342,"for_uid":null,"comm":null,"out":1,"rule":6,"gen":305419896,"name":"example.com"}
+{"t":"begin","id":7,"ts":1798460000,"proto":"tcp","dst":"203.0.113.7","dport":443,"uid":10342,"for_uid":null,"process":"com.tencent.mm:push","out":1,"rule":6,"gen":305419896,"name":"example.com"}
 {"t":"end","id":7,"ts":1798460030}
 ```
 
@@ -126,16 +138,38 @@ end
 | `out` | `hello.outs` 里的编号。拒绝也是其中一个，`type` 为 `reject` |
 | `rule` `gen` | `rules` 里的 `n` 和当时的 `gen`。`gen` 和手里的不同时重新读一次 `rules`。规则已经换过、对不上时两个都是 `null` |
 | `for_uid` | 替哪个应用建立的，来自系统的流量标记。没有标记、或者小于 10000 时为 `null` |
-| `comm` | 只在 `uid` 是 1000、页面打开以后开始的 TCP 连接上有，别的为 `null` |
+| `process` | 发出第一个包的进程的完整名称，`/proc/PID/cmdline` 的第一段。内核记下进程号和它启动的时刻，两样都对得上才写；进程已经结束、不是这个应用自己的进程发出的，为 `null` |
 | `name` | 这个应用查询到 `dst` 时用的域名，没有查过为 `null` |
 | `end` 的 `ts` | 打开之前就结束的为 `null` |
 
-- 被拒绝的在 `begin` 后面紧跟 `end`。UDP 沉默 120 秒算结束。
+- UDP 沉默 120 秒算结束。
 - 被接管的 DNS 查询不列出，和 `doc/monitor.md` 一样不列本程序自己的连接。
 - 重新加载以后，`outs` 可能不同，这时再给一次 `hello`，前面的 `id` 全部作废，从头再来一遍。
 - 没有在运行时给 `hello`（`outs` 为空）和 `now`，启动后同样从 `hello` 再来一遍。
 
+被拒绝的不是连接，没有 `begin` 和 `end`。同一个应用去同一个地址和端口的合并成一条：
+
+```json
+{"t":"refused","id":8,"ts":1798460000,"last":1798460030,"count":37,"proto":"udp","dst":"192.168.1.1","dport":53,"uid":10220,"for_uid":null,"process":null,"out":254,"rule":1,"gen":305419896,"name":null}
+```
+
+- `ts` 是第一次，`last` 是最后一次，`count` 是次数。次数增加时，同一个 `id` 的整行再给一次，每秒至多一次：用新的代替旧的。
+- `now` 之前也给，在连接之后。`dport` 是 53 的是 DNS 查询。
+- `out` 不是 `reject` 而是代理的，是仅拦截或密钥读不到时被拒绝的。
+- 至多 4096 条，旧的让位给新的，不影响连接的记录。
+
 `bpfroute app flows clear`：以后不再列出现在已经有的记录，已经建立的连接不断。
+
+## 应用
+
+`bpfroute app packages`，一行：
+
+```json
+{"t":"packages","apps":[{"app":"me.weishu.kernelsu","uid":10359,"path":"/data/app/…/base.apk"}]}
+```
+
+- 有联网权限（`packages.list` 里有 3003 这个组）的全部软件包，`uid` 是主用户的。隐藏类的模块会让 App 自己查不到其中一些。
+- `path` 是它的 APK，任何应用都能读，名称和图标从里面取。来自 `cmd package list packages -f -U`，系统没有回答时为 `null`。
 
 ## 没有 root 或模块时
 

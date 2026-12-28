@@ -39,22 +39,51 @@ struct entry {
 static struct entry *known;
 static size_t nknown;
 
-bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
-		    void *ctx)
+/* NAME UID DEBUGGABLE DIRECTORY SELINUX GROUPS and more: Settings.java. No word of it has
+ * a space in it.
+ */
+bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
+			      const char *groups),
+		 void *ctx)
 {
 	FILE *f = fopen(PACKAGES_DIR "/" PACKAGES, "re");
-	char *line = NULL, name[256];
+	char *line = NULL, name[256], groups[512];
 	size_t size = 0;
 	__u32 uid;
 
 	if (!f)
 		return false;
-	while (getline(&line, &size, f) >= 0)
-		if (sscanf(line, "%255s %u", name, &uid) == 2)
-			each(ctx, name, uid % PER_USER);
+	while (getline(&line, &size, f) >= 0) {
+		*groups = '\0';
+		if (sscanf(line, "%255s %u %*s %*s %*s %511s", name, &uid,
+			   groups) >= 2)
+			each(ctx, name, uid % PER_USER, groups);
+	}
 	free(line);
 	fclose(f);
 	return true;
+}
+
+struct installed {
+	void (*each)(void *ctx, const char *name, __u32 uid);
+	void *ctx;
+};
+
+static void without_groups(void *ctx, const char *name, __u32 uid,
+			   const char *groups)
+{
+	const struct installed *to = ctx;
+
+	(void)groups;
+	to->each(to->ctx, name, uid);
+}
+
+bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
+		    void *ctx)
+{
+	struct installed to = { each, ctx };
+
+	return apps_listed(without_groups, &to);
 }
 
 struct table {

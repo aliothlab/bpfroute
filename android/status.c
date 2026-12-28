@@ -27,6 +27,7 @@
 #include "pin.h"
 #include "rules.h"
 #include "service.h"
+#include "troubles.h"
 #include "unlocked.h"
 #include "bpf/android.h"
 #include "lib/log.h"
@@ -184,11 +185,26 @@ static const struct facts *facts_now(void)
 	return &facts;
 }
 
-void show_state(bool follow)
+static void tell(const struct state *now)
 {
 	static const char *const known[] = {
 		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
 	};
+
+	printf("{\"t\":\"state\",\"v\":1,\"version\":\"" VERSION
+	       "\",\"run\":\"%s\",\"net\":%s,\"server\":",
+	       now->run, known[now->net]);
+	app_string(now->server);
+	fputs(",\"key\":", stdout);
+	app_string(now->key);
+	if (now->since)
+		printf(",\"since\":%lld}\n", now->since);
+	else
+		puts(",\"since\":null}");
+}
+
+void show_state(bool follow)
+{
 	struct state was = {}, now;
 	const struct facts *facts;
 	bool on;
@@ -202,20 +218,11 @@ void show_state(bool follow)
 		now.server = on ? server_state(facts) : NULL;
 		now.net = on ? has_network() : UNKNOWN;
 		now.since = on ? prog_since() : 0;
-		if (same(was.run, now.run) && same(was.key, now.key) &&
-		    same(was.server, now.server) && was.net == now.net &&
-		    was.since == now.since)
-			continue;
+		if (!same(was.run, now.run) || !same(was.key, now.key) ||
+		    !same(was.server, now.server) || was.net != now.net ||
+		    was.since != now.since)
+			tell(&now);
 		was = now;
-		printf("{\"t\":\"state\",\"v\":1,\"version\":\"" VERSION
-		       "\",\"run\":\"%s\",\"net\":%s,\"server\":",
-		       now.run, known[now.net]);
-		app_string(now.server);
-		fputs(",\"key\":", stdout);
-		app_string(now.key);
-		if (now.since)
-			printf(",\"since\":%lld}\n", now.since);
-		else
-			puts(",\"since\":null}");
+		troubles_show(on);
 	} while (follow && app_goes_on());
 }

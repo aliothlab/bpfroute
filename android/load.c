@@ -439,13 +439,13 @@ void prog_attach(void (*changed)(void))
 	pin_program(skel->progs.end_proxied);
 	pin_program(skel->progs.servers_now);
 	pin_program(skel->progs.open_now);
-	pin_program(skel->progs.system_connects);
 	pin_again(skel->maps.outbound_names);
 	pin_again(skel->maps.outbounds);
 	pin_again(skel->maps.domains);
 	pin_again(skel->maps.flows);
+	pin_again(skel->maps.refusals);
 	pin_again(skel->maps.health);
-	pin_again(skel->maps.comms);
+	pin_again(skel->maps.troubles);
 	pin_again(skel->maps.route_texts);
 	pin_again(skel->maps.uplinks);
 	pin_again(skel->maps.in_use);

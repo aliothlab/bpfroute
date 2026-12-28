@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* bpfroute app flows: what the kernel has decided of late, and from then on what is
- * new, by looking once in a while. Nothing is noted for this that is not needed
- * anyway, but for the names of the system's processes: a program notes them for as
- * long as this process runs.
+ * new, by looking once in a while. Nothing is noted for this that is not there anyway.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "flows: " __VA_ARGS__
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +36,13 @@ struct told {
 	bool ended;
 };
 
+/* What was refused, as it was told. */
+struct refused {
+	struct refusal_key key;
+	struct refusal value;
+	__u32 id;
+};
+
 struct tolds {
 	struct told *t;
 	size_t n;
@@ -44,12 +50,12 @@ struct tolds {
 
 static struct {
 	struct in_use in_use;
-	int flows, comms, system;
+	int flows, refusals;
 	struct record_maps names;
 	struct tolds told;
+	struct refused *refused;
+	size_t nrefused;
 	struct rule_lines rules;
-	/* of the outbounds, 0 of one that is no proxy */
-	__u16 ports[OUT_MAX];
 	/* everything that is told from now on is new */
 	bool live;
 } now;
@@ -136,73 +142,125 @@ static __u32 since_start(void)
 	return t.tv_sec;
 }
 
-static long long by_clock(__u32 seconds)
+long long app_clock(__u32 seconds)
 {
 	return (long long)time(NULL) - since_start() + seconds;
 }
 
-static bool refused(const struct flow_choice *f)
-{
-	return f->out == OUT_REJECT ||
-	       (now.in_use.held && f->out < OUT_MAX && now.ports[f->out]);
-}
-
 static bool is_over(const struct told *t, const struct cookies *open)
 {
-	if (refused(&t->choice))
-		return true;
 	if (t->key.proto == IPPROTO_UDP)
 		return since_start() - t->choice.seen > UDP_IDLE;
 	return !bsearch(&t->choice.cookie, open->c, open->n, sizeof(*open->c),
 			by_number);
 }
 
-static void tell_name(const struct told *t)
+struct record_maps app_names_open(void)
 {
-	const struct domain_key key = { .ip = t->key.daddr,
-					.who = WHO(t->choice.uid),
+	return (struct record_maps){
+		.domains = bpf_obj_get(CONFIG_DIR "/domains"),
+		.records = bpf_obj_get(PIN_DIR "/records"),
+		.strings = bpf_obj_get(PIN_DIR "/strings"),
+	};
+}
+
+void app_names_close(struct record_maps *names)
+{
+	int *const fds[] = { &names->domains, &names->records,
+			     &names->strings };
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(fds); i++) {
+		if (*fds[i] > 0)
+			close(*fds[i]);
+		*fds[i] = -1;
+	}
+}
+
+void app_name_of(const struct record_maps *names, __u32 uid,
+		 const struct ip *ip)
+{
+	const struct domain_key key = { .ip = *ip,
+					.who = WHO(uid),
 					.kind = ASKED_BY_PROCESS };
 	struct known_domain known;
 	struct asked asked;
 
-	fputs(",\"name\":", stdout);
-	app_string(published(now.names.domains, &key, &known) &&
-				   record_read(&now.names, &key, known.last,
-					       &asked) ?
-			   asked.name :
-			   NULL);
+	app_string(
+		names->domains >= 0 &&
+				published(names->domains, &key, &known) &&
+				record_read(names, &key, known.last, &asked) ?
+			asked.name :
+			NULL);
 }
 
-static void tell_begin(const struct told *t)
+static bool read_proc(__u32 pid, const char *what, char *text, size_t size)
 {
-	const struct flow_choice *f = &t->choice;
+	char path[32];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof(path), "/proc/%u/%s", pid, what);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	n = fd < 0 ? -1 : read(fd, text, size - 1);
+	if (fd >= 0)
+		close(fd);
+	text[n > 0 ? n : 0] = '\0';
+	return n > 0;
+}
+
+/* The whole name of the process, which of an app begins with its package, or NULL if
+ * it has gone. Its number may be another one's by now, which was started later: that
+ * is the 20th word after the name in brackets, proc_pid_stat(5).
+ */
+static const char *process_of(const struct flow_choice *f)
+{
+	static char text[1024];
+	const char *at;
+	int i;
+
+	if (!f->pid || !read_proc(f->pid, "stat", text, sizeof(text)))
+		return NULL;
+	at = strrchr(text, ')');
+	for (i = 0; at && i < 20; i++)
+		at = strchr(at + 1, ' ');
+	if (!at || strtoul(at + 1, NULL, 10) != f->pid_since ||
+	    !read_proc(f->pid, "cmdline", text, sizeof(text)) || !*text)
+		return NULL;
+	return text;
+}
+
+/* What there is to say of a flow and of a refusal. */
+static void tell_rest(const struct flow_key *key, const struct flow_choice *f)
+{
 	int line = f->config == now.in_use.id ?
 			   rules_line(&now.rules, f->rule, f->uid, f->for_uid) :
 			   -1;
-	char comm[16];
 
-	printf("{\"t\":\"begin\",\"id\":%u,\"ts\":%lld,\"proto\":\"%s\","
-	       "\"dst\":\"%s\",\"dport\":%u,\"uid\":%u,\"for_uid\":",
-	       t->id, by_clock(t->began),
-	       t->key.proto == IPPROTO_TCP ? "tcp" : "udp",
-	       ip_str(&t->key.daddr), ntohs(t->key.dport), f->uid);
+	printf(",\"proto\":\"%s\",\"dst\":\"%s\",\"dport\":%u,\"uid\":%u,\"for_uid\":",
+	       key->proto == IPPROTO_TCP ? "tcp" : "udp", ip_str(&key->daddr),
+	       ntohs(key->dport), f->uid);
 	if (f->for_uid)
 		printf("%u", f->for_uid);
 	else
 		fputs("null", stdout);
-	fputs(",\"comm\":", stdout);
-	app_string(f->uid == UID_SYSTEM &&
-				   !bpf_map_lookup_elem(now.comms, &f->cookie,
-							comm) ?
-			   comm :
-			   NULL);
+	fputs(",\"process\":", stdout);
+	app_string(process_of(f));
 	printf(",\"out\":%u", f->out);
 	if (line < 0)
 		fputs(",\"rule\":null,\"gen\":null", stdout);
 	else
 		printf(",\"rule\":%d,\"gen\":%u", line + 1, now.rules.gen);
-	tell_name(t);
+	fputs(",\"name\":", stdout);
+	app_name_of(&now.names, f->uid, &key->daddr);
 	puts("}");
+}
+
+static void tell_begin(const struct told *t)
+{
+	printf("{\"t\":\"begin\",\"id\":%u,\"ts\":%lld", t->id,
+	       app_clock(t->began));
+	tell_rest(&t->key, &t->choice);
 }
 
 static void tell_end(const struct told *t)
@@ -295,18 +353,109 @@ static void look(void)
 	now.told = found.all;
 }
 
+static int by_refusal(const void *a, const void *b)
+{
+	const struct refused *x = a, *y = b;
+
+	return memcmp(&x->key, &y->key, sizeof(x->key));
+}
+
+static int by_last(const void *a, const void *b)
+{
+	const struct refused *const *x = a, *const *y = b;
+
+	if ((*x)->value.seen != (*y)->value.seen)
+		return (*x)->value.seen < (*y)->value.seen ? -1 : 1;
+	return 0;
+}
+
+struct refusals {
+	struct refused *r;
+	size_t n;
+};
+
+static void collect_refusal(void *ctx, const void *key, const void *value)
+{
+	struct refusals *all = ctx;
+	struct refused *r = add_one(all->r, all->n);
+
+	memset(r, 0, sizeof(*r));
+	memcpy(&r->key, key, sizeof(r->key));
+	memcpy(&r->value, value, sizeof(r->value));
+}
+
+static void tell_refused(const struct refused *r)
+{
+	const struct flow_key key = { .daddr = r->key.daddr,
+				      .dport = r->key.dport,
+				      .proto = r->key.proto };
+	const struct flow_choice f = { .config = r->value.config,
+				       .uid = r->key.uid,
+				       .for_uid = r->key.for_uid,
+				       .pid = r->value.pid,
+				       .pid_since = r->value.pid_since,
+				       .rule = r->value.rule,
+				       .out = r->key.out };
+
+	printf("{\"t\":\"refused\",\"id\":%u,\"ts\":%lld,\"last\":%lld,\"count\":%u",
+	       r->id, app_clock(r->value.began), app_clock(r->value.seen),
+	       r->value.count);
+	tell_rest(&key, &f);
+}
+
+/* Each once, and again whenever there are more of it. One that counts less than it did
+ * is another one: those from before were cleared.
+ */
+static void look_at_refusals(void)
+{
+	struct refusals all = {};
+	struct refused *was, *r, **more;
+	size_t n = 0, i;
+
+	if (!entries_each(now.refusals, sizeof(struct refusal_key),
+			  sizeof(struct refusal), collect_refusal, &all)) {
+		free(all.r);
+		return;
+	}
+	more = calloc(all.n + 1, sizeof(*more));
+	if (!more)
+		die("out of memory");
+	if (all.n)
+		qsort(all.r, all.n, sizeof(*all.r), by_refusal);
+	for (r = all.r; r < all.r + all.n; r++) {
+		was = now.nrefused ? bsearch(r, now.refused, now.nrefused,
+					     sizeof(*r), by_refusal) :
+				     NULL;
+		r->id = was && was->value.count <= r->value.count ? was->id :
+								    ++last_id;
+		if (r > all.r && !by_refusal(r, r - 1))
+			r->id = r[-1].id; /* the same twice: see entry.h */
+		else if (!was || was->id != r->id ||
+			 was->value.count != r->value.count)
+			more[n++] = r;
+	}
+	if (n)
+		rules_read(&now.rules);
+	qsort(more, n, sizeof(*more), by_last);
+	for (i = 0; i < n; i++)
+		tell_refused(more[i]);
+	free(more);
+	free(now.refused);
+	now.refused = all.r;
+	now.nrefused = all.n;
+}
+
 static void close_all(void)
 {
-	int *const fds[] = { &now.flows,	 &now.comms,
-			     &now.system,	 &now.names.domains,
-			     &now.names.records, &now.names.strings };
-	size_t i;
-
-	for (i = 0; i < ARRAY_SIZE(fds); i++) {
-		if (*fds[i] > 0)
-			close(*fds[i]);
-		*fds[i] = -1;
-	}
+	if (now.flows > 0)
+		close(now.flows);
+	if (now.refusals > 0)
+		close(now.refusals);
+	now.flows = now.refusals = -1;
+	free(now.refused);
+	now.refused = NULL;
+	now.nrefused = 0;
+	app_names_close(&now.names);
 	free(now.told.t);
 	now.told = (struct tolds){};
 	now.live = false;
@@ -326,7 +475,6 @@ static void tell_outbounds(void)
 		if (bpf_map_lookup_elem(names, &i, name) ||
 		    bpf_map_lookup_elem(outbounds, &i, &o))
 			continue;
-		now.ports[i] = o.port;
 		printf("\"%u\":{\"name\":", i);
 		app_string(name);
 		printf(",\"type\":\"%s\"},", o.port ? "shadowsocks" : "direct");
@@ -341,34 +489,12 @@ static void tell_outbounds(void)
 		close(outbounds);
 }
 
-/* The names of the system's processes from now on. It goes with the descriptor, however
- * this process ends. A program is attached once: if another process has it, this one
- * has the names as well and takes its place when that ends.
- */
-static void watch_system(void)
-{
-	int prog;
-
-	if (now.system >= 0)
-		return;
-	prog = bpf_obj_get(PIN_DIR "/system_connects");
-	if (prog < 0)
-		return;
-	now.system = bpf_raw_tracepoint_open(NULL, prog);
-	if (now.system < 0 && errno != EEXIST)
-		pr_ratelimited(LOG_WARNING, "system_connects: %s",
-			       strerror(errno));
-	close(prog);
-}
-
 /* Of the configuration in use, whose tables are others than those before. */
 static void open_all(void)
 {
 	now.flows = bpf_obj_get(CONFIG_DIR "/flows");
-	now.comms = bpf_obj_get(CONFIG_DIR "/comms");
-	now.names.domains = bpf_obj_get(CONFIG_DIR "/domains");
-	now.names.records = bpf_obj_get(PIN_DIR "/records");
-	now.names.strings = bpf_obj_get(PIN_DIR "/strings");
+	now.refusals = bpf_obj_get(CONFIG_DIR "/refusals");
+	now.names = app_names_open();
 }
 
 void show_app_flows(void)
@@ -388,11 +514,28 @@ void show_app_flows(void)
 		}
 		first = false;
 		if (in_use.id) {
-			watch_system();
 			look();
+			look_at_refusals();
 		}
 		if (!now.live)
 			puts("{\"t\":\"now\"}");
 		now.live = true;
 	} while (app_goes_on());
+}
+
+/* Nothing goes by them. */
+void app_refusals_clear(void)
+{
+	struct refusals all = {};
+	size_t i;
+
+	now.refusals = bpf_obj_get(CONFIG_DIR "/refusals");
+	if (now.refusals < 0)
+		return;
+	entries_each(now.refusals, sizeof(struct refusal_key),
+		     sizeof(struct refusal), collect_refusal, &all);
+	for (i = 0; i < all.n; i++)
+		bpf_map_delete_elem(now.refusals, &all.r[i].key);
+	free(all.r);
+	close(now.refusals);
 }

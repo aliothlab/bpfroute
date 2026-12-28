@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <linux/types.h>
+#include "records.h"
 
 /* argv: what comes after "app" */
 void app_command(char **argv);
@@ -22,9 +23,20 @@ void app_string(const char *s);
  */
 bool app_goes_on(void);
 
+/* The time by the clock of what was so many seconds since the phone started. */
+long long app_clock(__u32 seconds);
+/* Under which name this app has asked for that address last, as a string of JSON. */
+struct record_maps app_names_open(void);
+void app_names_close(struct record_maps *names);
+void app_name_of(const struct record_maps *names, __u32 uid,
+		 const struct ip *ip);
+
 /* bpfroute app state */
 void show_state(bool follow);
+/* bpfroute app packages */
+void show_packages(void);
 /* bpfroute app flows */
 void show_app_flows(void);
+void app_refusals_clear(void);
 
 #endif

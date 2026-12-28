@@ -120,13 +120,15 @@ function run(command) {
 	});
 }
 
-/* What it says last. */
-function said(result) {
-	try {
-		return JSON.parse(result.out.at(-1));
-	} catch {
-		return null;
-	}
+/* The line of that kind it says, see interface.md. */
+function said(result, kind) {
+	return result.out.map(line => {
+		try {
+			return JSON.parse(line);
+		} catch {
+			return null;
+		}
+	}).findLast(line => line?.t === kind);
 }
 
 /* What is wrong while it is on, the first thing first. */
@@ -218,14 +220,14 @@ let asked = 0, answered = 0;
 
 async function ask() {
 	const mine = ++asked;
-	const now = said(await run("app state"));
+	const now = said(await run("app state"), "state");
 
 	// one that was asked later has been faster
 	if (mine < answered)
 		return;
 	answered = mine;
 	const was = state?.run;
-	state = now?.t === "state" ? now : null;
+	state = now ?? null;
 	if (state?.run === "bad" && was !== "bad")
 		check();
 	else if (state?.run !== "bad" && was === "bad")
@@ -243,7 +245,7 @@ async function act(what) {
 	if (doing !== what)
 		return;
 	doing = null;
-	const code = result.code ? said(result)?.code ?? "" : null;
+	const code = result.code ? said(result, "error")?.code ?? "" : null;
 	if (code !== null && code !== "stopped") {
 		fail(text.failed[code] ?? text.failed[""]);
 		if (code === "config")
@@ -253,7 +255,7 @@ async function act(what) {
 }
 
 async function language() {
-	const now = said(await run("app language"))?.tag;
+	const now = said(await run("app language"), "language")?.tag;
 
 	tag = now in TEXTS ? now : "en";
 	text = TEXTS[tag];

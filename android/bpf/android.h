@@ -66,6 +66,9 @@ struct tag {
 enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define NETS_MAX 256
 
+/* so many a second in /proc: USER_HZ */
+#define TICKS 100
+
 /* besides the outbounds: the relay for DNS */
 #define OUT_RELAY OUT_MAX
 /* in the table of the sockets: of each outbound and of the relay, by protocol */
@@ -95,8 +98,11 @@ struct choice {
 	__u8 out;
 	__u8 is;
 };
-/* the condition system(essential) holds for it */
+/* the condition system(essential) holds for it; it is one of those in a row that had
+ * no answer
+ */
 #define CHOICE_IS_ESSENTIAL 1
+#define CHOICE_IS_COUNTED 2
 
 /* What was decided for two ends. A datagram is judged by it as long as it is of
  * the same socket, and the proxy's socket is found by it. For TCP it says what
@@ -109,10 +115,43 @@ struct flow_choice {
 	__u32 for_uid; /* 0: it does not say for whom */
 	__u32 began; /* seconds since the phone started, those asleep as well */
 	__u32 seen;
+	/* the process that has sent the first packet, and when that one was started,
+	 * in ticks since the phone was, as /proc says it; 0 if that is not known
+	 */
+	__u32 pid;
+	__u32 pid_since;
 	__u16 rule; /* RULE_MAX: none was asked */
 	__u8 out;
 	__u8 is; /* CHOICE_IS_ESSENTIAL */
+	__u32 pad;
 };
+
+/* What was refused is not noted each by itself: an app that is refused tries again and
+ * again, and would leave no room for anything else. out: as for a flow; what is for a
+ * proxy is refused while there is no client.
+ */
+struct refusal_key {
+	struct ip daddr;
+	__u32 uid;
+	__u32 for_uid;
+	__be16 dport;
+	__u8 proto;
+	__u8 out;
+};
+
+/* began, seen: the first time and the last one. The rest is that of the last one, see
+ * struct flow_choice.
+ */
+struct refusal {
+	__u32 count;
+	__u32 config;
+	__u32 began;
+	__u32 seen;
+	__u32 pid;
+	__u32 pid_since;
+	__u32 rule;
+};
+#define REFUSALS_MAX 4096
 
 /* A query as it was sent: the two ends, and the ID that it has over UDP. mark: the
  * one of the socket, which says to Android which network it is for.
@@ -186,7 +225,28 @@ struct server_health {
 };
 /* how long after something was sent there has to be an answer */
 #define ANSWER_WITHIN 5
-#define COMMS_MAX 256
+
+/* The connections of an app by a proxy that had no answer, one after the other. It
+ * counts only if the server has answered others meanwhile or after it: then the
+ * server is not what is wrong. began, last: when that was seen of the first one that
+ * counts and of the last one of all, in seconds since the phone started. open: of the
+ * last one it is not known yet. several: they went to more than one address.
+ */
+struct trouble {
+	__u32 began;
+	__u32 last;
+	__u32 count;
+	__u16 open;
+	__u16 several;
+	struct ip to; /* of the last one */
+};
+#define TROUBLES_MAX 1024
+/* whether the last one does, if that was not known */
+#define TROUBLE_COUNTS(t, h) ((t)->open && (h)->answered >= (t)->last)
+/* how many it takes until it is said */
+#define TROUBLES 3
+/* nothing in so many seconds is no answer */
+#define TROUBLE_WITHIN 10
 
 /* An app whose conditions have changed, by its number in one table or the other. */
 #define CHANGED_ALL(id) (id)

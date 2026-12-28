@@ -71,6 +71,13 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, REFUSALS_MAX);
+	__type(key, struct refusal_key);
+	__type(value, struct refusal);
+} refusals SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, FRAGMENTS_MAX);
 	__type(key, struct frag_key);
 	__type(value, __u8);
@@ -277,13 +284,70 @@ static __always_inline __u32 since_start(void)
 	return bpf_ktime_get_boot_ns() / 1000000000;
 }
 
-/* f: with all but the time */
+/* An app sends the first packet of a flow itself, as long as nothing has to be asked
+ * of the network for it first. Then it is somebody else who does, mostly with another
+ * number.
+ */
+static __always_inline void note_process(struct flow_choice *f)
+{
+	struct task_struct *task = (void *)bpf_get_current_task();
+
+	if (app_of(BPF_CORE_READ(task, cred, fsuid.val)) != f->uid)
+		return;
+	f->pid = BPF_CORE_READ(task, tgid);
+	f->pid_since = BPF_CORE_READ(task, group_leader, start_boottime) /
+		       (1000000000 / TICKS);
+}
+
+static __always_inline bool refused(__u8 out)
+{
+	return out == OUT_REJECT || (held && proxy(out));
+}
+
+/* Nothing goes by this, it is there to be shown. */
+static __noinline void note_refusal(const struct flow_key *key,
+				    const struct flow_choice *f)
+{
+	struct refusal_key to = { .daddr = key->daddr,
+				  .uid = f->uid,
+				  .for_uid = f->for_uid,
+				  .dport = key->dport,
+				  .proto = key->proto,
+				  .out = f->out };
+	struct refusal new = { .count = 1,
+			       .config = cfg.id,
+			       .began = f->began,
+			       .seen = f->began,
+			       .pid = f->pid,
+			       .pid_since = f->pid_since,
+			       .rule = f->rule },
+		       *was = bpf_map_lookup_elem(&refusals, &to);
+
+	if (!was) {
+		if (bpf_map_update_elem(&refusals, &to, &new, BPF_ANY))
+			count(STAT_INSERT_FAILED);
+		return;
+	}
+	__sync_fetch_and_add(&was->count, 1);
+	was->config = new.config;
+	was->seen = new.seen;
+	was->pid = new.pid;
+	was->pid_since = new.pid_since;
+	was->rule = new.rule;
+}
+
+/* f: with all but the time and the process */
 static __always_inline bool note(const struct flow_key *key,
 				 struct flow_choice *f)
 {
+	note_process(f);
 	f->config = cfg.id;
 	f->began = since_start();
 	f->seen = f->began;
+	if (refused(f->out)) {
+		note_refusal(key, f);
+		return true;
+	}
 	if (!bpf_map_update_elem(&flows, key, f, BPF_ANY))
 		return true;
 	count(STAT_INSERT_FAILED);
@@ -450,7 +514,7 @@ static __always_inline int send(struct __sk_buff *skb, struct pkt *p, int kind,
 			return TCX_DROP;
 		}
 	}
-	if (out == OUT_REJECT || (held && proxy(out)))
+	if (refused(out))
 		return refuse(skb, p, kind);
 	return stays(out) ? turn_back(skb, p) : pass(skb);
 }
@@ -1105,10 +1169,10 @@ struct {
 /* by the number of the app; of one of the system's for another one, that one's */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, COMMS_MAX);
-	__type(key, __u64);
-	__type(value, char[16]);
-} comms SEC(".maps");
+	__uint(max_entries, TROUBLES_MAX);
+	__type(key, __u32);
+	__type(value, struct trouble);
+} troubles SEC(".maps");
 
 extern int CONFIG_HZ __kconfig;
 
@@ -1132,11 +1196,6 @@ struct tcp_sock___counts {
 	__u64 bytes_received;
 	__u64 bytes_acked;
 	__u32 lsndtime;
-};
-
-struct task_struct___leads {
-	struct task_struct___leads *group_leader;
-	char comm[16];
 };
 
 struct seq_file;
@@ -1200,6 +1259,81 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	}
 }
 
+/* The server has answered somebody since this connection began. */
+static __always_inline bool answered_since(const struct server_health *h,
+					   struct sock_common *skc,
+					   struct flow_key *key)
+{
+	struct flow_choice *f;
+	struct in6_addr at;
+
+	if (skc->skc_family == AF_INET) {
+		map4(&key->saddr, skc->skc_rcv_saddr);
+	} else {
+		at = skc->skc_v6_rcv_saddr;
+		__builtin_memcpy(&key->saddr, &at, sizeof(at));
+	}
+	key->sport = bpf_htons(skc->skc_num);
+	f = bpf_map_lookup_elem(&flows, key);
+	return f && h->answered && h->answered >= f->began;
+}
+
+/* One of an app's by a proxy, as look_at_server(). */
+static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
+{
+	struct sock_common *skc = &sk->inet_conn.icsk_inet.sk.__sk_common;
+	struct inet_connection_sock___waits *icsk = (void *)sk;
+	struct tcp_sock___counts *tp = (void *)sk;
+	struct sock___owned *owned = (void *)sk;
+	struct trouble *t, new = {};
+	__u32 uid = app_of(owned->sk_uid.val), whom, now = since_start();
+	__u32 zero = 0;
+	struct flow_key key;
+	struct choice *c;
+	struct server_health *h;
+
+	c = bpf_sk_storage_get(&choices, sk, NULL, 0);
+	if (!c || c->way != CHOICE_TURNS || c->forced || !proxy(c->out))
+		return;
+	whom = for_whom_sock(skc, uid);
+	if (whom)
+		uid = whom;
+	t = bpf_map_lookup_elem(&troubles, &uid);
+	if (tp->bytes_received) {
+		if (t && (__s32)(now - seconds_from(icsk->icsk_ack.lrcvtime) -
+				 t->last) >= 0)
+			bpf_map_delete_elem(&troubles, &uid);
+		return;
+	}
+	if (c->is & CHOICE_IS_COUNTED || tp->bytes_acked <= 1 ||
+	    (!gone && seconds_from(tp->lsndtime) < TROUBLE_WITHIN))
+		return;
+	h = bpf_map_lookup_elem(&health, &zero);
+	if (!h)
+		return;
+	c->is |= CHOICE_IS_COUNTED;
+	other_end(&key, skc);
+	new.began = now;
+	new.last = now;
+	if (t) {
+		new.count = t->count;
+		if (t->count)
+			new.began = t->began;
+		if (TROUBLE_COUNTS(t, h)) {
+			if (!t->count)
+				new.began = t->last;
+			new.count++;
+		}
+	}
+	if (answered_since(h, skc, &key))
+		new.count++;
+	else
+		new.open = 1;
+	new.several = t && (t->several || !same_ip(&t->to, &key.daddr));
+	new.to = key.daddr;
+	bpf_map_update_elem(&troubles, &uid, &new, BPF_ANY);
+}
+
 #define TCP_ESTABLISHED 1
 #define TCP_FIN_WAIT1 4
 #define TCP_FIN_WAIT2 5
@@ -1219,6 +1353,7 @@ static __always_inline bool all_heard(int was, int now)
 	       was == TCP_CLOSING;
 }
 
+/* A connection of the client's to a server, or one of an app's to the client. */
 SEC("tp_btf/inet_sock_set_state")
 int server_answers(__u64 *ctx)
 {
@@ -1232,8 +1367,10 @@ int server_answers(__u64 *ctx)
 		return 0;
 	/* netd ends those of a network that has gone */
 	err = ((struct sock___owned *)sk)->sk_err;
-	if (err != ECONNABORTED)
-		look_at_server(sk, was, err || now == TCP_CLOSE_WAIT);
+	if (err == ECONNABORTED)
+		return 0;
+	look_at_server(sk, was, err || now == TCP_CLOSE_WAIT);
+	look_at_app(sk, err || now == TCP_CLOSE_WAIT);
 	return 0;
 }
 
@@ -1246,28 +1383,10 @@ int servers_now(struct bpf_iter__tcp *ctx)
 
 	if (sk && cfg.client_uid &&
 	    (skc->skc_state == TCP_SYN_SENT ||
-	     skc->skc_state == TCP_ESTABLISHED))
+	     skc->skc_state == TCP_ESTABLISHED)) {
 		look_at_server(sk, skc->skc_state, false);
-	return 0;
-}
-
-/* Attached while somebody looks. The packet does not say which process of the system
- * it is from, and all have the same number.
- */
-SEC("tp_btf/inet_sock_set_state")
-int system_connects(__u64 *ctx)
-{
-	struct sock *sk = (void *)ctx[0];
-	struct sock___owned *owned = (void *)sk;
-	struct task_struct___leads *task = (void *)bpf_get_current_task_btf();
-	char comm[16] = {};
-	__u64 cookie;
-
-	if (ctx[2] != TCP_SYN_SENT || owned->sk_uid.val != UID_SYSTEM)
-		return 0;
-	cookie = bpf_get_socket_cookie(sk);
-	BPF_CORE_READ_STR_INTO(&comm, task, group_leader, comm);
-	bpf_map_update_elem(&comms, &cookie, comm, BPF_ANY);
+		look_at_app(sk, false);
+	}
 	return 0;
 }
 

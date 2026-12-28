@@ -15,6 +15,7 @@
 #include "entry.h"
 #include "map.h"
 #include "pin.h"
+#include "troubles.h"
 #include "bpf/android.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -134,6 +135,7 @@ void connections_apps_changed(const struct changed_app *apps, size_t n)
 	for (i = 0; i < l.n; i++)
 		bpf_map_delete_elem(flows, &l.keys[i]);
 	free(l.keys);
+	troubles_forget(apps, n);
 }
 
 void connections_start(void)

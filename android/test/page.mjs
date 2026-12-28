@@ -31,7 +31,7 @@ function standIn(phone) {
 	window.phone = phone;
 	phone.ran = [];
 	const answers = {
-		"app state": () => phone.gone ? [127, ""] : [0, JSON.stringify(phone.state)],
+		"app state": () => phone.gone ? [127, ""] : [0, `${JSON.stringify(phone.state)}\n{"t":"troubles","apps":[]}`],
 		"app language": () => [0, JSON.stringify({ t: "language", tag: phone.tag })],
 		"check": () => [1, "", "bpfroute: /data/adb/bpfroute/bpfroute.conf:7: <b>unknown</b> word"],
 		"app start": () => {
@@ -52,8 +52,8 @@ function standIn(phone) {
 				phone.ran.push(what ?? command);
 			setTimeout(() => {
 				const [code, out, err] = answers[what]();
-				if (out)
-					window[name].stdout.emit("data", out);
+				for (const line of out ? out.split("\n") : [])
+					window[name].stdout.emit("data", line);
 				if (err)
 					window[name].stderr.emit("data", err);
 				window[name].emit("exit", code);
