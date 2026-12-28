@@ -3,11 +3,9 @@
 #include "platform.h"
 
 const struct missing missing[] = {
-	{ "section global", "uplink" },
-	{ "condition", "app" },
-	{ "condition", "uid" },
-	{ "dns", "original" },
-	{},
+	{ "section global", "uplink" }, { "set", "app" },
+	{ "condition", "app" },		{ "condition", "uid" },
+	{ "dns", "original" },		{},
 };
 
 /* The marks, the priority and the table are the user's to choose: what else has

@@ -684,6 +684,132 @@ def inbound():
     os.kill(pid, signal.SIGKILL)
 
 
+LISTS = CONF.replace("""	domain cn { cn.example }
+""", """	domain cn { cn.example }
+	app straight { file(straight.list) }
+	app tunneled { file(tunneled.list) }
+""").replace("""	daddr(@near) ||""", """	app(@straight) -> direct
+	app(@tunneled) && dport(443) -> vps
+	daddr(@near) ||""")
+
+
+def apps_set(*lines, end=True):
+    p = subprocess.run((BPFROUTE, "apps", "set"), input="".join(l + "\n" for l in lines + (("end",) if end else ())), capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+class HeldUdp:
+    """A socket that stays, of this user."""
+
+    def __init__(self, uid, address):
+        self.to = (address, 443)
+        self.s = socket.socket(family(address), socket.SOCK_DGRAM)
+        self.s.settimeout(5)
+        os.fchown(self.s.fileno(), uid, -1)
+
+    def ask(self):
+        self.s.sendto(b"x" * 5, self.to)
+        return self.s.recv(4096).decode()
+
+
+@case("N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9")
+def lists():
+    at = [HOME + "/straight.list", HOME + "/tunneled.list"]
+    shown = lambda: [l for l in subprocess.run((BPFROUTE, "apps"), capture_output=True, text=True).stdout.splitlines() if l.startswith("app\t")]
+    write(HOME + "/bpfroute.conf", LISTS)
+    code, text = bpfroute("check")
+    ok("N1", "a list that is not there is empty, and check says so", code == 0 and all(f"{a}: no such file, the set is empty" in text for a in at), text)
+    r, up = reload(LISTS)
+    ok("N1", "it is no reason not to start", up and usable(), (r, log()[-2000:]))
+    out = subprocess.run((BPFROUTE, "apps"), capture_output=True, text=True).stdout.splitlines()
+    ok("N1", "apps shows the sets, their files and rules", out == [
+        f"set\tstraight\t{at[0]}", "rule\tstraight\tdirect\tapp(@straight) -> direct",
+        f"set\ttunneled\t{at[1]}", "rule\ttunneled\tvps\tapp(@tunneled) && dport(443) -> vps"], out)
+
+    r = apps_set("straight com.example.app", "tunneled com.example.second")
+    ok("N2", "a list is taken", r == (0, ""), r)
+    ok("N1", "and shown", shown() == ["app\tstraight\tcom.example.app", "app\ttunneled\tcom.example.second"], shown())
+    ok("N2", "the files are root's alone", [os.stat(a).st_mode & 0o777 for a in at] == [0o600] * 2)
+    was, began = [pids(n) for n in ("daemon", "oem_2990")], log().count(" ready\n")
+    turns, leaves = Held(PROXIED, WEB[4]), Held(SECOND, WEB[6])
+    stays, by, other, system = Held(WECHAT, WEB[4]), Held(10130, WEB[4]), Held(10130, WEB[6]), Held(1000, WEB[4])
+    datagrams, back = HeldUdp(PROXIED, WEB[4]), HeldUdp(SECOND, WEB[6])
+    ok("N2", "before, one is direct", direct(4, app(PROXIED, tcp, WEB[4])) and direct(4, datagrams.ask()))
+    ok("N2", "the other by the proxy", by_proxy(6, app(SECOND, tcp, WEB[6])) and by_proxy(6, back.ask()))
+    r = apps_set("straight com.example.second", "tunneled com.example.app")
+    # nothing waits here: it holds when the command returns
+    got = app(PROXIED, tcp, WEB[4]), datagrams.ask(), app(SECOND, tcp, WEB[6]), back.ask()
+    ok("N2", "the two change places", r == (0, ""), r)
+    ok("N2", "what was direct ends and connects by the proxy", not turns.alive() and by_proxy(4, got[0]), got)
+    ok("N2", "its UDP socket goes by the proxy", by_proxy(4, got[1]), got)
+    ok("N2", "what was by the proxy ends and connects directly", not leaves.alive() and direct(6, got[2]), got)
+    ok("N2", "its UDP socket goes directly", direct(6, got[3]), got)
+    ok("N3", "what is direct as before goes on", stays.alive() and system.alive())
+    ok("N3", "what is by the proxy as before goes on", by.alive() and other.alive())
+    ok("N3", "nothing was started again", [pids(n) for n in ("daemon", "oem_2990")] == was and log().count(" ready\n") == began, log()[-1500:])
+
+    near, web, same = Held(SECOND, NEAR[4]), Held(SECOND, WEB[4]), Held(PROXIED, WEB[4], 80)
+    r = apps_set()
+    ok("N4", "both lists are empty", r == (0, "") and not shown(), (r, shown()))
+    ok("N4", "what another rule sends the same way goes on", near.alive() and same.alive(), (near.alive(), same.alive()))
+    ok("N4", "what none does ends", not web.alive())
+
+    apps_set("straight com.example.app", "tunneled com.example.second")
+    held, files = Held(PROXIED, WEB[4]), [open(a).read() for a in at]
+    for what, lines, end, says in (
+            ("a set that is not there", ("straight com.example.second", "nowhere com.example.app"), True, "line 2: nowhere: no such set"),
+            ("what is no package", ("straight com.example/x",), True, "line 1: com.example/x: not a package"),
+            ("a user that cannot be", ("straight com.example.app@99999",), True, "line 1: com.example.app@99999: not a package"),
+            ("a line without an app", ("straight",), True, "line 1: expected"),
+            ("half a list", ("straight com.example.second",), False, "the last line is not end"),
+            ("nothing", (), False, "the last line is not end"),
+            ("too many", tuple(f"straight com.example.n{i}" for i in range(4097)), True, "more than 4096")):
+        r = apps_set(*lines, end=end)
+        ok("N5", f"{what} is refused", r[0] and says in r[1], r)
+    ok("N5", "and nothing is changed", [open(a).read() for a in at] == files and held.alive() and direct(4, app(PROXIED, tcp, WEB[4])))
+
+    before = Held(10131, WEB[4])
+    r = apps_set("straight com.example.later", "straight com.example.second@10", "straight com.example.later")
+    ok("N6", "one that is not installed is taken, and once", r == (0, "") and shown() == ["app\tstraight\tcom.example.later", "app\tstraight\tcom.example.second@10"], (r, shown()))
+    ok("N6", "one of a user is that user's", direct(4, app(1010125, tcp, WEB[4])) and by_proxy(4, app(SECOND, tcp, WEB[4])))
+    ok("N6", "until it is installed nothing is its", before.alive() and by_proxy(4, app(10131, tcp, WEB[4])))
+    write(PACKAGES, LIST + "com.example.later 10131 0 /data/user/0/x default none 0 1\n", 0o640)
+    ok("N6", "once it is, it goes by the list", wait_for("the new app", lambda: direct(4, app(10131, tcp, WEB[4])), 5) and not before.alive())
+    write(PACKAGES, LIST, 0o640)
+
+    many = tuple(f"straight com.example.n{i}" for i in range(4095))
+    began = time.monotonic()
+    r = apps_set(*many, "straight com.example.app")
+    ok("N6", "4096 are taken in less than a second", r[0] and "more than 4096" in r[1] or r == (0, "") and time.monotonic() - began < 1, (r, time.monotonic() - began))
+
+    apps_set("straight com.example.app")
+    held = Held(PROXIED, WEB[4])
+    for i in range(2):
+        write(at[i], open(at[i]).read() + "not/one\n")
+        for command in ("check", "reload", "apps"):
+            code, text = bpfroute(command)
+            ok("N8", f"{command} names the line with a mistake", code and f"{at[i]}:{2 - i}: not/one: not a package" in text, text)
+        write(at[i], open(at[i]).read().replace("not/one\n", "# a remark\n\n"))
+    ok("N8", "and all goes on", held.alive() and direct(4, app(PROXIED, tcp, WEB[4])))
+
+    bpfroute("stop")
+    r = apps_set("straight com.example.second")
+    ok("N7", "without the service it is said that it is for later", r[0] == 0 and "not running" in r[1], r)
+    start(LISTS)
+    ok("N7", "and holds then", usable() and direct(4, app(SECOND, tcp, WEB[4])) and by_proxy(4, app(PROXIED, tcp, WEB[4])))
+
+    app(SECOND, udp, WEB[6])
+    code, text = bpfroute("flows", "tab")
+    rows = [l.split("\t") for l in text.splitlines()]
+    ok("N9", "a line has six fields", code == 0 and rows and all(len(r) == 6 and r[0].isdigit() and r[3].isdigit() and r[5].isdigit() for r in rows), text)
+    ok("N9", "of a connection", any(r[:5] == [str(PROXIED), "tcp", WEB[4], "443", "vps"] for r in rows), text)
+    ok("N9", "of a datagram", any(r[:5] == [str(SECOND), "udp", WEB[6], "443", "direct"] and int(r[5]) < 5 for r in rows), text)
+    for a in at:
+        os.unlink(a)
+    reload(CONF)
+    usable()
+
+
 @case("L1")
 def commands():
     app(PROXIED, tcp, WEB[4])

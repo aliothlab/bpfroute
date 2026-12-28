@@ -9,6 +9,9 @@
 #include "lex.h"
 #include "value.h"
 
+/* UserHandle.java: a user has this many numbers for apps, in 32 bits with sign */
+#define USER_MAX (0x7fffffff / 100000)
+
 bool parse_net(const char *s, struct net *net)
 {
 	char buf[WORD_MAX], *slash;
@@ -90,6 +93,26 @@ bool parse_domain(const char *s, char *name)
 	}
 	name[n] = '\0';
 	return label;
+}
+
+bool parse_app(const char *s, struct app_bits *app)
+{
+	static const char letters[] =
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
+	size_t n = strspn(s, letters);
+	__u32 user;
+
+	*app = (struct app_bits){ .user = -1 };
+	if (!n || (s[n] && s[n] != '@'))
+		return false;
+	if (s[n]) {
+		if (!parse_number(s + n + 1, &user) || user > USER_MAX)
+			return false;
+		app->user = user;
+	}
+	app->name = lex_strdup(s);
+	app->name[n] = '\0';
+	return true;
 }
 
 __u32 user_id(const char *s)

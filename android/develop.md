@@ -83,7 +83,7 @@ git diff --stat $(git merge-base main android) android -- src
 | `dns.c` 分出 `relay` | 查询怎样到转发器、怎样知道是谁问的，两边完全不同；问什么、答什么一样 |
 | `fill.c` 分出 `dest` | 目的地的表一样，来源的表不一样 |
 | `reject.h` 的一部分移到 `lan.bpf.c` | 拒绝的包怎样写一样，送给谁不一样 |
-| `conf` `rule` `lex` 加 `platform` | `app()`、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有 |
+| `conf` `rule` `lex` `value` 加 `platform` | `app()` 和放在文件里的名单、`uid()`、`uplink`、`dns = original`，以及哪些写法在这个系统没有 |
 | `cache` | `dns = original` 时，不同网络的回答分开放 |
 | `child` `shadowsocks` `ss/conf` | 重新加载不等待；服务器的地址由守护进程告诉客户端 |
 | `ss/confine.c` | 手机的内核没有 landlock；它的 C 库退出时要 `mprotect` |

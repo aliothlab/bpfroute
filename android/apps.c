@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
+#include <pwd.h>
 #include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,8 +15,10 @@
 #include <unistd.h>
 #include <sys/inotify.h>
 #include "apps.h"
+#include "connections.h"
 #include "map.h"
 #include "publish.h"
+#include "value.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
@@ -75,14 +78,109 @@ static void add(struct table *t, __u32 uid, bool all, __u64 bits)
 	t->e[t->n++] = (struct entry){ uid, all, bits };
 }
 
+/* those of the lists, besides conf->apps */
+static struct app_bits *listed;
+static size_t nlisted;
+
+static void add_listed(void *ctx, const struct app_bits *app)
+{
+	const struct app_set *set = ctx;
+
+	if (conf->napps + conf->nuids + nlisted >= APPS_MAX) {
+		pr_ratelimited(LOG_WARNING,
+			       "more than %d, ignoring the last ones",
+			       APPS_MAX);
+		free(app->name);
+		return;
+	}
+	if (!(nlisted & (nlisted - 1))) {
+		listed = reallocarray(listed, nlisted ? 2 * nlisted : 1,
+				      sizeof(*listed));
+		if (!listed)
+			die("out of memory");
+	}
+	listed[nlisted] = *app;
+	listed[nlisted++].bits = set->bits;
+}
+
+/* A mistake in a line is a mistake in the configuration when that is read. Here it
+ * is in use, and the others hold.
+ */
+bool apps_in(const struct app_set *set,
+	     void (*each)(void *ctx, const struct app_bits *app), void *ctx)
+{
+	FILE *f = fopen(set->file, "re");
+	char *line = NULL, *item;
+	struct app_bits app;
+	size_t size = 0;
+	int n = 0;
+
+	if (!f)
+		return errno == ENOENT;
+	while (getline(&line, &size, f) >= 0) {
+		n++;
+		line[strcspn(line, "#\n")] = '\0';
+		item = line + strspn(line, " \t\r");
+		item[strcspn(item, " \t\r")] = '\0';
+		if (!*item)
+			continue;
+		if (parse_app(item, &app))
+			each(ctx, &app);
+		else
+			pr_warn("%s:%d: %s: not a package, ignoring it",
+				set->file, n, item);
+	}
+	free(line);
+	fclose(f);
+	return true;
+}
+
+/* A list that cannot be read is as it was. */
+static bool read_lists(void)
+{
+	struct app_bits *was = listed;
+	size_t nwas = nlisted, i;
+	const struct app_set *set;
+	bool ok = true;
+
+	listed = NULL;
+	nlisted = 0;
+	for (set = conf->app_sets; ok && set < conf->app_sets + conf->napp_sets;
+	     set++) {
+		ok = apps_in(set, add_listed, (void *)set);
+		if (!ok)
+			pr_warn("%s: %s", set->file, strerror(errno));
+	}
+	if (!ok) {
+		for (i = 0; i < nlisted; i++)
+			free(listed[i].name);
+		free(listed);
+		listed = was;
+		nlisted = nwas;
+		return false;
+	}
+	for (i = 0; i < nwas; i++)
+		free(was[i].name);
+	free(was);
+	return true;
+}
+
+static const struct app_bits *app_at(size_t i)
+{
+	return i < conf->napps ? &conf->apps[i] : &listed[i - conf->napps];
+}
+
 static void add_package(void *ctx, const char *name, __u32 uid)
 {
 	const struct app_bits *a;
+	size_t i;
 
-	for (a = conf->apps; a < conf->apps + conf->napps; a++)
+	for (i = 0; i < conf->napps + nlisted; i++) {
+		a = app_at(i);
 		if (!strcmp(a->name, name))
 			add(ctx, a->user < 0 ? uid : a->user * PER_USER + uid,
 			    a->user < 0, a->bits);
+	}
 }
 
 static struct bpf_map *map_of(const struct entry *e)
@@ -90,15 +188,24 @@ static struct bpf_map *map_of(const struct entry *e)
 	return e->all ? skel->maps.apps : skel->maps.by_uid;
 }
 
+static __u64 bits_in(const struct entry *e, size_t n, const struct entry *of)
+{
+	for (; n; e++, n--)
+		if (e->uid == of->uid && e->all == of->all)
+			return e->bits;
+	return 0;
+}
+
 static void read_packages(void)
 {
+	struct changed_app *changed;
 	struct table now = {};
-	size_t i, j;
+	size_t i, n = 0;
 
 	/* those that the configuration names by their number stay */
 	for (i = 0; i < conf->nuids; i++)
 		add(&now, conf->uids[i].id, false, conf->uids[i].bits);
-	if (conf->napps && !each_package(add_package, &now)) {
+	if (conf->napps + nlisted && !each_package(add_package, &now)) {
 		pr_ratelimited(LOG_WARNING,
 			       PACKAGES_DIR "/" PACKAGES
 					    ": %s, app() stays as it is",
@@ -106,21 +213,38 @@ static void read_packages(void)
 		free(now.e);
 		return;
 	}
-	for (i = 0; i < now.n; i++)
+	changed = calloc(now.n + nknown + 1, sizeof(*changed));
+	if (!changed)
+		die("out of memory");
+	for (i = 0; i < now.n; i++) {
+		if (bits_in(known, nknown, &now.e[i]) == now.e[i].bits)
+			continue;
 		map_set(map_of(&now.e[i]), &now.e[i].uid, &now.e[i].bits);
+		changed[n++] =
+			(struct changed_app){ now.e[i].uid, now.e[i].all };
+	}
 	for (i = 0; i < nknown; i++) {
-		for (j = 0; j < now.n; j++)
-			if (now.e[j].uid == known[i].uid &&
-			    now.e[j].all == known[i].all)
-				break;
-		if (j == now.n)
-			unpublish(bpf_map__fd(map_of(&known[i])),
-				  &known[i].uid);
+		if (bits_in(now.e, now.n, &known[i]))
+			continue;
+		unpublish(bpf_map__fd(map_of(&known[i])), &known[i].uid);
+		changed[n++] =
+			(struct changed_app){ known[i].uid, known[i].all };
 	}
 	free(known);
 	known = now.e;
 	nknown = now.n;
-	pr_debug("%zu numbers in the tables", nknown);
+	pr_debug("%zu numbers in the tables, %zu changed", nknown, n);
+	connections_apps_changed(changed, n);
+	free(changed);
+}
+
+bool apps_changed(void)
+{
+	if (!read_lists())
+		return false;
+	read_packages();
+	pr_info("lists read again, %zu apps in them", nlisted);
+	return true;
 }
 
 static void on_packages(struct watch *w, uint32_t events)
@@ -145,7 +269,9 @@ void apps_start(void)
 {
 	static struct watch packages = { .fd = -1, .ready = on_packages };
 
-	if (conf->napps) {
+	if (!read_lists())
+		die("failed to read the lists of apps");
+	if (conf->napps || conf->napp_sets) {
 		packages.fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 		if (packages.fd < 0 ||
 		    inotify_add_watch(packages.fd, PACKAGES_DIR,
@@ -240,9 +366,12 @@ const char *app_name(__u32 uid)
 {
 	static char text[300];
 	struct sharing s = { .uid = uid % PER_USER };
+	struct passwd *system = s.uid < 10000 ? getpwuid(s.uid) : NULL;
 
 	if (s.uid >= 10000)
 		each_package(find_name, &s);
+	else if (system)
+		snprintf(s.others, sizeof(s.others), "%s", system->pw_name);
 	if (!*s.others)
 		snprintf(text, sizeof(text), "uid %u", uid);
 	else if (uid < PER_USER)

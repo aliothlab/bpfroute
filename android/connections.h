@@ -5,12 +5,25 @@
 #ifndef CONNECTIONS_H
 #define CONNECTIONS_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <linux/types.h>
+
 /* The programs that go through the sockets are there; from now on settling does
  * something.
  */
 void connections_start(void);
 /* A connection that by the rules would leave otherwise than it does ends. */
 void connections_settle(void);
+/* Some apps meet other conditions than before, the tables have it: of theirs what
+ * would leave otherwise now ends, or goes on otherwise if it is UDP. all: the number
+ * is without the user's, and means the app of each.
+ */
+struct changed_app {
+	__u32 uid;
+	bool all;
+};
+void connections_apps_changed(const struct changed_app *apps, size_t n);
 /* The client was started: what it listens on is given to the programs as soon as
  * it does.
  */

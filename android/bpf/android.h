@@ -50,13 +50,15 @@
 enum { CHOICE_INBOUND, CHOICE_LEAVES, CHOICE_TURNS };
 
 /* config: which configuration it is of. forced: a socket of the daemon, one more
- * than the outbound that whatever it sends leaves by.
+ * than the outbound that whatever it sends leaves by. out: of a connection that
+ * this device began.
  */
 struct choice {
 	__u32 config;
 	__u8 way;
 	__u8 forced;
-	__u8 pad[2];
+	__u8 out;
+	__u8 pad;
 };
 
 /* What was decided for two ends. A datagram is judged by it as long as it is of
@@ -98,6 +100,10 @@ struct before {
 	__u32 accept_local;
 };
 
-#define ANDROID_ABI (ABI << 8 | 1)
+/* An app whose conditions have changed, by its number in one table or the other. */
+#define CHANGED_ALL(id) (id)
+#define CHANGED_ONE(uid) (1u << 31 | (uid))
+
+#define ANDROID_ABI (ABI << 8 | 2)
 
 #endif

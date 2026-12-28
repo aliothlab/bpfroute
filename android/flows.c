@@ -30,8 +30,22 @@ static void each_choice(void *ctx, const void *k, const void *value)
 	cell(&at[4], "%u s ago", flows->now - f->seen);
 }
 
+static void each_choice_tab(void *ctx, const void *k, const void *value)
+{
+	const struct flow_choice *f = value;
+	const struct flow_key *key = k;
+	const struct flows *flows = ctx;
+
+	printf("%u\t%s\t%s\t%u\t%s\t%u\n", f->uid,
+	       key->proto == IPPROTO_TCP ? "tcp" : "udp", ip_str(&key->daddr),
+	       ntohs(key->dport),
+	       f->out == OUT_RELAY ? "hijack" : out_name(flows->names, f->out),
+	       flows->now - f->seen);
+}
+
 /* What was decided of late. Of TCP it is when a connection began. */
-void show_flows(void)
+static struct flows read_flows(void (*each)(void *ctx, const void *k,
+					    const void *value))
 {
 	struct flows flows = { .names = pin_open("config/outbound_names") };
 	struct timespec now;
@@ -39,8 +53,20 @@ void show_flows(void)
 	clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
 	flows.now = now.tv_sec;
 	if (!entries_each(pin_open("config/flows"), sizeof(struct flow_key),
-			  sizeof(struct flow_choice), each_choice, &flows))
+			  sizeof(struct flow_choice), each, &flows))
 		die("map flows: %s", strerror(errno));
+	return flows;
+}
+
+void show_flows(void)
+{
+	struct flows flows = read_flows(each_choice);
+
 	lines_sort(&flows.lines);
 	lines_print(&flows.lines, "flows", 0);
+}
+
+void show_flows_tab(void)
+{
+	read_flows(each_choice_tab);
 }

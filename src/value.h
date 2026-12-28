@@ -16,6 +16,9 @@ bool parse_endpoint(const char *s, struct endpoint *e);
 /* in lower case, without the final dot; name has room for a word */
 bool parse_domain(const char *s, char *name);
 
+/* com.example.app, or com.example.app@10 for that user alone; the name is a copy */
+bool parse_app(const char *s, struct app_bits *app);
+
 /* by its name, or a number */
 __u32 user_id(const char *s);
 __u32 group_id(const char *s);

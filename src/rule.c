@@ -21,12 +21,16 @@
 
 #define RULE_TEXT 120
 #define VALUES_MAX 1024
-/* UserHandle.java: a user has this many numbers for apps, in 32 bits with sign */
-#define USER_MAX (0x7fffffff / 100000)
 
+enum set_kind { IPSET, DOMAINS, APPS, SET_KINDS };
+
+static const char *const set_words[SET_KINDS] = { "ipset", "domain", "app" };
+
+/* file: of apps, which are read again when it changes and stay there */
 struct set {
 	char name[SET_NAME];
-	bool domain;
+	enum set_kind kind;
+	char *file;
 	bool used;
 	int line; /* where it is declared */
 	__u64 bits;
@@ -65,12 +69,12 @@ static int rule_line, plain_line;
 
 /* set */
 
-static struct set *find_set(const char *name, bool domain)
+static struct set *find_set(const char *name, enum set_kind kind)
 {
 	size_t i;
 
 	for (i = 0; i < nsets; i++)
-		if (sets[i].domain == domain && !strcmp(sets[i].name, name))
+		if (sets[i].kind == kind && !strcmp(sets[i].name, name))
 			return &sets[i];
 	return NULL;
 }
@@ -78,9 +82,16 @@ static struct set *find_set(const char *name, bool domain)
 static void add_element(struct set *set, const char *s)
 {
 	char name[WORD_MAX];
+	struct app_bits app;
 	size_t n;
 
-	if (!set->domain) {
+	if (set->kind == APPS) {
+		if (!parse_app(s, &app))
+			lex_fail("%s: not a package, or a package@user", s);
+		free(app.name);
+		return;
+	}
+	if (set->kind == IPSET) {
 		if (!parse_net(s, array_push(set->nets, set->nnets)))
 			lex_fail("%s: not an address or a prefix", s);
 		return;
@@ -106,7 +117,14 @@ static void add_file(struct set *set, const char *name)
 
 	snprintf(full, sizeof(full), "%s%s", name[0] == '/' ? "" : DATA_DIR "/",
 		 name);
+	if (set->kind == APPS)
+		set->file = lex_strdup(full);
 	f = fopen(full, "r");
+	if (!f && set->kind == APPS && errno == ENOENT) {
+		pr_warn("app %s: %s: no such file, the set is empty", set->name,
+			full);
+		return;
+	}
 	if (!f)
 		lex_fail("%s: %s", full, strerror(errno));
 	lex_at(full, 0);
@@ -126,8 +144,8 @@ static void add_file(struct set *set, const char *name)
 		lex_fail("%s", strerror(errno));
 	free(text);
 	fclose(f);
-	pr_info("%s %s: %zu lines from %s", set->domain ? "domain" : "ipset",
-		set->name, n, full);
+	pr_info("%s %s: %zu lines from %s", set_words[set->kind], set->name, n,
+		full);
 	lex_at(was_path, was_line);
 }
 
@@ -140,6 +158,8 @@ static void read_element(struct set *set)
 		lex_fail("expected an element or }");
 	strscpy(item, lex.word, sizeof(item));
 	lex_next();
+	if (set->kind == APPS && (set->file || strcmp(item, "file")))
+		lex_fail("app %s: its apps stand in one file(...)", set->name);
 	if (strcmp(item, "file") || lex.tok != T_LPAREN) {
 		add_element(set, item);
 		return;
@@ -155,27 +175,31 @@ static void read_element(struct set *set)
 
 void read_sets(void)
 {
+	enum set_kind kind;
 	struct set *set;
-	bool domain;
 
 	while (!lex_closed()) {
-		if (!lex_is("ipset") && !lex_is("domain"))
-			lex_fail("%s: a set is declared as ipset or as domain",
-				 lex_token());
-		domain = lex_is("domain");
+		for (kind = 0; kind < SET_KINDS && !lex_is(set_words[kind]);
+		     kind++)
+			;
+		if (kind == SET_KINDS || !lex_exists("set", set_words[kind]))
+			lex_fail("%s: a set is declared as ipset%s",
+				 lex_token(),
+				 lex_exists("set", "app") ?
+					 ", as domain or as app" :
+					 " or as domain");
 		lex_next();
 		if (lex.tok != T_WORD)
 			lex_fail("expected the name of the set");
 		if (strlen(lex.word) >= SET_NAME)
 			lex_fail("%s: name is longer than %d characters",
 				 lex.word, SET_NAME - 1);
-		if (find_set(lex.word, domain))
-			lex_fail("duplicate %s %s", domain ? "domain" : "ipset",
-				 lex.word);
+		if (find_set(lex.word, kind))
+			lex_fail("duplicate %s %s", set_words[kind], lex.word);
 		set = array_push(sets, nsets);
 		memset(set, 0, sizeof(*set));
 		strscpy(set->name, lex.word, sizeof(set->name));
-		set->domain = domain;
+		set->kind = kind;
 		set->line = lex.line;
 		lex_next();
 		lex_expect(T_OPEN, "{");
@@ -186,11 +210,25 @@ void read_sets(void)
 				break;
 			read_element(set);
 		}
+		if (kind == APPS && !set->file)
+			lex_fail("app %s: missing file(...)", set->name);
 		lex_close_block();
 	}
 }
 
 /* The conditions. */
+
+static struct set *use_set(const char *name, enum set_kind kind, __u64 bit)
+{
+	struct set *set = find_set(name + 1, kind);
+
+	if (!set)
+		lex_fail("unknown %s%s '%s'", set_words[kind],
+			 kind == IPSET ? "" : " set", name);
+	set->used = true;
+	set->bits |= bit;
+	return set;
+}
 
 static void add_id(struct id_bits **ids, size_t *n, __u32 id, __u64 bit)
 {
@@ -241,22 +279,15 @@ static void add_uid(const char *v, __u64 bit)
 /* Of the app whether it is there or not: it may be installed later. */
 static void add_app(const char *v, __u64 bit)
 {
-	static const char letters[] =
-		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
-	struct app_bits *app = array_push(into->apps, into->napps);
-	size_t n = strspn(v, letters);
-	__u32 user;
+	struct app_bits *app;
 
-	app->user = -1;
-	if (!n || (v[n] && v[n] != '@'))
-		lex_fail("%s: not the name of a package", v);
-	if (v[n]) {
-		if (!parse_number(v + n + 1, &user) || user > USER_MAX)
-			lex_fail("%s: not the number of a user after @", v);
-		app->user = user;
+	if (v[0] == '@') {
+		use_set(v, APPS, bit);
+		return;
 	}
-	app->name = lex_strdup(v);
-	app->name[n] = '\0';
+	app = array_push(into->apps, into->napps);
+	if (!parse_app(v, app))
+		lex_fail("%s: not a package, or a package@user", v);
 	app->bits = bit;
 }
 
@@ -366,24 +397,12 @@ static void add_smac(const char *v, __u64 bit)
 	mac->bits = bit;
 }
 
-static struct set *use_set(const char *name, bool domain, __u64 bit)
-{
-	struct set *set = find_set(name + 1, domain);
-
-	if (!set)
-		lex_fail("unknown %s '%s'", domain ? "domain set" : "ipset",
-			 name);
-	set->used = true;
-	set->bits |= bit;
-	return set;
-}
-
 static void add_net(const char *v, __u64 bit)
 {
 	struct net_bits *net;
 
 	if (v[0] == '@') {
-		use_set(v, false, bit);
+		use_set(v, IPSET, bit);
 		return;
 	}
 	net = array_push(into->nets, into->nnets);
@@ -439,7 +458,7 @@ static void add_domain(const char *v, __u64 bit)
 
 	domain_matches |= bit;
 	if (v[0] == '@') {
-		use_set(v, true, bit);
+		use_set(v, DOMAINS, bit);
 		return;
 	}
 	if (!parse_domain(v, name))
@@ -953,7 +972,7 @@ static void pack_names(void)
 	struct domain_name *all;
 
 	for (set = sets; set < sets + nsets; set++)
-		for (off = 0; set->domain && off < set->names_len;
+		for (off = 0; set->kind == DOMAINS && off < set->names_len;
 		     off += strlen(set->names + off) + 1)
 			count++;
 	all = calloc(count ? count : 1, sizeof(*all));
@@ -962,7 +981,7 @@ static void pack_names(void)
 	for (i = 0; i < nnames; i++)
 		all[i] = names[i];
 	for (set = sets; set < sets + nsets; set++)
-		for (off = 0; set->domain && off < set->names_len;
+		for (off = 0; set->kind == DOMAINS && off < set->names_len;
 		     off += strlen(set->names + off) + 1)
 			all[i++] = (struct domain_name){ set->names + off,
 							 set->bits };
@@ -979,9 +998,13 @@ void rules_finish(void)
 	for (set = sets; set < sets + nsets; set++) {
 		if (!set->used) {
 			lex_at(lex.path, set->line);
-			lex_fail("%s %s is not used",
-				 set->domain ? "domain" : "ipset", set->name);
+			lex_fail("%s %s is not used", set_words[set->kind],
+				 set->name);
 		}
+		if (set->kind == APPS)
+			*array_push(into->app_sets, into->napp_sets) =
+				(struct app_set){ lex_strdup(set->name),
+						  set->file, set->bits };
 		for (i = 0; i < set->nnets; i++) {
 			net = array_push(into->nets, into->nnets);
 			net->net = set->nets[i];

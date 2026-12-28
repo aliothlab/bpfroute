@@ -115,6 +115,14 @@ route {
 	final                                           -> direct
 ```
 
+也可以把名单放在一个文件里，每行一个包名，`#` 后面是说明。`set` 里写：
+
+```
+	app proxied { file(proxied.list) }
+```
+
+`route` 里用 `app(@proxied)`。文件和配置放在同一个目录，还没有这个文件时就是空的名单。名单可以随时换，不用 `reload`，见下面的“换名单”。
+
 包名用 `adb shell pm list packages -U` 查，后面的数字是用户号。认的是用户号，所以：
 
 - 几个包共用一个用户号时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后用户号变了，自动跟上。
@@ -154,8 +162,36 @@ route {
 | `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。结果没变的直连连接不断，走代理的会重连 |
 | `bpfroute stop` | 停止，网络恢复成没有它的样子 |
 | `bpfroute flows` | 最近的连接：哪个应用、去哪里、走了哪个出站 |
+| `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
+| `bpfroute apps set` | 换名单，见下面 |
 | `bpfroute stat` | 出错的计数，正常时全是 0，含义见 [stat.md](../doc/stat.md) |
 | `bpfroute flush` | 忘掉域名和地址的对应，清空 DNS 缓存 |
+
+### 换名单
+
+`bpfroute apps set` 从标准输入读，每行是名单的名字和一个包名（可以带 `@用户`），最后一行是 `end`：
+
+```bash
+printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb shell "su -c 'bpfroute apps set'"
+```
+
+- 读到的是所有名单完整的新内容，没有提到的名单变成空的。每个名单一个文件，最多一共 4096 个应用。
+- 先全部检查，有一处不对就什么都不改，并说明是第几行。没有 `end` 也不改：那是没有写完。
+- 命令返回时已经生效。只有去向变了的应用断开重连，别的连接都不断，客户端也不重新启动。
+- 没有在运行时只换文件，启动后生效。
+
+### 给程序用的格式
+
+一行一项，中间是制表符，次序不固定，以后只会加新的行，不会改已有的：
+
+| 命令 | 行 |
+| --- | --- |
+| `bpfroute apps` | `set`、名单、文件 |
+| | `rule`、名单、出站、规则原文 |
+| | `app`、名单、包名或 `包名@用户` |
+| `bpfroute flows tab` | 用户号、`tcp` 或 `udp`、地址、端口、出站、多少秒以前。TCP 的是连接开始的时间 |
+
+出错时退出码不是 0，原因在标准错误里。
 
 日志在 `/data/adb/bpfroute/run/bpfroute.log`，超过 1 MiB 时旧的改名为 `bpfroute.log.old`。
 

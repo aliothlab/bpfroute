@@ -92,6 +92,7 @@ global {
 | `info` | `load: still rejecting outgoing connections until startup is finished` | 上一次没能启动完，本机还关着 |
 | `info` | `load: not-ready not configured, outgoing connections not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
 | `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
+| `warning` | `config: app straight: /data/adb/bpfroute/straight.list: no such file, the set is empty` | 名单的文件还没有，照样启动。只有手机上有这种集合 |
 | `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站，没有写 `address` |
 | `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 写了 `address`，每个地址都列出 |
 | `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |

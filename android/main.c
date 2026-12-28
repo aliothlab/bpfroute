@@ -23,6 +23,7 @@
 #include "child.h"
 #include "conf.h"
 #include "connections.h"
+#include "control.h"
 #include "dns.h"
 #include "entry.h"
 #include "load.h"
@@ -33,6 +34,7 @@
 #include "settings.h"
 #include "shadowsocks.h"
 #include "flows.h"
+#include "lists.h"
 #include "parse.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
@@ -41,7 +43,9 @@
 
 #define USAGE                                        \
 	"usage: bpfroute start|run|check [CONFIG]\n" \
-	"       bpfroute stop|reload|stat|flows|flush"
+	"       bpfroute stop|reload|stat|flush\n"   \
+	"       bpfroute flows [tab]\n"              \
+	"       bpfroute apps [set]"
 
 /* What holds until a configuration does: the system has its connections, for calls
  * and for the check whether there is a network, the apps have none.
@@ -110,6 +114,8 @@ static void __noreturn run(const char *config, pid_t guard)
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
 	begin();
+	/* before the lists are read: who changes one after that is heard */
+	control_start();
 	read_conf(config, &in_use);
 	conf = &in_use;
 	log_set_level(conf->log_level);
@@ -244,6 +250,17 @@ int main(int argc, char **argv)
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {
 		show_flows();
+	} else if (!strcmp(command, "flows") && !strcmp(config, "tab")) {
+		show_flows_tab();
+	} else if (!strcmp(command, "apps") && argc == 2) {
+		read_conf(CONF_PATH, &in_use);
+		lists_show(&in_use);
+	} else if (!strcmp(command, "apps") && !strcmp(config, "set")) {
+		/* that a list is not there yet is why this is run */
+		log_set_level(LOG_ERR);
+		read_conf(CONF_PATH, &in_use);
+		log_set_level(LOG_WARNING);
+		lists_set(&in_use);
 	} else if (!strcmp(command, "flush") && argc == 2) {
 		show_flush();
 	} else {

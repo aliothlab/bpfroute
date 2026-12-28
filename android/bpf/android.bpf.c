@@ -78,6 +78,15 @@ struct {
 	__type(value, __u64);
 } apps SEC(".maps");
 
+/* the apps that settle_apps() looks at, see CHANGED_ALL() */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__uint(max_entries, 2 * APPS_MAX);
+	__type(key, __u32);
+	__type(value, __u8);
+} changed SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -340,6 +349,7 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		rule = judge(&p->key, uid, 0, &out);
 	}
 	c.way = way_of(out);
+	c.out = out;
 	if (out == OUT_RELAY && !note_asker(skb, p, uid)) {
 		count(STAT_QUERY_DROPPED);
 		return TCX_DROP;
@@ -657,6 +667,7 @@ int settle(struct bpf_iter__tcp *ctx)
 	} else {
 		judge(&key, uid, 0, &out);
 		now.way = way_of(out);
+		now.out = out;
 	}
 	if (now.way == CHOICE_TURNS || (was && was->way == CHOICE_TURNS))
 		bpf_sock_destroy(skc);
@@ -665,6 +676,38 @@ int settle(struct bpf_iter__tcp *ctx)
 	else
 		bpf_sk_storage_get(&choices, sk, &now,
 				   BPF_SK_STORAGE_GET_F_CREATE);
+	return 0;
+}
+
+/* The rules are the same, but some apps meet other conditions than before. Only what
+ * is theirs is looked at, and of it only that ends which would leave otherwise now:
+ * the client is the same, so what goes by it can go on.
+ */
+SEC("iter/tcp")
+int settle_apps(struct bpf_iter__tcp *ctx)
+{
+	struct sock_common *skc = ctx->sk_common;
+	__u32 uid = app_of(ctx->uid), all, one = CHANGED_ONE(uid);
+	struct flow_key key;
+	struct tcp_sock *sk;
+	struct choice *was;
+	__u8 out;
+
+	all = CHANGED_ALL(uid % PER_USER);
+	if (!skc || (!bpf_map_lookup_elem(&changed, &all) &&
+		     !bpf_map_lookup_elem(&changed, &one)))
+		return 0;
+	sk = bpf_skc_to_tcp_sock(skc);
+	if (!sk)
+		return 0;
+	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
+	if (!was || was->way == CHOICE_INBOUND || was->forced ||
+	    was->out == OUT_RELAY)
+		return 0;
+	other_end(&key, skc);
+	judge(&key, uid, 0, &out);
+	if (out != was->out)
+		bpf_sock_destroy(skc);
 	return 0;
 }
 

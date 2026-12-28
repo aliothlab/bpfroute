@@ -6,5 +6,7 @@
 #include "show.h"
 
 void show_flows(void);
+/* for programs: a line each, with tabs between, in no order */
+void show_flows_tab(void);
 
 #endif

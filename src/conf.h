@@ -83,6 +83,15 @@ struct app_bits {
 	__u64 bits;
 };
 
+/* Apps that a file names, a line each: it may change while the configuration is in
+ * use.
+ */
+struct app_set {
+	char *name;
+	char *file;
+	__u64 bits;
+};
+
 struct proc_bits {
 	struct proc_name name;
 	__u64 bits;
@@ -170,6 +179,8 @@ struct conf {
 	size_t nranges;
 	struct app_bits *apps;
 	size_t napps;
+	struct app_set *app_sets;
+	size_t napp_sets;
 	struct proc_bits *procs;
 	size_t nprocs;
 	struct unit_bits *units;

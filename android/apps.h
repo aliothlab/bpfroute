@@ -8,6 +8,15 @@
 
 /* Those that the configuration names, in the tables of the programs from now on. */
 void apps_start(void);
+/* The lists are others now. False, and it is logged, if they cannot be read: then
+ * what holds stays.
+ */
+bool apps_changed(void);
+/* Each app of a list. False and errno if it cannot be read; one that is not there is
+ * empty.
+ */
+bool apps_in(const struct app_set *set,
+	     void (*each)(void *ctx, const struct app_bits *app), void *ctx);
 /* Says which of them are not installed and which share their number with others. */
 void apps_check(const struct conf *c);
 /* What a number stands for, good until the next call. */

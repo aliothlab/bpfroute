@@ -5,11 +5,14 @@
  */
 #define pr_fmt(...) "connections: " __VA_ARGS__
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <netinet/in.h>
 #include <bpf/bpf.h>
 #include "conf.h"
 #include "connections.h"
+#include "entry.h"
 #include "map.h"
 #include "pin.h"
 #include "bpf/android.h"
@@ -52,6 +55,70 @@ void connections_settle(void)
 		pr_warn("failed to end the ones from before: %s",
 			strerror(errno));
 	skel->bss->settled = 1;
+}
+
+struct leaving {
+	const struct changed_app *apps;
+	size_t napps;
+	struct flow_key *keys;
+	size_t n;
+};
+
+static void of_changed(void *ctx, const void *key, const void *value)
+{
+	const struct flow_key *k = key;
+	const struct flow_choice *f = value;
+	struct leaving *l = ctx;
+	size_t i;
+
+	if (k->proto != IPPROTO_UDP || f->out == OUT_RELAY)
+		return;
+	for (i = 0; i < l->napps; i++)
+		if (l->apps[i].uid ==
+		    (l->apps[i].all ? f->uid % PER_USER : f->uid))
+			break;
+	if (i == l->napps)
+		return;
+	if (!(l->n & (l->n - 1))) {
+		l->keys = reallocarray(l->keys, l->n ? 2 * l->n : 1,
+				       sizeof(*l->keys));
+		if (!l->keys)
+			die("out of memory");
+	}
+	l->keys[l->n++] = *k;
+}
+
+void connections_apps_changed(const struct changed_app *apps, size_t n)
+{
+	struct leaving l = { .apps = apps, .napps = n };
+	int changed = bpf_map__fd(skel->maps.changed);
+	int flows = bpf_map__fd(skel->maps.flows);
+	const __u8 yes = 1;
+	__u32 key;
+	size_t i;
+
+	if (!started || !n)
+		return;
+	for (i = 0; i < n; i++) {
+		key = apps[i].all ? CHANGED_ALL(apps[i].uid) :
+				    CHANGED_ONE(apps[i].uid);
+		map_set(skel->maps.changed, &key, &yes);
+	}
+	if (!go_through(bpf_program__fd(skel->progs.settle_apps)))
+		pr_warn("failed to end those of apps that changed: %s",
+			strerror(errno));
+	for (i = 0; i < n; i++) {
+		key = apps[i].all ? CHANGED_ALL(apps[i].uid) :
+				    CHANGED_ONE(apps[i].uid);
+		bpf_map_delete_elem(changed, &key);
+	}
+	/* a datagram that nothing is noted for is judged */
+	if (!entries_each(flows, sizeof(struct flow_key),
+			  sizeof(struct flow_choice), of_changed, &l))
+		pr_warn("map flows: %s", strerror(errno));
+	for (i = 0; i < l.n; i++)
+		bpf_map_delete_elem(flows, &l.keys[i]);
+	free(l.keys);
 }
 
 void connections_start(void)
