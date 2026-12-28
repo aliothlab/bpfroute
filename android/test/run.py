@@ -306,6 +306,19 @@ def installed():
     time.sleep(0.3)
 
 
+@case("A13")
+def shared():
+    """Two packages with one number."""
+    write(PACKAGES, LIST + "com.example.twin 10126 0 /data/user/0/x default none 0 1\n", 0o640)
+    code, text = bpfroute("check")
+    ok("A13", "check says who is meant as well", code == 0 and "app(com.example.refused): has the same number as com.example.twin," in text, text)
+    write("/run/both.conf", CONF.replace("app(com.example.refused)", "app(com.example.refused, com.example.twin)"))
+    code, text = bpfroute("check", "/run/both.conf")
+    ok("A13", "nothing if the rule names both", code == 0 and not text, text)
+    write(PACKAGES, LIST, 0o640)
+    time.sleep(0.3)
+
+
 @case("A9")
 def system():
     for f in (4, 6):

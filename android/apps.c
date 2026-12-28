@@ -159,6 +159,8 @@ void apps_start(void)
 /* The packages that have the number of one, among all. */
 struct sharing {
 	const char *name;
+	const struct conf *conf;
+	const struct app_bits *app;
 	__u32 uid;
 	bool found;
 	char others[512];
@@ -174,12 +176,26 @@ static void find_number(void *ctx, const char *name, __u32 uid)
 	s->found = true;
 }
 
+/* Whether a package is named wherever another one is. */
+static bool named_too(const struct conf *c, const struct app_bits *app,
+		      const char *name)
+{
+	const struct app_bits *a;
+
+	for (a = c->apps; a < c->apps + c->napps; a++)
+		if (!strcmp(a->name, name) && a->user == app->user &&
+		    !(app->bits & ~a->bits))
+			return true;
+	return false;
+}
+
 static void find_others(void *ctx, const char *name, __u32 uid)
 {
 	struct sharing *s = ctx;
 	size_t len = strlen(s->others);
 
-	if (uid != s->uid || !strcmp(name, s->name))
+	if (uid != s->uid || !strcmp(name, s->name) ||
+	    named_too(s->conf, s->app, name))
 		return;
 	snprintf(s->others + len, sizeof(s->others) - len, "%s%s",
 		 len ? ", " : "", name);
@@ -195,7 +211,7 @@ void apps_check(const struct conf *c)
 			;
 		if (b < a)
 			continue;
-		s = (struct sharing){ .name = a->name };
+		s = (struct sharing){ .name = a->name, .conf = c, .app = a };
 		if (!each_package(find_number, &s)) {
 			pr_warn(PACKAGES_DIR "/" PACKAGES ": %s",
 				strerror(errno));
