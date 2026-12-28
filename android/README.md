@@ -40,12 +40,12 @@ outbound {
 		type = direct
 		dns  = original
 	}
-	vps {
+	proxy {
 		type            = shadowsocks
-		server          = vps.example.com
+		server          = ss.example.com
 		server_port     = 8443
 		server_resolver = direct
-		key             = vps.key
+		key             = proxy.key
 		port            = 34685
 		dns             = 1.1.1.1
 	}
@@ -53,8 +53,6 @@ outbound {
 
 set {
 	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
-	ipset cn  { file(cn.ip) }
-	domain cn { file(cn.domain) }
 }
 
 dns {
@@ -62,18 +60,17 @@ dns {
 }
 
 route {
-	uid(1051) && dport(853, 443)       -> reject
-	uid(0-9999)                        -> direct
+	uid(1051) && dport(853, 443)        -> reject
+	uid(0-9999)                         -> direct
 	app(com.android.captiveportallogin) -> direct
-	app(com.tencent.mm)                -> direct
-	daddr(@private)                    -> direct
-	domain(@cn) || daddr(@cn) {
-		proto(stun)                 -> reject
-		final                       -> direct
-	}
-	final                              -> vps
+	app(com.qualcomm.qti.cne, vendor.qti.iwlan) -> direct
+	app(com.qti.phone, com.qti.xdivert, org.codeaurora.ims, com.qualcomm.qcrilmsgtunnel) -> direct
+	daddr(@private)                     -> direct
+	final                               -> proxy
 }
 ```
+
+`server`、`server_port` 和密钥换成你自己的，任何一个 Shadowsocks 2022（`2022-blake3-aes-256-gcm`）服务都行。有几个就写几个出站，名字自己取，`port` 各不相同，再在 `route` 里写谁走哪个。`server` 可以是地址，也可以是名字：名字换了地址会自己跟过去，换网时立即重新查，平时最多 5 分钟；服务器同时有 IPv6 和 IPv4 的地址时，用当时的网络去得了的，正在用的还去得了就不换。
 
 只有手机上有的：
 
@@ -87,13 +84,54 @@ route {
 
 手机上没有 `inbound` 段，也没有 `lan`、`monitor`、`skuid`、`skgid`、`proc`、`unit`、`smac`、`saddr`、`iifname`、`tproxy` 这些：它们说的是电脑或路由器上才有的东西。
 
-`proto(stun)` 是 WebRTC，去国内的拒绝，去国外的照后面的规则走代理，见主 README 的“WebRTC”。
-
-例子里有三行不要去掉：
+例子里有几行不要去掉：
 
 - `uid(1051) && dport(853, 443) -> reject`：1051 是系统的 DNS。“私人 DNS”在“自动”时，它先试加密查询；拒绝后立即改用普通查询，这样才知道是哪个应用问的哪个域名。
 - `uid(0-9999) -> direct`：系统自己的流量不走代理。
-- `dport(53) -> hijack`：没有它，`domain(…)` 全都不成立。
+- `app(com.qualcomm.qti.cne, …)` 和 `app(com.qti.phone, …)`：高通芯片的手机上管通话和 Wi‑Fi 通话的系统组件，用户号在 10000 以上，上一行不包括它们。别的手机上 `check` 会说没有装，去掉就好。
+- `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
+
+### 按应用
+
+少数应用直连，其余走代理，在 `final` 之前写：
+
+```
+	app(com.tencent.mm, com.eg.android.AlipayGphone) -> direct
+	final                                            -> proxy
+```
+
+少数应用走代理，其余直连：
+
+```
+	app(org.telegram.messenger, com.android.chrome) -> proxy
+	final                                           -> direct
+```
+
+包名用 `adb shell pm list packages -U` 查，后面的数字是用户号。认的是用户号，所以：
+
+- 几个包共用一个用户号时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后用户号变了，自动跟上。
+- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们走代理，哪怕叫它下载的应用是直连的。
+- 双开和工作资料里的是另一个用户，不写 `@` 就都算。
+
+### 按国家
+
+去国内的直连，要两个列表，和配置放在同一个目录。`set` 里加：
+
+```
+	ipset cn  { file(cn.ip) }
+	domain cn { file(cn.domain) }
+```
+
+`route` 里，`final` 之前加：
+
+```
+	domain(@cn) || daddr(@cn) {
+		proto(stun) -> reject
+		final       -> direct
+	}
+```
+
+`proto(stun)` 是 WebRTC，去国内的拒绝，去国外的照后面的规则走，见主 README 的“WebRTC”。
 
 “私人 DNS”里填了主机名时系统只用加密查询，`domain(…)` 对所有应用都不成立，日志里会说。请改成“自动”或“关闭”。
 
@@ -120,7 +158,7 @@ route {
 | `net: tun0: not in uplink, not routing its traffic` | 有一个接口不归它管，通常是别的 VPN |
 | `names: failed to resolve server …` | 向当时的网络问不到代理服务器的地址，过几秒再问 |
 | `apps: app(…): not installed` | 配置里写的应用没有装，装上后自动生效 |
-| `apps: app(…): has the same number as …` | 这两个应用共用一个用户号，分不开，规则对两个都成立 |
+| `apps: app(…): has the same number as …` | 后面这几个和它共用一个用户号，规则里没有写，但对它们也成立 |
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
