@@ -53,7 +53,6 @@ static const char *config;
 static int log_file = -1;
 static off_t log_size;
 static bool foreground;
-static bool alone; /* without init */
 static struct child guard;
 static bool start(struct supervised *s);
 static struct supervised daemon_ = { .name = "daemon",
@@ -367,14 +366,22 @@ static bool take_over(void)
 	return true;
 }
 
-static void say_alone(void)
+/* Whether a process runs the same file as this one. An update puts others in the
+ * place of the module's files, those that run keep theirs.
+ */
+static bool same_program(pid_t pid)
 {
-	pr_warn("init does not look after this, a new start is needed if the phone ends it: KernelSU 3.2.5 or later is needed");
+	struct stat own, its;
+	char path[32];
+
+	snprintf(path, sizeof(path), "/proc/%d/exe", pid);
+	return !stat("/proc/self/exe", &own) && !stat(path, &its) &&
+	       own.st_dev == its.st_dev && own.st_ino == its.st_ino;
 }
 
 void service_run(const char *path, bool background)
 {
-	bool again;
+	bool again, old;
 
 	config = path;
 	foreground = !background;
@@ -394,53 +401,54 @@ void service_run(const char *path, bool background)
 			leave_group(NO_MEMORY_GROUP);
 	}
 	stay();
-	if (alone)
-		say_alone();
-	if (again) {
+	old = take_over() && !same_program(adopt);
+	if (old)
+		pr_info("updated, replacing the daemon, programs still attached");
+	else if (again)
 		pr_warn("ended by another program, going on as process %d",
 			getpid());
+	if (again)
 		endings_note(ENDING_SERVICE);
-	}
-	if (!take_over())
+	if (!adopt)
 		guard_start();
 	supervise(&daemon_);
+	if (old)
+		supervise_again(&daemon_);
 	loop_run();
 }
 
-/* false if init does not know of it, as a KernelSU told it nothing that is too old or
- * was made not to, or if it cannot start it
- */
-static bool start_by_init(void)
+/* Has init do it, and returns once another process than this one is the service. */
+static void ask_init(const char *what, pid_t but)
 {
 	const struct timespec pause = { .tv_nsec = 50000000 };
+	bool known = !__system_property_set(what, INIT_NAME);
+	pid_t pid;
 	int i;
 
-	if (__system_property_set("ctl.start", INIT_NAME))
-		return false;
-	for (i = 0; i < 100; i++) {
-		if (service_pid())
-			return true;
+	for (i = 0; known && i < 100; i++) {
+		pid = service_pid();
+		if (pid && pid != but)
+			return;
 		nanosleep(&pause, NULL);
 	}
 	__system_property_set("ctl.stop", INIT_NAME);
-	return service_pid();
+	die("init does not start it: it learns of a new module when the phone starts, unless KernelSU was installed with --no-custom-rc");
 }
 
 void service_start(void)
 {
 	if (service_pid())
 		die("already running, process %d", service_pid());
-	if (start_by_init())
-		return;
-	say_alone();
-	alone = true;
-	switch (fork()) {
-	case -1:
-		die("fork: %s", strerror(errno));
-	case 0:
-		setsid();
-		service_run(CONF_PATH, true);
-	}
+	ask_init("ctl.start", 0);
+}
+
+bool service_renew(void)
+{
+	pid_t pid = service_pid();
+
+	if (pid)
+		ask_init("ctl.restart", pid);
+	return pid;
 }
 
 void service_daemon(void)

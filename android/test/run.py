@@ -521,6 +521,9 @@ def service_killed():
         ok("K1", "the service is back" + again, wait_for("the service", lambda: service() not in (0, old), 12), parts())
         ok("K1", "the log goes on and says who it was" + again, by_whom(old) and f"going on as process {service()}" in log(), log()[-1500:])
         ok("K1", "the others have not noticed" + again, parts()[1:] == before[1:], (before, parts()))
+    with open(f"/proc/{service()}/stat") as f:
+        init = f.read().split()[3]
+    ok("K1", "it does not name init, which ends what is left", f" of process {init} (" not in log(), log()[-1500:])
     ok("K1", "nor has a connection", stays.alive() and proxied.alive())
     ok("K1", "new ones work", direct(4, app(WECHAT, tcp, WEB[4])) and by_proxy(4, app(PROXIED, tcp, WEB[4])))
     r = bpfroute("start")
@@ -567,38 +570,21 @@ def all_killed():
 
 @case("K4")
 def without_init():
-    """A KernelSU that is too old: then an app of the user's or adbd has started it, and Android ends that with all it has started."""
+    """The module is there for the first time, or KernelSU does not tell init of it."""
     bpfroute("stop")
     os.rename(PROPERTIES, PROPERTIES + "-")
-    group = "/sys/fs/cgroup/uid_10150/pid_4711"
-    os.makedirs(group, exist_ok=True)
-    shell = subprocess.Popen(["sh", "-c", f"echo $$ > {group}/cgroup.procs; {BPFROUTE} start 2> /run/start; sleep 999 & wait"], start_new_session=True)
-    ok("K4", "it starts", wait_for("ready", lambda: " ready\n" in log()) and usable())
-    ok("K4", "and says what is missing", all("KernelSU 3.2.5" in t for t in (open("/run/start").read(), log())), open("/run/start").read())
-    parts = lambda: [(pids(n) + [0])[0] for n in ("start", "daemon", "oem_2990")]
-    old = parts()
-    with open(group + "/cgroup.procs") as f:
-        there = f.read().split()
-    ok("K4", "nothing of it is in the group", there and not {str(p) for p in old} & set(there), (old, there))
-    os.killpg(shell.pid, signal.SIGKILL)
-    write_now(group + "/cgroup.kill", "1")
-    shell.wait()
-    time.sleep(1)
-    ok("K4", "the end of that is not the end of it", 0 not in old and parts() == old, (old, parts()))
-    ok("K4", "each is in a group of processes of its own", os.getpgid(old[0]) != os.getpgid(old[1]), old)
-    os.rmdir(group)
-    r = bpfroute("stop")
-    ok("K4", "it stops", r[0] == 0 and not left() and parts() == [0, 0, 0], (r, left(), parts()))
-    deaf = socket.socket(socket.AF_UNIX)
-    deaf.bind(PROPERTIES)
-    deaf.listen(8)
-    start()
-    ok("K4", "nor does it need one that says yes and does nothing", usable() and pids("start"), log()[-1500:])
-    bpfroute("stop")
+    deaf = None
+    for what in ("does not listen", "listens and does nothing"):
+        r = bpfroute("start")
+        ok("K4", f"if init {what}, it says so and does not start", r[0] and "init does not start it" in r[1] and not left(), (r, left()))
+        if not deaf:
+            deaf = socket.socket(socket.AF_UNIX)
+            deaf.bind(PROPERTIES)
+            deaf.listen(8)
     deaf.close()
     os.rename(PROPERTIES + "-", PROPERTIES)
     start()
-    usable()
+    ok("K4", "it starts once init does", usable())
 
 
 @case("K5")
@@ -627,12 +613,50 @@ def asked_to_end():
 
 
 @case("K8")
-def too_old_to_look_after():
-    def install(ksud, kernel):
-        script = f'ui_print() {{ :; }}; set_perm_recursive() {{ :; }}; abort() {{ echo "$1"; exit 1; }}; KSU=true ARCH=arm64 MODPATH={MODULE} KSU_VER_CODE={ksud} KSU_KERNEL_VER_CODE={kernel}; . {MODULE}/customize.sh'
-        return subprocess.run(["busybox", "sh", "-c", script], capture_output=True, text=True).stdout
-    ok("K8", "a KernelSU without this is named", all("3.2.5" in install(*v) for v in ((32505, 32506), (32506, 32505))))
-    ok("K8", "one with it is taken", install(32506, 32506) == "", install(32506, 32506))
+def installed_by():
+    """What customize.sh says to the installer of KernelSU."""
+    write("/run/bin/getprop", '#!/bin/sh\n[ "$1" = init.svc.bpfroute ] && cat /run/svc 2> /dev/null\n', 0o755)
+    new = "/run/new"
+    sh(f"rm -rf {new}; cp -r {MODULE} {new}")
+
+    def install(ksud=32767, kernel=32767, late="", svc="running"):
+        write("/run/svc", svc)
+        script = f'ui_print() {{ echo "$1"; }}; set_perm_recursive() {{ :; }}; abort() {{ echo "$1"; exit 1; }}; KSU=true ARCH=arm64 MODPATH={new} KSU_LATE_LOAD={late} KSU_VER_CODE={ksud} KSU_KERNEL_VER_CODE={kernel}; . {new}/customize.sh; echo "hot=$MODULE_HOT_INSTALL_REQUEST"'
+        return subprocess.run(["busybox", "sh", "-c", script], capture_output=True, text=True, env={**os.environ, "PATH": "/run/bin:" + os.environ["PATH"]}).stdout
+    ok("K8", "a KernelSU without what this needs is named", all("3.3.2" in install(*v) and "hot=" not in install(*v) for v in ((32766, 32767), (32767, 32766))))
+    ok("K8", "so is one that comes after the start", "init knows no service" in install(late="1"))
+    ok("K8", "an update is used at once", install().endswith("hot=true\n"), install())
+    ok("K8", "the first one from the next start on", install(svc="").endswith("next start of the phone on\nhot=\n"), install(svc=""))
+    with open(new + "/initrc/bpfroute.rc", "a") as f:
+        f.write("    oneshot\n")
+    ok("K8", "so is one that init has to be told something else for", install().endswith("next start of the phone on\nhot=\n"), install())
+
+
+@case("K9")
+def updated():
+    """As ksud has it: hot_install.rs."""
+    usable()
+    stays, old, was = Held(WECHAT, WEB[4]), parts(), log()
+    cap.packets()
+    sh(f"cp -r {MODULE} /run/update; mkdir -p /run/trash; mv {MODULE} /run/trash/; mv /run/update {MODULE}")
+    got, over = [], threading.Event()
+
+    def goes_on():
+        while not over.is_set():
+            got.append(app(PROXIED, tcp, WEB[4], 443, 5, 2))
+    asking = threading.Thread(target=goes_on)
+    asking.start()
+    p = subprocess.run(["busybox", "sh", MODULE + "/hotinstall.sh"], capture_output=True, text=True)
+    ok("K9", "all three are of the new one", p.returncode == 0 and wait_for("the new ones", lambda: 0 not in parts() and not set(parts()) & set(old)) and
+       all(os.readlink(f"/proc/{pid}/exe").startswith(MODULE) for pid in parts()), (p, old, parts(), log()[-1500:]))
+    ok("K9", "and work", usable())
+    over.set()
+    asking.join()
+    ok("K9", "meanwhile nothing went outside", not cap.packets(WEB[4]) and any(by_proxy(4, g) for g in got), got)
+    ok("K9", "what is direct has gone on", stays.alive())
+    ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
+    # it is the same version as before
+    sh("rm -rf /run/trash")
 
 
 @case("F5")

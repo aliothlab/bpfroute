@@ -18,6 +18,11 @@
 void service_run(const char *config, bool background);
 /* Has init do so, with the configuration in its place. */
 void service_start(void);
+/* Has init start the service anew and that replace the daemon, by the programs that
+ * are in the module now. What is attached stays until it is replaced. false if none
+ * runs.
+ */
+bool service_renew(void);
 /* In the daemon: this is it from now on. */
 void service_daemon(void);
 /* 0 if none runs */

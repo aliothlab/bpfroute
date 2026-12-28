@@ -446,10 +446,17 @@ class Service:
             self.kill(signal.SIGKILL)
             self.group_killed()
 
+    def restart(self):
+        if self.pid:
+            self.stop()
+        self.on = True
+
     def look(self):
         """What the loop of init does: reap, and start again what is due."""
-        if self.pid and os.waitpid(self.pid, os.WNOHANG)[0]:
+        if self.pid and os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            self.kill(signal.SIGKILL)
             self.group_killed()
+            os.waitpid(self.pid, 0)
             self.pid = 0
         if self.on and not self.pid and time.monotonic() >= self.began + self.period:
             self.start()
@@ -469,7 +476,7 @@ def init():
             m = c.recv(128, socket.MSG_WAITALL)
             what, name = (m[a:b].split(b"\0")[0].decode() for a, b in ((4, 36), (36, 128)))
             if name == service.name:
-                {"ctl.start": service.start, "ctl.stop": service.stop}[what]()
+                {"ctl.start": service.start, "ctl.stop": service.stop, "ctl.restart": service.restart}[what]()
             c.close()
         except TimeoutError:
             pass

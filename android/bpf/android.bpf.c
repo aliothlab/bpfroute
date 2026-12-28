@@ -826,8 +826,12 @@ int ended_by(__u64 *ctx)
 	if (pid != *service && pid != *daemon &&
 	    BPF_CORE_READ(task, real_parent, tgid) != *daemon)
 		return 0;
-	/* a new client is started when what it is to do has changed */
-	if (sig == SIGKILL && (by_pid == *service || by_pid == *daemon))
+	/* Who has started a process ends it when that is to do something else, and
+	 * init what may be left of one that has ended.
+	 */
+	if (sig == SIGKILL &&
+	    (by_pid == *service ||
+	     by_pid == BPF_CORE_READ(task, real_parent, tgid)))
 		return 0;
 	place = __sync_fetch_and_add(&nendings, 1) % ENDINGS;
 	e = bpf_map_lookup_elem(&endings, &place);

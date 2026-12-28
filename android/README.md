@@ -6,7 +6,7 @@
 
 ## 要求
 
-- 手机已经用 KernelSU 取得 root，3.2.5 或更新的版本：从它开始，模块可以让 init 看着自己的进程。
+- 手机已经用 KernelSU 取得 root，3.3.2 或更新的版本，随手机启动时就加载（不是启动后才加载的 late-load）。
 - 内核 6.6 或更新，谷歌通用内核（GKI）自带需要的全部功能。
 - arm64。
 
@@ -19,6 +19,8 @@ adb push bpfroute-VERSION.zip /data/local/tmp/
 adb shell su -c 'ksud module install /data/local/tmp/bpfroute-VERSION.zip'
 adb reboot
 ```
+
+更新时同样安装，不用重启：连接短暂重连，期间走代理的不会改为直连。安装时说“used from the next start of the phone on”的那一次才要重启，第一次安装总是这样。
 
 没有配置文件时它什么都不做。写好 `/data/adb/bpfroute/bpfroute.conf` 之后，手机每次启动它就跟着启动。
 
@@ -207,7 +209,7 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
-| `init does not look after this, …` | KernelSU 太旧，或者手机的镜像是带 `--no-custom-rc` 做的：能用，但管理进程被杀后不会自己恢复 |
+| `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
 | `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
 | `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
 | `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |

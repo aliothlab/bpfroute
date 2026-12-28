@@ -268,6 +268,9 @@ int main(int argc, char **argv)
 	} else if (!strcmp(command, "stop") && argc == 2) {
 		if (!service_stop())
 			die("bpfroute is not running");
+	} else if (!strcmp(command, "renew") && argc == 2) {
+		/* of hotinstall.sh */
+		service_renew();
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {
