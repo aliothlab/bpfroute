@@ -4,7 +4,7 @@
 local -a commands=(
 	'run:run the daemon'
 	'check:check the configuration'
-	'stat:show the failure counters'
+	'stat:show the error counters'
 	'flush:clear the recorded addresses and cached answers'
 	'route:show the outbound of an address, name or URL'
 )
