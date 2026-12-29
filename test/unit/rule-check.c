@@ -148,7 +148,7 @@ static int compare(const char *path, const int leads[1 << CONDITIONS])
 			      "reject" :
 			      c.outs[c.routes[i].out].name;
 		if (strcmp(got, outs[leads[truth]])) {
-			printf("# FAIL with %d: %s, not %s\n", truth, got,
+			printf("# FAIL with %d: %s, expected %s\n", truth, got,
 			       outs[leads[truth]]);
 			return 1;
 		}
@@ -178,7 +178,7 @@ int main(void)
 	unlink(path);
 	while (status && (line = strsep(&rest, "\n")))
 		printf("# %s\n", line);
-	printf("%s [CONF-20] where %d random routes lead\n",
+	printf("%s [CONF-20] outbounds of %d random routes\n",
 	       status ? "not ok" : "ok", round);
 	return status != 0;
 }

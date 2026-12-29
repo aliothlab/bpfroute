@@ -194,42 +194,42 @@ static void test_key(void)
 
 	check("a plain query has a key",
 	      k.key.len == k.end - 12 && k.key.room == 512);
-	check("nothing kept yet", !get(&k, 1000));
+	check("empty cache", !get(&k, 1000));
 	n = answer(a, k.end, &address);
 	cache_put(&k.key, a, n, 1000);
 
 	k = ask("WWW.example.COM", 1, 0);
 	put16(q, 0, 0x9999);
 	len = get(&k, 1010);
-	check("kept, whatever the case of the name", len == n);
-	check("the id is the asker's", got[0] == 0x99 && got[1] == 0x99);
-	check("the question is spelled as the asker spelled it",
+	check("cached, case-insensitive", len == n);
+	check("ID of the current query", got[0] == 0x99 && got[1] == 0x99);
+	check("name in the case of the current query",
 	      !memcmp(got + 12, q + 12, k.key.len));
-	check("the time to live has run down", ttl_at(got, k.end) == 50);
-	check("kept until its time is up", get(&k, 1059) && !get(&k, 1060));
-	check("and not after", !get(&k, 1010));
+	check("remaining TTL", ttl_at(got, k.end) == 50);
+	check("cached until the TTL expires", get(&k, 1059) && !get(&k, 1060));
+	check("removed after that", !get(&k, 1010));
 
 	cache_put(&k.key, a, n, 1000);
 	k.key.out = 1;
-	check("another outbound has its own", !get(&k, 1001));
+	check("separate entry for another outbound", !get(&k, 1001));
 	other = ask("www.example.com", 28, 0);
-	check("another type has its own", !get(&other, 1001));
+	check("separate entry for another type", !get(&other, 1001));
 	other = ask("www.example.com", 1, 1232);
-	check("a query with EDNS has its own", !get(&other, 1001));
+	check("separate entry for a query with EDNS", !get(&other, 1001));
 	other = ask("www.example.com", 1, 0);
 	q[2] = 0;
 	cache_key(&other.key, q, other.n, other.end);
-	check("a query without recursion has its own", !get(&other, 1001));
+	check("separate entry for a query without RD", !get(&other, 1001));
 	k = ask("www.example.com", 1, 0);
-	check("the first is still there", get(&k, 1001));
+	check("the first entry is still cached", get(&k, 1001));
 	cache_clear();
-	check("nothing after clearing", !get(&k, 1001));
+	check("empty after a flush", !get(&k, 1001));
 
 	check("ANY has no key",
 	      !has_key(&(struct question){ "any.example", 255, 0, 0 }, 0));
 	check("a query with EDNS options has no key",
 	      !has_key(&(struct question){ "cookie.example", 1, 1232, 12 }, 0));
-	check("bytes after the question: no key",
+	check("trailing bytes: no key",
 	      !has_key(&(struct question){ "trailing.example", 1, 0, 0 }, 3));
 	other = ask("status.example", 1, 0);
 	q[2] |= 0x10;
@@ -275,20 +275,21 @@ static void test_damaged(void)
 	size_t n = answer(a, k.end, &address);
 
 	a[2] |= 2;
-	check("a truncated answer is not kept", !keeps(&k, n));
+	check("truncated response is not cached", !keeps(&k, n));
 	a[2] &= ~2;
 	a[2] &= ~0x80;
-	check("a query is no answer", !keeps(&k, n));
+	check("query is not cached as a response", !keeps(&k, n));
 	a[2] |= 0x80;
 	a[13] ^= 1;
-	check("an answer to another question is not kept", !keeps(&k, n));
+	check("response to another question is not cached", !keeps(&k, n));
 	a[13] ^= 1;
-	check("bytes after the last record: not kept", !keeps(&k, n + 1));
-	check("a record cut short: not kept", !keeps(&k, n - 1));
+	check("trailing bytes after the last record: not cached",
+	      !keeps(&k, n + 1));
+	check("truncated record: not cached", !keeps(&k, n - 1));
 	put16(a, 6, 2);
-	check("fewer records than counted: not kept", !keeps(&k, n));
+	check("fewer records than in the header: not cached", !keeps(&k, n));
 	put16(a, 6, 1);
-	check("the same answer as it should be: kept", keeps(&k, n));
+	check("valid response: cached", keeps(&k, n));
 }
 
 /* responses larger than the client accepts are not returned */
@@ -302,13 +303,14 @@ static void test_size(void)
 		many[i] = 60;
 	n = answer(a, k.end, &(struct sections){ 0, 40, many, -1, 0 });
 	cache_put(&k.key, a, n, 1000);
-	check("600 bytes for who takes 4096", get(&k, 1000) == n && n > 600);
+	check("more than 600 bytes, client accepts 4096",
+	      get(&k, 1000) == n && n > 600);
 	k = ask("big.example", 1, 600);
-	check("not for who takes 600", !get(&k, 1000));
+	check("client accepts 600: not used", !get(&k, 1000));
 	a[0] = 0;
 	memset(a + n, 0, sizeof(a) - n);
 	k = ask("huge.example", 1, 4096);
-	check("more than the cache takes: not kept",
+	check("larger than the limit: not cached",
 	      !keeps(&k, CACHE_ANSWER + 1));
 }
 
@@ -323,7 +325,8 @@ static void test_room(void)
 	for (i = 0; i < 5; i++) {
 		if (i == 4) {
 			first = ask("n0.example", 1, 0);
-			check("n0 before the fifth", get(&first, 1001));
+			check("n0 used before the fifth entry",
+			      get(&first, 1001));
 		}
 		snprintf(name, sizeof(name), "n%zu.example", i);
 		k = ask(name, 1, 0);
@@ -331,7 +334,7 @@ static void test_room(void)
 		cache_put(&k.key, a, n, 1000 + i);
 	}
 	k = ask("n1.example", 1, 0);
-	check("the least recently used went", !get(&k, 1005));
+	check("the least recently used entry was removed", !get(&k, 1005));
 	for (i = 0; i < 5; i++) {
 		if (i == 1)
 			continue;
@@ -342,7 +345,7 @@ static void test_room(void)
 	k = ask("n2.example", 1, 0);
 	n = answer(a, k.end, &(struct sections){ 0, 3, three, -1, 0 });
 	cache_put(&k.key, a, n, 1005);
-	check("a newer answer takes the older one's place",
+	check("a newer response replaces the older one",
 	      get(&k, 1024) == n && !get(&k, 1025));
 }
 
@@ -382,7 +385,7 @@ int main(void)
 	test_size();
 	test_room();
 	test_random();
-	printf("%s [CACHE-07] what the relay keeps of answers\n",
+	printf("%s [CACHE-07] responses cached by the relay\n",
 	       failed ? "not ok" : "ok");
 	return failed != 0;
 }

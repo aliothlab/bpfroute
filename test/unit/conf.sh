@@ -37,7 +37,7 @@ declare -A passed failed
 # judge PLAN NAME OK OUT
 judge() {
 	local ok=$3
-	grep -qF AAECAw <<<"$4" && ok=0 && echo "# FAIL $2: says a key"
+	grep -qF AAECAw <<<"$4" && ok=0 && echo "# FAIL $2: message contains a key"
 	if [ "$ok" = 1 ]; then passed[$1]=$((passed[$1] + 1)); else failed[$1]=$((failed[$1] + 1)); printf '# FAIL %s: %s\n' "$2" "$4"; fi
 	[ "$V" ] && printf '%-34s %s\n' "$2" "$4"
 }
@@ -72,10 +72,10 @@ judge "[CONF-01]" "65 conditions" $ok "$out"
 rules() { "$@" | sed -nE 's/^((route|dns|joined) [^ ]+ -> [^ ]+).*/\1/p'; }
 want=$(rules "$@" "$D/or-by-line.conf") got=$(rules "$@" "$D/ok-or.conf")
 [ "$want" ] && [ "$got" = "$want" ] && ok=1 || ok=0
-judge "[CONF-19]" "the rules one by one" $ok "$(diff <(echo "$want") <(echo "$got"))"
+judge "[CONF-19]" "same rules without ||" $ok "$(diff <(echo "$want") <(echo "$got"))"
 want=$(sed -n 's/^# told: //p' "$D/ok-or.conf") got=$("$@" "$D/ok-or.conf" | sed -nE 's/^route [^ ]+ -> [^ ]+  //p')
 [ "$got" = "$want" ] && ok=1 || ok=0
-judge "[CONF-19]" "what is told of them" $ok "$(diff <(echo "$want") <(echo "$got"))"
+judge "[CONF-19]" "rules shown to the user" $ok "$(diff <(echo "$want") <(echo "$got"))"
 bad=0
 for id in "[CONF-01]" "[CONF-08]" "[CONF-09]" "[CONF-10]" "[CONF-11]" "[CONF-12]" "[CONF-13]" "[CONF-14]" "[CONF-18]" "[CONF-19]"; do
 	[ "${passed[$id]:-0}" -gt 0 ] && [ -z "${failed[$id]}" ] && ok=ok || ok="not ok"
@@ -125,7 +125,7 @@ bad=$((bad + fail))
 pass=0; fail=0
 while read -r _ _ names port want; do
 	got=$("$@" "$D/ok-must.conf" "$names" "${port%:}" | sed -n 's/^rule //p')
-	if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL asked $names, port $port $got"; fi
+	if [ "$got" = "$want" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "# FAIL $names, port $port: $got"; fi
 done < <(grep '^# asked ' "$D/ok-must.conf")
 [ $fail = 0 ] && [ $pass -gt 0 ] && ok=ok || ok="not ok"
 echo "$ok [CONF-04] $pass passed, $fail failed"
@@ -137,5 +137,5 @@ if [ "$got" = '00000000000000000000ffffc0000201 port 8443 - -
 20010db8000000000000000000000007 port 8443 vps-main -
 00000000000000000000000000000000 port 8443 vps.example.com other
 20010db8000000000000000000000007 port 8443 vps-main other
-20010db8000000000000000000000001 port 8443 - other' ]; then echo "ok [CONF-06] an address, a name, who is asked for it"; else bad=$((bad + 1)); echo "not ok [CONF-06] $got"; fi
+20010db8000000000000000000000001 port 8443 - other' ]; then echo "ok [CONF-06] server address, name and resolver"; else bad=$((bad + 1)); echo "not ok [CONF-06] $got"; fi
 [ $bad = 0 ]

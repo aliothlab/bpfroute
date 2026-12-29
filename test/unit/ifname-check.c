@@ -124,7 +124,7 @@ static int compare(const char *path)
 		in = conf_in_lan(&c, names[i]);
 		bits = conf_ifname_bits(&c, names[i]);
 		if (in != want_in || bits != want) {
-			printf("# FAIL %s: in lan %d, not %d; %llx, not %llx\n",
+			printf("# FAIL %s: in lan %d, expected %d; %llx, expected %llx\n",
 			       names[i], in, want_in, bits, want);
 			return DIFFERS;
 		}
@@ -189,7 +189,7 @@ int main(void)
 	unlink(path);
 	unlink(said);
 	ok = ok && taken > 300 && refused > 300;
-	printf("%s [CONF-17] %d lists taken, %d refused\n",
+	printf("%s [CONF-17] %d lists accepted, %d rejected\n",
 	       ok ? "ok" : "not ok", taken, refused);
 	return !ok;
 }

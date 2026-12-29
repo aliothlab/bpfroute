@@ -59,7 +59,8 @@ static void expect(const char *what, const char *want)
 	said[n > 0 ? n - 1 : 0] = '\0';
 	if (strcmp(said, want)) {
 		good = false;
-		printf("# FAIL %s: \"%s\", not \"%s\"\n", what, said, want);
+		printf("# FAIL %s: \"%s\", expected \"%s\"\n", what, said,
+		       want);
 	}
 }
 
@@ -99,7 +100,7 @@ static void levels(void)
 
 	to_pipe(THIS, "daemon", true, LOG_INFO);
 	every_level();
-	expect("in the journal, which has the name",
+	expect("journal, same name as the identifier",
 	       "<3>part: a 1\n<4>part: b\n<5>part: c\n<6>part: d\n");
 	for (i = 0; i < 5; i++) {
 		strscpy(want + len, levels[i].line, sizeof(want) - len);
@@ -115,26 +116,24 @@ static void levels(void)
 
 	to_pipe(THIS, "child", false, LOG_INFO);
 	every_level();
-	expect("in the journal, which has the name of another",
+	expect("journal, identifier of another program",
 	       "<3>child: part: a 1\n<4>child: part: b\n<5>child: part: c\n<6>child: part: d\n");
 	to_pipe(THIS, "daemon", true, LOG_WARNING);
 	every_level();
-	expect("a command in the journal", "<3>part: a 1\n<4>part: b\n");
+	expect("journal, command", "<3>part: a 1\n<4>part: b\n");
 	to_pipe(ANOTHER, "daemon", true, LOG_INFO);
 	every_level();
-	expect("a journal that is not this stream",
+	expect("JOURNAL_STREAM of another stream",
 	       "daemon: part: a 1\ndaemon: part: b\ndaemon: part: c\ndaemon: part: d\n");
 	log_set_level(LOG_DEBUG);
 	pr_debug("e");
-	expect("nor there is debug left out if it is asked for",
-	       "daemon: part: e\n");
+	expect("debug messages if enabled", "daemon: part: e\n");
 	to_pipe(NONE, "daemon", true, LOG_WARNING);
 	every_level();
-	expect("a command on a terminal",
-	       "daemon: part: a 1\ndaemon: part: b\n");
+	expect("terminal, command", "daemon: part: a 1\ndaemon: part: b\n");
 	to_pipe(NONE, "child", false, LOG_WARNING);
 	pr_warn("b");
-	expect("the other on a terminal", "child: part: b\n");
+	expect("terminal, other program", "child: part: b\n");
 }
 
 static void errno_and_die(void)
@@ -147,7 +146,7 @@ static void errno_and_die(void)
 	pr_info("x");
 	if (errno != ENOENT)
 		good = false;
-	expect("errno is left alone", "daemon: part: x\n");
+	expect("errno is preserved", "daemon: part: x\n");
 
 	fflush(stdout);
 	pid = fork();
@@ -156,7 +155,7 @@ static void errno_and_die(void)
 	waitpid(pid, &status, 0);
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 1)
 		good = false;
-	expect("the last line", "daemon: part: over\n");
+	expect("fatal error", "daemon: part: over\n");
 }
 
 static void limits(void)
@@ -168,18 +167,18 @@ static void limits(void)
 	second = 1;
 	for (i = 0; i < 10; i++)
 		limited();
-	expect("three lines and no more",
+	expect("at most three messages",
 	       "<4>part: again 1\n<4>part: again 1\n<4>part: again 1\n");
 	second = 30;
 	limited();
-	expect("nor within half a minute", "");
+	expect("none within 30 seconds", "");
 	second = 31;
 	limited();
-	expect("then how many were left out",
+	expect("then with the number of suppressed messages",
 	       "<4>part: again 31, 8 similar messages suppressed\n");
 	second = 100;
 	limited();
-	expect("nothing was left out", "<4>part: again 100\n");
+	expect("none suppressed", "<4>part: again 100\n");
 	second = 200;
 	log_set_level(LOG_ERR);
 	for (i = 0; i < 10; i++)
@@ -188,7 +187,7 @@ static void limits(void)
 	limited();
 	second = 300;
 	limited();
-	expect("what the level leaves out is not counted",
+	expect("messages below the log level are not counted",
 	       "<4>part: again 200\n<4>part: again 300\n");
 
 	for (i = 0; i < 100; i++) {
@@ -198,13 +197,13 @@ static void limits(void)
 	}
 	for (i = 0; i < 3; i++)
 		log_ratelimited(&other, LOG_WARNING, "c");
-	expect("one that repeats does not silence another",
+	expect("a repeated message does not suppress another one",
 	       "<4>a\n<4>a\n<4>a\n<4>b\n<4>c\n<4>c\n<4>c\n");
 	second = 330;
 	log_ratelimited(&second_reason, LOG_WARNING, "b");
 	log_ratelimited(&first, LOG_WARNING, "a");
 	log_ratelimited(&other, LOG_WARNING, "c");
-	expect("each counts its own",
+	expect("separate counters",
 	       "<4>b\n<4>a, 97 similar messages suppressed\n<4>c\n");
 
 	second = 400;
@@ -214,8 +213,8 @@ static void limits(void)
 	log_set_level(LOG_ERR);
 	written |= log_ratelimited(&other, LOG_WARNING, "d") << i;
 	log_set_level(LOG_WARNING);
-	expect("who asks is told which were written",
-	       written == 7 ? "<4>d\n<4>d\n<4>d\n" : "something else");
+	expect("return value: whether the message was written",
+	       written == 7 ? "<4>d\n<4>d\n<4>d\n" : "wrong return values");
 }
 
 static void __printf(1, 2) library(const char *fmt, ...)
@@ -236,19 +235,18 @@ static void foreign(void)
 
 	to_pipe(THIS, "daemon", true, LOG_INFO);
 	log_line(LOG_INFO, "name %s", "a\n<3>b\r\033[2J\x7f\t\x01");
-	expect("a line stays one line, at its level",
-	       "<6>name a?<3>b??[2J???\n");
+	expect("control characters are replaced", "<6>name a?<3>b??[2J???\n");
 	log_line(LOG_INFO, "%s", "\xc3\xa9");
-	expect("what is above ASCII stays", "<6>\xc3\xa9\n");
+	expect("non-ASCII characters are kept", "<6>\xc3\xa9\n");
 	for (i = 0; i < 3; i++) {
 		memset(text, 'x', lengths[i]);
 		text[lengths[i]] = '\0';
 		log_line(LOG_INFO, "%s", text);
 		snprintf(want, sizeof(want), "<6>%.1023s\n", text);
-		expect("a long one is cut", want);
+		expect("long message is truncated", want);
 	}
 	library("one\n\n%s\nthree\n", "two");
-	expect("each line of a library has its level",
+	expect("library output: level on each line",
 	       "<4>one\n<4>two\n<4>three\n");
 }
 
@@ -256,10 +254,10 @@ int main(void)
 {
 	levels();
 	errno_and_die();
-	done("[LOG-01] which lines are written, and what they begin with");
+	done("[LOG-01] messages written and their prefixes");
 	limits();
-	done("[LOG-17] what repeats is limited by object and reason");
+	done("[LOG-17] rate limit per object and reason");
 	foreign();
-	done("[LOG-18] one event is one line, whatever it is about");
+	done("[LOG-18] one line per message, regardless of its content");
 	return failed != 0;
 }

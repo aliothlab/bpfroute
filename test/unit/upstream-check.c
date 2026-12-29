@@ -43,29 +43,28 @@ static void test_accepted(void)
 			      .type = { 0, 1, 0, 1 } };
 	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
 
-	check("a query is no answer", !answers_to(&q, m, n));
+	check("query instead of a response", !answers_to(&q, m, n));
 	m[2] |= 0x80;
-	check("the question comes back with its ID", answers_to(&q, m, n));
+	check("same question and ID", answers_to(&q, m, n));
 	m[13] = 'W';
-	check("in other letters", answers_to(&q, m, n));
+	check("different case", answers_to(&q, m, n));
 	m[1]++;
-	check("another ID", !answers_to(&q, m, n));
+	check("different ID", !answers_to(&q, m, n));
 	m[1]--;
 	m[14] = 'x';
-	check("another name", !answers_to(&q, m, n));
+	check("different name", !answers_to(&q, m, n));
 	m[14] = 'w';
 	m[n - 3] = 28;
-	check("another type", !answers_to(&q, m, n));
+	check("different type", !answers_to(&q, m, n));
 	m[n - 3] = 1;
 	m[n - 1] = 3;
-	check("another class", !answers_to(&q, m, n));
+	check("different class", !answers_to(&q, m, n));
 	m[n - 1] = 1;
 	m[5] = 0;
-	check("no question and no failure", !answers_to(&q, m, 12));
+	check("no question, no error", !answers_to(&q, m, 12));
 	m[3] = 1;
-	check("no question, but the server could not read it",
-	      answers_to(&q, m, 12));
-	check("less than a header", !answers_to(&q, m, 11));
+	check("no question, FORMERR", answers_to(&q, m, 12));
+	check("shorter than a header", !answers_to(&q, m, 11));
 }
 
 static void test_own_caches(void)
@@ -145,7 +144,7 @@ static void on_done(struct question *q, __u8 *answer, size_t n)
 	if (!n)
 		return;
 	nanswers++;
-	check("the answer has the ID of the query",
+	check("the response has the ID of the query",
 	      answer[0] == 0x12 && answer[1] == 0x34 && q->name[0]);
 }
 
@@ -184,7 +183,7 @@ static void wait_for(int n)
 	until = loop_now() + 2000;
 	while (ndone < n && loop_now() < until)
 		loop_once(100);
-	check("each question comes to an end", ndone == n);
+	check("every query completes", ndone == n);
 }
 
 static void test_silent(void)
@@ -199,16 +198,16 @@ static void test_silent(void)
 	nanswers = 0;
 	for (i = 0; i < 4; i++)
 		check("asked", ask(&q[i], 'a' + i));
-	check("all go to the first", answer_all(good) == 0);
+	check("all queries go to the first resolver", answer_all(good) == 0);
 	wait_for(4);
-	check("none is answered", !nanswers);
-	check("the first is known to be lost, the second is not",
+	check("no responses", !nanswers);
+	check("the first is marked as unresponsive, the second is not",
 	      health[0][0].lost && !health[0][1].lost);
-	check("asked again", ask(&q[4], 'e'));
-	check("four that were in vain together move on by one",
+	check("query again", ask(&q[4], 'e'));
+	check("four concurrent failures switch the resolver once",
 	      answer_all(good) == 1);
 	wait_for(5);
-	check("the second has answered", nanswers == 1);
+	check("the second responds", nanswers == 1);
 	begin(1);
 	health[0][0] = (struct health){ .answered = loop_now(), .lost = true };
 	ndone = 0;
@@ -216,14 +215,14 @@ static void test_silent(void)
 	check("asked", ask(&q[0], 'a'));
 	answer_all(silent);
 	wait_for(1);
-	check("one that answers is not lost any more",
+	check("a resolver that responds is no longer marked",
 	      nanswers == 1 && !health[0][0].lost);
 	unanswered.ms = 50;
 	check("asked", ask(&q[0], 'b'));
 	loop_once(20);
 	health[0][0].answered = loop_now();
 	wait_for(2);
-	check("nor is one that has answered others meanwhile",
+	check("nor one that has responded to other queries",
 	      nanswers == 1 && !health[0][0].lost);
 	close(silent);
 	close(good);
@@ -242,11 +241,12 @@ static void test_closed(void)
 	nanswers = 0;
 	check("asked", ask(&q, 'a'));
 	wait_for(1);
-	check("a port where nobody is: no answer, at once", !nanswers);
-	check("asked again", ask(&q, 'a'));
-	check("the next goes to the second", answer_all(good) == 1);
+	check("closed port: fails immediately", !nanswers);
+	check("query again", ask(&q, 'a'));
+	check("the next query goes to the second resolver",
+	      answer_all(good) == 1);
 	wait_for(2);
-	check("which has answered", nanswers == 1);
+	check("and is answered", nanswers == 1);
 	close(good);
 }
 
@@ -261,9 +261,9 @@ static void test_same(void)
 	nanswers = 0;
 	for (i = 0; i < SAME_QUESTION; i++)
 		check("asked", ask(&q[i], 'a'));
-	check("no more at once with the same question",
+	check("limit of concurrent identical queries",
 	      !ask(&q[SAME_QUESTION], 'a'));
-	check("but with another", ask(&q[SAME_QUESTION], 'b'));
+	check("a different query is sent", ask(&q[SAME_QUESTION], 'b'));
 	answer_all(fd);
 	wait_for(SAME_QUESTION + 1);
 	check("all are answered", nanswers == SAME_QUESTION + 1);
@@ -287,17 +287,19 @@ static void test_tcp(void)
 	close(resolver_at(0, SOCK_STREAM));
 	good = resolver_at(1, SOCK_STREAM);
 	fd = upstream_connect(0, &o, tell);
-	check("over TCP the second is reached at once", fd >= 0 && o.at == 1);
-	check("and what the first said is told",
+	check("over TCP the second resolver is connected immediately",
+	      fd >= 0 && o.at == 1);
+	check("and the failure of the first is reported",
 	      ntold == 1 && !told[0].at && told[0].error == ECONNREFUSED);
-	check("what a child tells is taken", upstream_told(&told[0]));
-	check("the next one starts with the second",
+	check("report of a child process is accepted", upstream_told(&told[0]));
+	check("the next query starts with the second resolver",
 	      next[0] == 1 && health[0][0].lost);
 	told[0].at = 2;
-	check("not about a resolver that there is not",
+	check("report with an invalid resolver is rejected",
 	      !upstream_told(&told[0]));
 	told[0] = (struct outcome){ .out = 1, .error = 5 };
-	check("or an outbound that there is not", !upstream_told(&told[0]));
+	check("report with an invalid outbound is rejected",
+	      !upstream_told(&told[0]));
 	close(fd);
 	close(good);
 }
@@ -316,19 +318,17 @@ int main(void)
 	bool ok = true;
 
 	test_accepted();
-	ok &= report("[DNS-30] which message is the answer");
+	ok &= report("[DNS-30] matching of responses to queries");
 	test_own_caches();
-	ok &= report("[CACHE-08] which resolvers have a cache of their own");
+	ok &= report("[CACHE-08] resolvers with their own cache");
 	loop_init();
 	upstream_init(-1);
 	test_silent();
 	test_closed();
-	ok &= report(
-		"[DNS-26] a resolver that does not answer is left for the next one");
+	ok &= report("[DNS-26] failover from an unresponsive resolver");
 	test_same();
-	ok &= report(
-		"[DNS-25] one question is asked four times at once at most");
+	ok &= report("[DNS-25] at most four concurrent identical queries");
 	test_tcp();
-	ok &= report("[DNS-27] over TCP the next resolver is asked at once");
+	ok &= report("[DNS-27] immediate failover over TCP");
 	return !ok;
 }

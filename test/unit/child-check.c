@@ -57,8 +57,8 @@ static void expect(const char *what, bool ok)
 {
 	if (!ok) {
 		good = false;
-		printf("# FAIL %s: <%d>%s, again in %lld ms\n", what, level,
-		       last, (long long)(due - clock_ms));
+		printf("# FAIL %s: <%d>%s, next start in %lld ms\n", what,
+		       level, last, (long long)(due - clock_ms));
 	}
 }
 
@@ -129,43 +129,43 @@ static void rules(void)
 	struct supervised once = { .name = "two", .start = begin, .again = 5 };
 
 	supervise(&s);
-	expect("it runs at once", nstarted == 1 && s.child.pid && !due);
+	expect("started immediately", nstarted == 1 && s.child.pid && !due);
 	die_after(&s, 10000);
-	expect("after ten seconds",
+	expect("killed after ten seconds",
 	       due == clock_ms + 1000 && nended == 1 && !s.child.pid &&
 		       level == LOG_WARNING &&
 		       !strcmp(last,
 			       "one: terminated by signal SIGKILL, restarting in 1 s"));
 	fire();
-	expect("it runs again", nstarted == 2 && s.child.pid);
+	expect("restarted", nstarted == 2 && s.child.pid);
 	die_after(&s, 9999);
-	expect("a moment before",
+	expect("killed just before ten seconds",
 	       due == clock_ms + 5000 &&
 		       !strcmp(last,
 			       "one: terminated by signal SIGKILL, restarting in 5 s"));
 	room = false;
 	fire();
-	expect("no room", due == clock_ms + 5000 && !s.child.pid &&
-				  level == LOG_WARNING &&
-				  !strcmp(last, no_room));
+	expect("fork() fails", due == clock_ms + 5000 && !s.child.pid &&
+				       level == LOG_WARNING &&
+				       !strcmp(last, no_room));
 	room = true;
 	fire();
-	expect("room again", nstarted == 3 && s.child.pid);
+	expect("fork() succeeds again", nstarted == 3 && s.child.pid);
 
 	supervise(&once);
 	die_after(&once, 9999);
-	expect("that is not started again",
+	expect("killed, not to be restarted",
 	       !due && level == LOG_ERR &&
 		       !strcmp(last,
 			       "two: terminated by signal SIGKILL, not restarting"));
-	expect("the other one still runs", s.child.pid && nended == 2);
+	expect("the other process still runs", s.child.pid && nended == 2);
 	die_after(&s, 10000);
-	expect("and is still heard of", nended == 3 && !s.child.pid);
+	expect("and its exit is still reported", nended == 3 && !s.child.pid);
 }
 
 int main(void)
 {
 	rules();
-	done("[CHILD-01] what is started again, and after how long");
+	done("[CHILD-01] restart of child processes and its delay");
 	return failed != 0;
 }

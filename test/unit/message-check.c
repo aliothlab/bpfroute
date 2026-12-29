@@ -57,38 +57,37 @@ static void test_questions(void)
 	size_t n, i;
 
 	n = ends(bytes(12, "\3WwW\7eXample\3CoM", 16));
-	check("a name is read in lower case, without its final dot",
+	check("name in lower case, without the final dot",
 	      message_question(m, n, name) == n &&
 		      !strcmp(name, "www.example.com"));
-	check("bytes after the question do not matter",
+	check("trailing bytes are ignored",
 	      message_question(m, n + 9, name) == n);
 	for (i = 0; i < n; i++)
 		if (message_question(m, i, name))
 			break;
-	check("cut anywhere it is no question", i == n);
+	check("truncated at any position: no question", i == n);
 	m[5] = 2;
-	check("two questions are none", !message_question(m, n, name));
+	check("two questions: rejected", !message_question(m, n, name));
 	m[5] = 0;
 	check("no question", !message_question(m, n, name));
 	n = ends(12);
-	check("the root is a name",
-	      message_question(m, n, name) == n && !name[0]);
+	check("root name", message_question(m, n, name) == n && !name[0]);
 	n = ends(bytes(12, "\3a.b\3com", 8));
-	check("a dot inside a label matches no domain",
+	check("dot within a label: empty name",
 	      message_question(m, n, name) == n && !name[0]);
 	n = ends(bytes(12, "\3a\0b\3com", 8));
-	check("nor does a zero", message_question(m, n, name) == n && !name[0]);
+	check("NUL within a label: empty name",
+	      message_question(m, n, name) == n && !name[0]);
 	n = ends(bytes(12, "\xc0\x0c", 2));
-	check("a pointer in a question is not followed",
+	check("compression pointer in a question: rejected",
 	      !message_question(m, n, name));
 	n = ends(label(label(label(label(12, 'a', 63), 'b', 63), 'c', 63), 'd',
 		       61));
-	check("253 characters are read",
+	check("name of 253 characters",
 	      message_question(m, n, name) == n && strlen(name) == 253);
 	n = ends(label(label(label(label(12, 'a', 63), 'b', 63), 'c', 63), 'd',
 		       63));
-	check("more than a name can have is refused",
-	      !message_question(m, n, name));
+	check("name that is too long: rejected", !message_question(m, n, name));
 }
 
 static void test_answers(void)
@@ -106,27 +105,28 @@ static void test_answers(void)
 	n = record_at(n, 1, 3, v4, 4);
 	n = record_at(n, 1, 1, v6, 16);
 	m[2] |= 0x80;
-	check("of a CNAME, an A, an AAAA, one of another class and one of a wrong length, two are addresses",
+	check("CNAME, A, AAAA, A of another class, A of a wrong length: two addresses",
 	      message_addresses(m, n, ips, IPS) == 2 && is_v4(&ips[0]) &&
 		      !memcmp(&ips[0].a[3], v4, 4) && !memcmp(&ips[1], v6, 16));
 	for (i = 0; i < n; i++)
 		sane &= message_addresses(m, i, ips, IPS) <= 2;
-	check("cut anywhere it holds no more", sane);
+	check("truncated at any position: at most as many addresses", sane);
 	m[3] |= 3;
-	check("a failure holds none", !message_addresses(m, n, ips, IPS));
+	check("error response: no addresses",
+	      !message_addresses(m, n, ips, IPS));
 	m[3] = 0;
 	m[2] &= 0x7f;
-	check("nor does a query", !message_addresses(m, n, ips, IPS));
+	check("query: no addresses", !message_addresses(m, n, ips, IPS));
 	m[2] |= 0x80;
 	m[12] = 0xc0;
 	m[13] = 12;
-	check("a name that points at itself ends",
+	check("compression pointer loop terminates",
 	      message_addresses(m, n, ips, IPS) >= 0);
 	n = ends(bytes(12, "\3www\7example\3com", 16));
 	for (i = 0; i < 200; i++)
 		n = record_at(n, 1, 1, v4, 4);
 	m[2] |= 0x80;
-	check("no more than there is room for",
+	check("limited to the size of the array",
 	      message_addresses(m, n, ips, IPS) == IPS);
 }
 
@@ -149,32 +149,32 @@ static void test_hints(void)
 	m[q - 3] = HTTPS;
 	n = record_at(q, HTTPS, 1, data, sizeof(data));
 	m[2] |= 0x80;
-	check("the hints of an HTTPS record are addresses",
+	check("address hints of an HTTPS record",
 	      message_addresses(m, n, ips, IPS) == 3 &&
 		      !memcmp(&ips[0].a[3], "\10\10\10\10", 4) &&
 		      !memcmp(&ips[1].a[3], "\10\10\4\4", 4) &&
 		      is_v4(&ips[1]) && !memcmp(&ips[2], v6, 16));
 	for (i = 0; i < n; i++)
 		sane &= message_addresses(m, i, ips, IPS) == 0;
-	check("cut anywhere it is no record", sane);
+	check("truncated at any position: no addresses", sane);
 	for (cut = 0; cut < sizeof(data); cut++) {
 		n = record_at(ends(bytes(12, "\3www\7example\3com", 16)), HTTPS,
 			      1, data, cut);
 		m[2] |= 0x80;
 		sane &= message_addresses(m, n, ips, IPS) <= 2;
 	}
-	check("nor are hints that are cut", sane);
+	check("truncated hints: no addresses", sane);
 	q = ends(bytes(12, "\3www\7example\3com", 16));
 	m[q - 3] = HTTPS;
 	n = record_at(record_at(q, HTTPS, 1, data, 5), 1, 1, v4, 4);
 	m[2] |= 0x80;
 	m[7] = 1;
 	m[11] = 1;
-	check("the addresses beside it count",
+	check("addresses in the additional section",
 	      message_addresses(m, n, ips, IPS) == 1 &&
 		      !memcmp(&ips[0].a[3], v4, 4));
 	m[q - 3] = 1;
-	check("those beside another answer do not",
+	check("additional addresses of another type are ignored",
 	      !message_addresses(m, n, ips, IPS));
 }
 
@@ -184,7 +184,7 @@ static void test_refusals(void)
 
 	m[11] = 1;
 	n = message_refuse(m, n);
-	check("a refusal is an answer with the question, code 5 and no record",
+	check("REFUSED response: question, rcode 5, no records",
 	      m[0] == 0x12 && m[1] == 0x34 && m[2] == 0x81 && m[3] == 0x85 &&
 		      m[5] == 1 && !m[7] && !m[9] && !m[11] && n == 33);
 }
@@ -228,7 +228,7 @@ int main(void)
 	test_hints();
 	test_refusals();
 	test_noise();
-	printf("%s [DNS-30] what is read in a DNS message\n",
+	printf("%s [DNS-30] parsing of DNS messages\n",
 	       failed ? "not ok" : "ok");
 	return failed;
 }

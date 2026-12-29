@@ -316,7 +316,7 @@ static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 static bool conflicts(const struct dns_query_src *q, __u32 addr,
 		      const char *name, const char *with)
 {
-	strscpy(other, "nothing was said", sizeof(other));
+	strscpy(other, "no message", sizeof(other));
 	return answer(q, addr, name) && !strcmp(other, with);
 }
 
@@ -358,23 +358,24 @@ static void who_asked(void)
 			     none = process(5, 10, ""), device = lan_host(1);
 
 	reset(128);
-	check("the first answer is no conflict", !answer(&a, 1, "x"));
-	check("nor is the same again", !answer(&a, 1, "y"));
-	check("another domain is", conflicts(&a, 1, "xy", "y"));
-	check("so it is when another process of the program asks",
+	check("first response: no conflict", !answer(&a, 1, "x"));
+	check("same rules again: no conflict", !answer(&a, 1, "y"));
+	check("other rules: conflict", conflicts(&a, 1, "xy", "y"));
+	check("other process of the same program: conflict",
 	      conflicts(&b, 1, "x", "xy"));
-	check("but not when another program does", !answer(&c, 1, "xyz"));
-	check("each process has its own",
+	check("other program: no conflict", !answer(&c, 1, "xyz"));
+	check("separate record for each process",
 	      BY(PROCESS, &a, 1) == 2 && BY(PROCESS, &b, 1) == 1);
-	check("the program has the last", BY(PROGRAM, &a, 1) == 1);
-	check("another program has its own", BY(PROGRAM, &c, 1) == 3 &&
-						     BY(PROGRAM, &d, 1) == -1 &&
-						     BY(LAN, &device, 1) == -1);
+	check("the record of the program is the last one",
+	      BY(PROGRAM, &a, 1) == 1);
+	check("separate record for another program",
+	      BY(PROGRAM, &c, 1) == 3 && BY(PROGRAM, &d, 1) == -1 &&
+		      BY(LAN, &device, 1) == -1);
 	answer(&device, 1, "xyzw");
-	check("a LAN device has its own, and is no process with its number",
+	check("separate record for a LAN device, distinct from a process with the same number",
 	      BY(LAN, &device, 1) == 4 && BY(PROCESS, &a, 1) == 2);
 	answer(&none, 1, "xyzw");
-	check("without a file name there is no program",
+	check("no file name: no record of a program",
 	      BY(PROCESS, &none, 1) == 4 && BY(PROGRAM, &none, 1) == -1);
 }
 
@@ -409,14 +410,15 @@ static void fair(void)
 		latest &= BY(PROCESS, &many, i) == 8 &&
 			  BY(PROGRAM, &many, i) == 8 && BY(LAN, &lan2, i) == 8;
 	}
-	check("whoever asks for less keeps everything", kept);
-	check("what was answered last is there", latest);
+	check("sources with few records keep all", kept);
+	check("the last response is recorded", latest);
 	for (i = 3999, gone = false; i >= 100; i--) {
 		gone |= BY(PROGRAM, &many, i) == -1;
 		oldest &= gone == (BY(PROGRAM, &many, i) == -1);
 	}
-	check("the one with the most loses its oldest", gone && oldest);
-	check("no more than has to", names_kept() == places);
+	check("the oldest records of the largest source are evicted",
+	      gone && oldest);
+	check("no more than necessary", names_kept() == places);
 }
 
 /* LAN devices with any number of names must not evict entries of local
@@ -439,7 +441,7 @@ static void sides(void)
 	for (j = 0; j < 64; j++)
 		kept &= BY(PROCESS, &here, j) == 4 &&
 			BY(PROGRAM, &here, j) == 4;
-	check("a LAN host with any number of MACs leaves this host its half",
+	check("many MAC addresses: half of the records are reserved for this host",
 	      kept);
 	reset(256);
 	for (i = 0; i < 128; i++)
@@ -450,7 +452,8 @@ static void sides(void)
 	}
 	for (j = 0; j < 128; j++)
 		kept &= BY(LAN, &there, j) == 5;
-	check("nor do this host's programs take the half of the LAN", kept);
+	check("many programs: half of the records are reserved for the LAN",
+	      kept);
 }
 
 static void refused(void)
@@ -467,7 +470,7 @@ static void refused(void)
 		answer(&a, 200, "xy");
 		right &= BY(PROCESS, &a, 200) == 2;
 	}
-	check("a write that fails leaves the rest right", right);
+	check("consistent after a failed write", right);
 }
 
 static void flushed_all(void)
@@ -487,13 +490,13 @@ static void flushed_all(void)
 		right &= BY(LAN, &b, 1) == -1 && BY(LAN, &b, 2) == 2 &&
 			 names_kept() == 1 && tables[DOMAINS].n == 1;
 	}
-	check("nothing is left of what was flushed", right);
+	check("empty after a flush", right);
 	answer(&a, 1, "x");
 	flushes++;
 	start();
-	check("nor does the next daemon take it up",
-	      !names_kept() && !tables[DOMAINS].n && !tables[STRINGS].n &&
-		      !tables[PROGRAMS].n);
+	check("also for the next daemon", !names_kept() && !tables[DOMAINS].n &&
+						  !tables[STRINGS].n &&
+						  !tables[PROGRAMS].n);
 }
 
 /* a bit for each length of a name used here */
@@ -531,22 +534,23 @@ static void pushed_out(void)
 	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&a, 1, plain);
-	check("must stays under a later name", BY(PROCESS, &a, 1) == 5);
+	check("record with must is kept after another name",
+	      BY(PROCESS, &a, 1) == 5);
 	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
 		answer(&a, i, plain);
-	check("it goes, the later name stays", BY(PROCESS, &a, 1) == 4);
+	check("removed: the later name is kept", BY(PROCESS, &a, 1) == 4);
 	for (; BY(PROCESS, &a, 1) == 4 && i < 1000; i++)
 		answer(&a, i, plain);
-	check("no name is left", BY(PROCESS, &a, 1) == -1);
+	check("no names left", BY(PROCESS, &a, 1) == -1);
 
 	reset(256);
 	given.must = 3;
 	answer(&a, 1, must1);
 	check("a later name conflicts with the one with must",
 	      conflicts(&a, 1, plain, must1));
-	check("and does again, though it was the last itself",
+	check("also if it was the last one already",
 	      conflicts(&a, 1, plain, must1));
-	check("the one with must conflicts with the later one",
+	check("the one with must conflicts with the later name",
 	      conflicts(&a, 1, must1, plain));
 
 	reset(256);
@@ -554,10 +558,11 @@ static void pushed_out(void)
 	answer(&a, 1, must1);
 	answer(&a, 1, must2);
 	answer(&a, 1, plain);
-	check("both stay", BY(PROCESS, &a, 1) == 7 && must_names(&key) == 6);
+	check("both are kept",
+	      BY(PROCESS, &a, 1) == 7 && must_names(&key) == 6);
 	for (i = 2; BY(PROCESS, &a, 1) == 7 && i < 1000; i++)
 		answer(&a, i, plain);
-	check("one of the two stays",
+	check("one of the two is kept",
 	      BY(PROCESS, &a, 1) == 6 && must_names(&key) == 4);
 
 	reset(256);
@@ -566,7 +571,7 @@ static void pushed_out(void)
 	answer(&b, 1, plain);
 	for (i = 2; BY(PROCESS, &a, 1) == 5 && i < 1000; i++)
 		answer(&b, i, plain);
-	check("the later name goes first, the one with must stays",
+	check("the later name is evicted first, the one with must is kept",
 	      BY(PROCESS, &a, 1) == 1);
 }
 
@@ -777,8 +782,7 @@ static void at_random(int steps)
 			now = both;
 			if (agrees(&now))
 				continue;
-			check("what is found follows from what was asked",
-			      false);
+			check("lookup matches the model", false);
 			break;
 		}
 		killings++;
@@ -787,13 +791,13 @@ static void at_random(int steps)
 		restart();
 		for (k = 0; k < 3 && !agrees(outcomes[k]); k++)
 			;
-		check("killed: as before the question, or as after it", k < 3);
+		check("killed: state before or after the update", k < 3);
 		if (k == 3)
 			break;
 		if (outcomes[k] != &now)
 			now = *outcomes[k];
 	}
-	check("some of them were killed", killings > steps / 100);
+	check("some updates were interrupted", killings > steps / 100);
 }
 
 static void report(const char *what)
@@ -811,10 +815,10 @@ int main(int argc, char **argv)
 	sides();
 	refused();
 	flushed_all();
-	report("[DOM-10] an address stands for what its own asker was told, however much others ask");
+	report("[DOM-10] records of a source are kept regardless of the number of queries of others");
 	pushed_out();
-	report("[DOM-21] what is pushed out counts no longer, the rest does");
+	report("[DOM-21] evicted records have no effect, the others are kept");
 	at_random(argc > 1 ? atoi(argv[1]) : 20000);
-	report("[DOM-20] what is found follows from what was asked, whatever happens in between");
+	report("[DOM-20] lookups match a model across failures, restarts and flushes");
 	return failed != 0;
 }

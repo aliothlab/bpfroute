@@ -91,7 +91,8 @@ static int compare(const char *path)
 					break;
 				}
 		if (bits != want) {
-			printf("# FAIL %s: %llx, not %llx\n", name, bits, want);
+			printf("# FAIL %s: %llx, expected %llx\n", name, bits,
+			       want);
 			return 1;
 		}
 	}
@@ -128,7 +129,7 @@ int main(void)
 			free(lists[s]);
 	}
 	unlink(path);
-	printf("%s [CONF-05] what lists of domains say of a name\n",
+	printf("%s [CONF-05] lookup of names in domain lists\n",
 	       bad ? "not ok" : "ok");
 	return bad != 0;
 }
