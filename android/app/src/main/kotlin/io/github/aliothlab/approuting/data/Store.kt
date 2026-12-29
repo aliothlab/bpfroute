@@ -139,6 +139,9 @@ class Store(
 	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
 	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
+	/** Whether even apps that are rejected reach the local network, which a VPN leaves outside. */
+	val lan get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && options.switches[Setting.LAN] == true
+
 	/** The apps that cannot get online through the proxy. */
 	val troubles get() = status?.troubles.orEmpty()
 
@@ -227,6 +230,7 @@ class Store(
 		next.learn(old.packages())
 		next.setRoutes(routes)
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
+		options.switches[Setting.LAN]?.let { if (it != next.options().switches[Setting.LAN]) next.set(Setting.LAN, it) }
 		if (!running) return
 		next.start()
 		try {

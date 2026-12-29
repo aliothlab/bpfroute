@@ -429,25 +429,41 @@ class CoreTest {
 	/** What the system does not show to this app. */
 	private var hidden = emptySet<String>()
 
-	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
+	private fun plan(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = Plan(routes, 7, blocking, 0, bypass) { name -> uids[name]?.let { Place(it, name !in hidden) } }
 
-	private fun shape(routes: Routes, blocking: Boolean = false) = plan(routes, blocking).shape("self" to 10_999)
+	private fun shape(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = plan(routes, blocking, bypass).shape("self" to 10_999)
 
 	@Test
 	fun `a VPN follows the first rule`() {
 		val plan = plan(Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.PROXY, "c2@0" to Route.LAN, "gone@0" to Route.BLOCK, "a@10" to Route.BLOCK)))
 		assertEquals(
 			listOf(
-				"daddr(@private) -> direct", "app(a@10) -> reject", "app(b) -> reject", "app(gone) -> reject", "app(c2) -> reject", "app(a) -> direct", "app(c) -> proxy", "final -> proxy",
+				"app(a@10) -> reject", "app(b) -> reject", "app(gone) -> reject", "app(c2) -> reject", "app(a) -> direct", "app(c) -> proxy", "final -> proxy",
 			),
 			plan.lines.map(Line::text),
 		)
-		assertEquals((1..8).toList(), plan.lines.map(Line::n))
+		assertEquals((1..7).toList(), plan.lines.map(Line::n))
 		val policy = JSONObject(plan.policy)
-		assertEquals("[7,[\"proxy\",8]]", JSONArray().put(policy.getInt("gen")).put(policy.getJSONArray("default")).toString())
+		assertEquals("[7,[\"proxy\",7]]", JSONArray().put(policy.getInt("gen")).put(policy.getJSONArray("default")).toString())
 		val apps = policy.getJSONObject("apps")
-		assertEquals(mapOf("10100" to """["direct",6]""", "10101" to """["reject",3]""", "10102" to """["reject",5]"""), apps.keys().asSequence().associateWith { key -> "${apps.getJSONArray(key)}" })
-		assertEquals("daddr(@private) -> reject", plan(Routes(), true).lines.first().text)
+		assertEquals(mapOf("10100" to """["direct",5]""", "10101" to """["reject",2]""", "10102" to """["reject",4]"""), apps.keys().asSequence().associateWith { key -> "${apps.getJSONArray(key)}" })
+	}
+
+	@Test
+	fun `the local network comes into the VPN, unless the user wants it to bypass that`() {
+		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK))
+		val inside = shape(some)
+		assertTrue(inside.lan)
+		assertEquals(inside.copy(lan = false), shape(some, bypass = true))
+		assertTrue(shape(some, blocking = true).lan)
+		assertFalse(shape(some, blocking = true, bypass = true).lan)
+		val plan = plan(some, bypass = true)
+		assertEquals(listOf("daddr(@lan) -> direct", "app(b) -> reject", "app(a) -> direct", "final -> proxy"), plan.lines.map(Line::text))
+		assertEquals(listOf(1, 2, 3, 4), plan.lines.map(Line::n))
+		val policy = JSONObject(plan.policy)
+		assertEquals("""["reject",2]["direct",3]["proxy",4]""", "${policy.getJSONObject("apps")["10101"]}${policy.getJSONObject("apps")["10100"]}${policy["default"]}")
+		// The system itself rejects what is outside then.
+		assertEquals("daddr(@lan) -> reject", plan(some, blocking = true, bypass = true).lines.first().text)
 	}
 
 	@Test
@@ -459,8 +475,10 @@ class CoreTest {
 		assertEquals(Shape(only = mapOf("b" to 10_101)), shape(some.copy(default = Route.DIRECT)))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(some.copy(default = Route.DIRECT), true))
 		// none at all would mean everyone, so everyone it is, and the engine connects for them
-		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT)))
-		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
+		// but not to the local network, where it must not
+		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT)))
+		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT), true))
 	}
 
 	@Test
@@ -469,7 +487,7 @@ class CoreTest {
 		val all = Shape(except = mapOf("self" to 10_999))
 		hidden = setOf("a", "b", "c")
 		// The engine knows them by their uids.
-		assertEquals("""{"10100":["direct",3],"10101":["reject",2],"10102":["direct",4]}""", JSONObject(plan(some).policy).getJSONObject("apps").run { keys().asSequence().sorted().joinToString(",", "{", "}") { "\"$it\":${get(it)}" } })
+		assertEquals("""{"10100":["direct",2],"10101":["reject",1],"10102":["direct",3]}""", JSONObject(plan(some).policy).getJSONObject("apps").run { keys().asSequence().sorted().joinToString(",", "{", "}") { "\"$it\":${get(it)}" } })
 		// The one stays inside, where the engine connects for it. The other has a member to name it by.
 		assertEquals(Shape(except = mapOf("c2" to 10_102, "self" to 10_999)), shape(some))
 		// The VPN cannot take in b alone. Left outside, it would get online.

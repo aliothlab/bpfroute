@@ -86,7 +86,7 @@ fun SettingsPage(ui: Ui) {
 			itemsIndexed(switches, { _, (setting) -> setting }) { i, (setting, on) ->
 				SegmentedListItem(
 					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(first + i, count).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
-					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary)) },
+					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary(on, ui.store.status?.guard))) },
 				) { Text(stringResource(setting.title)) }
 			}
 			item(key = "mode gap") { Spacer(Modifier.height(12.dp)) }
@@ -128,11 +128,10 @@ private val Setting.title
 		Setting.NETWORK_CHECK -> R.string.network_check
 	}
 
-private val Setting.summary
-	get() = when (this) {
-		Setting.LAN -> R.string.bypass_lan_summary
-		Setting.NETWORK_CHECK -> R.string.network_check_summary
-	}
+private fun Setting.summary(on: Boolean, guard: Guard?) = when (this) {
+	Setting.LAN -> if (on && guard == Guard.BLOCKING) R.string.bypass_lan_blocked else R.string.bypass_lan_summary
+	Setting.NETWORK_CHECK -> R.string.network_check_summary
+}
 
 /** Something built into the app. [text] is null for the Apache license. */
 private class Library(val name: String, val license: String, val text: String?)

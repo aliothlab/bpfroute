@@ -43,7 +43,7 @@
 	<string name="private_dns_body">系统设置了私人 DNS（Private DNS），所有应用的 DNS 查询都走默认出站</string>
 	<string name="try_again">重试</string>
 	<string name="route_reject_summary">禁止联网，包括局域网</string>
-	<string name="route_reject_summary_vpn">禁止访问互联网，不限制局域网</string>
+	<string name="route_reject_summary_bypass">禁止访问互联网，不限制局域网</string>
 	<string name="route_lan_summary">只能访问私有 IP 地址，DNS 不可用</string>
 	<string name="for_app">为“%1$s”发起</string>
 	<string name="by_app">由“%1$s”发起</string>
@@ -224,6 +224,7 @@
 	<string name="remote_dns_default">默认</string>
 	<string name="bypass_lan">绕过局域网</string>
 	<string name="bypass_lan_summary">访问局域网时不走代理</string>
+	<string name="bypass_lan_blocked">系统屏蔽未使用 VPN 的连接时，无法访问局域网</string>
 	<string name="network_check">网络连通性检测</string>
 	<string name="network_check_summary">用于发现需要登录的 WLAN</string>
 	<string name="language">语言</string>

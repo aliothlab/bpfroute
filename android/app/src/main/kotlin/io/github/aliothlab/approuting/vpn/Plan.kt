@@ -8,14 +8,19 @@ import io.github.aliothlab.approuting.core.Routes
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** What the VPN takes: these packages and their uids, or all but these. */
-data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String, Int> = emptyMap())
+/** What the VPN takes: these packages and their uids, or all but these; and, without [lan], not what is for the local network. */
+data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String, Int> = emptyMap(), val lan: Boolean = true)
 
 /**
  * The routes as rules: what the user reads, what the engine follows, and which apps the system
  * hands over. A rule for a package counts for all that share its uid.
  */
-class Plan(routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int, find: (String) -> Place?) {
+class Plan(
+	routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int,
+	/** Whether the local network stays outside of the VPN. */
+	private val bypass: Boolean,
+	find: (String) -> Place?,
+) {
 	private class Rule(val key: String, val route: Route, val place: Place?)
 
 	private val other = routes.default
@@ -29,8 +34,8 @@ class Plan(routes: Routes, private val generation: Long, private val blocking: B
 	}
 
 	val lines = buildList {
-		// These addresses never come to the VPN. The system rejects them itself while it blocks what is outside of it.
-		add(Line(1, "daddr(@private) -> ${if (blocking) "reject" else "direct"}", "lan"))
+		// These addresses do not come to the VPN then. The system rejects them itself while it blocks what is outside of it.
+		if (bypass) add(Line(1, "daddr(@lan) -> ${if (blocking) "reject" else "direct"}", "lan"))
 		for (rule in rules) add(Line(size + 1, "app(${rule.key.removeSuffix("@0")}) -> ${rule.route.out}", "app"))
 		add(Line(size + 1, "final -> ${other.out}", "final"))
 	}
@@ -39,7 +44,7 @@ class Plan(routes: Routes, private val generation: Long, private val blocking: B
 	val policy get() = JSONObject()
 		.put("gen", generation)
 		.put("default", verdict(other, lines.size))
-		.put("apps", JSONObject().also { all -> for ((uid, i) in first) all.put("$uid", verdict(rules[i].route, i + 2)) })
+		.put("apps", JSONObject().also { all -> for ((uid, i) in first) all.put("$uid", verdict(rules[i].route, lines.size - rules.size + i)) })
 		.toString()
 
 	/**
@@ -50,11 +55,14 @@ class Plan(routes: Routes, private val generation: Long, private val blocking: B
 	fun shape(self: Pair<String, Int>): Shape {
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
-		return when {
+		val shape = when {
 			blocking || other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
 			else -> Shape(except = seen(first.filterValues { rules[it].route == Route.DIRECT }.keys) + self)
 		}
+		// When all connect directly, everyone is only inside because nobody at all cannot be said.
+		val direct = !blocking && other == Route.DIRECT && inside.isEmpty()
+		return shape.copy(lan = !bypass && !direct)
 	}
 
 	/** One package for each of [uids], as far as there is one that the system shows. */
@@ -64,7 +72,7 @@ class Plan(routes: Routes, private val generation: Long, private val blocking: B
 
 	private fun verdict(route: Route, n: Int) = JSONArray().put(route.out).put(n)
 
-	/** The local network does not come through here, so nothing is left of [Route.LAN] but what it rejects. */
+	/** Nothing is let into the local network from here, so nothing is left of [Route.LAN] but what it rejects. */
 	private val Route.out get() = if (denies) "reject" else word
 
 	companion object {

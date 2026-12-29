@@ -81,6 +81,7 @@ import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
+import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
@@ -91,6 +92,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -1319,7 +1321,7 @@ class ScreenTest {
 		button("设置").performClick()
 		screen.waitForIdle()
 		gone("始终开启的 VPN")
-		text("绕过局域网").assertIsDisplayed()
+		tap("绕过局域网")
 		tap("运行模式")
 		screen.shoot("modes")
 		module.asked.clear()
@@ -1331,8 +1333,19 @@ class ScreenTest {
 		assertEquals(module.routes.size, app.tunnel.routes.apps.size)
 		assertEquals(module.packages, app.tunnel.learned)
 		text("未开启").assertIsDisplayed()
-		gone("绕过局域网")
+		assertTrue(app.tunnel.bypass)
+		val lan = screen.onNode(hasText("绕过局域网") and isToggleable())
+		lan.assertIsOn()
+		text("访问局域网时不走代理").assertIsDisplayed()
+		gone("网络连通性检测")
 		screen.shoot("settings-vpn")
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
+		text("系统屏蔽未使用 VPN 的连接时，无法访问局域网").assertIsDisplayed()
+		screen.shoot("settings-vpn-blocking")
+		lan.performClick()
+		screen.waitForIdle()
+		assertFalse(app.tunnel.bypass)
+		text("访问局域网时不走代理").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
 		text("已开启，允许未使用 VPN 的连接").assertIsDisplayed()
 		tap("运行模式")
@@ -1345,6 +1358,7 @@ class ScreenTest {
 		val order = module.asked.map { it.first }
 		assertTrue("app start" in order && order.indexOf("app server set") < order.indexOf("app start"))
 		assertEquals("stop", app.tunnel.asked.last())
+		assertEquals("lan off\nend\n", module.asked.last { it.first == "app options set" }.second)
 		gone("始终开启的 VPN")
 	}
 
@@ -1379,8 +1393,18 @@ class ScreenTest {
 		gone("微信 (999)")
 		tap("微博")
 		gone("仅局域网")
-		text("禁止访问互联网，不限制局域网").assertIsDisplayed()
+		text("禁止联网，包括局域网").assertIsDisplayed()
 		screen.shoot("route-vpn")
+		tap("直连")
+		// What bypasses the VPN is not rejected by it, unless the system does.
+		screen.runOnIdle { app.scope.launch { app.store.set(Setting.LAN, true) } }
+		screen.waitForIdle()
+		tap("微博")
+		text("禁止访问互联网，不限制局域网").assertIsDisplayed()
+		screen.shoot("route-vpn-bypass")
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
+		text("禁止联网，包括局域网").assertIsDisplayed()
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
 		tap("直连")
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)

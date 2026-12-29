@@ -43,7 +43,7 @@
 	<string name="private_dns_body">Private DNS is set in the system. DNS queries from all apps use the default outbound.</string>
 	<string name="try_again">Try again</string>
 	<string name="route_reject_summary">No network access, including LAN</string>
-	<string name="route_reject_summary_vpn">No internet access. LAN isn’t restricted.</string>
+	<string name="route_reject_summary_bypass">No internet access. LAN isn’t restricted.</string>
 	<string name="route_lan_summary">Private IP addresses only. No DNS.</string>
 	<string name="for_app">Opened for %1$s</string>
 	<string name="by_app">Opened by %1$s</string>
@@ -234,6 +234,7 @@
 	<string name="remote_dns_default">Default</string>
 	<string name="bypass_lan">Bypass LAN</string>
 	<string name="bypass_lan_summary">LAN traffic doesn’t use the proxy</string>
+	<string name="bypass_lan_blocked">LAN isn’t available while connections without VPN are blocked</string>
 	<string name="network_check">Connectivity check</string>
 	<string name="network_check_summary">Detects Wi‑Fi networks that require sign-in</string>
 	<string name="language">Language</string>

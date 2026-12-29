@@ -113,13 +113,13 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 		stringResource(R.string.wifi_calling_note), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp),
 		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
 	)
-	// The local network is outside of a VPN, which leaves nothing for this one to do.
+	// A VPN either has the local network of all apps in it, or that of none.
 	val options = listOf(null) + Route.entries.filter { it != Route.LAN || !vpn || it in own }
 	options.forEachIndexed { i, route ->
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
-			Route.BLOCK -> Option(stringResource(route.label), stringResource(if (vpn) R.string.route_reject_summary_vpn else R.string.route_reject_summary))
+			Route.BLOCK -> Option(stringResource(route.label), stringResource(if (ui.store.lan) R.string.route_reject_summary_bypass else R.string.route_reject_summary))
 			else -> Option(stringResource(route.label))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { ui.change(uids, route) } }

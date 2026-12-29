@@ -45,7 +45,7 @@ class Tunnel : VpnService() {
 		addDnsServer(RESOLVER)
 		addRoute("0.0.0.0", 0)
 		addRoute("::", 0)
-		for (local in LOCAL) excludeRoute(IpPrefix(InetAddresses.parseNumericAddress(local.substringBefore('/')), local.substringAfter('/').toInt()))
+		if (!shape.lan) for (local in LOCAL) excludeRoute(IpPrefix(InetAddresses.parseNumericAddress(local.substringBefore('/')), local.substringAfter('/').toInt()))
 		for (name in shape.only.keys) installed(name) { addAllowedApplication(name) }
 		for (name in shape.except.keys) installed(name) { addDisallowedApplication(name) }
 		establish()
@@ -76,7 +76,7 @@ class Tunnel : VpnService() {
 		const val RESOLVER = "198.18.0.2"
 		const val ADDRESS6 = "fd4c:1f0e:7a92::1"
 
-		/** What stays in the network that the phone is in. */
+		/** As `in_lan()` in `policy.rs`. */
 		val LOCAL = listOf(
 			"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
 			"fc00::/7", "fe80::/10", "ff00::/8",
