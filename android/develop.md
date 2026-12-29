@@ -92,9 +92,9 @@ git diff --stat $(git merge-base main android) android -- src
 
 ## 自动构建
 
-推送 `android` 分支时，[.github/workflows/android.yml](../.github/workflows/android.yml) 编译模块和 App，跑 App 的单元测试和 lint，签名，得到 `approuting-<git describe>.apk`，在那一次运行的页面最下面下载，保留 90 天。模块的测试要手机的内核，不在里面，照旧用 `test/run.py`。
+推送 `android` 分支时，[.github/workflows/android.yml](../.github/workflows/android.yml) 编译模块和 App，跑 App 的单元测试和 lint，签名，得到 `approuting-<版本>.apk`，在那一次运行的页面最下面下载，保留 90 天。模块的测试要手机的内核，不在里面，照旧用 `test/run.py`。
 
-编译会执行依赖里的代码，所以和签名分成两个任务，密钥只给签名的那个。它在仓库的 `signing` 环境里，只有 `android` 分支能用：
+编译会执行依赖里的代码，所以和签名分成两个任务，密钥只给签名的那个。它在仓库的 `signing` 环境里，只有 `android` 分支和正式版的标签能用：
 
 | 名称 | 种类 | 内容 |
 | --- | --- | --- |
@@ -116,10 +116,35 @@ git diff --stat $(git merge-base main android) android -- src
 然后在 GitHub 仓库的网页上设置：
 
 1. Settings → Environments → New environment，名称 `signing`。
-2. Deployment branches and tags 选 Selected branches and tags，Add deployment branch or tag rule，填 `android`。
+2. Deployment branches and tags 选 Selected branches and tags，加两条 Add deployment branch or tag rule：Ref type 选 Branch，填 `android`；Ref type 选 Tag，填 `android-v*`。
 3. Environment secrets → Add environment secret，加两个：`KEYSTORE` 填 `base64 -w0 ~/approuting-key/key.p12` 的输出，`KEYSTORE_PASSWORD` 填 `cat ~/approuting-key/password` 的输出。
 
 没有密钥时签名的任务报错，不会给出装不上的 APK。密钥丢了或者换了，装着的 App 就不能再更新，只能卸载重装：在 GitHub 以外另存一份，GitHub 里的读不出来。
+
+## 发版
+
+两个分支各发各的版，号码互不相干：
+
+| | Arch 版 | 手机版 |
+| --- | --- | --- |
+| 打在 | `main` | `android` |
+| 标签 | `v0.2.0` | `android-v0.2.0` |
+| 显示的版本 | `v0.2.0` | `v0.2.0` |
+
+平时的版本是 `v0.1.0-276-g77cea2a` 这样：0.1.0 之后的第 276 个提交，比 0.1.0 新，正在做的是下一版。所以下一版的号码一定比 0.1.0 大：只有修复是 0.1.1，有新功能或者配置的写法变了是 0.2.0。号码只在标签里，不写进任何文件。手机版的由 [version.sh](version.sh) 算出来，只认 `android-v…`，合并 `main` 时带过来的标签不影响它。
+
+1. [test-plan.md](test-plan.md) 全部通过，推送 `android`，等自动构建成功，把那个 APK 装到手机上用过。
+2. 在同一个提交上打标签，推送。下面以 0.2.0 为例，换成这一版的号码。编辑器里第一行是 Releases 页面上的标题，空一行，后面是说明：
+
+```bash
+git switch android
+git tag -a android-v0.2.0
+git push origin android-v0.2.0
+```
+
+推送 `android-v数字.数字.数字` 的标签时，同一个 [android.yml](../.github/workflows/android.yml) 从头编译、测试、签名，得到 `approuting-v0.2.0.apk`，放到 GitHub 的 Releases 页面。
+
+中途因为网络失败时，在那次运行的页面上点 Re-run failed jobs。要改代码才能好的，改好以后用下一个号码：推送过的标签不移动。
 
 ## 改给 App 的接口
 
