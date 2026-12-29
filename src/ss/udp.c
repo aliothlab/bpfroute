@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A server has one socket towards the world for each session of a client, and a
- * client one towards its server for each socket of a program: it sends from
- * there to anyone, and anyone's answers come back to it.
+/* UDP relay. A server uses one socket for each client session. A client uses
+ * one socket to the server for each socket of a program, which can send to any
+ * destination and receive from any address.
  */
 #define _GNU_SOURCE
 #include <endian.h>
@@ -22,7 +22,7 @@
 #include "proto.h"
 #include "where.h"
 
-/* SIP022 wants 60 seconds, RFC 4787 REQ-5 120 */
+/* SIP022 requires 60 seconds, RFC 4787 REQ-5 requires 120 */
 #define IDLE_MS 120000
 #define SESSIONS_MAX 16384
 #define NAMES_MAX 16
@@ -40,7 +40,7 @@ struct listener {
 	const struct client *client;
 };
 
-/* A name that a session sends to, and what waits for its address. */
+/* A name used by a session, and the packets waiting for its address. */
 struct name {
 	struct name *next;
 	struct session *session;
@@ -56,7 +56,7 @@ struct name {
 	} queue[QUEUE_MAX];
 };
 
-/* What one end sends; a server that was started anew has a new one. */
+/* State of the remote sender. A restarted server uses a new session ID. */
 struct sender {
 	uint64_t id;
 	struct aead aead;
@@ -65,22 +65,22 @@ struct sender {
 };
 
 struct session {
-	struct watch w; /* server: to the world, client: to its server */
+	struct watch w; /* server: to the destinations, client: to the server */
 	struct timer timer;
 	struct garbage garbage;
 	struct session *chain;
 	const struct listener *from;
-	struct sockaddr_in6 peer; /* the client, or the program */
-	struct in6_pktinfo here; /* server: where the client sent it */
-	struct in6_addr server; /* client: where it is connected to */
-	uint64_t id, sent; /* of what this end sends */
+	struct sockaddr_in6 peer; /* the client or the program */
+	struct in6_pktinfo here; /* server: local address used by the client */
+	struct in6_addr server; /* client: current address of the server */
+	uint64_t id, sent; /* session ID and packet ID of this side */
 	struct aead aead;
-	struct sender in[2]; /* now and before; a server has only one */
+	struct sender in[2]; /* current and previous; servers only use one */
 	struct origin origin;
 	struct name *names;
 };
 
-/* A client answers a program from the address that it had sent to. */
+/* Socket for sending responses to a program from a remote address. */
 struct spoof {
 	struct timer timer;
 	struct spoof *chain;
@@ -98,15 +98,15 @@ static int nsessions, nspoofs;
 
 static uint8_t in[BATCH][ROOM];
 
-/* What comes with a packet besides its bytes. */
+/* Buffer for control messages. */
 union control {
-	/* both kinds of address can be there: the socket is one of IPv6 */
+	/* dual-stack sockets may receive both types */
 	char buf[CMSG_SPACE(sizeof(struct sockaddr_in6)) +
 		 CMSG_SPACE(sizeof(struct sockaddr_in))];
 	char info[CMSG_SPACE(sizeof(struct in6_pktinfo))];
 } __aligned(alignof(struct cmsghdr));
 
-/* ---- sending: as many at once as go through the same socket ---- */
+/* ---- sending: consecutive packets for the same socket are batched ---- */
 
 static struct {
 	struct mmsghdr m[BATCH];
@@ -114,13 +114,13 @@ static struct {
 	struct sockaddr_in6 to[BATCH];
 	union control control[BATCH];
 	int fd, n;
-	struct session *to_server; /* of a client, if that is where it goes */
+	struct session *to_server; /* set if a client is sending to its server */
 } out;
 
 static bool reconnect(struct session *s);
 
-/* The network is another one, and there is no way from the old address or to the
- * one of the server that was taken.
+/* Whether the network has changed, so that the local address or the address of
+ * the server can no longer be used.
  */
 static bool stranded(int err)
 {
@@ -140,15 +140,16 @@ static void out_flush(void)
 			if (reconnect(out.to_server))
 				continue;
 		}
-		/* one that cannot go is lost, as packets are */
+		/* packets that cannot be sent are dropped */
 		at += r > 0 ? r : 1;
 	}
 	out.n = 0;
 	out.to_server = NULL;
 }
 
-/* to is NULL if the socket is connected, here if the kernel is to choose where it
- * comes from. p has to stay until the flush.
+/* Queue a packet. to is NULL if the socket is connected. here is NULL if the
+ * kernel should choose the source address. p must remain valid until
+ * out_flush().
  */
 static void out_add(int fd, const struct sockaddr_in6 *to,
 		    const struct in6_pktinfo *here, uint8_t *p, size_t n)
@@ -179,7 +180,7 @@ static void out_add(int fd, const struct sockaddr_in6 *to,
 	}
 }
 
-/* ---- receiving, each into its row of in, behind the room for a header ---- */
+/* ---- receiving, with space for a header before each packet ---- */
 
 static struct {
 	struct mmsghdr m[BATCH];
@@ -207,7 +208,7 @@ static int receive(int fd, bool control)
 	return recvmmsg(fd, got.m, BATCH, MSG_DONTWAIT, NULL);
 }
 
-/* Where a packet wanted to go, as IPv6. */
+/* Original destination of a packet, as an IPv6 address. */
 static bool sent_to(struct msghdr *m, struct sockaddr_in6 *to)
 {
 	struct sockaddr_in v4;
@@ -233,9 +234,9 @@ static bool sent_to(struct msghdr *m, struct sockaddr_in6 *to)
 	return false;
 }
 
-/* The address of this machine that a packet came to. The answers have to come
- * from there: the client may take no others. Only one that means nothing
- * without its interface ties them to it.
+/* Local address that a packet was sent to. Responses must come from it, because
+ * clients may ignore others. The interface is only set for link-local
+ * addresses.
  */
 static bool came_to(struct msghdr *m, struct in6_pktinfo *here)
 {
@@ -274,7 +275,9 @@ static unsigned int addr_hash(const struct sockaddr_in6 *a)
 	       32;
 }
 
-/* A server finds them by the client's number, a client by the program. */
+/* Servers look up sessions by session ID, clients by the address of the
+ * program.
+ */
 static struct session **slot_by_id(uint64_t id)
 {
 	return &slots[id % SLOTS];
@@ -310,7 +313,7 @@ static struct session *session_new(const struct listener *from,
 		return NULL;
 	s->from = from;
 	s->id = random64();
-	/* the salt is the number as it stands on the wire */
+	/* the salt is the session ID in network byte order */
 	memcpy(salt, &(uint64_t){ htobe64(s->id) }, sizeof(salt));
 	s->w = (struct watch){ .fd = net_socket(SOCK_DGRAM), .ready = ready };
 	if (s->w.fd < 0 ||
@@ -332,7 +335,7 @@ static void session_free(struct session *s)
 {
 	struct session **at;
 
-	/* what is on its way out may be for this socket */
+	/* queued packets may still use this socket */
 	out_flush();
 	at = s->from->server ? slot_by_id(s->in[0].id) : slot_by_addr(&s->peer);
 	while (*at != s)
@@ -414,7 +417,7 @@ static struct name *name_get(struct session *s, const char *name)
 		if (!strcmp(n->name, name))
 			break;
 		if (++count == NAMES_MAX) {
-			/* the one that was used least recently */
+			/* least recently used */
 			*at = NULL;
 			name_free(n);
 			n = NULL;
@@ -494,7 +497,7 @@ static struct session *session_find(const struct listener *l,
 	return NULL;
 }
 
-/* A session of a peer that has shown that it has the key. */
+/* Create a session for an authenticated client. */
 static struct session *session_begin(struct listener *l, const struct packet *k,
 				     struct aead *opens,
 				     const struct sockaddr_in6 *peer)
@@ -550,14 +553,16 @@ static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
 	}
 	window_add(&s->in[0].window, k.id);
 	if (!IN6_ARE_ADDR_EQUAL(&s->peer.sin6_addr, &peer->sin6_addr)) {
-		/* it has moved to another network */
+		/* the address of the client has changed */
 		s->origin = origin_of(peer, sv->name);
 		if (!origin_declare(s->w.fd, &s->origin)) {
 			session_free(s);
 			return ACCEPTED;
 		}
 	}
-	/* it may have come to another address, which another socket has */
+	/* the client may have used another local address with a different
+	 * socket
+	 */
 	s->from = l;
 	s->peer = *peer;
 	s->here = *here;
@@ -617,7 +622,8 @@ static void spoof_idle(struct timer *t)
 	nspoofs--;
 }
 
-/* It is never read: bpfroute hands what is sent there to the listener. */
+/* Never read from: bpfroute delivers packets for this address to the listener.
+ */
 static int spoof_get(const struct client *c, const struct sockaddr_in6 *from)
 {
 	struct spoof **slot = spoof_slot(from), *s;
@@ -650,8 +656,8 @@ static int spoof_get(const struct client *c, const struct sockaddr_in6 *from)
 	return s->fd;
 }
 
-/* The server that sends now, or the one before it: a server that was started
- * anew has a new number, SIP022 3.2.4.
+/* Decrypt a response from the current or the previous server session. A
+ * restarted server uses a new session ID, SIP022 3.2.4.
  */
 static struct refusal answer_open(struct session *s, uint8_t *p, size_t n,
 				  struct packet *k)
@@ -710,7 +716,8 @@ static void from_server(struct watch *w, uint32_t events)
 		why = answer_open(s, in[i] + PACKET_HEAD_MAX, got.m[i].msg_len,
 				  &k);
 		if (why.reason) {
-			/* anyone can send one with the server's address */
+			/* may be sent by anyone using the address of the server
+			 */
 			client_log_ratelimited(&c->limits->refused[why.reason],
 					       LOG_INFO, c,
 					       "dropped response from %s: %s",
@@ -726,7 +733,7 @@ static void from_server(struct watch *w, uint32_t events)
 	out_flush();
 }
 
-/* To where the server is now, from an address that leads there. */
+/* Connect to the current address of the server. */
 static bool to_server(struct session *s)
 {
 	const struct client *c = s->from->client;
@@ -739,8 +746,9 @@ static bool to_server(struct session *s)
 	return false;
 }
 
-/* The server knows a session by its number, wherever that comes from, SIP022
- * 3.2.4, so it goes on. One that hears each address by itself takes it for new.
+/* Servers identify sessions by ID regardless of the address, SIP022 3.2.4, so
+ * the session continues. Servers with a separate socket for each address will
+ * create a new one.
  */
 static bool reconnect(struct session *s)
 {
@@ -835,8 +843,8 @@ static void listen_to(struct listener *l, const struct server *s,
 void udp_init(void)
 {
 	int i, j, n = conf.nclients;
-	/* they stay, and only the kernel has the way to them: this is for the
-	 * leak sanitizer, and the compiler sees no use of it
+	/* Listeners are never freed and only referenced by epoll. This pointer
+	 * is for LeakSanitizer; the compiler considers it unused.
 	 */
 	static struct listener *all __used;
 	struct listener *l;

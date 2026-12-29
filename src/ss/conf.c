@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* origin = yes
+/* Format of the configuration:
+ *
+ * origin = yes
  * log-level = info
  * server NAME {
- *	listen = PORT | ADDRESS:PORT	there can be more than one
- *	key    = BASE64
+ *     listen = PORT | ADDRESS:PORT    (repeatable)
+ *     key = BASE64
  * }
  * client NAME {
- *	port   = PORT
- *	server = ADDRESS:PORT
- *	name   = NAME
- *	resolver = ADDRESS:PORT
- *	outbound = NAME
- *	key    = BASE64
+ *     port = PORT
+ *     server = ADDRESS:PORT
+ *     name = NAME
+ *     resolver = ADDRESS:PORT         (one to four, requires name)
+ *     outbound = NAME
+ *     key = BASE64
  * }
- * With a name there are one to four resolvers, and an address of zeros is one
- * that is to be asked for. outbound: what they are asked through.
+ *
+ * The client resolves name if the address of server is zero, and sends the
+ * queries through outbound.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -33,7 +36,7 @@ struct conf conf;
 static const char *path;
 static int line;
 
-/* Ends the program, with the file and the line at hand before what is wrong. */
+/* Exit with an error message, prefixed with the file and line. */
 static void __noreturn __printf(1, 2) bad(const char *fmt, ...)
 {
 	char text[512];
@@ -54,7 +57,7 @@ static void *grow(void *p, int n, size_t size)
 	return p;
 }
 
-/* As the configuration of bpfroute has it, in which any word is a name. */
+/* Names may contain any characters, as in the configuration of bpfroute. */
 static void name_set(char out[NAME], const char *s)
 {
 	size_t i, n = strlen(s);
@@ -101,7 +104,7 @@ static void address_get(char *s, struct sockaddr_in6 *a)
 	bad("not an address, write 192.0.2.1:8443 or [2001:db8::1]:8443");
 }
 
-/* Never says what stands there. */
+/* The key is never included in error messages. */
 static void key_get(struct key *k, const char *s)
 {
 	if (!key_set(k, s, strlen(s)))
@@ -220,10 +223,10 @@ static void level_set(const char *s)
 	log_set_level(LOG_ERR + i);
 }
 
-/* Where the lines of the file belong. */
+/* block that the current line belongs to */
 enum block { TOP, SERVER, CLIENT };
 
-/* The part of a line behind the first word, which ends there then. */
+/* Terminate the first word of a line and return the rest. */
 static char *split_word(char *s)
 {
 	s += strcspn(s, " \t");

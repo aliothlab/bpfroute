@@ -24,7 +24,7 @@ static void starter_gone(struct watch *w, uint32_t events)
 	exit(0);
 }
 
-/* The addresses of all servers, the last ones hold. */
+/* Read the server addresses from the pipe. Only the last set is used. */
 static void servers_moved(struct watch *w, uint32_t events)
 {
 	size_t n = conf.nclients * sizeof(struct in6_addr);
@@ -125,8 +125,8 @@ static struct options read_options(int argc, char **argv)
 	return o;
 }
 
-/* Everything that needs the loop, or more than the program may do once it is
- * confined.
+/* Set up everything that requires the event loop or is not permitted after
+ * confine().
  */
 static void start_serving(int record)
 {
@@ -154,9 +154,9 @@ int main(int argc, char **argv)
 {
 	struct options o = read_options(argc, argv);
 
-	/* its lines are among those of the program that started it */
+	/* prefixed, because the messages appear among those of the daemon */
 	log_init("shadowsocks", false, LOG_INFO);
-	/* no trace and no dump of a process that has keys */
+	/* prevent ptrace and core dumps, since the memory contains keys */
 	prctl(PR_SET_DUMPABLE, 0);
 	crypto_init();
 	conf_read(o.path);

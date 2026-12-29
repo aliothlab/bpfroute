@@ -8,7 +8,7 @@
 
 #define NAME 32
 
-/* What repeats for one server or client, each with a limit of its own. */
+/* Rate limits of the messages about a server or client. */
 struct limits {
 	struct ratelimit refused[REFUSAL_MAX];
 	struct ratelimit authenticated;
@@ -16,7 +16,7 @@ struct limits {
 	struct ratelimit spoof;
 };
 
-/* both: of IPv6 and of IPv4, which :: alone is not */
+/* both: accept IPv4 as well, which :: alone does not */
 struct listening {
 	struct sockaddr_in6 at;
 	bool both;
@@ -31,8 +31,7 @@ struct server {
 	struct limits *limits;
 };
 
-/* host: the name that its server has in the DNS, or empty. server: where it was
- * last connected to.
+/* host: domain name of the server, or empty. server: address currently in use.
  */
 struct client {
 	char name[NAME];
@@ -56,7 +55,7 @@ struct conf {
 
 extern struct conf conf;
 
-/* A line about a server or a client, like netdev_info() in the kernel. */
+/* Log a message about a server or client, like netdev_info() in the kernel. */
 #define server_log(level, s, ...) \
 	log_object(level, "server ", (s)->name, __VA_ARGS__)
 #define client_log(level, c, ...) \
@@ -66,7 +65,7 @@ extern struct conf conf;
 #define client_log_ratelimited(limit, level, c, ...) \
 	log_object_ratelimited(limit, level, "client ", (c)->name, __VA_ARGS__)
 
-/* Ends the program if something is wrong. */
+/* Exits on errors. */
 void conf_read(const char *path);
 
 #endif

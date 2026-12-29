@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Where the servers of the clients are: what the configuration says, or the
- * process that has started this one, or else the resolvers.
+/* Addresses of the servers: from the configuration, from the parent process, or
+ * resolved by name.
  */
 #ifndef WHERE_H
 #define WHERE_H
@@ -9,25 +9,28 @@
 #include <netinet/in.h>
 #include "conf.h"
 
-/* Someone who needs an address before anything else. */
+/* A connection waiting for an address. */
 struct waiter {
 	struct waiter *next;
 	void (*ready)(struct waiter *w);
 };
 
 void where_init(void);
-/* What to call when the server of a client has another address. */
+/* Set the function to call when the address of a server changes. */
 void where_notify(void (*moved)(const struct client *c));
-/* An address of zeros: it is for the client to ask. */
+/* Set the address. If it is zero, the client resolves the name. */
 void where_told(struct client *c, const struct in6_addr *addr);
 bool where_known(const struct client *c);
-/* Asks unless that is being done. w may be NULL, or is ready once an answer is
- * there, or none has come: it has to be there until then.
+/* Resolve the name, unless this is already in progress. w may be NULL.
+ * Otherwise it is called when the lookup is finished, whether successful or
+ * not, and must remain valid until then.
  */
 void where_ask(const struct client *c, struct waiter *w);
-/* To the server, by IPv6 if there is a way. False and errno if there is none. */
+/* Connect to the server, preferring IPv6 if there is a route. Returns false and
+ * sets errno on failure.
+ */
 bool where_connect(const struct client *c, int fd, struct in6_addr *to);
-/* Whether the server still has this address. */
+/* Whether this is still an address of the server. */
 bool where_holds(const struct client *c, const struct in6_addr *addr);
 
 #endif

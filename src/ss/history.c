@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A salt has one set of places where it can be, and there takes that of the
- * oldest. So neither finding nor adding one depends on how many there are, and
- * the memory is bounded: 1 MiB, of which the kernel gives what is used.
+/* Set-associative table of salts. A new salt replaces the oldest one in its
+ * set, so lookups take constant time and memory use is limited to 1 MiB,
+ * allocated as needed.
  */
 #include <string.h>
 #include <time.h>
@@ -9,10 +9,12 @@
 
 #define SETS 4096
 #define WAYS 16
-/* They are random: two that begin with the same 96 bits do not occur. */
+/* Salts are random, so the first 96 bits are sufficient. */
 #define PART 12
 
-/* at: the second since the start, from 1; 0 is an empty place */
+/* at: time of receipt in seconds since startup, starting from 1. 0 marks an
+ * empty entry.
+ */
 struct entry {
 	uint8_t salt[PART];
 	uint32_t at;
@@ -20,13 +22,13 @@ struct entry {
 
 struct set {
 	struct entry entries[WAYS];
-	uint32_t evicted; /* at of the last one that lost its place */
+	uint32_t evicted; /* time of the last replaced salt */
 };
 
 static struct set sets[SETS];
 static struct timespec start;
 
-/* Whole seconds since the start, by a clock that nobody sets. */
+/* Seconds since startup, unaffected by changes to the system time. */
 static uint32_t elapsed_s(void)
 {
 	struct timespec now;
@@ -56,25 +58,27 @@ struct past history_add(const uint8_t salt[SALT])
 		s->evicted = oldest->at;
 	memcpy(oldest->salt, salt, PART);
 	oldest->at = now;
-	/* The evicted one came at any time within its second: one less is sure. */
+	/* The time of the replaced salt is rounded down, so subtract one
+	 * second.
+	 */
 	return (struct past){ false,
 			      now > s->evicted ? now - 1 - s->evicted : 0 };
 }
 
-/* Where the keys are used from. The one that was used last is the first, so that
- * a packet of a session finds its address at once.
+/* Addresses of clients, most recently used first, so that packets of an active
+ * session find theirs immediately.
  */
 #define USERS 256
 
 struct user {
 	const struct server *server;
 	struct in6_addr addr;
-	uint32_t at; /* the last time, as in struct entry */
+	uint32_t at; /* time of last use, as in struct entry */
 };
 
 static struct user users[USERS];
 static int nusers;
-static uint32_t dropped; /* the latest at of all that are no longer there */
+static uint32_t dropped; /* latest time of all removed addresses */
 
 static void drop(int i)
 {

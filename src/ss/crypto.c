@@ -12,7 +12,7 @@
 static struct evp_cipher_st *gcm, *ecb;
 static struct blake3_context subkey;
 
-/* Looking a cipher up is slow, so it is done once. */
+/* Fetch the ciphers once, because this is slow. */
 void crypto_init(void)
 {
 	gcm = EVP_CIPHER_fetch(NULL, "AES-256-GCM", NULL);
@@ -24,12 +24,12 @@ void crypto_init(void)
 
 void random_bytes(void *p, size_t n)
 {
-	/* up to 256 bytes come whole, getrandom(2) */
+	/* requests of up to 256 bytes are never truncated, getrandom(2) */
 	if (getrandom(p, n, 0) != (ssize_t)n)
 		die("getrandom: %s", strerror(errno));
 }
 
-/* salt has at most SALT bytes. */
+/* n must not exceed SALT. */
 static void derive(const struct key *k, const void *salt, size_t n,
 		   uint8_t out[KEY])
 {
@@ -53,7 +53,7 @@ static EVP_CIPHER_CTX *block_cipher(const uint8_t key[KEY], bool encrypt)
 
 bool key_set(struct key *k, const char *base64, size_t n)
 {
-	/* 32 bytes are 44 characters, of which the last is '=' */
+	/* 32 bytes are encoded as 44 characters, the last of which is '=' */
 	uint8_t raw[KEY + 1], again[45];
 
 	if (n != 44 ||

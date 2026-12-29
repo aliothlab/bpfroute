@@ -6,9 +6,9 @@
 #include <netinet/in.h>
 
 void neigh_init(void);
-/* The hardware address of a device that is on a link of this machine, which it
- * keeps when its IP address changes. False if it is behind a router, or on a
- * link that has no such addresses.
+/* MAC address of a directly connected device, which stays the same when its IP
+ * address changes. Returns false if the device is behind a router or the link
+ * has no MAC addresses.
  */
 bool neigh_get(const struct sockaddr_in6 *a, uint8_t mac[6]);
 

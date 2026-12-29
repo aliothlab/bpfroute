@@ -40,7 +40,7 @@ void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
 
 	if (past.received)
 		return;
-	/* one that is not written is said the next time it comes */
+	/* if suppressed, log it the next time the address is used */
 	if (!server_log_ratelimited(
 		    &s->limits->authenticated, LOG_NOTICE, s,
 		    "authenticated %s from %s: address not seen in the last %u s",
@@ -48,7 +48,7 @@ void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
 		history_drop_address();
 }
 
-/* For options that every kernel this runs on has. */
+/* For options supported by all relevant kernel versions. */
 void net_setsockopt(int fd, int level, int option, int value)
 {
 	if (setsockopt(fd, level, option, &value, sizeof(value)))
@@ -66,7 +66,7 @@ int net_socket(int type)
 	return fd;
 }
 
-/* Whether to try again. */
+/* Handle a failed bind. Returns whether to retry. */
 static bool absent(const char *what, const char *name,
 		   const struct sockaddr_in6 *at, bool *said)
 {
@@ -96,12 +96,13 @@ int net_listen(const struct listening *place, int type, bool transparent,
 		    strerror(errno));
 	if (!place->both && !IN6_IS_ADDR_V4MAPPED(&at->sin6_addr))
 		net_setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
-	/* A connection may still be on its way out. A client answers from other
-	 * addresses with any port, this one too: both sockets have to allow
-	 * that. That nobody else makes use of it, the kernel programs see to.
+	/* Connections of a previous process may still exist. Clients also send
+	 * replies from remote addresses with any port, including this one,
+	 * which requires SO_REUSEADDR on both sockets. The programs prevent
+	 * other processes from using this.
 	 */
 	net_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
-	/* this one is for IPv6 too: both are the same bit */
+	/* IP_TRANSPARENT shares the same flag */
 	if (transparent &&
 	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)))
 		die("%s %s: failed to set IPV6_TRANSPARENT: %s, CAP_NET_RAW needed",
@@ -138,7 +139,7 @@ bool net_itself(const struct client *c, const struct sockaddr_in6 *to)
 		return true;
 	if (ntohs(a.sin6_port) != c->port)
 		return false;
-	/* only an address of this machine can be bound */
+	/* only succeeds for local addresses */
 	a.sin6_port = 0;
 	fd = net_socket(SOCK_DGRAM);
 	own = fd < 0 || !bind(fd, (void *)&a, sizeof(a));
@@ -147,9 +148,9 @@ bool net_itself(const struct client *c, const struct sockaddr_in6 *to)
 	return own;
 }
 
-/* A socket bound to at, or -errno. It is an address of someone else: the server
- * says which, and must not get to speak for this machine, or to hear what is
- * sent to a program of it.
+/* Create a socket bound to a remote address, or return -errno. The address
+ * comes from the server, so local addresses are rejected: they would allow it
+ * to impersonate this host or to intercept packets for local programs.
  */
 static int helper_bind(const struct sockaddr_in6 *at)
 {
@@ -160,14 +161,14 @@ static int helper_bind(const struct sockaddr_in6 *at)
 	fd = net_socket(SOCK_DGRAM);
 	if (fd < 0)
 		return -errno;
-	/* another proxy may answer from the same address, and allows it too */
+	/* another proxy may use the same address */
 	net_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
 	if (!bind(fd, (const void *)at, sizeof(*at)) ||
 	    errno != EADDRNOTAVAIL) {
 		close(fd);
 		return -EACCES;
 	}
-	/* this one is for IPv4 too: both are the same bit */
+	/* IPV6_TRANSPARENT also applies to IPv4 */
 	if (!setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)) &&
 	    !bind(fd, (const void *)at, sizeof(*at)))
 		return fd;
@@ -176,7 +177,7 @@ static int helper_bind(const struct sockaddr_in6 *at)
 	return -error;
 }
 
-/* a descriptor that goes over a socket */
+/* control message with a file descriptor */
 struct passed {
 	char buf[CMSG_SPACE(sizeof(int))];
 } __aligned(alignof(struct cmsghdr));
@@ -223,7 +224,9 @@ void helper_start(void)
 		die("fork: %s", strerror(errno));
 	if (!pid) {
 		close(pair[0]);
-		signal(SIGTERM, SIG_IGN); /* it ends when the other does */
+		/* the helper exits when its peer does
+		 */
+		signal(SIGTERM, SIG_IGN);
 		signal(SIGINT, SIG_IGN);
 		helper_run(pair[1]);
 	}
@@ -231,7 +234,9 @@ void helper_start(void)
 	helper = pair[0];
 }
 
-/* It answers at once: neither call of helper_bind() waits. */
+/* Request a socket from the helper. Returns quickly, because helper_bind() does
+ * not block.
+ */
 int helper_socket(const struct sockaddr_in6 *at)
 {
 	struct passed passed;
@@ -252,7 +257,8 @@ int helper_socket(const struct sockaddr_in6 *at)
 	}
 	c = CMSG_FIRSTHDR(&m);
 	if (!c || c->cmsg_type != SCM_RIGHTS) {
-		/* no descriptor was left for it here */
+		/* the descriptor could not be received, as the limit is reached
+		 */
 		errno = EMFILE;
 		return -1;
 	}

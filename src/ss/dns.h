@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Asks for the addresses of a name: the resolvers of /etc/resolv.conf, from a
- * socket that says for whom, or others that are given, for this program itself.
+/* DNS lookups. Servers use /etc/resolv.conf, with sockets attributed to the
+ * client device. Clients use the given resolvers to resolve the names of their
+ * servers.
  */
 #ifndef DNS_H
 #define DNS_H
@@ -14,8 +15,8 @@
 #define RESOLVERS_MAX 4
 #define DNS_QUESTION_MAX (12 + 255 + 4 + 11)
 
-/* first: the one that is asked first, as it answered the last time. outbound: what
- * they are asked through, or empty.
+/* first: the last resolver that responded, tried first. outbound: outbound used
+ * for the queries, or empty.
  */
 struct resolvers {
 	struct sockaddr_in6 at[RESOLVERS_MAX];
@@ -23,7 +24,7 @@ struct resolvers {
 	char outbound[OUT_NAME];
 };
 
-/* Why there is no address. */
+/* Reasons for a failed lookup. */
 enum dns_error {
 #define DNS_ERROR(name, ...) DNS_ERROR_##name,
 #include "dns_error_list.h"
@@ -31,9 +32,9 @@ enum dns_error {
 
 const char *dns_error_str(enum dns_error err);
 
-/* What came of it. got: there was an answer about IPv6, about IPv4. That there is
- * no address is one, that the resolver has failed is not. why: if n is 0. ttl: in
- * seconds, of the address that is good for the shortest time.
+/* Result of a lookup. got: whether there was a response for IPv6 and IPv4,
+ * including empty ones but not server failures. why: reason if n is 0. ttl:
+ * lowest TTL in seconds.
  */
 struct found {
 	struct in6_addr addrs[DNS_ADDRS];
@@ -44,21 +45,21 @@ struct found {
 };
 
 struct lookup;
-/* The lookup is over by then. */
+/* Called after the lookup has been freed. */
 typedef void (*dns_done)(void *of, const struct found *found);
 
 void dns_init(const char *path);
-/* o or given is NULL. NULL if nobody could even be asked; done is not called
- * then.
+/* Start a lookup. Either o or given is NULL. Returns NULL if no query could be
+ * sent; done is not called in that case.
  */
 struct lookup *dns_ask(const char *name, const struct origin *o,
 		       struct resolvers *given, dns_done done, void *of);
 void dns_cancel(struct lookup *l);
 
-/* For dns.c and its tests. type is 1 or 28. */
+/* Used by dns.c and its tests. type is 1 or 28. */
 size_t dns_question(uint8_t *p, uint16_t id, const char *name, uint16_t type);
-/* Where to write the addresses, and how many. ttl is written: the shortest of the
- * records, if there are addresses.
+/* Output buffer for the addresses. ttl is set to the lowest TTL if there are
+ * any.
  */
 struct dns_addrs {
 	struct in6_addr *to;
@@ -66,7 +67,9 @@ struct dns_addrs {
 	uint32_t ttl;
 };
 
-/* How many addresses an answer to that question has, -1 if it is not one. */
+/* Parse a response to the given question. Returns the number of addresses, or
+ * -1 if it is not a valid response.
+ */
 int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 	       struct dns_addrs *addrs);
 
