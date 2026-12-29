@@ -48,6 +48,7 @@
 | 编号 | 情形 | 每一步的预期 | 依据 |
 | --- | --- | --- | --- |
 | LOAD-01 | 把全部程序交给运行中的内核 | 每个程序都通过校验器，每次装入都没有警告 | `Documentation/bpf/verifier.rst`；W8 |
+| LOAD-02 | 看编译出来的两个对象调用了内核的哪些函数 | 只有 helper，没有一个 kfunc | `Documentation/bpf/kfuncs.rst`：kfunc 没有稳定的接口；`tools/lib/bpf/libbpf.c:bpf_object__collect_externs`：kfunc 都列在 BTF 的 `.ksyms` 段里；W8 |
 | POL-01 | 对一个地址和端口求出站：每个集合的第一个、最后一个、前后各一个地址；本机、回环、链路本地、多播、广播、`0.0.0.0`、`240.0.0.1`；IPv6 的同类；端口规则；学到的地址 | 集合之内按集合的规则，边界之外按 `final`；不离开本机或本链路的一律“本机”，不归任何出站；学到的地址按域名规则 | R3；RFC 6890；RFC 4291 2.4 |
 
 ### LAN 主机发出的包

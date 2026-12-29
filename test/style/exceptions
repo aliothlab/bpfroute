@@ -24,9 +24,6 @@ checkpatch src/bpf/kernel.h PREFER_DEFINED_ATTRIBUTE_MACRO ^#define
 # The definition of READ_ONCE(), as in tools/include/linux/compiler.h.
 checkpatch src/bpf/kernel.h VOLATILE READ_ONCE
 
-# A kfunc is declared with extern, as in tools/testing/selftests/bpf/bpf_kfuncs.h.
-checkpatch src/bpf/kernel.h AVOID_EXTERNS __ksym
-
 # A system call that is not on the list is answered as if the kernel did not have it.
 checkpatch src/ss/confine.h ENOSYS
 

@@ -175,13 +175,15 @@ static __always_inline bool listening(__u8 out)
 /* the link that the address passed to connect() or sendmsg() is on */
 static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
 {
-	struct bpf_sock_addr_kern *kern = bpf_cast_to_kern_ctx(ctx);
-	__u32 id = 0;
+	struct bpf_sock_addr_kern *kern = (void *)ctx;
+	__u64 to;
+	__u32 id;
 
-	bpf_probe_read_kernel(&id, sizeof(id),
-			      (void *)kern->uaddr +
-				      offsetof(struct sockaddr_in6,
-					       sin6_scope_id));
+	if (bpf_probe_read_kernel(&to, sizeof(to), &kern->uaddr) ||
+	    bpf_probe_read_kernel(&id, sizeof(id),
+				  (void *)to + offsetof(struct sockaddr_in6,
+							sin6_scope_id)))
+		return 0;
 	return id;
 }
 

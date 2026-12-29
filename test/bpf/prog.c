@@ -19,7 +19,9 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <bpf/bpf.h>
+#include <bpf/btf.h>
 #include <bpf/libbpf.h>
 #include <linux/bpf.h>
 #include <linux/icmp.h>
@@ -3290,6 +3292,23 @@ static void place(void)
 	close(fd);
 }
 
+/* Every function of the kernel that an object calls by name, a kfunc, is in this
+ * section of its BTF. They may change with any release.
+ */
+static void test_only_helpers(void)
+{
+	const struct bpf_object *const objects[] = { skel->obj,
+						     not_ready->obj };
+	unsigned int i;
+
+	begin("[LOAD-02] no program calls a function that is no stable interface");
+	for (i = 0; i < ARRAY_SIZE(objects); i++)
+		check(btf__find_by_name_kind(bpf_object__btf(objects[i]),
+					     ".ksyms",
+					     BTF_KIND_DATASEC) == -ENOENT,
+		      "%s calls a kfunc", bpf_object__name(objects[i]));
+}
+
 int main(void)
 {
 	struct bpf_map *map;
@@ -3305,6 +3324,7 @@ int main(void)
 	begin("[LOAD-01] every program passes the verifier of this kernel");
 	write_policy();
 	check(true, "loaded");
+	test_only_helpers();
 
 	test_route_program();
 	test_who_asked();

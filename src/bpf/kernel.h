@@ -47,7 +47,7 @@
 #define ENETUNREACH 101
 #define ECONNREFUSED 111
 
-extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym;
+struct sockaddr_unsized;
 
 /* The kernel fields read here, found by name when the program is loaded. */
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
@@ -156,8 +156,9 @@ struct tcp_sock {
 	struct inet_connection_sock inet_conn;
 };
 
+/* what a program at connect() or sendmsg() is handed as struct bpf_sock_addr */
 struct bpf_sock_addr_kern {
-	struct sockaddr *uaddr;
+	struct sockaddr_unsized *uaddr;
 };
 
 struct bpf_iter__task_file {
