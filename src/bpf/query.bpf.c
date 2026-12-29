@@ -36,7 +36,6 @@ int route(struct __sk_buff *skb)
 	({                                                             \
 		type key;                                              \
 		struct noted *n;                                       \
-                                                                       \
 		_Static_assert(sizeof(key) <= NOTED_KEY, "NOTED_KEY"); \
 		__builtin_memcpy(&key, query->key, sizeof(key));       \
 		n = bpf_map_lookup_elem(map, &key);                    \

@@ -145,7 +145,7 @@ struct expire_query {
 	__u8 key[NOTED_KEY];
 };
 
-/* as many flows as are looked at at once, for the same reason */
+/* as many flows as are examined at once, for the same reason */
 #define SILENCE_MAX 256
 
 struct neighbour {

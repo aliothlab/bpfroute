@@ -73,7 +73,7 @@ struct program {
 /* Whose something is: of a program of this host, or of a device that came through
  * an inbound. Which of them, a field beside it says.
  */
-#define PROGRAM_OR_DEVICE               \
+#define DECLARE_PROGRAM_OR_DEVICE()     \
 	union {                         \
 		struct program program; \
 		struct origin origin;   \
@@ -124,7 +124,7 @@ struct held {
  */
 struct sock_info {
 	__u64 bits;
-	PROGRAM_OR_DEVICE;
+	DECLARE_PROGRAM_OR_DEVICE();
 	__u64 process;
 	__u32 uid;
 	__u32 gid;
@@ -345,7 +345,7 @@ struct dns_query_key {
 struct dns_query_src {
 	struct noted noted;
 	__u64 bits;
-	PROGRAM_OR_DEVICE;
+	DECLARE_PROGRAM_OR_DEVICE();
 	__u32 ifindex;
 	__u32 device;
 };

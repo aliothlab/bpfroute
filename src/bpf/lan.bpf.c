@@ -332,7 +332,7 @@ int lan_ingress(struct __sk_buff *skb)
 	__u32 ifindex = skb->ifindex, rule = RULE_MAX, now, bits;
 	struct flow f = {}, *entry;
 	struct verdict verdict = {};
-	bool here, syn, quiet = false;
+	bool here, syn, hijacked, quiet = false;
 	__u64 from, matched, who;
 	struct flow_event *event;
 	struct mac mac = {};
@@ -387,12 +387,14 @@ int lan_ingress(struct __sk_buff *skb)
 		from = lan_bits(ifindex, &mac, &p);
 		matched = from | dst_bits(&p.key.daddr, p.key.dport,
 					  p.key.proto, who, NULL);
-		if (hijacks(matched)) {
-			send_to_relay(&f, &p);
-		} else if (here) {
+		hijacked = hijacks(matched);
+		if (here && !hijacked) {
 			note_udp_local(&p.key, who);
 			note_verdict(&p, kind, &mac, &verdict);
 			return TCX_NEXT;
+		}
+		if (hijacked) {
+			send_to_relay(&f, &p);
 		} else {
 			rule = rule_of(matched | content_bits(skb, &p));
 			f.out = out_of(rule);

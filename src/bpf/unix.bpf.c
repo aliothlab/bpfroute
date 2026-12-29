@@ -25,7 +25,7 @@ __noinline int unix_verdict(__u64 matched)
 	return DNS_PASS;
 }
 
-_Static_assert(UNIX_PATH == sizeof(((struct sockaddr_un *)0)->sun_path),
+_Static_assert(sizeof(((struct sockaddr_un *)0)->sun_path) == UNIX_PATH,
 	       "UNIX_PATH");
 
 /* The address is the one the process passed to connect(), in the layout the

@@ -32,7 +32,7 @@ struct flow_event {
 	__u64 cookie;
 	__u64 bits;
 	__u64 process;
-	PROGRAM_OR_DEVICE;
+	DECLARE_PROGRAM_OR_DEVICE();
 	struct flow_key key;
 	__u32 pid;
 	__u32 uid;
