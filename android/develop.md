@@ -179,4 +179,4 @@ Android 升级大版本时逐条对照新的源码：
 | App 不在 `packages.list` 里，也不在 `cmd package list packages -u` 里，就是被卸载了 | `remove.c` | `Settings.java`、`PackageManagerShellCommand.java` 的 `runListPackages()` |
 | 模块怎样安装、更新、标记移除 | `module/`、`service.c` 的 `service_module()`、`test/run.py` 的 `ksud_install()` | KernelSU 的 `installer.sh`、`module.rs`、`hot_install.rs` |
 | 已安装应用的列表，每行第 6 项是权限组，联网的是 3003 | `apps.c`、`packages.c` | `Settings.java` 的 `writePackageListLPrInternal()` |
-| `cmd package list packages -f -U` 每行的写法 | `packages.c` | `PackageManagerShellCommand.java` |
+| `cmd package list packages -f -U` 每行的写法；不带 `--user` 时包括每个用户，`uid:` 后面是装了它的各个用户的 UID，没有装的不列 | `packages.c` | `PackageManagerShellCommand.java` |

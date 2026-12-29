@@ -226,8 +226,9 @@ dns-resolver 223.5.5.5
 {"t":"packages","apps":[{"app":"me.weishu.kernelsu","uid":10359,"path":"/data/app/…/base.apk"}]}
 ```
 
-- 有联网权限（`packages.list` 里有 3003 这个组）的全部软件包，`uid` 是主用户的。隐藏类的模块会让 App 自己查不到其中一些。
-- `path` 是它的 APK，任何应用都能读，名称和图标从里面取。来自 `cmd package list packages -f -U`，系统没有回答时为 `null`。
+- 主用户里已安装、有联网权限（`packages.list` 里有 3003 这个组）的软件包，`uid` 是主用户的。隐藏类的模块会让 App 自己查不到其中一些。
+- 不列主用户里没有安装的：已卸载的预装应用、只装在分身里的、已归档的、被 `pm hide` 隐藏的。它们的分流规则不变，装回以后照旧生效。已停用的仍然列出。
+- `path` 是它的 APK，任何应用都能读，名称和图标从里面取。是否安装和 `path` 都来自 `cmd package list packages -f -U`。系统没有回答时列出 `packages.list` 里的全部，`path` 为 `null`。
 
 ## 安装和移除
 

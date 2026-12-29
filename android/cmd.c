@@ -98,5 +98,9 @@ char *cmd_says(const char *const argv[], int within)
 		while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
 			;
 	}
+	if (!over) {
+		free(said.text);
+		return NULL;
+	}
 	return said.text;
 }

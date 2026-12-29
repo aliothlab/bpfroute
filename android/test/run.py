@@ -2874,21 +2874,31 @@ def packages():
 me.weishu.kernelsu 10359 0 /data/user/0/x default:targetSdkVersion=37 3003 0 32767 1 dev.imranr.obtainium
 com.example.second 10125 0 /data/user/0/x default 3002,3003,1015 0 1
 com.example.near 10126 0 /data/user/0/x default 30031,13003 0 1
+com.example.uninstalled 10127 0 /data/user/0/x default 3003 0 1
+com.example.cloned 10128 0 /data/user/0/x default 3003 0 1
 """, 0o640)
     first = lambda path: {"app": "me.weishu.kernelsu", "uid": 10359, "path": path}
-    second = {"app": "com.example.second", "uid": 10125, "path": None}
-    ok("G12", "without an answer of the system there is no path", asked("packages") == (0, [{"t": "packages", "apps": [first(None), second]}]), asked("packages"))
+    second = lambda path: {"app": "com.example.second", "uid": 10125, "path": path}
+    all_there = (0, [{"t": "packages", "apps": [first(None), second(None), *({"app": f"com.example.{n}", "uid": uid, "path": None} for n, uid in (("uninstalled", 10127), ("cloned", 10128)))]}])
+    ok("G12", "without an answer of the system all are there, with no path", asked("packages") == all_there, asked("packages"))
+    write("/system/bin/cmd", "#!/bin/busybox sh\nexit 1\n", 0o755)
+    ok("G12", "as well if it says nothing", asked("packages") == all_there, asked("packages"))
+    write("/system/bin/cmd", f"#!/bin/busybox sh\necho 'package:{at}=me.weishu.kernelsu uid:10359'\nexec sleep 30\n", 0o755)
+    r = asked("packages")
+    ok("G12", "or does not come to its end", r == all_there, r)
     # as system_server has it, the other end stays open for longer than the command
     write("/system/bin/cmd", f"""#!/bin/busybox sh
 [ "$*" = "package list packages -f -U" ] && [ -p /proc/self/fd/1 ] || exit 1
 echo "package:/data/app/other=me.weishu.kernelsu.more uid:10400"
 i=0; while [ $i -lt 900 ]; do echo "package:/product/app/Example$i/Example$i.apk=com.example.of.the.system.n$i uid:1000"; i=$((i + 1)); done
 echo "package:{at}=me.weishu.kernelsu uid:10359,1010359"
+echo "package:/data/app/a=b/base.apk=com.example.second uid:10125"
+echo "package:/data/app/c/base.apk=com.example.cloned uid:99910128"
 sleep 20 &
 """, 0o755)
     began = time.monotonic()
     r = asked("packages")
-    ok("G12", "those that may use the network, each with its file", r == (0, [{"t": "packages", "apps": [first(at), second]}]) and time.monotonic() - began < 5, (r, time.monotonic() - began))
+    ok("G12", "those that are installed for the main user and may use the network, each with its file", r == (0, [{"t": "packages", "apps": [first(at), second("/data/app/a=b/base.apk")]}]) and time.monotonic() - began < 5, (r, time.monotonic() - began))
     os.unlink("/system/bin/cmd")
     write(PACKAGES, LIST, 0o640)
 
