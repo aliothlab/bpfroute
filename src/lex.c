@@ -61,7 +61,7 @@ static enum token read_sign(void)
 		return T_EQUALS;
 	case '&':
 		if (*at++ != '&')
-			lex_fail("unexpected &, conditions are joined with &&");
+			lex_fail("unexpected &, expected &&");
 		return T_AND;
 	case '|':
 		if (*at == '|') {
@@ -187,7 +187,8 @@ unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
 		if (i == n)
 			unknown_key(what, keys, n);
 		if (keys[i].now)
-			lex_fail("%s is now %s", keys[i].name, keys[i].now);
+			lex_fail("%s has been replaced by %s", keys[i].name,
+				 keys[i].now);
 		if (seen & 1u << i)
 			lex_fail("duplicate %s", keys[i].name);
 		seen |= 1u << i;

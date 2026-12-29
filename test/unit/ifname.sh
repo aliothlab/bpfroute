@@ -102,20 +102,20 @@ abcdefghijklmn*|wg0|abcdefghijklmn*|
 \0347\0275*|wg0|\0347\0275\0221|
 abcdefghijklmno*|wg0|br0|abcdefghijklmno*: not an interface name
 br0|wg0|abcdefghijklmno*|abcdefghijklmno*: not an interface name
-*|wg0|br0|*: expected the beginning of the names before it
-br0|wg0|*|*: expected the beginning of the names before it
-v*e|wg0|br0|v*e: the only wildcard is a * at the end
-*-ve|wg0|br0|*-ve: the only wildcard is a * at the end
-ve-**|wg0|br0|ve-**: the only wildcard is a * at the end
-**|wg0|br0|**: the only wildcard is a * at the end
-ve-?|wg0|br0|ve-?: the only wildcard is a * at the end
-ve-?*|wg0|br0|ve-?*: the only wildcard is a * at the end
-ve-[ab]|wg0|br0|ve-[ab]: the only wildcard is a * at the end
-ve-[a]*|wg0|br0|ve-[a]*: the only wildcard is a * at the end
-"ve-*"|wg0|br0|"ve-*": the only wildcard is a * at the end
-ve-*|wg0|v*a|v*a: the only wildcard is a * at the end
-ve-*|wg0|ve-?|ve-?: the only wildcard is a * at the end
-ve-*|wg0|ve-[ab]|ve-[ab]: the only wildcard is a * at the end
+*|wg0|br0|*: expected a prefix before *
+br0|wg0|*|*: expected a prefix before *
+v*e|wg0|br0|v*e: * is only allowed at the end
+*-ve|wg0|br0|*-ve: * is only allowed at the end
+ve-**|wg0|br0|ve-**: * is only allowed at the end
+**|wg0|br0|**: * is only allowed at the end
+ve-?|wg0|br0|ve-?: * is only allowed at the end
+ve-?*|wg0|br0|ve-?*: * is only allowed at the end
+ve-[ab]|wg0|br0|ve-[ab]: * is only allowed at the end
+ve-[a]*|wg0|br0|ve-[a]*: * is only allowed at the end
+"ve-*"|wg0|br0|"ve-*": * is only allowed at the end
+ve-*|wg0|v*a|v*a: * is only allowed at the end
+ve-*|wg0|ve-?|ve-?: * is only allowed at the end
+ve-*|wg0|ve-[ab]|ve-[ab]: * is only allowed at the end
 ve/*|wg0|br0|ve/*: not an interface name
 ve:*|wg0|br0|ve:*: not an interface name
 l*|wg0|br0|l*: lo cannot be specified in lan
@@ -132,9 +132,9 @@ ve-*|wg0|ve|iifname(ve): ve is not in lan
 ve-*|wg0|Ve-a|iifname(Ve-a): Ve-a is not in lan
 ve-a, ve-b|wg0|ve-*|iifname(ve-*): ve-* is not in lan
 ve-a*, ve-b*|wg0|ve-*|iifname(ve-*): ve-* is not in lan
-br0|wg*|br0|wg*: expected the name of one interface, without wildcards
-br0|*|br0|*: expected the name of one interface, without wildcards
-br0|w?0|br0|w?0: expected the name of one interface, without wildcards
+br0|wg*|br0|wg*: expected an interface name without wildcards
+br0|*|br0|*: expected an interface name without wildcards
+br0|w?0|br0|w?0: expected an interface name without wildcards
 w*|wg0|w*|wg0 cannot be specified in oifname, it is in lan
 a1*, a2*, a3*, a4*, a5*, a6*, a7*, a8*, a9*, b1*, b2*, b3*, b4*, b5*, b6*, b7*|wg0|b7*|
 a1*, a2*, a3*, a4*, a5*, a6*, a7*, a8*, a9*, b1*, b2*, b3*, b4*, b5*, b6*, b7*, b8|wg0|b7*|more than 16 interfaces in lan

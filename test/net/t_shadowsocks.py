@@ -646,7 +646,7 @@ def named(kept):
         reach("the address is kept: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
         got = leads("u"); check("for UDP as well", got == {VPS[6]}, got)
         got = sh("bpfroute check 2>&1; echo $?")
-        check("check reports that the name is missing", got.endswith("\n1") and f"outbound main: {name} is not in {HOSTS} and there is no server_resolver" in got, got)
+        check("check reports that the name is missing", got.endswith("\n1") and f"outbound main: {name} is not in {HOSTS} and server_resolver is not set" in got, got)
         in_place(lines(VPS[4]))
         check("name added again: logged", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
         check("one warning for the two changes before that", log.proxies.count(gone) == 1, log.proxies)
@@ -853,7 +853,7 @@ def by_domain(kept):
         open(path, "w").write(conf("vps6.example.net", "asking", THIRD)); rig.dnslog.mark()
         got = sh("strace -f -qq -e trace=socket bpfroute check 2>&1; echo $?")
         check("check succeeds without opening an internet socket", got.endswith("0") and "AF_INET" not in got and not questions("vps6.example.net"), got)
-        for what, text, want in (("no server_resolver", conf("vps6.example.net").replace("\t\tserver_resolver = direct\n", ""), f"vps6.example.net is not in {HOSTS} and there is no server_resolver"),
+        for what, text, want in (("no server_resolver", conf("vps6.example.net").replace("\t\tserver_resolver = direct\n", ""), f"vps6.example.net is not in {HOSTS} and server_resolver is not set"),
                                  ("an address", conf("vps6.example.net", THIRD), f"unknown outbound '{THIRD}'"), ("outbound of type tproxy", conf("vps6.example.net", "hk"), "outbound hk is not of type direct"),
                                  ("dns = none", conf("vps6.example.net", "asking", "none"), "outbound asking has dns = none")):
             open(path, "w").write(text)

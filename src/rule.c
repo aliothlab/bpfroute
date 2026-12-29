@@ -158,12 +158,11 @@ void read_sets(void)
 
 	while (!lex_closed()) {
 		if (!lex_is("ipset") && !lex_is("domain"))
-			lex_fail("%s: a set is declared as ipset or as domain",
-				 lex_token());
+			lex_fail("%s: expected ipset or domain", lex_token());
 		domain = lex_is("domain");
 		lex_next();
 		if (lex.tok != T_WORD)
-			lex_fail("expected the name of the set");
+			lex_fail("expected a set name");
 		if (strlen(lex.word) >= SET_NAME)
 			lex_fail("%s: name is longer than %d characters",
 				 lex.word, SET_NAME - 1);
@@ -222,12 +221,9 @@ static void add_proc(const char *v, __u64 bit)
 	size_t i;
 
 	if (strlen(v) >= PROC_NAME)
-		lex_fail("%s: too long for proc(): %d bytes at most", v,
-			 PROC_NAME - 1);
+		lex_fail("%s: proc() is limited to %d bytes", v, PROC_NAME - 1);
 	if (strchr(v, '/'))
-		lex_fail(
-			"%s: proc() takes the name of the program's file, without its directory",
-			v);
+		lex_fail("%s: proc() takes a file name without a directory", v);
 	for (i = 0; i < into->nprocs; i++) {
 		if (!strcmp(into->procs[i].name.s, v)) {
 			into->procs[i].bits |= bit;
@@ -261,12 +257,10 @@ static void add_unit(const char *v, __u64 bit)
 	size_t i;
 
 	if (strchr(v, '/'))
-		lex_fail(
-			"%s: unit() takes the unit's name without the path to it",
-			v);
+		lex_fail("%s: unit() takes a unit name without a path", v);
 	if (!unit_name(v))
 		lex_fail(
-			"%s: unit() takes a unit's whole name, one that ends in .service, .scope or .slice",
+			"%s: unit() takes a full unit name ending in .service, .scope or .slice",
 			v);
 	for (i = 0; i < into->nunits; i++) {
 		if (!strcmp(into->units[i].name.s, v)) {
@@ -385,7 +379,7 @@ static void add_proto(const char *v, __u64 bit)
 	else if (!strcmp(v, "stun"))
 		into->stun_bits |= bit;
 	else
-		lex_fail("%s: not a protocol: tcp, udp, stun", v);
+		lex_fail("%s: unknown protocol, expected tcp, udp, stun", v);
 }
 
 static void add_domain(const char *v, __u64 bit)
@@ -413,8 +407,7 @@ static void add_unix(const char *v, __u64 bit)
 	if (v[0] != '/')
 		lex_fail("%s: not an absolute path", v);
 	if (strlen(v) >= UNIX_PATH)
-		lex_fail("%s: too long for unix(): %d bytes at most", v,
-			 UNIX_PATH - 1);
+		lex_fail("%s: unix() is limited to %d bytes", v, UNIX_PATH - 1);
 	for (i = 0; i < into->nunixes; i++) {
 		if (!strcmp(into->unixes[i].path.s, v)) {
 			into->unixes[i].bits |= bit;
@@ -569,11 +562,11 @@ static struct way read_condition(bool dns)
 	if (kind == NKINDS)
 		lex_fail("unknown condition '%s'", lex_token());
 	if (dns && kind == DOMAIN)
-		lex_fail("domain() is not known before a query is hijacked");
+		lex_fail("domain() cannot be specified in dns");
 	if (!dns && kind == DOMAIN && !into->hijacks)
-		lex_fail("domain() needs a dns section that hijacks queries");
+		lex_fail("domain() requires a hijack rule in dns");
 	if (!dns && kind == UNIX)
-		lex_fail("unix() belongs to dns");
+		lex_fail("unix() can only be specified in dns");
 	lex_next();
 	lex_expect(T_LPAREN, "(");
 	if (lex.tok == T_RPAREN)
@@ -584,8 +577,7 @@ static struct way read_condition(bool dns)
 		if (n == VALUES_MAX)
 			lex_fail("more than %d values", VALUES_MAX);
 		if (dns && kind == PROTO && lex_is("stun"))
-			lex_fail(
-				"proto(stun) is not known before a query is hijacked");
+			lex_fail("proto(stun) cannot be specified in dns");
 		strscpy(values[n++], lex.word, sizeof(values[0]));
 		lex_next();
 		if (lex.tok != T_COMMA)
@@ -603,7 +595,7 @@ static struct way read_condition(bool dns)
 static void add_way(struct ways *to, __u64 match, unsigned int used)
 {
 	if (to->n == RULE_MAX)
-		lex_fail("more than %d rules when || is taken apart", RULE_MAX);
+		lex_fail("more than %d rules after expanding ||", RULE_MAX);
 	to->of[to->n++] = (struct way){ match, used };
 }
 
@@ -661,7 +653,7 @@ static struct ways expression(bool dns, bool inside)
 		lex_next();
 	}
 	if (lex.tok == T_WORD)
-		lex_fail("conditions are joined with && or ||");
+		lex_fail("expected && or || between conditions");
 	return any;
 }
 
@@ -739,7 +731,7 @@ static void add_client_rule(void)
 		;
 	if (out == into->nouts)
 		lex_fail(
-			"an outbound of type shadowsocks needs one of type direct, without oifname, besides");
+			"type shadowsocks also requires an outbound of type direct without oifname");
 	into->outs[out].used = true;
 	bit = match_bit(lex_strdup("skuid(" CLIENT_USER ")"), &known);
 	add_id(&into->uids, &into->nuids, into->client_uid, bit);
@@ -762,10 +754,10 @@ static bool read_must(bool dns, unsigned int any, unsigned int all)
 		if (!lex_is("must"))
 			lex_fail("expected must");
 		if (dns || !(all & domain))
-			lex_fail("must takes a rule of route with domain()");
+			lex_fail("must requires domain() in a route rule");
 		if (plain_line)
 			lex_fail(
-				"a domain() rule with must belongs above every one without, there is one in line %d",
+				"domain() rule with must comes after one without must, see line %d",
 				plain_line);
 		lex_next();
 		lex_expect(T_RPAREN, ")");
@@ -783,8 +775,7 @@ static __u8 target(bool dns)
 
 	if (dns) {
 		if (!lex_is("hijack") && !lex_is("pass") && !lex_is("reject"))
-			lex_fail(
-				"a rule of dns ends in hijack, pass or reject");
+			lex_fail("expected hijack, pass or reject");
 		out = lex_is("hijack") ? DNS_HIJACK :
 		      lex_is("reject") ? DNS_REJECT :
 					 DNS_PASS;
@@ -814,7 +805,7 @@ static void check_exit(const struct way *way, __u8 out)
 	    way->match & into->stun_bits & ~into->udp_bits &&
 	    !(way->used & 1u << IIFNAME))
 		lex_fail(
-			"a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
+			"proto(stun) requires iifname() for outbound %s, which has oifname",
 			into->outs[out].name);
 }
 
@@ -834,10 +825,10 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 		all &= way->used;
 	}
 	if (any & 1u << UNIX && lex_is("hijack"))
-		lex_fail("a rule with unix() ends in reject or pass");
+		lex_fail("unix() requires reject or pass");
 	if (dns && !(all & 1u << UNIX) && lex_is("reject"))
 		lex_fail(
-			"reject in dns takes unix(): a query is refused by route");
+			"reject in dns requires unix(), use route to reject queries");
 	out = target(dns);
 	for (way = ways->of; !dns && way < ways->of + ways->n; way++)
 		check_exit(way, out);
@@ -860,11 +851,12 @@ static bool statements(bool dns, const struct ways *outer, const char *head)
 		rule_line = lex.line;
 		from = lex.from;
 		if (final)
-			lex_fail("final is the last line of %s",
+			lex_fail("final must be the last line of %s",
 				 head ? "a block" : "route");
 		if (lex_is("final")) {
 			if (dns)
-				lex_fail("final belongs to route");
+				lex_fail(
+					"final can only be specified in route");
 			lex_next();
 			rule_end(false, outer, head ? head : from);
 			final = true;

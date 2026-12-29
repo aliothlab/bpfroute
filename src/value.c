@@ -135,11 +135,9 @@ void check_ifname(const char *s, bool wildcard)
 	if (!s[n])
 		return;
 	if (!wildcard)
-		lex_fail(
-			"%s: expected the name of one interface, without wildcards",
-			s);
+		lex_fail("%s: expected an interface name without wildcards", s);
 	if (strcmp(s + n, "*"))
-		lex_fail("%s: the only wildcard is a * at the end", s);
+		lex_fail("%s: * is only allowed at the end", s);
 	if (!n)
-		lex_fail("*: expected the beginning of the names before it");
+		lex_fail("*: expected a prefix before *");
 }
