@@ -88,7 +88,7 @@ class Packages(private val context: Context) : Catalog {
 			uid = uid,
 			label = label,
 			members = members,
-			preinstalled = uid % PER_USER < FIRST_APP || all.all { it.preinstalled && it.packageName !in launchable },
+			preinstalled = uid % PER_USER < FIRST_APP || all.all { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.packageName !in launchable },
 			// An app of the system image keeps the date of its file there, however new its update is.
 			installed = all.filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }.let { added ->
 				if (added.isEmpty()) 0 else added.filter { it.packageName !in hidden }.minOfOrNull { pm.getPackageInfo(it.packageName, NO_FLAGS).firstInstallTime }
@@ -106,10 +106,11 @@ class Packages(private val context: Context) : Catalog {
 			.distinctBy { it.applicationInfo.uid }
 			.filter { it.applicationInfo.uid % PER_USER in online }
 			.map {
-				val label = it.label.toString()
+				val uid = it.applicationInfo.uid
+				val label = if (uid % PER_USER == SYSTEM_UID) context.getString(R.string.uid_system) else it.label.toString()
 				App(
-					uid = it.applicationInfo.uid, label = label, members = listOf(Member(it.componentName.packageName, label)),
-					clone = true, installed = it.firstInstallTime, sound = sound(label),
+					uid = uid, label = label, members = listOf(Member(it.componentName.packageName, it.label.toString())),
+					preinstalled = uid % PER_USER < FIRST_APP, clone = true, installed = it.firstInstallTime, sound = sound(label),
 				)
 			}
 	}
@@ -141,6 +142,3 @@ class Packages(private val context: Context) : Catalog {
 		val SYSTEM_ONLY: PackageManager.ResolveInfoFlags = PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_SYSTEM_ONLY.toLong())
 	}
 }
-
-private val ApplicationInfo.preinstalled
-	get() = flags and ApplicationInfo.FLAG_SYSTEM != 0 && flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0

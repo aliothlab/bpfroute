@@ -54,7 +54,7 @@
 
 “网络默认 DNS”是系统在当时的网络里问的：WLAN 由路由器告诉手机（DHCP、IPv6 的路由器通告），蜂窝由运营商告诉手机，所以两边不同。App 显示的就是它们。Android 17 按给的次序问其中前 4 个，不分 IPv4 和 IPv6；一个大约 5 秒没有回答就问下一个，两轮为止；回答成功的不到四分之一时，半小时内跳过它。系统没有内置备用的 DNS，网络没有给就立即失败。
 
-“专用 DNS”是“自动”时，系统先对同样这几个 DNS 试加密，不行就用普通的；其中 Google 和 Cloudflare 的用 DoH。填了主机名时只问那个主机名，不回答就是失败；系统替所有应用查询，分不出是谁问的，都按默认出站走，App 在首页说明。
+“私人 DNS”（AOSP 里叫“专用 DNS”）是“自动”时，系统先对同样这几个 DNS 试加密，不行就用普通的；其中 Google 和 Cloudflare 的用 DoH。填了主机名时只问那个主机名，不回答就是失败；系统替所有应用查询，分不出是谁问的，都按默认出站走，App 在首页说明。
 
 依据是 `DnsResolver` 的 `res_send.cpp`、`res_cache.cpp`、`PrivateDnsConfiguration.h`，`Connectivity` 的 `DnsManager.java`。
 

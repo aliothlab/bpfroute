@@ -238,7 +238,7 @@
 	<string name="err_config_title">配置文件有误</string>
 	<string name="err_config_body">请检查 /data/adb/bpfroute/bpfroute.conf，然后重试</string>
 	<string name="mode_err_custom">bpfroute.conf 中有域名或 IP 规则，App 无法修改。请按模块的 README 调整，然后重试。</string>
-	<string name="uid_system">系统</string>
+	<string name="uid_system">Android 系统</string>
 	<string name="uid_phone">通话服务</string>
 	<string name="uid_network">移动网络服务</string>
 	<string name="uid_portal">WLAN 登录</string>

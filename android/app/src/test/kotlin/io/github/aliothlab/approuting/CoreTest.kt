@@ -43,7 +43,7 @@ class CoreTest {
 	private val github = app(10_101, "GitHub", "com.github.android", installed = 9)
 	private val group = app(10_207, "通话服务", "com.qti.phone", "org.codeaurora.ims", role = Role.PHONE, preinstalled = true)
 	private val phone = app(1001, "电话", "com.android.phone", "com.android.stk", role = Role.PHONE, preinstalled = true)
-	private val core = app(1000, "系统", "android", "com.android.settings", preinstalled = true)
+	private val core = app(1000, "Android 系统", "android", "com.android.settings", preinstalled = true)
 	private val all = listOf(wechat, clone, github, group, phone, core)
 
 	@Test

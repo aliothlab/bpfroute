@@ -159,8 +159,8 @@
 	<string name="sort_reverse">Reverse order</string>
 	<string name="a11y_ascending">Ascending</string>
 	<string name="a11y_descending">Descending</string>
-	<string name="show_system">Show system</string>
-	<string name="hide_system">Hide system</string>
+	<string name="show_system">Show system apps</string>
+	<string name="hide_system">Hide system apps</string>
 	<string name="select_multiple">Select multiple apps</string>
 	<plurals name="app_count">
 		<item quantity="one">%1$d app</item>
@@ -249,7 +249,7 @@
 	<string name="err_config_title">Invalid configuration file</string>
 	<string name="err_config_body">Check /data/adb/bpfroute/bpfroute.conf, then try again</string>
 	<string name="mode_err_custom">bpfroute.conf has domain or IP rules, which the app can’t edit. Adjust it as described in the module’s README, then try again.</string>
-	<string name="uid_system">System</string>
+	<string name="uid_system">Android System</string>
 	<string name="uid_phone">Calling Services</string>
 	<string name="uid_network">Mobile Network Services</string>
 	<string name="uid_portal">Captive Portal Login</string>

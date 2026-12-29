@@ -68,7 +68,7 @@ data class App(
 	val label: String,
 	/** The first one stands for the others. */
 	val members: List<Member>,
-	/** Hidden until the user asks for system apps. */
+	/** Came with the system, updated since or not, and has no icon to open it. Hidden until the user asks for system apps. */
 	val preinstalled: Boolean = false,
 	val clone: Boolean = false,
 	/** 0 when it came with the system, null when that is not known. */
