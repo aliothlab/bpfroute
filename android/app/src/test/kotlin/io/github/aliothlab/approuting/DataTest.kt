@@ -153,7 +153,7 @@ class DataTest {
 		assertEquals("通话服务" to Role.PHONE, all.getValue(10_207).let { it.label to it.role })
 		assertEquals("移动网络服务" to Role.NETWORK, all.getValue(10_143).let { it.label to it.role })
 		assertEquals("电话" to Role.PHONE, all.getValue(1_001).let { it.label to it.role })
-		assertEquals("系统（共用）", all.getValue(1_000).label)
+		assertEquals("系统", all.getValue(1_000).label)
 		assertEquals("com.android.settings", all.getValue(1_000).members.first().packageName)
 		assertTrue(all.getValue(1_000).preinstalled && all.getValue(1_000).core)
 	}

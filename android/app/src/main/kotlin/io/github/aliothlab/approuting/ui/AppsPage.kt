@@ -246,7 +246,7 @@ fun AppsPage(ui: Ui) {
 			}
 			if (sorted != null && shown.isEmpty()) item(key = "none") {
 				if (text.isEmpty()) Nothing(R.drawable.apps_f, Shapes.cookie6, stringResource(R.string.no_apps))
-				else Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text), stringResource(R.string.no_match_hint))
+				else Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
 			}
 		}
 
@@ -405,7 +405,7 @@ private fun AppRow(
 	}
 	val trailing: @Composable (() -> Unit)? = if (told) null else ({
 		Text(
-			stringResource(own?.short ?: R.string.short_default),
+			stringResource(own?.label ?: R.string.route_default),
 			color = when {
 				picked == true -> Color.Unspecified
 				own == null -> MaterialTheme.colorScheme.onSurfaceVariant

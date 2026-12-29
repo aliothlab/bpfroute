@@ -107,12 +107,12 @@ private fun name(ui: Ui, uid: Int, source: Source) = when {
 }
 
 /** What became of a connection, whatever the route of the app is now. */
-private val Connection.way get() = route.takeIf { refused == 0 }?.short ?: R.string.conn_rejected
+private val Connection.way get() = route.takeIf { refused == 0 }?.label ?: R.string.conn_rejected
 
 @Composable
 fun ActivityPage(ui: Ui) {
 	val users = users(ui)
-	val kinds = listOf(Route.PROXY.short, Route.DIRECT.short, R.string.conn_rejected).filter { kind -> users.any { user -> user.connections.any { it.way == kind } } }
+	val kinds = listOf(Route.PROXY.label, Route.DIRECT.label, R.string.conn_rejected).filter { kind -> users.any { user -> user.connections.any { it.way == kind } } }
 	var chosen by rememberSaveable { mutableStateOf<Int?>(null) }
 	val filter = chosen.takeIf { it in kinds && kinds.size > 1 }
 	val shown = if (filter == null) users else users.mapNotNull { user ->
@@ -214,7 +214,7 @@ fun HostActivityPage(ui: Ui, uid: Int, host: String, source: Source) {
 	) {
 		if (last != null) {
 			item(key = "route") {
-				val route = stringResource(last.route?.short ?: R.string.conn_rejected)
+				val route = stringResource(last.route?.label ?: R.string.conn_rejected)
 				val rule = last.rule?.takeIf { last.gen == ui.store.rules?.gen }
 				if (rule == null) SegmentedListItem(ListItemDefaults.segmentedShapes(0, 1), colors = rowColors()) { Text(route) }
 				else SegmentedListItem(

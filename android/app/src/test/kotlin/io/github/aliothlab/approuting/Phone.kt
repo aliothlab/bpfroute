@@ -94,7 +94,7 @@ class TestApp : App() {
 			app(10_143, "移动网络服务", "com.qualcomm.qti.cne", "vendor.qti.iwlan", role = Role.NETWORK, preinstalled = true),
 			app(10_144, "WLAN 登录", "com.android.captiveportallogin", role = Role.PORTAL, preinstalled = true),
 			app(10_130, "下载管理器", "com.android.providers.downloads", "com.android.mtp", "com.android.soundpicker", preinstalled = true),
-			app(1_000, "系统（共用）", *Array(12) { "com.android.core$it" }, preinstalled = true),
+			app(1_000, "系统", *Array(12) { "com.android.core$it" }, preinstalled = true),
 			app(1_001, "电话", "com.android.phone", role = Role.PHONE, preinstalled = true),
 		)
 	}

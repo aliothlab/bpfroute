@@ -104,10 +104,10 @@ class ScreenTest {
 	@Test
 	fun `each problem is explained where the mode is chosen`() {
 		for ((exit, code, says) in listOf(
-			Triple(Module.NO_ROOT, null, "无法获取 root 权限。请在 root 管理器中授予权限，然后重试。"),
+			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 root 管理器中授权，然后重试。"),
 			Triple(127, null, "未安装 bpfroute 模块"),
-			Triple(1, null, "bpfroute 模块版本过低。请更新模块，然后重试。"),
-			Triple(0, "kernel", "此设备的内核不支持 BPF 模式"),
+			Triple(1, null, "bpfroute 模块版本过低，请更新模块"),
+			Triple(0, "kernel", "内核不支持 BPF 模式"),
 		)) {
 			module.exit = exit
 			module.errors.clear()
@@ -125,19 +125,19 @@ class ScreenTest {
 		text("保存").assertIsNotEnabled()
 		val fields = screen.onAllNodes(hasSetTextAction())
 		fields[0].performTextInput("vps.example.com")
-		text("此域名由当前网络的 DNS 解析，网络提供方可以看到该域名。使用 IP 地址可避免这种情况。").assertIsDisplayed()
+		text("通过直连 DNS 解析此域名。使用 IP 地址则无需解析。").assertIsDisplayed()
 		fields[1].performTextInput("84x43")
 		fields[1].performTextReplacement("8443")
 		fields[2].performTextInput("short")
 		tap("保存")
-		text("密码无效。应为 44 个字符，以“=”结尾。").assertIsDisplayed()
+		text("密码无效。应为 Base64 编码的 32 字节密钥。").assertIsDisplayed()
 		assertEquals(0, asked("app server test"))
 		fields[2].performTextReplacement(FakeModule.KEY)
 		tap("保存")
 		assertEquals(1, asked("app server test"))
 		assertEquals("host vps.example.com\nport 8443\nkey ${FakeModule.KEY}\nend\n", module.asked.single { it.first == "app server set" }.second)
-		text("可以开启了").assertIsDisplayed()
-		text("所有应用将使用代理。可以先设置各应用的去向，再开启。").assertIsDisplayed()
+		text("准备就绪").assertIsDisplayed()
+		text("默认代理所有应用，可先为各应用设置出站。").assertIsDisplayed()
 		screen.shoot("home-ready")
 		text("vps.example.com").assertExists()
 		// Nothing was set or turned on by itself.
@@ -154,13 +154,13 @@ class ScreenTest {
 	fun `routes can be set before there is a server`() {
 		tap("BPF")
 		screen.shoot("home-server")
-		gone("网络活动")
+		gone("连接")
 		text("应用").performScrollTo()
 		tap("应用")
 		tap("微博")
-		tap("直接连接")
+		tap("直连")
 		assertEquals(mapOf("com.example.a10107@0" to "direct"), module.routes.toMap())
-		screen.onAllNodesWithText("直接连接").onFirst().performClick()
+		screen.onAllNodesWithText("直连").onFirst().performClick()
 		screen.waitForIdle()
 		assertEquals("direct", module.default)
 		back()
@@ -174,7 +174,7 @@ class ScreenTest {
 		app.getSystemService(ClipboardManager::class.java)
 			.setPrimaryClip(ClipData.newPlainText(null, "ss://2022-blake3-aes-256-gcm:${FakeModule.KEY.replace("=", "%3D")}@203.0.113.7:8443"))
 		tap("从剪贴板导入")
-		text("服务器没有响应。请检查密码和设备时间。").assertIsDisplayed()
+		text("服务器无响应。请检查密码和设备时间。").assertIsDisplayed()
 		screen.shoot("server-refused")
 		assertEquals(0, asked("app server set"))
 		tap("仍然保存")
@@ -198,7 +198,7 @@ class ScreenTest {
 	fun `an empty clipboard is reported`() {
 		tap("BPF")
 		tap("从剪贴板导入")
-		text("剪贴板中没有服务器链接").assertIsDisplayed()
+		text("剪贴板中没有 ss:// 链接").assertIsDisplayed()
 	}
 
 	@Test
@@ -207,7 +207,7 @@ class ScreenTest {
 		ready("off")
 		assertEquals(1, asked("app server adopt"))
 		text("已关闭").assertIsDisplayed()
-		text("“禁止联网”仅在开启时生效").assertIsDisplayed()
+		text("“拒绝”仅在开启时生效").assertIsDisplayed()
 		screen.shoot("home-off")
 	}
 
@@ -229,12 +229,12 @@ class ScreenTest {
 	fun `every state shows on the home page`() {
 		ready()
 		for ((name, fields, says) in listOf(
-			Triple("offline", arrayOf<Pair<String, Any?>>("net" to false), "无法访问互联网"),
-			Triple("server", arrayOf("net" to true, "server" to "unreachable"), "无法连接到服务器"),
-			Triple("name", arrayOf("server" to "unresolved"), "无法解析服务器地址"),
-			Triple("reply", arrayOf("server" to "silent"), "服务器没有响应"),
+			Triple("offline", arrayOf<Pair<String, Any?>>("net" to false), "无网络连接"),
+			Triple("server", arrayOf("net" to true, "server" to "unreachable"), "无法连接服务器"),
+			Triple("name", arrayOf("server" to "unresolved"), "无法解析服务器域名"),
+			Triple("reply", arrayOf("server" to "silent"), "服务器无响应"),
 			Triple("hold", arrayOf("run" to "hold"), "切换未完成"),
-			Triple("config", arrayOf("run" to "bad"), "配置文件有错误"),
+			Triple("config", arrayOf("run" to "bad"), "配置文件有误"),
 			Triple("down", arrayOf("run" to "down"), "bpfroute 模块未运行"),
 		)) {
 			module.set(*fields)
@@ -255,10 +255,10 @@ class ScreenTest {
 		module.exit = Module.NO_ROOT
 		screen.runOnIdle { app.store.retry() }
 		screen.waitForIdle()
-		text("无法获取 root 权限").assertIsDisplayed()
+		text("未获得 root 权限").assertIsDisplayed()
 		button("分流").performClick()
 		screen.waitForIdle()
-		text("需要 root 权限才能更改设置").assertIsDisplayed()
+		text("更改设置需要 root 权限").assertIsDisplayed()
 		assertEquals(0, asked("app stop"))
 		module.exit = 0
 		tap("重试")
@@ -271,8 +271,8 @@ class ScreenTest {
 		module.errors["app start"] = "kernel"
 		button("分流").performClick()
 		screen.waitForIdle()
-		text("无法开启").assertIsDisplayed()
-		text("此设备的内核不支持 BPF 模式").assertIsDisplayed()
+		text("启动失败").assertIsDisplayed()
+		text("内核不支持 BPF 模式").assertIsDisplayed()
 	}
 
 	private fun apps() {
@@ -288,9 +288,9 @@ class ScreenTest {
 		tap("GitHub")
 		text("默认").assertIsSelected()
 		screen.shoot("route")
-		tap("直接连接")
+		tap("直连")
 		assertEquals("direct", module.routes["com.example.a10110@0"])
-		gone("禁止访问互联网和局域网")
+		gone("拒绝所有连接，包括局域网")
 	}
 
 	@Test
@@ -299,9 +299,9 @@ class ScreenTest {
 		module.errors["app routes set"] = "syntax"
 		tap("微博")
 		tap("默认")
-		text("无法保存更改").assertIsDisplayed()
+		text("保存失败").assertIsDisplayed()
 		assertEquals("block", module.routes["com.example.a10107@0"])
-		text("禁止联网").assertIsDisplayed()
+		text("拒绝").assertIsDisplayed()
 	}
 
 	@Test
@@ -314,14 +314,14 @@ class ScreenTest {
 		tap("默认")
 		assertFalse("com.qti.phone@0" in module.routes)
 		tap("通话服务")
-		tap("禁止联网")
-		text("要更改“通话服务”的去向吗？").assertIsDisplayed()
+		tap("拒绝")
+		text("更改“通话服务”的出站？").assertIsDisplayed()
 		text("通话、短信和 WLAN 通话可能无法使用。").assertIsDisplayed()
 		screen.shoot("confirm")
 		tap("取消")
 		assertFalse("com.qti.phone@0" in module.routes)
 		tap("通话服务")
-		tap("禁止联网")
+		tap("拒绝")
 		tap("继续")
 		assertEquals("block", module.routes["com.qti.phone@0"])
 	}
@@ -341,44 +341,44 @@ class ScreenTest {
 		screen.waitForIdle()
 		tap("显示系统应用")
 		list().performScrollToKey(1_000)
-		tap("系统（共用）")
+		tap("系统")
 		text("默认").assertIsSelected()
 		tap("还有 4 个应用")
 		text("com.android.core11").performScrollTo().assertIsDisplayed()
 		screen.shoot("route-core")
-		text("直接连接").performScrollTo()
-		tap("直接连接")
+		text("直连").performScrollTo()
+		tap("直连")
 		assertEquals("direct", module.routes["com.android.core0@0"])
 		list().performScrollToKey(1_000)
-		tap("系统（共用）")
-		text("禁止联网").performScrollTo()
-		tap("禁止联网")
-		text("系统服务将无法联网，设备时间也不再同步。时间偏差超过 30 秒后，将无法连接代理。").assertIsDisplayed()
+		tap("系统")
+		text("拒绝").performScrollTo()
+		tap("拒绝")
+		text("系统服务将无法联网，时间不再同步。时间偏差超过 30 秒时，代理将无法连接。").assertIsDisplayed()
 	}
 
 	@Test
 	fun `an app that cannot connect through the proxy is marked`() {
 		ready()
-		screen.onAllNodes(hasText("无法通过代理连接", substring = true)).assertCountEquals(0)
+		screen.onAllNodes(hasText("代理连接失败", substring = true)).assertCountEquals(0)
 		module.troubles.value = listOf(FakeModule.trouble(10_109, 5, "api.github.com"), FakeModule.trouble(10_130, 3, null), FakeModule.trouble(0, 9, null))
 		screen.waitForIdle()
 		text("已开启").assertIsDisplayed()
-		text("2 个应用无法通过代理连接").assertExists()
+		text("2 个应用代理连接失败").assertExists()
 		screen.shoot("home-trouble")
 		tap("应用")
 		// Also one that is hidden otherwise.
 		text("下载管理器").assertIsDisplayed()
-		text("最近 5 个连接没有收到数据").assertIsDisplayed()
+		text("最近 5 个连接无响应").assertIsDisplayed()
 		screen.shoot("apps-trouble")
 		tap("GitHub")
 		screen.onNode(hasText("最近一个是 api.github.com", substring = true)).assertIsDisplayed()
 		screen.shoot("route-trouble")
-		tap("直接连接")
+		tap("直连")
 		module.troubles.value = emptyList()
 		screen.waitForIdle()
-		gone("最近 5 个连接没有收到数据")
-		gone("无法通过代理连接")
-		text("“GitHub”已改为“直接连接”").assertIsDisplayed()
+		gone("最近 5 个连接无响应")
+		gone("代理连接失败")
+		text("“GitHub”已改为直连").assertIsDisplayed()
 	}
 
 	private fun top(name: String) = text(name).getUnclippedBoundsInRoot().top
@@ -386,23 +386,23 @@ class ScreenTest {
 	@Test
 	fun `a changed row goes to its new group, and back`() {
 		apps()
-		for (group in listOf("仅限局域网", "直接连接")) assertTrue(top("禁止联网") < screen.onAllNodesWithText(group).onLast().getUnclippedBoundsInRoot().top)
-		assertTrue(top("微博") < top("仅限局域网"))
+		for (group in listOf("仅局域网", "直连")) assertTrue(top("拒绝") < screen.onAllNodesWithText(group).onLast().getUnclippedBoundsInRoot().top)
+		assertTrue(top("微博") < top("仅局域网"))
 		tap("微博")
-		tap("仅限局域网")
-		text("“微博”已改为“仅限局域网”").assertIsDisplayed()
-		gone("禁止联网")
-		assertTrue(top("仅限局域网") < top("美团") && top("美团") < top("微博"))
+		tap("仅局域网")
+		text("“微博”已改为仅局域网").assertIsDisplayed()
+		gone("拒绝")
+		assertTrue(top("仅局域网") < top("美团") && top("美团") < top("微博"))
 		tap("撤销")
-		assertTrue(top("禁止联网") < top("微博") && top("微博") < top("仅限局域网"))
+		assertTrue(top("拒绝") < top("微博") && top("微博") < top("仅局域网"))
 		// Set to what the default is already: a group of its own.
 		tap("微博")
-		screen.onAllNodes(hasText("使用代理") and hasAnyAncestor(isDialog())).onLast().performClick()
+		screen.onAllNodes(hasText("代理") and hasAnyAncestor(isDialog())).onLast().performClick()
 		screen.waitForIdle()
 		list().performScrollToKey("section PROXY")
 		text("微博").assertIsDisplayed()
 		list().performScrollToKey("section default")
-		text("默认（使用代理）").assertIsDisplayed()
+		text("默认（代理）").assertIsDisplayed()
 		screen.shoot("apps-groups")
 	}
 
@@ -413,7 +413,7 @@ class ScreenTest {
 			list().performScrollToKey(first)
 			val before = top("网易云音乐")
 			tap("淘宝")
-			screen.onAllNodes(hasText("仅限局域网") and hasAnyAncestor(isDialog())).onLast().performClick()
+			screen.onAllNodes(hasText("仅局域网") and hasAnyAncestor(isDialog())).onLast().performClick()
 			screen.waitForIdle()
 			assertEquals("lan-only", module.routes["com.example.a10104@0"])
 			assertEquals(before, top("网易云音乐"))
@@ -436,11 +436,11 @@ class ScreenTest {
 		button("反转顺序").performClick()
 		screen.waitForIdle()
 		button("反转顺序").assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "降序"))
-		text("默认（使用代理）").assertIsDisplayed()
+		text("默认（代理）").assertIsDisplayed()
 		gone("微博")
 		screen.shoot("apps-reversed")
-		choose("按去向", "按名称")
-		gone("默认（使用代理）")
+		choose("按出站", "按名称")
+		gone("默认（代理）")
 		text("哔哩哔哩").assertIsDisplayed()
 		screen.shoot("apps-name")
 		button("反转顺序").performClick()
@@ -504,8 +504,8 @@ class ScreenTest {
 		apps()
 		module.errors["app routes set"] = "custom"
 		tap("微博")
-		tap("直接连接")
-		text("现有配置文件包含按域名或 IP 地址编写的规则。请按 bpfroute 模块的说明更改配置文件，然后重试。").assertIsDisplayed()
+		tap("直连")
+		text("配置文件包含域名或 IP 规则。请按 bpfroute 模块的说明修改，然后重试。").assertIsDisplayed()
 	}
 
 	@Test
@@ -558,9 +558,9 @@ class ScreenTest {
 		screen.waitForIdle()
 		screen.onAllNodesWithText("3 个应用").onFirst().assertExists()
 		screen.shoot("pick")
-		tap("更改去向")
+		tap("更改出站")
 		screen.shoot("pick-route")
-		screen.onAllNodes(hasText("使用代理") and hasAnyAncestor(isDialog())).onLast().performClick()
+		screen.onAllNodes(hasText("代理") and hasAnyAncestor(isDialog())).onLast().performClick()
 		screen.waitForIdle()
 		assertEquals(3, module.routes.values.count { it == "proxy" })
 		text("已更改 3 个应用").assertIsDisplayed()
@@ -575,15 +575,15 @@ class ScreenTest {
 		button("更多选项").performClick()
 		screen.waitForIdle()
 		tap("选择多个应用")
-		text("更改去向").assertIsNotEnabled()
+		text("更改出站").assertIsNotEnabled()
 		tap("反选")
-		text("更改去向").assertIsEnabled()
+		text("更改出站").assertIsEnabled()
 		tap("反选")
-		text("更改去向").assertIsNotEnabled()
+		text("更改出站").assertIsNotEnabled()
 		tap("全选")
-		text("更改去向").assertIsEnabled()
+		text("更改出站").assertIsEnabled()
 		tap("全选")
-		text("更改去向").assertIsNotEnabled()
+		text("更改出站").assertIsNotEnabled()
 		back()
 		gone("全选")
 		text("搜索应用").assertIsEnabled()
@@ -592,10 +592,10 @@ class ScreenTest {
 	@Test
 	fun `the default route changes`() {
 		apps()
-		screen.onAllNodesWithText("直接连接").onFirst().performClick()
+		screen.onAllNodesWithText("直连").onFirst().performClick()
 		screen.waitForIdle()
 		assertEquals("direct", module.default)
-		text("默认去向已改为“直接连接”").assertIsDisplayed()
+		text("默认出站已改为直连").assertIsDisplayed()
 		tap("撤销")
 		assertEquals("proxy", module.default)
 	}
@@ -604,7 +604,7 @@ class ScreenTest {
 	fun `what was changed is said for ten seconds`() {
 		apps()
 		screen.mainClock.autoAdvance = false
-		screen.onAllNodesWithText("直接连接").onFirst().performClick()
+		screen.onAllNodesWithText("直连").onFirst().performClick()
 		screen.mainClock.advanceTimeBy(9_000)
 		text("撤销").assertIsDisplayed()
 		screen.mainClock.advanceTimeBy(3_000)
@@ -615,10 +615,10 @@ class ScreenTest {
 	@Test
 	fun `what was changed can be swiped away to either side`() {
 		apps()
-		for ((route, swipe) in listOf<Pair<String, TouchInjectionScope.() -> Unit>>("直接连接" to { swipeRight() }, "使用代理" to { swipeLeft() })) {
+		for ((route, swipe) in listOf<Pair<String, TouchInjectionScope.() -> Unit>>("直连" to { swipeRight() }, "代理" to { swipeLeft() })) {
 			screen.onAllNodesWithText(route).onFirst().performClick()
 			screen.waitForIdle()
-			text("默认去向已改为“$route”").performTouchInput(swipe)
+			text("默认出站已改为$route").performTouchInput(swipe)
 			screen.waitForIdle()
 			gone("撤销")
 		}
@@ -628,13 +628,13 @@ class ScreenTest {
 	private fun activity() {
 		app.connections()
 		ready()
-		tap("网络活动")
+		tap("连接")
 	}
 
 	@Test
 	fun `network activity, down to the rule`() {
 		activity()
-		text("已卸载的应用（用户 ID 10999）").assertIsDisplayed()
+		text("已卸载的应用（UID 10999）").assertIsDisplayed()
 		text("系统进程").assertIsDisplayed()
 		screen.shoot("activity")
 		tap("GitHub")
@@ -644,7 +644,7 @@ class ScreenTest {
 		text("203.0.113.3:443").assertIsDisplayed()
 		screen.shoot("activity-host")
 		tap("规则 2")
-		text("让系统 DNS 改用普通查询，以便识别域名").assertIsDisplayed()
+		text("拒绝 DoT，使系统改用普通 DNS，以便识别域名").assertIsDisplayed()
 		text("通话、短信、WLAN 登录和时间同步").assertIsDisplayed()
 		screen.shoot("rules")
 		repeat(4) { back() }
@@ -660,7 +660,7 @@ class ScreenTest {
 		tap("下载管理器")
 		for (whose in listOf("用于“Telegram”", "用于“YouTube”")) text(whose).assertIsDisplayed()
 		screen.onAllNodesWithText("play.googleapis.com").assertCountEquals(2)
-		gone("最近访问")
+		gone("最近")
 		screen.shoot("activity-for")
 		screen.onAllNodesWithText("play.googleapis.com").onLast().performClick()
 		screen.waitForIdle()
@@ -679,7 +679,7 @@ class ScreenTest {
 	fun `apps that share a uid are told apart by their process`() {
 		activity()
 		tap("通话服务")
-		for (who in listOf("com.qti.phone", "com.android.ims.shared", "未识别的进程")) text(who).assertIsDisplayed()
+		for (who in listOf("com.qti.phone", "com.android.ims.shared", "未知进程")) text(who).assertIsDisplayed()
 		screen.onAllNodesWithText("ims.example.net").assertCountEquals(3)
 		screen.shoot("activity-shared")
 		back()
@@ -709,13 +709,13 @@ class ScreenTest {
 		screen.onAllNodesWithText("已拒绝").onFirst().performClick()
 		text("微博").assertIsDisplayed()
 		gone("GitHub")
-		screen.onAllNodesWithText("直接连接").onFirst().performClick()
-		screen.onNode(hasText("系统进程") and hasText("直接连接", substring = true)).assertIsDisplayed()
+		screen.onAllNodesWithText("直连").onFirst().performClick()
+		screen.onNode(hasText("系统进程") and hasText("直连", substring = true)).assertIsDisplayed()
 		gone("微博")
 		tap("全部")
 		text("GitHub").assertIsDisplayed()
 		tap("清除")
-		text("没有网络活动").assertIsDisplayed()
+		text("暂无连接").assertIsDisplayed()
 		screen.shoot("activity-none")
 	}
 
@@ -723,7 +723,7 @@ class ScreenTest {
 	fun `the server page`() {
 		ready()
 		tap("服务器")
-		text("延迟 86 毫秒").assertIsDisplayed()
+		text("延迟 86 ms").assertIsDisplayed()
 		gone("保存")
 		screen.onNode(SemanticsMatcher.expectValue(SemanticsProperties.IsPasswordObfuscated, true)).assertExists()
 		screen.shoot("server")
@@ -769,8 +769,8 @@ class ScreenTest {
 		tap("微博")
 		screen.activityRule.scenario.recreate()
 		screen.waitForIdle()
-		text("禁止访问互联网和局域网").assertIsDisplayed()
-		tap("直接连接")
+		text("拒绝所有连接，包括局域网").assertIsDisplayed()
+		tap("直连")
 		assertEquals("direct", module.routes["com.example.a10107@0"])
 	}
 

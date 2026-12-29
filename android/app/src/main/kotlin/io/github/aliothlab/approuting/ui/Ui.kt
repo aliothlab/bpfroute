@@ -111,16 +111,8 @@ class Ui(
 
 val Route.label
 	@StringRes get() = when (this) {
-		Route.PROXY -> R.string.use_proxy
-		Route.DIRECT -> R.string.connect_directly
-		Route.LAN -> R.string.local_only
-		Route.BLOCK -> R.string.block_network
-	}
-
-val Route.short
-	@StringRes get() = when (this) {
-		Route.PROXY -> R.string.short_proxy
-		Route.DIRECT -> R.string.short_direct
-		Route.LAN -> R.string.short_local
-		Route.BLOCK -> R.string.short_block
+		Route.PROXY -> R.string.route_proxy
+		Route.DIRECT -> R.string.route_direct
+		Route.LAN -> R.string.route_lan
+		Route.BLOCK -> R.string.route_reject
 	}

@@ -167,7 +167,7 @@ fun Check() = Icon(painterResource(R.drawable.check), null)
 
 /** Shown instead of an empty list. */
 @Composable
-fun Nothing(@DrawableRes icon: Int, shape: FloatArray, title: String, hint: String? = null) = Column(
+fun Nothing(@DrawableRes icon: Int, shape: FloatArray, title: String) = Column(
 	Modifier.fillMaxWidth().padding(24.dp, 40.dp, 24.dp, 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
 	val blob = remember { Blob(Shapes.circle, .7f) }
@@ -180,7 +180,6 @@ fun Nothing(@DrawableRes icon: Int, shape: FloatArray, title: String, hint: Stri
 	}
 	Spacer(Modifier.height(20.dp))
 	Centered(title, MaterialTheme.typography.titleLargeEmphasized, MaterialTheme.colorScheme.onSurface)
-	if (hint != null) Centered(hint, MaterialTheme.typography.bodyMedium, Modifier.padding(top = 6.dp))
 }
 
 @Composable
