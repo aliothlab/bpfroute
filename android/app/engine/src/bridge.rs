@@ -10,7 +10,8 @@ use jni::objects::{JObject, JString, JValue};
 use jni::refs::Global;
 use jni::sys::{jboolean, jint, jstring};
 use jni::{Env, EnvUnowned, JavaVM, jni_mangle, jni_sig, jni_str};
-use resolver::Via;
+use resolver::{Endpoint, Kind, Via, kind};
+use serde_json::{Value, json};
 use std::io::Result;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -104,18 +105,51 @@ pub fn set_policy<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// Its words: the host, the port, the key, and who is asked for the address of the host.
-fn server<'l>(env: &Env<'l>, host: &JString<'l>, port: jint, key: &JString<'l>, dns: &JString<'l>) -> jni::errors::Result<Option<Server>> {
-	let resolvers = if dns.is_null() { Ok(vec![]) } else { dns.try_to_string(env)?.parse().map(|r| vec![r]) };
+/// How a resolver is written: 0 wrongly, 1 with its address, 2 with a name, which has to be
+/// resolved first.
+#[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
+pub fn resolver<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>) -> jint {
+	env.with_env(|env| -> jni::errors::Result<jint> {
+		Ok(match resolver::kind(&text.try_to_string(env)?) {
+			None => 0,
+			Some(Kind::Address) => 1,
+			Some(Kind::Name) => 2,
+		})
+	})
+	.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn text<'l>(env: &Env<'l>, s: &JString<'l>) -> jni::errors::Result<Option<String>> {
+	if s.is_null() { Ok(None) } else { s.try_to_string(env).map(Some) }
+}
+
+/// Without a resolver it is that of the network, and without a bootstrap as well.
+fn via(resolver: Option<&str>, bootstrap: Option<&str>) -> Option<Via> {
+	let endpoint = |text: &str| kind(text).and_then(|_| text.parse::<Endpoint>().ok());
+	Some(Via {
+		resolvers: match resolver {
+			Some(text) => vec![endpoint(text)?],
+			None => vec![],
+		},
+		bootstrap: match bootstrap {
+			Some(text) => Some(endpoint(text)?.plain()?),
+			None => None,
+		},
+	})
+}
+
+/// None if a part of it is wrong.
+fn server<'l>(env: &Env<'l>, host: &JString<'l>, port: jint, key: &JString<'l>, dns: &JString<'l>, bootstrap: &JString<'l>) -> jni::errors::Result<Option<Server>> {
 	let (host, key) = (host.try_to_string(env)?, key.try_to_string(env)?);
-	Ok((|| Server::new(&host, port.try_into().ok()?, &key, Via { resolvers: resolvers.ok()?, bootstrap: None }))())
+	let (dns, bootstrap) = (text(env, dns)?, text(env, bootstrap)?);
+	Ok((|| Server::new(&host, port.try_into().ok()?, &key, via(dns.as_deref(), bootstrap.as_deref())?))())
 }
 
 /// Without a host there is none.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
-pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>) -> jboolean {
+pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jboolean {
 	env.with_env(|env| -> jni::errors::Result<jboolean> {
-		let new = if host.is_null() { None } else { server(env, &host, port, &key, &dns)? };
+		let new = if host.is_null() { None } else { server(env, &host, port, &key, &dns, &bootstrap)? };
 		let fine = host.is_null() || new.is_some();
 		engine().1.set_server(new);
 		Ok(fine)
@@ -123,19 +157,28 @@ pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// Milliseconds for one real request, or what is wrong. May take a while.
+/// One real request, and the line that `app server test` of the module has for it: interface.md.
+/// May take a while.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
-pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>) -> jint {
-	env.with_env(|env| -> jni::errors::Result<jint> {
-		let Some(server) = server(env, &host, port, &key, &dns)? else { return Ok(-1) };
-		Ok(match engine().0.block_on(server.trial(0)) {
-			Ok(ms) => ms.min(i32::MAX as u32) as jint,
-			Err(Health::Unresolved(_)) => -2,
-			Err(Health::Unreachable) => -3,
-			Err(_) => -4,
-		})
+pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jstring {
+	env.with_env(|env| -> jni::errors::Result<jstring> {
+		let line = match server(env, &host, port, &key, &dns, &bootstrap)? {
+			Some(server) => trial_line(engine().0.block_on(server.trial(0))),
+			None => json!({"t": "error", "code": "syntax"}),
+		};
+		Ok(env.new_string(line.to_string())?.into_raw())
 	})
 	.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn trial_line(result: std::result::Result<u32, Health>) -> Value {
+	match result {
+		Ok(ms) => json!({"t": "test", "ok": true, "ms": ms}),
+		Err(health) => match health.reason() {
+			Some(reason) => json!({"t": "error", "code": health.word(), "reason": reason}),
+			None => json!({"t": "error", "code": health.word()}),
+		},
+	}
 }
 
 /// Goes on with this interface, which belongs to the engine from now on.
@@ -201,6 +244,7 @@ pub fn clear<'l>(_: EnvUnowned<'l>, _: JObject<'l>) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use resolver::{Cause, Reason};
 	use std::io::Read;
 	use std::time::Duration;
 
@@ -227,5 +271,23 @@ mod tests {
 		end.shutdown(std::net::Shutdown::Both).unwrap();
 		assert!(read.await.unwrap().ends_with("{\"t\":\"now\"}\n"));
 		tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().unwrap();
+	}
+
+	#[test]
+	fn what_the_user_has_chosen() {
+		assert!(via(None, None).unwrap().resolvers.is_empty());
+		let v = via(Some("https://dns.alidns.com/dns-query"), Some("223.5.5.5")).unwrap();
+		assert_eq!((v.resolvers.len(), v.bootstrap), (1, Some("223.5.5.5:53".parse().unwrap())));
+		for (dns, bootstrap) in [("127.0.0.1", None), ("dns.alidns.com", None), ("tls://dns.alidns.com", Some("tls://223.5.5.5")), ("tls://dns.alidns.com", Some("::1")), ("tls://dns.alidns.com", Some(""))] {
+			assert!(via(Some(dns), bootstrap).is_none(), "{dns} {bootstrap:?}");
+		}
+	}
+
+	#[test]
+	fn a_trial_is_told_as_the_module_does() {
+		let silent = Reason { bootstrap: true, cause: Cause::Silent };
+		assert_eq!(trial_line(Ok(86)), json!({"t": "test", "ok": true, "ms": 86}));
+		assert_eq!(trial_line(Err(Health::Unresolved(silent))), json!({"t": "error", "code": "unresolved", "reason": "bootstrap.silent"}));
+		assert_eq!(trial_line(Err(Health::Silent)), json!({"t": "error", "code": "silent"}));
 	}
 }
