@@ -52,7 +52,7 @@ static __always_inline __u64 device_number(const struct origin *origin)
 
 static __always_inline int cannot(int err)
 {
-	bpf_set_retval(-err);
+	bpf_set_retval(err);
 	return 0;
 }
 
@@ -78,10 +78,10 @@ static __always_inline int take_origin(struct bpf_sockopt *ctx)
 	if (ctx->optlen != sizeof(*origin) ||
 	    (void *)(origin + 1) > ctx->optval_end ||
 	    !bpf_map_lookup_elem(&by_inbound, origin->inbound))
-		return EINVAL;
+		return -EINVAL;
 	info = unused_sock(ctx->sk);
 	if (!info)
-		return EINVAL;
+		return -EINVAL;
 	__builtin_memset(&info->program, 0, sizeof(info->program));
 	info->origin = *origin;
 	info->device = 1;
@@ -121,11 +121,11 @@ static __always_inline int take_outbound(struct bpf_sockopt *ctx)
 
 	if (ctx->optlen != OUT_NAME ||
 	    (void *)(name + OUT_NAME) > ctx->optval_end)
-		return EINVAL;
+		return -EINVAL;
 	info = unused_sock(ctx->sk);
 	out = direct_place(name);
 	if (!info || out >= OUT_MAX)
-		return EINVAL;
+		return -EINVAL;
 	info->forced = out + 1;
 	return 0;
 }
@@ -137,16 +137,17 @@ SEC("cgroup/setsockopt")
 int take_option(struct bpf_sockopt *ctx)
 {
 	__u32 uid = bpf_get_current_uid_gid();
-	int err = ENOPROTOOPT;
+	int err = -ENOPROTOOPT;
 
 	if (ctx->level != SOL_BPFROUTE)
 		return 1;
 	if (!ctx->sk)
 		return cannot(err);
 	if (ctx->optname == BPFROUTE_ORIGIN)
-		err = uid && uid == cfg.server_uid ? take_origin(ctx) : EPERM;
+		err = uid && uid == cfg.server_uid ? take_origin(ctx) : -EPERM;
 	else if (ctx->optname == BPFROUTE_OUTBOUND)
-		err = uid && uid == cfg.client_uid ? take_outbound(ctx) : EPERM;
+		err = uid && uid == cfg.client_uid ? take_outbound(ctx) :
+						     -EPERM;
 	if (err)
 		return cannot(err);
 	/* the kernel itself knows nothing of it */
@@ -228,7 +229,7 @@ struct source {
 
 static __always_inline int unreachable(void)
 {
-	return cannot(ENETUNREACH);
+	return cannot(-ENETUNREACH);
 }
 
 /* The mark of an outbound takes the place of what the socket has of its own, which
