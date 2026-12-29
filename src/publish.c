@@ -20,7 +20,7 @@
  * while a table is on its way to another size: rhashtable_insert_rehash() in
  * lib/rhashtable.c.
  */
-bool update(int fd, const void *key, const void *value, __u64 flags)
+bool publish_update(int fd, const void *key, const void *value, __u64 flags)
 {
 	int i;
 
@@ -44,7 +44,7 @@ bool publish_data(int fd, const void *key, const void *data, size_t size)
 		return false;
 	}
 	memcpy(value.data, data, size);
-	return update(fd, key, &value, BPF_F_LOCK);
+	return publish_update(fd, key, &value, BPF_F_LOCK);
 }
 
 bool published_data(int fd, const void *key, void *data, size_t size)
@@ -63,7 +63,7 @@ bool published_data(int fd, const void *key, void *data, size_t size)
 
 bool publish_once(int fd, const void *key, const void *value)
 {
-	return update(fd, key, value, BPF_NOEXIST);
+	return publish_update(fd, key, value, BPF_NOEXIST);
 }
 
 /* Often what follows a failure: errno stays what it was. */

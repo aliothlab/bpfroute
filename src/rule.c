@@ -79,16 +79,16 @@ static void add_element(struct set *set, const char *s)
 	size_t n;
 
 	if (!set->domain) {
-		if (!parse_net(s, push(set->nets, set->nnets)))
-			fail("%s: not an address or a prefix", s);
+		if (!parse_net(s, array_push(set->nets, set->nnets)))
+			lex_fail("%s: not an address or a prefix", s);
 		return;
 	}
 	if (!parse_domain(s, name))
-		fail("%s: not a domain", s);
+		lex_fail("%s: not a domain", s);
 	n = strlen(name) + 1;
 	set->names = realloc(set->names, set->names_len + n);
 	if (!set->names)
-		fail("out of memory");
+		lex_fail("out of memory");
 	memcpy(set->names + set->names_len, name, n);
 	set->names_len += n;
 }
@@ -105,7 +105,7 @@ static void add_file(struct set *set, const char *name)
 		 name);
 	f = fopen(full, "r");
 	if (!f)
-		fail("%s: %s", full, strerror(errno));
+		lex_fail("%s: %s", full, strerror(errno));
 	lex.path = full;
 	lex.line = 0;
 	while (getline(&text, &size, f) > 0) {
@@ -120,7 +120,7 @@ static void add_file(struct set *set, const char *name)
 		n++;
 	}
 	if (ferror(f))
-		fail("%s", strerror(errno));
+		lex_fail("%s", strerror(errno));
 	free(text);
 	fclose(f);
 	pr_info("%s %s: %zu lines from %s", set->domain ? "domain" : "ipset",
@@ -135,49 +135,49 @@ void read_sets(void)
 	struct set *set;
 	bool domain;
 
-	while (!closed()) {
-		if (!is("ipset") && !is("domain"))
-			fail("%s: a set is declared as ipset or as domain",
-			     token());
-		domain = is("domain");
-		next();
+	while (!lex_closed()) {
+		if (!lex_is("ipset") && !lex_is("domain"))
+			lex_fail("%s: a set is declared as ipset or as domain",
+				 lex_token());
+		domain = lex_is("domain");
+		lex_next();
 		if (lex.tok != T_WORD)
-			fail("expected the name of the set");
+			lex_fail("expected the name of the set");
 		if (strlen(lex.word) >= SET_NAME)
-			fail("%s: name is longer than %d characters", lex.word,
-			     SET_NAME - 1);
+			lex_fail("%s: name is longer than %d characters",
+				 lex.word, SET_NAME - 1);
 		if (find_set(lex.word, domain))
-			fail("duplicate %s %s", domain ? "domain" : "ipset",
-			     lex.word);
-		set = push(sets, nsets);
+			lex_fail("duplicate %s %s", domain ? "domain" : "ipset",
+				 lex.word);
+		set = array_push(sets, nsets);
 		memset(set, 0, sizeof(*set));
 		strscpy(set->name, lex.word, sizeof(set->name));
 		set->domain = domain;
 		set->line = lex.line;
-		next();
-		expect(T_OPEN, "{");
+		lex_next();
+		lex_expect(T_OPEN, "{");
 		for (;;) {
 			while (lex.tok == T_NEWLINE)
-				next();
-			if (closed())
+				lex_next();
+			if (lex_closed())
 				break;
 			if (lex.tok != T_WORD)
-				fail("expected an element or }");
+				lex_fail("expected an element or }");
 			strscpy(item, lex.word, sizeof(item));
-			next();
+			lex_next();
 			if (strcmp(item, "file") || lex.tok != T_LPAREN) {
 				add_element(set, item);
 				continue;
 			}
-			next();
+			lex_next();
 			if (lex.tok != T_WORD)
-				fail("expected the path of a file");
+				lex_fail("expected the path of a file");
 			strscpy(item, lex.word, sizeof(item));
-			next();
-			expect(T_RPAREN, ")");
+			lex_next();
+			lex_expect(T_RPAREN, ")");
 			add_file(set, item);
 		}
-		close_block();
+		lex_close_block();
 	}
 }
 
@@ -194,7 +194,7 @@ static void add_id(struct id_bits **ids, size_t *n, __u32 id, __u64 bit)
 			return;
 		}
 	}
-	e = push(*ids, *n);
+	e = array_push(*ids, *n);
 	e->id = id;
 	e->bits = bit;
 }
@@ -215,18 +215,19 @@ static void add_proc(const char *v, __u64 bit)
 	size_t i;
 
 	if (strlen(v) >= PROC_NAME)
-		fail("%s: too long for proc(): %d bytes at most", v,
-		     PROC_NAME - 1);
+		lex_fail("%s: too long for proc(): %d bytes at most", v,
+			 PROC_NAME - 1);
 	if (strchr(v, '/'))
-		fail("%s: proc() takes the name of the program's file, without its directory",
-		     v);
+		lex_fail(
+			"%s: proc() takes the name of the program's file, without its directory",
+			v);
 	for (i = 0; i < into->nprocs; i++) {
 		if (!strcmp(into->procs[i].name.s, v)) {
 			into->procs[i].bits |= bit;
 			return;
 		}
 	}
-	proc = push(into->procs, into->nprocs);
+	proc = array_push(into->procs, into->nprocs);
 	memset(proc, 0, sizeof(*proc));
 	strscpy(proc->name.s, v, sizeof(proc->name.s));
 	proc->bits = bit;
@@ -253,18 +254,20 @@ static void add_unit(const char *v, __u64 bit)
 	size_t i;
 
 	if (strchr(v, '/'))
-		fail("%s: unit() takes the unit's name without the path to it",
-		     v);
+		lex_fail(
+			"%s: unit() takes the unit's name without the path to it",
+			v);
 	if (!unit_name(v))
-		fail("%s: unit() takes a unit's whole name, one that ends in .service, .scope or .slice",
-		     v);
+		lex_fail(
+			"%s: unit() takes a unit's whole name, one that ends in .service, .scope or .slice",
+			v);
 	for (i = 0; i < into->nunits; i++) {
 		if (!strcmp(into->units[i].name.s, v)) {
 			into->units[i].bits |= bit;
 			return;
 		}
 	}
-	unit = push(into->units, into->nunits);
+	unit = array_push(into->units, into->nunits);
 	memset(unit, 0, sizeof(*unit));
 	strscpy(unit->name.s, v, sizeof(unit->name.s));
 	unit->bits = bit;
@@ -277,14 +280,14 @@ static void add_iifname(const char *v, __u64 bit)
 
 	check_ifname(v, true);
 	if (!conf_in_lan(into, v))
-		fail("iifname(%s): %s is not in lan", v, v);
+		lex_fail("iifname(%s): %s is not in lan", v, v);
 	for (i = 0; i < into->nifs; i++) {
 		if (!strcmp(into->ifs[i].name, v)) {
 			into->ifs[i].bits |= bit;
 			return;
 		}
 	}
-	ifc = push(into->ifs, into->nifs);
+	ifc = array_push(into->ifs, into->nifs);
 	strscpy(ifc->name, v, sizeof(ifc->name));
 	ifc->bits = bit;
 }
@@ -294,13 +297,13 @@ static void add_inbound(const char *v, __u64 bit)
 	struct conf_in *in = conf_find_in(into, v);
 
 	if (!in)
-		fail("unknown inbound '%s'", v);
+		lex_fail("unknown inbound '%s'", v);
 	in->bits |= bit;
 }
 
 static void add_smac(const char *v, __u64 bit)
 {
-	struct mac_bits *mac = push(into->macs, into->nmacs);
+	struct mac_bits *mac = array_push(into->macs, into->nmacs);
 	int n;
 
 	memset(mac, 0, sizeof(*mac));
@@ -308,7 +311,7 @@ static void add_smac(const char *v, __u64 bit)
 		   &mac->mac.a[1], &mac->mac.a[2], &mac->mac.a[3],
 		   &mac->mac.a[4], &mac->mac.a[5], &n) != 6 ||
 	    v[n] || strlen(v) != 17)
-		fail("%s: not a MAC address", v);
+		lex_fail("%s: not a MAC address", v);
 	mac->bits = bit;
 }
 
@@ -317,7 +320,8 @@ static struct set *use_set(const char *name, bool domain, __u64 bit)
 	struct set *set = find_set(name + 1, domain);
 
 	if (!set)
-		fail("unknown %s '%s'", domain ? "domain set" : "ipset", name);
+		lex_fail("unknown %s '%s'", domain ? "domain set" : "ipset",
+			 name);
 	set->used = true;
 	set->bits |= bit;
 	return set;
@@ -331,9 +335,9 @@ static void add_net(const char *v, __u64 bit)
 		use_set(v, false, bit);
 		return;
 	}
-	net = push(into->nets, into->nnets);
+	net = array_push(into->nets, into->nnets);
 	if (!parse_net(v, &net->net))
-		fail("%s: not an address or a prefix", v);
+		lex_fail("%s: not an address or a prefix", v);
 	net->bits = bit;
 }
 
@@ -351,7 +355,7 @@ static void add_daddr(const char *v, __u64 bit)
 
 static void add_dport(const char *v, __u64 bit)
 {
-	struct port_bits *ports = push(into->ports, into->nports);
+	struct port_bits *ports = array_push(into->ports, into->nports);
 	char first[WORD_MAX], *dash;
 
 	snprintf(first, sizeof(first), "%s", v);
@@ -361,7 +365,7 @@ static void add_dport(const char *v, __u64 bit)
 	if (!parse_port(first, &ports->lo) ||
 	    !parse_port(dash ? dash : first, &ports->hi) ||
 	    ports->lo > ports->hi)
-		fail("%s: not a port or a range of ports", v);
+		lex_fail("%s: not a port or a range of ports", v);
 	ports->bits = bit;
 }
 
@@ -374,7 +378,7 @@ static void add_proto(const char *v, __u64 bit)
 	else if (!strcmp(v, "stun"))
 		into->stun_bits |= bit;
 	else
-		fail("%s: not a protocol: tcp, udp, stun", v);
+		lex_fail("%s: not a protocol: tcp, udp, stun", v);
 }
 
 static void add_domain(const char *v, __u64 bit)
@@ -388,9 +392,9 @@ static void add_domain(const char *v, __u64 bit)
 		return;
 	}
 	if (!parse_domain(v, name))
-		fail("%s: not a domain", v);
-	one = push(names, nnames);
-	one->name = copy(name);
+		lex_fail("%s: not a domain", v);
+	one = array_push(names, nnames);
+	one->name = lex_strdup(name);
 	one->bits = bit;
 }
 
@@ -400,17 +404,17 @@ static void add_unix(const char *v, __u64 bit)
 	size_t i;
 
 	if (v[0] != '/')
-		fail("%s: not an absolute path", v);
+		lex_fail("%s: not an absolute path", v);
 	if (strlen(v) >= UNIX_PATH)
-		fail("%s: too long for unix(): %d bytes at most", v,
-		     UNIX_PATH - 1);
+		lex_fail("%s: too long for unix(): %d bytes at most", v,
+			 UNIX_PATH - 1);
 	for (i = 0; i < into->nunixes; i++) {
 		if (!strcmp(into->unixes[i].path.s, v)) {
 			into->unixes[i].bits |= bit;
 			return;
 		}
 	}
-	sock = push(into->unixes, into->nunixes);
+	sock = array_push(into->unixes, into->nunixes);
 	memset(sock, 0, sizeof(*sock));
 	strscpy(sock->path.s, v, sizeof(sock->path.s));
 	sock->bits = bit;
@@ -462,11 +466,11 @@ static void check_kinds(unsigned int used)
 		   *packet = first(used, A_PACKET);
 
 	if (!(~used & (1u << IIFNAME | 1u << INBOUND)))
-		fail("iifname() cannot be specified with inbound()");
+		lex_fail("iifname() cannot be specified with inbound()");
 	if (program && device)
-		fail("%s() cannot be specified with %s()", program, device);
+		lex_fail("%s() cannot be specified with %s()", program, device);
 	if (used & 1u << UNIX && packet)
-		fail("unix() cannot be specified with %s()", packet);
+		lex_fail("unix() cannot be specified with %s()", packet);
 }
 
 /* The bit of a condition by its text, a new one if it is the first of its kind. */
@@ -482,7 +486,7 @@ static __u64 match_bit(char *text, bool *known)
 		}
 	}
 	if (nmatches == MATCH_MAX)
-		fail("more than %d different conditions", MATCH_MAX);
+		lex_fail("more than %d different conditions", MATCH_MAX);
 	matches[nmatches] = text;
 	*known = false;
 	return 1ull << nmatches++;
@@ -503,7 +507,7 @@ static __u64 join_domains(__u64 match, bool must)
 		return match;
 	if (asprintf(&text, "%llx%s", (unsigned long long)need,
 		     must ? " must" : "") < 0)
-		fail("out of memory");
+		lex_fail("out of memory");
 	bit = match_bit(text, &known);
 	if (!known)
 		into->joined[into->njoined++] = (struct joined){ need, bit };
@@ -521,13 +525,13 @@ static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
 	int i;
 
 	if (!f)
-		fail("out of memory");
+		lex_fail("out of memory");
 	fprintf(f, "%s(", name);
 	for (i = 0; i < n; i++)
 		fprintf(f, "%s%s", i ? "," : "", values[i]);
 	fputc(')', f);
 	if (fclose(f))
-		fail("out of memory");
+		lex_fail("out of memory");
 	return text;
 }
 
@@ -538,34 +542,35 @@ static struct way condition(bool dns)
 	bool known;
 	__u64 bit;
 
-	for (kind = 0; kind < NKINDS && !is(kinds[kind].name); kind++)
+	for (kind = 0; kind < NKINDS && !lex_is(kinds[kind].name); kind++)
 		;
 	if (kind == NKINDS)
-		fail("unknown condition '%s'", token());
+		lex_fail("unknown condition '%s'", lex_token());
 	if (dns && kind == DOMAIN)
-		fail("domain() is not known before a query is hijacked");
+		lex_fail("domain() is not known before a query is hijacked");
 	if (!dns && kind == DOMAIN && !into->hijacks)
-		fail("domain() needs a dns section that hijacks queries");
+		lex_fail("domain() needs a dns section that hijacks queries");
 	if (!dns && kind == UNIX)
-		fail("unix() belongs to dns");
-	next();
-	expect(T_LPAREN, "(");
+		lex_fail("unix() belongs to dns");
+	lex_next();
+	lex_expect(T_LPAREN, "(");
 	if (lex.tok == T_RPAREN)
-		fail("expected a value");
+		lex_fail("expected a value");
 	for (;;) {
 		if (lex.tok != T_WORD)
-			fail("expected a value");
+			lex_fail("expected a value");
 		if (n == VALUES_MAX)
-			fail("more than %d values", VALUES_MAX);
-		if (dns && kind == PROTO && is("stun"))
-			fail("proto(stun) is not known before a query is hijacked");
+			lex_fail("more than %d values", VALUES_MAX);
+		if (dns && kind == PROTO && lex_is("stun"))
+			lex_fail(
+				"proto(stun) is not known before a query is hijacked");
 		strscpy(values[n++], lex.word, sizeof(values[0]));
-		next();
+		lex_next();
 		if (lex.tok != T_COMMA)
 			break;
-		next();
+		lex_next();
 	}
-	expect(T_RPAREN, ", or )");
+	lex_expect(T_RPAREN, ", or )");
 
 	bit = match_bit(condition_text(kinds[kind].name, values, n), &known);
 	for (i = 0; i < n && !known; i++)
@@ -576,7 +581,7 @@ static struct way condition(bool dns)
 static void add_way(struct ways *to, __u64 match, unsigned int used)
 {
 	if (to->n == RULE_MAX)
-		fail("more than %d rules when || is taken apart", RULE_MAX);
+		lex_fail("more than %d rules when || is taken apart", RULE_MAX);
 	to->of[to->n++] = (struct way){ match, used };
 }
 
@@ -605,10 +610,10 @@ static struct ways operand(bool dns, bool inside)
 		return ways;
 	}
 	if (inside)
-		fail("parentheses cannot be nested more than one level");
-	next();
+		lex_fail("parentheses cannot be nested more than one level");
+	lex_next();
 	ways = expression(dns, true);
-	expect(T_RPAREN, "&&, || or )");
+	lex_expect(T_RPAREN, "&&, || or )");
 	return ways;
 }
 
@@ -621,7 +626,7 @@ static struct ways expression(bool dns, bool inside)
 	for (;;) {
 		all = operand(dns, inside);
 		while (lex.tok == T_AND) {
-			next();
+			lex_next();
 			one = operand(dns, inside);
 			all = both(&all, &one);
 		}
@@ -629,10 +634,10 @@ static struct ways expression(bool dns, bool inside)
 			add_way(&any, all.of[i].match, all.of[i].used);
 		if (lex.tok != T_OR)
 			break;
-		next();
+		lex_next();
 	}
 	if (lex.tok == T_WORD)
-		fail("conditions are joined with && or ||");
+		lex_fail("conditions are joined with && or ||");
 	return any;
 }
 
@@ -676,7 +681,7 @@ static char *rule_text(const char *from, const char *arrow)
 	n = add_text(text, n, arrow, NULL);
 	n -= text[n - 1] == ' ';
 	text[n] = '\0';
-	return copy(text);
+	return lex_strdup(text);
 }
 
 static void add_rule(bool dns, __u64 match, __u8 out, char *text)
@@ -685,7 +690,7 @@ static void add_rule(bool dns, __u64 match, __u8 out, char *text)
 	int *n = dns ? &into->ndns : &into->nroutes;
 
 	if (*n == RULE_MAX)
-		fail("more than %d rules", RULE_MAX);
+		lex_fail("more than %d rules", RULE_MAX);
 	if (!dns)
 		into->route_text[*n] = text;
 	rules[*n].match = match;
@@ -707,13 +712,14 @@ static void add_client_rule(void)
 	     out++)
 		;
 	if (out == into->nouts)
-		fail("an outbound of type shadowsocks needs one of type direct, without oifname, besides");
+		lex_fail(
+			"an outbound of type shadowsocks needs one of type direct, without oifname, besides");
 	into->outs[out].used = true;
-	bit = match_bit(copy("skuid(" CLIENT_USER ")"), &known);
+	bit = match_bit(lex_strdup("skuid(" CLIENT_USER ")"), &known);
 	add_id(&into->uids, &into->nuids, into->client_uid, bit);
 	if (asprintf(&text, "skuid(" CLIENT_USER ") -> %s",
 		     into->outs[out].name) < 0)
-		fail("out of memory");
+		lex_fail("out of memory");
 	add_rule(false, bit, out, text);
 }
 
@@ -726,20 +732,21 @@ static bool must(bool dns, unsigned int any, unsigned int all)
 	bool found = lex.tok == T_LPAREN;
 
 	if (found) {
-		next();
-		if (!is("must"))
-			fail("expected must");
+		lex_next();
+		if (!lex_is("must"))
+			lex_fail("expected must");
 		if (dns || !(all & domain))
-			fail("must takes a rule of route with domain()");
+			lex_fail("must takes a rule of route with domain()");
 		if (plain_line)
-			fail("a domain() rule with must belongs above every one without, there is one in line %d",
-			     plain_line);
-		next();
-		expect(T_RPAREN, ")");
+			lex_fail(
+				"a domain() rule with must belongs above every one without, there is one in line %d",
+				plain_line);
+		lex_next();
+		lex_expect(T_RPAREN, ")");
 	} else if (!dns && any & domain && !plain_line) {
 		plain_line = rule_line;
 	}
-	end_line();
+	lex_end_line();
 	return found;
 }
 
@@ -749,24 +756,25 @@ static __u8 target(bool dns)
 	int i;
 
 	if (dns) {
-		if (!is("hijack") && !is("pass") && !is("reject"))
-			fail("a rule of dns ends in hijack, pass or reject");
-		out = is("hijack") ? DNS_HIJACK :
-		      is("reject") ? DNS_REJECT :
-				     DNS_PASS;
+		if (!lex_is("hijack") && !lex_is("pass") && !lex_is("reject"))
+			lex_fail(
+				"a rule of dns ends in hijack, pass or reject");
+		out = lex_is("hijack") ? DNS_HIJACK :
+		      lex_is("reject") ? DNS_REJECT :
+					 DNS_PASS;
 		into->hijacks |= out == DNS_HIJACK;
-	} else if (is("reject")) {
+	} else if (lex_is("reject")) {
 		out = OUT_REJECT;
 	} else {
 		if (lex.tok != T_WORD)
-			fail("expected an outbound or reject");
+			lex_fail("expected an outbound or reject");
 		i = conf_find_out(into, lex.word);
 		if (i < 0)
-			fail("unknown outbound '%s'", lex.word);
+			lex_fail("unknown outbound '%s'", lex.word);
 		into->outs[i].used = true;
 		out = i;
 	}
-	next();
+	lex_next();
 	return out;
 }
 
@@ -778,8 +786,9 @@ static void check_exit(const struct way *way, __u8 out)
 	if (out < OUT_MAX && into->outs[out].oifname[0] &&
 	    way->match & into->stun_bits & ~into->udp_bits &&
 	    !(way->used & 1u << IIFNAME))
-		fail("a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
-		     into->outs[out].name);
+		lex_fail(
+			"a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
+			into->outs[out].name);
 }
 
 /* -> and where the line leads. The conditions stand at from. */
@@ -792,15 +801,16 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 	char *text;
 	__u8 out;
 
-	expect(T_ARROW, "->");
+	lex_expect(T_ARROW, "->");
 	for (way = ways->of; way < ways->of + ways->n; way++) {
 		any |= way->used;
 		all &= way->used;
 	}
-	if (any & 1u << UNIX && is("hijack"))
-		fail("a rule with unix() ends in reject or pass");
-	if (dns && !(all & 1u << UNIX) && is("reject"))
-		fail("reject in dns takes unix(): a query is refused by route");
+	if (any & 1u << UNIX && lex_is("hijack"))
+		lex_fail("a rule with unix() ends in reject or pass");
+	if (dns && !(all & 1u << UNIX) && lex_is("reject"))
+		lex_fail(
+			"reject in dns takes unix(): a query is refused by route");
 	out = target(dns);
 	for (way = ways->of; !dns && way < ways->of + ways->n; way++)
 		check_exit(way, out);
@@ -819,16 +829,16 @@ static bool statements(bool dns, const struct ways *outer, const char *head)
 	const char *from;
 	struct ways ways;
 
-	while (!closed()) {
+	while (!lex_closed()) {
 		rule_line = lex.line;
 		from = lex.from;
 		if (final)
-			fail("final is the last line of %s",
-			     head ? "a block" : "route");
-		if (is("final")) {
+			lex_fail("final is the last line of %s",
+				 head ? "a block" : "route");
+		if (lex_is("final")) {
 			if (dns)
-				fail("final belongs to route");
-			next();
+				lex_fail("final belongs to route");
+			lex_next();
 			rule_end(false, outer, head ? head : from);
 			final = true;
 			continue;
@@ -836,15 +846,15 @@ static bool statements(bool dns, const struct ways *outer, const char *head)
 		ways = conditions(dns, outer);
 		if (lex.tok != T_OPEN) {
 			if (lex.tok != T_ARROW)
-				fail("expected -> or {");
+				lex_fail("expected -> or {");
 			rule_end(dns, &ways, from);
 			continue;
 		}
 		if (head)
-			fail("blocks cannot be nested more than one level");
-		open_block();
+			lex_fail("blocks cannot be nested more than one level");
+		lex_open_block();
 		statements(dns, &ways, from);
-		close_block();
+		lex_close_block();
 	}
 	return final;
 }
@@ -856,7 +866,7 @@ void read_rules(bool dns)
 	if (!dns && into->client_uid)
 		add_client_rule();
 	if (!statements(dns, &always, NULL) && !dns)
-		fail("missing final in route");
+		lex_fail("missing final in route");
 }
 
 void rules_start(struct conf *c)
@@ -879,7 +889,7 @@ static void pack_names(void)
 			count++;
 	all = calloc(count ? count : 1, sizeof(*all));
 	if (!all)
-		fail("out of memory");
+		lex_fail("out of memory");
 	for (i = 0; i < nnames; i++)
 		all[i] = names[i];
 	for (set = sets; set < sets + nsets; set++)
@@ -900,11 +910,11 @@ void rules_finish(void)
 	for (set = sets; set < sets + nsets; set++) {
 		if (!set->used) {
 			lex.line = set->line;
-			fail("%s %s is not used",
-			     set->domain ? "domain" : "ipset", set->name);
+			lex_fail("%s %s is not used",
+				 set->domain ? "domain" : "ipset", set->name);
 		}
 		for (i = 0; i < set->nnets; i++) {
-			net = push(into->nets, into->nnets);
+			net = array_push(into->nets, into->nnets);
 			net->net = set->nets[i];
 			net->bits = set->bits;
 		}

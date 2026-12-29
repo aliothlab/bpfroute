@@ -16,7 +16,7 @@ struct lex lex;
 static const char *at;
 static int next_line;
 
-void fail(const char *fmt, ...)
+void lex_fail(const char *fmt, ...)
 {
 	char text[2 * WORD_MAX];
 	va_list ap;
@@ -33,7 +33,7 @@ void lex_start(const char *path, const char *text)
 	lex.line = 1;
 	next_line = 1;
 	at = text;
-	next();
+	lex_next();
 }
 
 static enum token sign(void)
@@ -56,7 +56,7 @@ static enum token sign(void)
 		return T_EQUALS;
 	case '&':
 		if (*at++ != '&')
-			fail("unexpected &, conditions are joined with &&");
+			lex_fail("unexpected &, conditions are joined with &&");
 		return T_AND;
 	case '|':
 		if (*at == '|') {
@@ -74,7 +74,7 @@ static enum token sign(void)
 	return T_WORD;
 }
 
-void next(void)
+void lex_next(void)
 {
 	size_t n = 0;
 
@@ -93,13 +93,14 @@ void next(void)
 	while (*at && !strchr(" \t\r\n{}(),=#&", *at) && strncmp(at, "->", 2) &&
 	       strncmp(at, "||", 2)) {
 		if (n == WORD_MAX - 1)
-			fail("word is longer than %d characters", WORD_MAX - 1);
+			lex_fail("word is longer than %d characters",
+				 WORD_MAX - 1);
 		lex.word[n++] = *at++;
 	}
 	lex.word[n] = '\0';
 }
 
-const char *token(void)
+const char *lex_token(void)
 {
 	static const char *const signs[] = {
 		[T_END] = "end of file", [T_NEWLINE] = "end of line",
@@ -113,43 +114,43 @@ const char *token(void)
 	return lex.tok == T_WORD ? lex.word : signs[lex.tok];
 }
 
-bool is(const char *s)
+bool lex_is(const char *s)
 {
 	return lex.tok == T_WORD && !strcmp(lex.word, s);
 }
 
-void expect(enum token t, const char *what)
+void lex_expect(enum token t, const char *what)
 {
 	if (lex.tok != t)
-		fail("expected %s", what);
-	next();
+		lex_fail("expected %s", what);
+	lex_next();
 }
 
-void end_line(void)
+void lex_end_line(void)
 {
 	if (lex.tok != T_NEWLINE && lex.tok != T_END)
-		fail("expected end of line");
+		lex_fail("expected end of line");
 	while (lex.tok == T_NEWLINE)
-		next();
+		lex_next();
 }
 
-void open_block(void)
+void lex_open_block(void)
 {
-	expect(T_OPEN, "{");
-	end_line();
+	lex_expect(T_OPEN, "{");
+	lex_end_line();
 }
 
-bool closed(void)
+bool lex_closed(void)
 {
 	if (lex.tok == T_END)
-		fail("expected } before the end of the file");
+		lex_fail("expected } before the end of the file");
 	return lex.tok == T_CLOSE;
 }
 
-void close_block(void)
+void lex_close_block(void)
 {
-	next();
-	end_line();
+	lex_next();
+	lex_end_line();
 }
 
 static void __noreturn unknown_key(const char *what, const struct key *keys,
@@ -162,31 +163,32 @@ static void __noreturn unknown_key(const char *what, const struct key *keys,
 		if (!keys[i].now)
 			len += snprintf(names + len, sizeof(names) - len,
 					"%s%s", len ? ", " : "", keys[i].name);
-	fail("unknown key '%s' in %s, expected %s", token(), what, names);
+	lex_fail("unknown key '%s' in %s, expected %s", lex_token(), what,
+		 names);
 }
 
-unsigned int read_keys(const char *what, const struct key *keys, size_t n,
-		       void *to)
+unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
+			   void *to)
 {
 	unsigned int seen = 0;
 	size_t i;
 
-	while (!closed()) {
-		for (i = 0; i < n && !is(keys[i].name); i++)
+	while (!lex_closed()) {
+		for (i = 0; i < n && !lex_is(keys[i].name); i++)
 			;
 		if (i == n)
 			unknown_key(what, keys, n);
 		if (keys[i].now)
-			fail("%s is now %s", keys[i].name, keys[i].now);
+			lex_fail("%s is now %s", keys[i].name, keys[i].now);
 		if (seen & 1u << i)
-			fail("duplicate %s", keys[i].name);
+			lex_fail("duplicate %s", keys[i].name);
 		seen |= 1u << i;
 		keys[i].read((char *)to + keys[i].at);
 	}
 	return seen;
 }
 
-bool has_key(unsigned int seen, const struct key *keys, const char *name)
+bool lex_has_key(unsigned int seen, const struct key *keys, const char *name)
 {
 	while (strcmp(keys->name, name)) {
 		keys++;
@@ -195,26 +197,26 @@ bool has_key(unsigned int seen, const struct key *keys, const char *name)
 	return seen & 1;
 }
 
-void one_value(void)
+void lex_one_value(void)
 {
 	char name[WORD_MAX];
 
 	strscpy(name, lex.word, sizeof(name));
-	next();
-	expect(T_EQUALS, "=");
+	lex_next();
+	lex_expect(T_EQUALS, "=");
 	if (lex.tok != T_WORD)
-		fail("missing value for %s", name);
+		lex_fail("missing value for %s", name);
 }
 
-__u32 number_value(void)
+__u32 lex_number_value(void)
 {
 	__u32 n;
 
-	one_value();
+	lex_one_value();
 	if (!parse_number(lex.word, &n))
-		fail("%s: not a number", lex.word);
-	next();
-	end_line();
+		lex_fail("%s: not a number", lex.word);
+	lex_next();
+	lex_end_line();
 	return n;
 }
 
@@ -244,21 +246,21 @@ bool parse_port(const char *s, __u16 *port)
 	return true;
 }
 
-void *grow(void *array, size_t n, size_t size)
+void *array_grow(void *array, size_t n, size_t size)
 {
 	if (n & (n - 1))
 		return array;
 	array = reallocarray(array, n ? n * 2 : 1, size);
 	if (!array)
-		fail("out of memory");
+		lex_fail("out of memory");
 	return array;
 }
 
-char *copy(const char *s)
+char *lex_strdup(const char *s)
 {
 	char *c = strdup(s);
 
 	if (!c)
-		fail("out of memory");
+		lex_fail("out of memory");
 	return c;
 }

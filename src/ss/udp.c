@@ -573,7 +573,8 @@ static void server_ready(struct watch *w, uint32_t events)
 				&l->server->limits->refused[why.reason],
 				refusal_level(why), l->server,
 				"dropped packet from %s: %s",
-				show(&got.from[i]), refusal_str(why, text));
+				net_addr_str(&got.from[i]),
+				refusal_str(why, text));
 	}
 	out_flush();
 }
@@ -621,7 +622,7 @@ static int spoof_get(const struct client *c, const struct sockaddr_in6 *from)
 	if (s->fd < 0) {
 		client_log_ratelimited(&c->limits->spoof, LOG_WARNING, c,
 				       "failed to bind source address %s: %s",
-				       show(from), strerror(errno));
+				       net_addr_str(from), strerror(errno));
 		free(s);
 		return -1;
 	}
@@ -696,7 +697,7 @@ static void from_server(struct watch *w, uint32_t events)
 			client_log_ratelimited(&c->limits->refused[why.reason],
 					       LOG_INFO, c,
 					       "dropped response from %s: %s",
-					       show(&got.from[i]),
+					       net_addr_str(&got.from[i]),
 					       refusal_str(why, text));
 			continue;
 		}
@@ -716,8 +717,8 @@ static bool to_server(struct session *s)
 	if (where_connect(c, s->w.fd, &s->server))
 		return true;
 	client_log_ratelimited(&c->limits->connect, LOG_WARNING, c,
-			       "failed to connect to %s: %s", show(&c->server),
-			       strerror(errno));
+			       "failed to connect to %s: %s",
+			       net_addr_str(&c->server), strerror(errno));
 	return false;
 }
 
@@ -803,10 +804,10 @@ static void listen_to(struct listener *l, const struct server *s,
 	l->w.fd = net_listen(at, SOCK_DGRAM, c, s ? "server" : "client",
 			     s ? s->name : c->name);
 	if (s)
-		set(l->w.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1);
+		net_setsockopt(l->w.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1);
 	if (c) {
-		set(l->w.fd, IPPROTO_IP, IP_RECVORIGDSTADDR, 1);
-		set(l->w.fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, 1);
+		net_setsockopt(l->w.fd, IPPROTO_IP, IP_RECVORIGDSTADDR, 1);
+		net_setsockopt(l->w.fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, 1);
 	}
 	if (!watch_set(&l->w, EPOLLIN))
 		die("out of memory");

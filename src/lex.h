@@ -40,22 +40,22 @@ extern struct lex {
 } lex;
 
 /* Ends the program, with the file and the line at hand before what is wrong. */
-void __noreturn __printf(1, 2) fail(const char *fmt, ...);
+void __noreturn __printf(1, 2) lex_fail(const char *fmt, ...);
 
 /* from the first line of this text on */
 void lex_start(const char *path, const char *text);
-void next(void);
+void lex_next(void);
 /* the token at hand, as the file has it */
-const char *token(void);
+const char *lex_token(void);
 /* whether it is this word */
-bool is(const char *s);
-void expect(enum token t, const char *what);
-void end_line(void);
+bool lex_is(const char *s);
+void lex_expect(enum token t, const char *what);
+void lex_end_line(void);
 
-/* A block: open_block(), then until closed(), then close_block(). */
-void open_block(void);
-bool closed(void);
-void close_block(void);
+/* A block: lex_open_block(), then until lex_closed(), then lex_close_block(). */
+void lex_open_block(void);
+bool lex_closed(void);
+void lex_close_block(void);
 
 /* One key of a block. This is all that there is to say of a key: whatever is
  * read, refused as unknown or as there twice goes by the table that it is in.
@@ -75,20 +75,19 @@ struct key {
 /* one that is about more than one member */
 #define KEY_TO_ALL(name, read) { name, read, 0, NULL }
 #define OLD_KEY(name, now) { name, NULL, 0, now }
-#define KEYS(table) (sizeof(table) / sizeof((table)[0]))
 
 /* Reads the keys of an open block, and says which were there: a bit for each, by
  * its place in the table. what: the block, for the messages.
  */
-unsigned int read_keys(const char *what, const struct key *keys, size_t n,
-		       void *to);
+unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
+			   void *to);
 /* whether this one was */
-bool has_key(unsigned int seen, const struct key *keys, const char *name);
+bool lex_has_key(unsigned int seen, const struct key *keys, const char *name);
 
 /* "= " after the name at hand; the word that follows is at hand then. */
-void one_value(void);
-/* one_value() and the rest of the line */
-__u32 number_value(void);
+void lex_one_value(void);
+/* lex_one_value() and the rest of the line */
+__u32 lex_number_value(void);
 
 /* What a word says; false if it does not. */
 bool parse_number(const char *s, __u32 *value);
@@ -96,12 +95,12 @@ bool parse_port(const char *s, __u16 *port);
 bool parse_ip(const char *s, struct ip *ip);
 
 /* the entry at n of an array that grows by one */
-void *grow(void *array, size_t n, size_t size);
-#define push(array, n)                                          \
-	({                                                      \
-		(array) = grow((array), (n), sizeof(*(array))); \
-		&(array)[(n)++];                                \
+void *array_grow(void *array, size_t n, size_t size);
+#define array_push(array, n)                                          \
+	({                                                            \
+		(array) = array_grow((array), (n), sizeof(*(array))); \
+		&(array)[(n)++];                                      \
 	})
-char *copy(const char *s);
+char *lex_strdup(const char *s);
 
 #endif

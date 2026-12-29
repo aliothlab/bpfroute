@@ -15,10 +15,10 @@
 #include "lib/log.h"
 #include "net.h"
 
-int starter = -1;
+int starter_pidfd = -1;
 static int helper = -1;
 
-const char *show(const struct sockaddr_in6 *a)
+const char *net_addr_str(const struct sockaddr_in6 *a)
 {
 	static char out[INET6_ADDRSTRLEN + 8];
 	char ip[INET6_ADDRSTRLEN];
@@ -46,12 +46,12 @@ void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
 		    &s->limits->authenticated, LOG_NOTICE, s,
 		    "authenticated %s from %s: address not seen in the last %" PRIu32
 		    " s",
-		    what, show(peer), past.age_s))
+		    what, net_addr_str(peer), past.age_s))
 		history_drop_address();
 }
 
 /* For options that every kernel this runs on has. */
-void set(int fd, int level, int option, int value)
+void net_setsockopt(int fd, int level, int option, int value)
 {
 	if (setsockopt(fd, level, option, &value, sizeof(value)))
 		pr_ratelimited(LOG_WARNING,
@@ -64,7 +64,7 @@ int net_socket(int type)
 	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 
 	if (fd >= 0)
-		set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
+		net_setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0);
 	return fd;
 }
 
@@ -72,13 +72,13 @@ int net_socket(int type)
 static bool absent(const char *what, const char *name,
 		   const struct sockaddr_in6 *at, bool *said)
 {
-	struct pollfd gone = { .fd = starter, .events = POLLIN };
+	struct pollfd gone = { .fd = starter_pidfd, .events = POLLIN };
 
 	if (errno != EADDRNOTAVAIL)
 		return false;
 	if (!*said)
 		pr_warn("%s %s: failed to listen on %s: %s, retrying every 1 s",
-			what, name, show(at), strerror(EADDRNOTAVAIL));
+			what, name, net_addr_str(at), strerror(EADDRNOTAVAIL));
 	*said = true;
 	if (poll(&gone, 1, 1000) > 0)
 		exit(0);
@@ -97,12 +97,12 @@ int net_listen(const struct listening *place, int type, bool transparent,
 		die("%s %s: failed to create socket: %s", what, name,
 		    strerror(errno));
 	if (!place->both && !IN6_IS_ADDR_V4MAPPED(&at->sin6_addr))
-		set(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+		net_setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
 	/* A connection may still be on its way out. A client answers from other
 	 * addresses with any port, this one too: both sockets have to allow
 	 * that. That nobody else makes use of it, the kernel programs see to.
 	 */
-	set(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+	net_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
 	/* this one is for IPv6 too: both are the same bit */
 	if (transparent &&
 	    setsockopt(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, &on, sizeof(on)))
@@ -112,7 +112,8 @@ int net_listen(const struct listening *place, int type, bool transparent,
 	       (type == SOCK_STREAM && listen(fd, SOMAXCONN)))
 		if (!absent(what, name, at, &said))
 			die("%s %s: failed to listen on %s, %s: %s", what, name,
-			    show(at), type == SOCK_STREAM ? "TCP" : "UDP",
+			    net_addr_str(at),
+			    type == SOCK_STREAM ? "TCP" : "UDP",
 			    strerror(errno));
 	return fd;
 }
@@ -162,7 +163,7 @@ static int helper_bind(const struct sockaddr_in6 *at)
 	if (fd < 0)
 		return -errno;
 	/* another proxy may answer from the same address, and allows it too */
-	set(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+	net_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
 	if (!bind(fd, (const void *)at, sizeof(*at)) ||
 	    errno != EADDRNOTAVAIL) {
 		close(fd);

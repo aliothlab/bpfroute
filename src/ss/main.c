@@ -98,7 +98,7 @@ int main(int argc, char **argv)
 			check = true;
 			break;
 		case 'p':
-			parent.fd = starter = atoi(optarg);
+			parent.fd = starter_pidfd = atoi(optarg);
 			break;
 		case 'r':
 			record = atoi(optarg);
@@ -128,7 +128,7 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 	fresh_init(record);
 	loop_init();
-	if (starter >= 0 && !watch_set(&parent, EPOLLIN))
+	if (starter_pidfd >= 0 && !watch_set(&parent, EPOLLIN))
 		die("-p: %s", strerror(errno));
 	dns_init("/etc/resolv.conf");
 	where_init();

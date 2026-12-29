@@ -161,7 +161,8 @@ static void refuse_with(struct conn *c, struct refusal why, const char *more)
 	server_log_ratelimited(&s->limits->refused[why.reason],
 			       refusal_level(why), s,
 			       "refused connection from %s: %s%s",
-			       show(&c->peer), refusal_str(why, text), more);
+			       net_addr_str(&c->peer), refusal_str(why, text),
+			       more);
 	reset(c);
 }
 
@@ -172,12 +173,12 @@ static void refuse(struct conn *c, struct refusal why)
 
 static void setup(int fd)
 {
-	set(fd, IPPROTO_TCP, TCP_NODELAY, 1);
+	net_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 	/* finds out about phones that have left without a word */
-	set(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
-	set(fd, IPPROTO_TCP, TCP_KEEPIDLE, 600);
-	set(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
-	set(fd, IPPROTO_TCP, TCP_KEEPCNT, 4);
+	net_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
+	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, 600);
+	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
+	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, 4);
 }
 
 /* What each side is waited for follows from the state alone. */
@@ -438,7 +439,7 @@ static bool pump_open(struct conn *c)
 		client_log_ratelimited(&cl->limits->refused[why.reason],
 				       LOG_WARNING, cl,
 				       "rejected response from %s: %s",
-				       show(&cl->server),
+				       net_addr_str(&cl->server),
 				       refusal_str(why, text));
 		return false;
 	}
@@ -493,7 +494,7 @@ static void no_server(struct conn *c, int err)
 {
 	client_log_ratelimited(&c->client->limits->connect, LOG_WARNING,
 			       c->client, "failed to connect to %s: %s",
-			       show(&c->client->server), strerror(err));
+			       net_addr_str(&c->client->server), strerror(err));
 	reset(c);
 }
 
@@ -563,7 +564,8 @@ static void try_next(struct conn *c)
 		watch_close(&c->plain);
 	}
 	server_log(LOG_DEBUG, c->server, "failed to connect to %s: %s",
-		   c->target.name[0] ? c->target.name : show(&c->target.addr),
+		   c->target.name[0] ? c->target.name :
+				       net_addr_str(&c->target.addr),
 		   strerror(c->err));
 	reset(c);
 }

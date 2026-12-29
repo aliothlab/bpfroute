@@ -18,7 +18,7 @@ static __u8 domain_class(struct conf *c, __u64 bits)
 		if (c->domain_class[i] == bits)
 			return i;
 	if (i == 256)
-		fail("too many combinations of domain sets");
+		lex_fail("too many combinations of domain sets");
 	c->domain_class[c->ndomain_classes++] = bits;
 	return i;
 }
@@ -60,11 +60,11 @@ static void pack(struct conf *c, const struct domain_name *names, size_t count,
 	__u64 bits;
 
 	if (bytes > 0xffffffff)
-		fail("too many domains");
+		lex_fail("too many domains");
 	c->domains = malloc(bytes + 1);
 	c->domain_index = calloc(count / DOMAIN_STEP + 1, sizeof(__u32));
 	if (!c->domains || !c->domain_index)
-		fail("out of memory");
+		lex_fail("out of memory");
 	for (i = 0; i < count; i++) {
 		bits = names[i].bits;
 		while (i + 1 < count &&
@@ -85,7 +85,7 @@ static void pack(struct conf *c, const struct domain_name *names, size_t count,
 	}
 	c->domains = realloc(c->domains, len + 1);
 	if (!c->domains)
-		fail("out of memory");
+		lex_fail("out of memory");
 }
 
 void domain_pack(struct conf *c, struct domain_name *names, size_t count)

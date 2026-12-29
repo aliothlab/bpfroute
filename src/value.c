@@ -100,7 +100,7 @@ __u32 user_id(const char *s)
 	if (pw)
 		return pw->pw_uid;
 	if (!parse_number(s, &id))
-		fail("failed to resolve user '%s'", s);
+		lex_fail("failed to resolve user '%s'", s);
 	return id;
 }
 
@@ -112,7 +112,7 @@ __u32 group_id(const char *s)
 	if (gr)
 		return gr->gr_gid;
 	if (!parse_number(s, &id))
-		fail("failed to resolve group '%s'", s);
+		lex_fail("failed to resolve group '%s'", s);
 	return id;
 }
 
@@ -130,14 +130,15 @@ void check_ifname(const char *s, bool wildcard)
 	size_t n = strcspn(s, "*?[]");
 
 	if (!interface_name(s))
-		fail("%s: not an interface name", s);
+		lex_fail("%s: not an interface name", s);
 	if (!s[n])
 		return;
 	if (!wildcard)
-		fail("%s: expected the name of one interface, without wildcards",
-		     s);
+		lex_fail(
+			"%s: expected the name of one interface, without wildcards",
+			s);
 	if (strcmp(s + n, "*"))
-		fail("%s: the only wildcard is a * at the end", s);
+		lex_fail("%s: the only wildcard is a * at the end", s);
 	if (!n)
-		fail("*: expected the beginning of the names before it");
+		lex_fail("*: expected the beginning of the names before it");
 }
