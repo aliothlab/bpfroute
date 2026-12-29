@@ -211,11 +211,33 @@ static void pool_del(struct pool *p, struct object *o)
 	*at = o->chain;
 }
 
-#define for_each_match(o, p, member, h)                                       \
-	for (struct object *__o = (p)->buckets[(h) % DOMAINS_MAX];            \
-	     (o) = __o ? container_of(__o, typeof(*(o)), member) : NULL, __o; \
-	     __o = __o->chain)                                                \
-		if (__o->hash == (h))
+static struct object *with_hash(struct object *o, __u64 hash)
+{
+	while (o && o->hash != hash)
+		o = o->chain;
+	return o;
+}
+
+static struct object *first_match(const struct pool *p, __u64 hash)
+{
+	return with_hash(p->buckets[hash % DOMAINS_MAX], hash);
+}
+
+static struct object *next_match(const struct object *o)
+{
+	return with_hash(o->chain, o->hash);
+}
+
+/* like hlist_entry_safe() in the kernel */
+#define entry_safe(ptr, type, member)                             \
+	({                                                        \
+		struct object *__ptr = (ptr);                     \
+		__ptr ? container_of(__ptr, type, member) : NULL; \
+	})
+
+#define for_each_match(o, p, member, h)                                  \
+	for (o = entry_safe(first_match(p, h), typeof(*(o)), member); o; \
+	     o = entry_safe(next_match(&(o)->member), typeof(*(o)), member))
 
 /* A daemon that is killed has not said how far it came, so each begins a block
  * of numbers of its own.
@@ -234,7 +256,8 @@ static void take_numbers(void)
 
 static __u64 next_number(void)
 {
-	if (!(__u32)++number) {
+	number++;
+	if (!(__u32)number) {
 		take_numbers();
 		number++;
 	}
