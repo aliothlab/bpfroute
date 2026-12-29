@@ -52,6 +52,7 @@
 #include "vcalloc.h"
 #include "bpf/event.h"
 #include "bpf/stats.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 #define VERSION_OF_EVENTS 1
@@ -655,7 +656,6 @@ struct past {
 	uint32_t id;
 };
 
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PAST_MAX 8000
 #define PAST_BYTES (1u << 20)
 #define OUT_BYTES (12u << 20)
@@ -694,8 +694,7 @@ struct js {
 	bool cut;
 };
 
-__attribute__((format(printf, 2, 3))) static void jraw(struct js *j,
-						       const char *fmt, ...)
+static void __printf(2, 3) jraw(struct js *j, const char *fmt, ...)
 {
 	size_t room = sizeof(j->b) - j->n;
 	va_list ap;

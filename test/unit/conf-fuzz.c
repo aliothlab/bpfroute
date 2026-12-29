@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "../../src/conf.h"
 #include "../../src/domain.h"
+#include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 
 #define TEXTS 1000
@@ -79,7 +80,7 @@ static size_t change(char *text, size_t n, size_t room)
 		memmove(text + at, text + at + len, n - at - len);
 		return n - len ? n - len : 1;
 	case 2:
-		piece = pieces[random() % (sizeof(pieces) / sizeof(*pieces))];
+		piece = pieces[random() % ARRAY_SIZE(pieces)];
 		len = strlen(piece);
 		if (n + len > room)
 			return n;

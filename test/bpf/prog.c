@@ -33,6 +33,7 @@
 #include "../../src/bpf/config.h"
 #include "../../src/bpf/event.h"
 #include "../../src/bpf/stats.h"
+#include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/entry.h"
 #include "../../src/publish.h"
@@ -55,7 +56,6 @@
 #define RELAY 5300
 #define CGROUP "/sys/fs/cgroup"
 #define REDIRECT TCX_REDIRECT
-#define NETS(n) (int)(sizeof(n) / sizeof((n)[0]))
 
 /* the conditions of the rules below, one bit each */
 enum {
@@ -114,8 +114,7 @@ static void begin(const char *id)
 	nchecks = 0;
 }
 
-static __attribute__((format(printf, 2, 3))) bool check(bool ok,
-							const char *fmt, ...)
+static bool __printf(2, 3) check(bool ok, const char *fmt, ...)
 {
 	va_list ap;
 
@@ -577,7 +576,7 @@ static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 	strcpy(who.proc, proc);
 	for (n = 0; list[n].cgroup && memcmp(&list[n], &who, sizeof(who)); n++)
 		;
-	if (n == NETS(list) - 1)
+	if (n == ARRAY_SIZE(list) - 1)
 		die("too many programs");
 	list[n] = who;
 	key.who = n + 1;
@@ -627,7 +626,7 @@ static void write_policy(void)
 	struct lpm6 k6;
 	__u32 i;
 
-	table_build(nets, NETS(nets), t);
+	table_build(nets, ARRAY_SIZE(nets), t);
 	bpf_map__set_max_entries(skel->maps.lpm4_pages, t->nlpm4_pages);
 	bpf_map__set_max_entries(skel->maps.lpm4, t->nlpm4 + 1);
 	bpf_map__set_max_entries(skel->maps.lpm6, t->nlpm6 + 1);
@@ -757,11 +756,11 @@ static void who_asked(void)
 	struct bpf_program *progs[] = { skel->progs.sock_create,
 					skel->progs.connect4,
 					skel->progs.connect6 };
-	struct bpf_link *links[NETS(progs)];
+	struct bpf_link *links[ARRAY_SIZE(progs)];
 	int cgroup = open(own_cgroup_path(), O_RDONLY | O_DIRECTORY);
 	__u64 own = own_cgroup();
 
-	for (int i = 0; i < NETS(progs); i++) {
+	for (size_t i = 0; i < ARRAY_SIZE(progs); i++) {
 		links[i] = bpf_program__attach_cgroup(progs[i], cgroup);
 		if (!links[i])
 			die("attach: %s", strerror(errno));
@@ -784,7 +783,7 @@ static void who_asked(void)
 		forget_domains();
 		lan_answered(mac1, s->foreign, B_DOMAIN);
 		lan_answered(mac3, s->foreign, 0);
-		for (int i = 0; i < NETS(t); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			struct pkt p = { s->src,	  s->foreign, 6,
 					 6100 + i,	  443,	      TH_SYN,
 					 .smac = t[i].mac };
@@ -818,7 +817,7 @@ static void who_asked(void)
 		      s->name);
 		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 0 });
 	}
-	for (int i = 0; i < NETS(progs); i++)
+	for (size_t i = 0; i < ARRAY_SIZE(progs); i++)
 		bpf_link__destroy(links[i]);
 	close(cgroup);
 	forget_flows();
@@ -865,10 +864,11 @@ static void route_program(void)
 		{ "ff02::1", 80, OUT_LOCAL },
 		{ "fd99::2", 80, OUT_LOCAL },
 	};
-	int i, got;
+	size_t i;
+	int got;
 
 	begin("[POL-01] the outbound of an address and a port");
-	for (i = 0; i < NETS(t); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		got = route_to(t[i].dst, t[i].port, t[i].bits, false);
 		check(got == t[i].want, "%s %u: %d, not %d", t[i].dst,
 		      t[i].port, got, t[i].want);
@@ -927,12 +927,12 @@ static void judged(void)
 			      "[LI-01] v4: a LAN host's first packet is judged and noted" :
 			      "[LI-01] v6: a LAN host's first packet is judged and noted");
 		forget_flows();
-		for (int i = 0; i < NETS(t); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			r = from_lan(&t[i].p);
 			f = lan_flow(&t[i].p);
 			check(!r.err && r.verdict == t[i].verdict &&
 				      r.mark == t[i].mark,
-			      "%d: verdict %d mark %u", i, r.verdict, r.mark);
+			      "%zu: verdict %d mark %u", i, r.verdict, r.mark);
 			check(f && f->out == t[i].out &&
 				      f->gen == (t[i].out == OUT_REJECT ? 0 :
 									  1) &&
@@ -940,7 +940,7 @@ static void judged(void)
 					      mac_id(t[i].p.smac ? t[i].p.smac :
 								   mac1) &&
 				      f->kind == FLOW_DECIDED,
-			      "%d: noted as %d", i, f ? f->out : -1);
+			      "%zu: noted as %d", i, f ? f->out : -1);
 		}
 	}
 	begin("[LI-02] the address a LAN host speaks from is a condition");
@@ -1035,7 +1035,7 @@ static void constant(void)
 static void whose(void)
 {
 	struct result r;
-	int i;
+	size_t i;
 
 	begin("[LI-07] an address that is not routed to the LAN host's interface goes nowhere");
 	forget_flows();
@@ -1057,7 +1057,7 @@ static void whose(void)
 			{ "1.2.3.4", "192.168.50.1", 17, 1, 53, .size = 20 },
 		};
 
-		for (i = 0; i < NETS(t); i++) {
+		for (i = 0; i < ARRAY_SIZE(t); i++) {
 			r = from_lan(&t[i]);
 			check(r.verdict == TCX_DROP && !lan_flow(&t[i]),
 			      "%s: %d", t[i].src, r.verdict);
@@ -1132,7 +1132,7 @@ static void no_connection(void)
 			      "[REJ-01] v4: a TCP segment of no connection is answered as RFC 9293 3.10.7.1 has it" :
 			      "[REJ-01] v6: a TCP segment of no connection is answered as RFC 9293 3.10.7.1 has it");
 		forget_flows();
-		for (int i = 0; i < NETS(t); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			struct pkt p = { s->src, s->foreign, 6,	       4200,
 					 80,	 t[i].flags, t[i].size };
 
@@ -1140,23 +1140,23 @@ static void no_connection(void)
 			th = (void *)(r.f + ETH_HLEN + hl);
 			if (!check(r.verdict == REDIRECT &&
 					   r.n == (size_t)ETH_HLEN + hl + 20,
-				   "%d: %d, %zu bytes", i, r.verdict, r.n))
+				   "%zu: %d, %zu bytes", i, r.verdict, r.n))
 				continue;
-			check(sums_hold(&r, &a, &b), "%d: checksums", i);
+			check(sums_hold(&r, &a, &b), "%zu: checksums", i);
 			check(same(&a, s->foreign) && same(&b, s->src) &&
 				      th->source == htons(80) &&
 				      th->dest == htons(4200),
-			      "%d: addresses or ports", i);
+			      "%zu: addresses or ports", i);
 			check(((const __u8 *)th)[13] == t[i].want &&
 				      ntohl(th->seq) == t[i].seq &&
 				      ntohl(th->ack_seq) == t[i].ack &&
 				      th->doff == 5 && !th->window,
-			      "%d: flags %#x seq %u ack %u", i,
+			      "%zu: flags %#x seq %u ack %u", i,
 			      ((const __u8 *)th)[13], ntohl(th->seq),
 			      ntohl(th->ack_seq));
 			check(!memcmp(r.f, mac1, 6) &&
 				      !memcmp(r.f + 6, gate_mac, 6),
-			      "%d: hardware addresses", i);
+			      "%zu: hardware addresses", i);
 		}
 
 		begin(s == sides ?
@@ -1218,7 +1218,7 @@ static void refused(void)
 		begin(s == sides ?
 			      "[REJ-03] v4: a refused datagram is answered port unreachable, quoting up to 548 bytes" :
 			      "[REJ-03] v6: a refused datagram is answered port unreachable, quoting up to 1232 bytes");
-		for (int i = 0; i < NETS(sizes); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(sizes); i++) {
 			struct pkt p = {
 				s->src,	  s->foreign, 17,
 				4300 + i, 3478,	      .size = sizes[i]
@@ -1311,7 +1311,7 @@ static void hijacked(void)
 			      "[DNSL-01] v4: a LAN host's query goes to the relay and its answer comes from where it was sent" :
 			      "[DNSL-01] v6: a LAN host's query goes to the relay and its answer comes from where it was sent");
 		forget_flows();
-		for (int i = 0; i < NETS(t); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			struct pkt p = { s->src, t[i].dst, t[i].proto, 4500 + i,
 					 53,	 TH_SYN,   20 };
 			struct pkt ans = { s->gate, s->src,   t[i].proto,
@@ -1331,27 +1331,27 @@ static void hijacked(void)
 			}
 			l4 = r.f + ETH_HLEN + (s == sides ? 20 : 40);
 			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
-			      "%d: %d %u", i, r.verdict, r.mark);
+			      "%zu: %d %u", i, r.verdict, r.mark);
 			check(sums_hold(&r, &a, &b) && same(&a, s->src) &&
 				      same(&b, s->gate) &&
 				      (l4[2] << 8 | l4[3]) == RELAY,
-			      "%d: rewritten wrong", i);
+			      "%zu: rewritten wrong", i);
 			f = lan_flow(&p);
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
-			      "%d: noted wrong", i);
+			      "%zu: noted wrong", i);
 			check(noted_read(bpf_map__fd(skel->maps.dns_query_src),
 					 &who, &query) &&
 				      query.bits & B_LAN &&
 				      query.ifindex == lan &&
 				      query.noted.source == mac_id(mac1),
-			      "%d: the relay does not know who asks", i);
+			      "%zu: the relay does not know who asks", i);
 			back = run(skel->progs.lan_egress, &ans, lan);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
 			check(back.verdict == TCX_NEXT &&
 				      sums_hold(&back, &a, &b) &&
 				      same(&a, t[i].dst) && same(&b, s->src) &&
 				      (l4[0] << 8 | l4[1]) == 53,
-			      "%d: the answer", i);
+			      "%zu: the answer", i);
 		}
 
 		begin(s == sides ?
@@ -1484,7 +1484,7 @@ static void fragments(void)
 			      "[FRAG-01] v4: the later fragments of a datagram share the fate of the first" :
 			      "[FRAG-01] v6: the later fragments of a datagram share the fate of the first");
 		forget_flows();
-		for (int i = 0; i < NETS(t); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			struct pkt p = { s->src,       t[i].dst,
 					 17,	       5000 + i,
 					 t[i].port,    .size = 16,
@@ -1493,16 +1493,16 @@ static void fragments(void)
 
 			r = from_lan(&p);
 			check(r.verdict == t[i].first && r.mark == t[i].mark,
-			      "%d first: %d %u", i, r.verdict, r.mark);
+			      "%zu first: %d %u", i, r.verdict, r.mark);
 			p.frag = 3;
 			r = from_lan(&p);
 			check(r.verdict == t[i].later && r.mark == t[i].mark,
-			      "%d middle: %d %u", i, r.verdict, r.mark);
+			      "%zu middle: %d %u", i, r.verdict, r.mark);
 			p.frag = 5;
 			p.more = false;
 			r = from_lan(&p);
 			check(r.verdict == t[i].later && r.mark == t[i].mark,
-			      "%d last: %d %u", i, r.verdict, r.mark);
+			      "%zu last: %d %u", i, r.verdict, r.mark);
 		}
 
 		begin(s == sides ?
@@ -1586,27 +1586,27 @@ static void headers(void)
 				     IPPROTO_DSTOPTS, 0xff };
 	static const __u8 *const chains[] = { hop, dest, routing, auth, many };
 	struct result r;
-	int i;
+	size_t i;
 
 	begin("[HDR-01] v6: extension headers do not hide what a packet carries");
 	forget_flows();
-	for (i = 0; i < NETS(chains); i++) {
+	for (i = 0; i < ARRAY_SIZE(chains); i++) {
 		struct pkt p = { "fd50::10",	     "240e::148", 17,
 				 5300 + i,	     443,	  .size = 9,
 				 .before = chains[i] };
 
 		r = from_lan(&p);
 		check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT,
-		      "chain %d: %d %u", i, r.verdict, r.mark);
+		      "chain %zu: %d %u", i, r.verdict, r.mark);
 		p.dst = "2001:4860:4860::8888";
 		p.dport = 3478;
 		r = from_lan(&p);
-		check(r.verdict == REDIRECT, "chain %d refused: %d", i,
+		check(r.verdict == REDIRECT, "chain %zu refused: %d", i,
 		      r.verdict);
 		p.dport = 53;
 		r = from_lan(&p);
 		check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
-		      "chain %d query: %d %u", i, r.verdict, r.mark);
+		      "chain %zu query: %d %u", i, r.verdict, r.mark);
 	}
 	begin("[HDR-02] v6: more than eight extension headers, or one that is cut, go nowhere");
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
@@ -1719,7 +1719,7 @@ static void stun_shapes(void)
 			      "[STUN-01] v4: a flow that begins with STUN is one for the rules with proto(stun)" :
 			      "[STUN-01] v6: a flow that begins with STUN is one for the rules with proto(stun)");
 		forget_flows();
-		for (int i = 0; i < NETS(is); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(is); i++) {
 			struct pkt p = { s->src,
 					 s->cn,
 					 17,
@@ -1812,7 +1812,7 @@ static void stun_not(void)
 			      "[STUN-02] v4: what is not STUN is judged as anything else is" :
 			      "[STUN-02] v6: what is not STUN is judged as anything else is");
 		forget_flows();
-		for (int i = 0; i < NETS(isnt); i++) {
+		for (size_t i = 0; i < ARRAY_SIZE(isnt); i++) {
 			struct pkt p = { s->src,
 					 s->cn,
 					 17,
@@ -2244,10 +2244,10 @@ static void kept_blocked(void)
 		  0 },
 	};
 	struct result r;
-	int i;
+	size_t i;
 
 	begin("[READY-01] while nothing decides, this host starts nothing");
-	for (i = 0; i < NETS(t); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		r = run(not_ready->progs.not_ready, &t[i].p, uplink);
 		check(!r.err && r.verdict == t[i].want, "%s: %d", t[i].what,
 		      r.verdict);
@@ -3079,10 +3079,11 @@ static void expired(void)
 	struct noted *n = (void *)value;
 	__u32 now = seconds();
 	size_t size;
-	int i, fd;
+	size_t i;
+	int fd;
 
 	begin("[EXP-01] an entry is taken out as it was seen, and not if it has been of use since");
-	for (i = 0; i < NETS(t); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		fd = bpf_map__fd(t[i].map);
 		size = bpf_map__key_size(t[i].map);
 		memset(key, i + 1, sizeof(key));
@@ -3093,20 +3094,20 @@ static void expired(void)
 		put(t[i].map, beside, value);
 		check(!take_out(t[i].table, key, size,
 				NOTED_STATE(0, now - 121)),
-		      "table %d: it was of use since", i);
+		      "table %zu: it was of use since", i);
 		check(!take_out(t[i].table, key, size,
 				NOTED_STATE(FLOW_FIN_ORIG, now)),
-		      "table %d: it was another state", i);
-		check(!bpf_map_lookup_elem(fd, key, value), "table %d: gone",
+		      "table %zu: it was another state", i);
+		check(!bpf_map_lookup_elem(fd, key, value), "table %zu: gone",
 		      i);
 		check(take_out(t[i].table, key, size, NOTED_STATE(0, now)),
-		      "table %d: it stays", i);
+		      "table %zu: it stays", i);
 		check(bpf_map_lookup_elem(fd, key, value),
-		      "table %d: it is still there", i);
+		      "table %zu: it is still there", i);
 		check(!take_out(t[i].table, key, size, NOTED_STATE(0, now)),
-		      "table %d: taken out twice", i);
+		      "table %zu: taken out twice", i);
 		check(!bpf_map_lookup_elem(fd, beside, value),
-		      "table %d: another one went", i);
+		      "table %zu: another one went", i);
 		bpf_map_delete_elem(fd, beside);
 	}
 	check(!take_out(NOTED_TABLES, key, 0, 0), "a table there is not");
@@ -3219,7 +3220,7 @@ static void silenced(void)
 	struct flow flow = { .noted.source = mac_id(mac) }, *f;
 	struct neighbour via;
 	struct result r;
-	int i;
+	size_t i;
 
 	begin("[EXP-07] a silent connection of a LAN host counts as over once the LAN host is gone, and goes on when it sends");
 	sh("n() { ip neigh replace $1 dev lan0 nud $2 ${3:+lladdr $3}; };"
@@ -3233,7 +3234,7 @@ static void silenced(void)
 	   "ip route add fd60::/64 via fd50::11;"
 	   "ip route add fd61::/64 via fd50::12");
 	forget_flows();
-	for (i = 0; i < NETS(t); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		p.src = t[i].who;
 		p.dst = strchr(p.src, ':') ? "2001:4860:4860::8888" : "8.8.8.8";
 		flow.noted.state = NOTED_STATE(FLOW_ANSWERED | t[i].bits,

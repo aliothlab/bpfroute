@@ -16,6 +16,7 @@
 #include "../../src/ss/conf.h"
 #include "../../src/ss/dns.h"
 #include "../../src/ss/history.h"
+#include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
 #include "../../src/ss/proto.h"
@@ -87,7 +88,7 @@ static void test_blake3(void)
 	size_t i, j;
 
 	c = blake3_context("BLAKE3 2019-12-27 16:29:52 test vectors context");
-	for (i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
 		memset(in, 0, sizeof(in));
 		for (j = 0; j < cases[i].n; j++)
 			in[j] = j;

@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include "confine.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 #if defined(__x86_64__)
@@ -24,8 +25,6 @@
 #else
 #error "which system calls are there?"
 #endif
-
-#define COUNT(a) (sizeof(a) / sizeof(*(a)))
 
 static const int calls[] = {
 	SYS_epoll_pwait, SYS_epoll_ctl, SYS_accept4, SYS_connect, SYS_bind,
@@ -54,7 +53,7 @@ static const int helper_calls[] = { SYS_read,	   SYS_write,	   SYS_sendmsg,
  */
 static void only(const int *call, size_t n)
 {
-	struct sock_filter f[COUNT(calls) + 9] = {
+	struct sock_filter f[ARRAY_SIZE(calls) + 9] = {
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, arch)),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ARCH, 1, 0),
@@ -70,13 +69,13 @@ static void only(const int *call, size_t n)
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 	};
-	struct sock_fprog prog = { 4 + n + COUNT(end), f };
+	struct sock_fprog prog = { 4 + n + ARRAY_SIZE(end), f };
 	size_t i;
 
 	for (i = 0; i < n; i++)
 		f[4 + i] = (struct sock_filter)BPF_JUMP(
 			BPF_JMP | BPF_JEQ | BPF_K, call[i],
-			n - i + COUNT(end) - 2, 0);
+			n - i + ARRAY_SIZE(end) - 2, 0);
 	memcpy(f + 4 + n, end, sizeof(end));
 	if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog))
 		die("seccomp: %s", strerror(errno));
@@ -141,12 +140,12 @@ void confine(bool server)
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) ||
 	    syscall(SYS_capset, &head, none))
 		die("cannot drop capabilities: %s", strerror(errno));
-	only(calls, COUNT(calls) - (server ? 0 : CALLS_SERVER));
+	only(calls, ARRAY_SIZE(calls) - (server ? 0 : CALLS_SERVER));
 }
 
 void confine_helper(void)
 {
 	no_new_privs();
 	no_files(false);
-	only(helper_calls, COUNT(helper_calls));
+	only(helper_calls, ARRAY_SIZE(helper_calls));
 }

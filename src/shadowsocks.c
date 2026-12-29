@@ -29,6 +29,7 @@
 #include "hosts.h"
 #include "pin.h"
 #include "shadowsocks.h"
+#include "lib/compiler.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -73,7 +74,7 @@ static struct role roles[] = {
 		       .early = 5 } },
 };
 
-static struct role *const end = roles + sizeof(roles) / sizeof(*roles);
+static struct role *const end = roles + ARRAY_SIZE(roles);
 
 static void put_address(int fd, const char *what, const struct ip *ip,
 			__u16 port)
@@ -238,7 +239,7 @@ static struct timer look_again;
 
 static void on_hosts(struct watch *w, uint32_t events)
 {
-	char buf[4096] __attribute__((aligned(alignof(struct inotify_event))));
+	char buf[4096] __aligned(alignof(struct inotify_event));
 	const struct inotify_event *e;
 	uint32_t what = 0;
 	ssize_t n, i;
@@ -376,7 +377,7 @@ void shadowsocks_init(void)
  * to; no memory, no environment. The program shuts itself in once it listens, see
  * src/ss/confine.c.
  */
-static void __attribute__((noreturn)) become(const struct role *r, int self)
+static void __noreturn become(const struct role *r, int self)
 {
 	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
 						 0 };

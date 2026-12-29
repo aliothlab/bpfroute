@@ -196,6 +196,7 @@ static void fake_free(void *p)
 #define reallocarray fake_reallocarray
 #define free fake_free
 #include "../../src/records.c"
+#include "../../src/lib/compiler.h"
 #undef calloc
 #undef reallocarray
 #undef free
@@ -258,7 +259,7 @@ static void start(void)
 {
 	size_t i;
 
-	for (i = 0; i < sizeof(memory) / sizeof(*memory); i++) {
+	for (i = 0; i < ARRAY_SIZE(memory); i++) {
 		free(memory[i]);
 		memory[i] = NULL;
 	}
@@ -741,7 +742,7 @@ static void at_random(int steps)
 			restart();
 			break;
 		}
-		q = &who[random() % (sizeof(who) / sizeof(*who))];
+		q = &who[random() % ARRAY_SIZE(who)];
 		addr = random() % ADDRESSES;
 		length = (1 + random() % LENGTHS) * LETTERS;
 		memset(name, 'x', length);

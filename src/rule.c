@@ -15,6 +15,7 @@
 #include "lex.h"
 #include "rule.h"
 #include "value.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 #define RULE_TEXT 120
@@ -237,7 +238,7 @@ static bool unit_name(const char *v)
 	static const char *const ends[] = { ".service", ".scope", ".slice" };
 	size_t len = strlen(v), end, i;
 
-	for (i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(ends); i++) {
 		end = strlen(ends[i]);
 		if (len > end && !strcmp(v + len - end, ends[i]))
 			return true;

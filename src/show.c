@@ -27,6 +27,7 @@
 #include "show.h"
 #include "stats.h"
 #include "bpf/stats.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 /* From here on nothing counts that was recorded or that the relay kept. */
@@ -106,8 +107,7 @@ static char **lines_add(struct lines *l)
 	return l->cells[l->n++];
 }
 
-static void __attribute__((format(printf, 2, 3))) cell(char **at,
-						       const char *fmt, ...)
+static void __printf(2, 3) cell(char **at, const char *fmt, ...)
 {
 	va_list ap;
 

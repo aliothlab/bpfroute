@@ -3,6 +3,7 @@
  * takes for an answer.
  */
 #include "../../src/dns.c"
+#include "../../src/lib/compiler.h"
 #include <stdio.h>
 
 static const struct conf given;
@@ -241,7 +242,7 @@ static void worth(void)
 	struct ip ip;
 	size_t i;
 
-	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		ip = (struct ip){ .a[2] = MAPPED };
 		if (!inet_pton(AF_INET, t[i].ip, &ip.a[3]))
 			inet_pton(AF_INET6, t[i].ip, &ip);
@@ -271,7 +272,7 @@ static void own_caches(void)
 	struct endpoint e;
 	size_t i;
 
-	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		e = (struct endpoint){ .ip.a[2] = MAPPED };
 		if (!inet_pton(AF_INET, t[i].ip, &e.ip.a[3]))
 			inet_pton(AF_INET6, t[i].ip, &e.ip);
@@ -312,7 +313,7 @@ static void turned_round(void)
 	int from, n;
 	size_t i;
 
-	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
 		n = sizes[i];
 		first = told(n, 0);
 		check("as many addresses as there are, up to six",

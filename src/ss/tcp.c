@@ -21,6 +21,7 @@
 #include "conf.h"
 #include "dns.h"
 #include "history.h"
+#include "lib/compiler.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -946,7 +947,7 @@ void tcp_init(void)
 	/* they stay, and only the kernel has the way to them: this is for the
 	 * leak sanitizer, and the compiler sees no use of it
 	 */
-	static struct listener *all __attribute__((used));
+	static struct listener *all __used;
 	struct listener *l;
 
 	timers_add(&strangers);

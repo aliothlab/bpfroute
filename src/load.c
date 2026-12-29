@@ -33,6 +33,7 @@
 #include "stats.h"
 #include "sweep.h"
 #include "units.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 #include "not_ready.skel.h"
 
@@ -73,13 +74,13 @@ static void exchange_maps(void)
 	pin_remove_dir(NEXT_DIR);
 	if (mkdir(NEXT_DIR, 0700))
 		die(NEXT_DIR ": %s", strerror(errno));
-	for (i = 0; i < sizeof(maps) / sizeof(maps[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(maps); i++) {
 		snprintf(path, sizeof(path), NEXT_DIR "/%s",
 			 bpf_map__name(maps[i]));
 		if (bpf_map__pin(maps[i], path))
 			die("%s: %s", path, strerror(errno));
 	}
-	for (i = 0; i < sizeof(progs) / sizeof(progs[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(progs); i++) {
 		snprintf(path, sizeof(path), NEXT_DIR "/%s",
 			 bpf_program__name(progs[i]));
 		if (bpf_program__pin(progs[i], path))
@@ -391,7 +392,7 @@ void prog_unload(void)
 	if (dir)
 		closedir(dir);
 	pr_info("detached %u links", n);
-	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(dirs); i++) {
 		pin_clear(dirs[i]);
 		rmdir(dirs[i]);
 	}

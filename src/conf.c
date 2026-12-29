@@ -21,6 +21,7 @@
 #include "lex.h"
 #include "rule.h"
 #include "value.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 /* where the kernel has its rule for the table main */
@@ -757,7 +758,7 @@ static void read_outbounds(void)
 
 	while (!closed()) {
 		check_name("outbound", OUT_NAME);
-		for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
+		for (i = 0; i < ARRAY_SIZE(reserved); i++)
 			if (is(reserved[i]))
 				fail("%s cannot name an outbound", lex.word);
 		if (conf_find_out(into, lex.word) >= 0)

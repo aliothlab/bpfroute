@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "../../src/address.h"
 #include "../../src/hosts.h"
+#include "../../src/lib/compiler.h"
 
 static char path[] = "/tmp/hosts-check.XXXXXX";
 static int failed;
@@ -92,7 +93,7 @@ int main(void)
 
 		/* an empty word stands for a byte of zero */
 		for (n = 0; n < sizeof(noise) - 16 && random() % 40;) {
-			k = random() % (sizeof(words) / sizeof(*words));
+			k = random() % ARRAY_SIZE(words);
 			strcpy(noise + n, words[k]);
 			n += *words[k] ? strlen(words[k]) : 1;
 		}

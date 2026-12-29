@@ -10,6 +10,7 @@
 #include "confine.h"
 #include "crypto.h"
 #include "dns.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 #include "neigh.h"
@@ -42,7 +43,7 @@ static void moved(struct watch *w, uint32_t events)
 	free(at);
 }
 
-static void __attribute__((noreturn)) usage(void)
+static void __noreturn usage(void)
 {
 	fputs("usage: shadowsocks -c FILE [-t | -p FD [-r FD] [-s FD]]\n"
 	      "       shadowsocks -V\n"

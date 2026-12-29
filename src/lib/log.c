@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "log.h"
+#include "lib/compiler.h"
 
 #define LIMIT_SECONDS 30
 #define LIMIT_LINES 3
@@ -68,8 +69,8 @@ static void put(int level, char *line, unsigned int missed)
 		more);
 }
 
-static void __attribute__((format(printf, 3, 0)))
-print(int level, unsigned int missed, const char *fmt, va_list ap)
+static __printf(3, 0) void print(int level, unsigned int missed,
+				 const char *fmt, va_list ap)
 {
 	char text[TEXT_MAX];
 	int err = errno;

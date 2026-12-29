@@ -36,6 +36,7 @@
 #include "records.h"
 #include "stats.h"
 #include "bpf/stats.h"
+#include "lib/compiler.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -766,8 +767,7 @@ static bool confine(void)
 		ALLOW(__NR_clock_gettime),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
 	};
-	static struct sock_fprog prog = { sizeof(filter) / sizeof(filter[0]),
-					  filter };
+	static struct sock_fprog prog = { ARRAY_SIZE(filter), filter };
 
 	return !prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
 }

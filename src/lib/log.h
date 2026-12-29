@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <syslog.h>
 #include <time.h>
+#include "compiler.h"
 
 /* As in the kernel's printk.h, a file defines pr_fmt() before its includes to
  * name its subsystem.
@@ -51,16 +52,13 @@ extern const char *const log_levels[];
 void log_init(const char *name, bool named_by_journal, int level);
 void log_set_level(int level);
 
-void log_line(int level, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+void __printf(2, 3) log_line(int level, const char *fmt, ...);
 /* Whether it was written. */
-bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
-	__attribute__((format(printf, 3, 4)));
-void log_die(const char *fmt, ...)
-	__attribute__((noreturn, format(printf, 1, 2)));
+bool __printf(3, 4) log_ratelimited(struct ratelimit *limit, int level,
+				    const char *fmt, ...);
+void __noreturn __printf(1, 2) log_die(const char *fmt, ...);
 
 /* Text of a library, of several lines. */
-void log_lines(int level, const char *fmt, va_list ap)
-	__attribute__((format(printf, 2, 0)));
+void __printf(2, 0) log_lines(int level, const char *fmt, va_list ap);
 
 #endif

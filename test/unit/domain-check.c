@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include "../../src/conf.h"
 #include "../../src/domain.h"
+#include "../../src/lib/compiler.h"
 
 #define SETS 3
 
@@ -107,8 +108,7 @@ int main(void)
 	srandom(1);
 	for (round = 0; round < 30 && !bad; round++) {
 		for (s = 0; s < SETS; s++) {
-			sizes[s] = some[random() %
-					(sizeof(some) / sizeof(some[0]))];
+			sizes[s] = some[random() % ARRAY_SIZE(some)];
 			lists[s] = calloc(sizes[s], sizeof(*lists[s]));
 			if (!lists[s])
 				abort();

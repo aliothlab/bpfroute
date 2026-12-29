@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <linux/types.h>
 #include "bpf/abi.h"
+#include "lib/compiler.h"
 
 #define WORD_MAX 256
 
@@ -39,8 +40,7 @@ extern struct lex {
 } lex;
 
 /* Ends the program, with the file and the line at hand before what is wrong. */
-void fail(const char *fmt, ...)
-	__attribute__((noreturn, format(printf, 1, 2)));
+void __noreturn __printf(1, 2) fail(const char *fmt, ...);
 
 /* from the first line of this text on */
 void lex_start(const char *path, const char *text);

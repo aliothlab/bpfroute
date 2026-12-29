@@ -25,6 +25,7 @@
 #include "sockets.h"
 #include "state.h"
 #include "sweep.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
@@ -43,8 +44,8 @@ const struct conf *conf;
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
  */
-__attribute__((format(printf, 2, 0))) static int
-libbpf_print(enum libbpf_print_level level, const char *fmt, va_list ap)
+static int __printf(2, 0)
+	libbpf_print(enum libbpf_print_level level, const char *fmt, va_list ap)
 {
 	if (level == LIBBPF_WARN)
 		log_lines(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);
@@ -116,7 +117,7 @@ static void watch_signals(void)
 		die("signalfd: %s", strerror(errno));
 }
 
-static void __attribute__((noreturn)) run(const char *config)
+static void __noreturn run(const char *config)
 {
 	static struct conf c;
 	struct utsname os;

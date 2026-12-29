@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/epoll.h>
+#include "compiler.h"
 
 /* A descriptor that is waited for as long as events is not 0. Level-triggered.
  */
@@ -28,7 +29,7 @@ struct timers {
 };
 
 void loop_init(void);
-void loop_run(void) __attribute__((noreturn));
+void __noreturn loop_run(void);
 /* One round, for the tests. */
 void loop_once(int64_t ms);
 

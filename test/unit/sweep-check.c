@@ -8,6 +8,7 @@
 #include <string.h>
 #include <bpf/bpf.h>
 #define pr_fmt(fmt) "sweep: " fmt
+#include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
 #include "../../src/entry.h"
@@ -249,7 +250,7 @@ static void lifetimes(void)
 	int young, old, going, ahead;
 	size_t i;
 
-	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		begin(t[i].table);
 		young = add(1, t[i].idle, t[i].proto, t[i].bits);
 		old = add(1, t[i].idle + 1, t[i].proto, t[i].bits);
@@ -305,7 +306,7 @@ static void silent(void)
 	int once = 0, k;
 	size_t i;
 
-	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		begin(t[i].table);
 		add(1, t[i].idle, t[i].proto, t[i].bits);
 		sweep(false);

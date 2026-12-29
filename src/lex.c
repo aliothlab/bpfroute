@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lex.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 struct lex lex;
@@ -150,8 +151,8 @@ void close_block(void)
 	end_line();
 }
 
-static void __attribute__((noreturn))
-unknown_key(const char *what, const struct key *keys, size_t n)
+static void __noreturn unknown_key(const char *what, const struct key *keys,
+				   size_t n)
 {
 	char names[WORD_MAX] = "";
 	size_t i, len = 0;

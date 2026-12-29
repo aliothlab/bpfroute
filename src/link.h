@@ -8,13 +8,14 @@
 
 #include <stdbool.h>
 #include <bpf/libbpf.h>
+#include "lib/compiler.h"
 
 enum { AT_CGROUP, AT_NETNS, AT_TCX, AT_LSM, AT_TRACE };
 
 /* false, with errno, only at AT_TCX: the interface may be gone */
-bool link_attach(struct bpf_program *prog, int how, int target, const char *fmt,
-		 ...) __attribute__((format(printf, 4, 5)));
-void link_detach(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+bool __printf(4, 5) link_attach(struct bpf_program *prog, int how, int target,
+				const char *fmt, ...);
+void __printf(1, 2) link_detach(const char *fmt, ...);
 /* by its path; the program is detached at once */
 void link_unpin(const char *path);
 /* Every place has its program: those of the configuration before that this one

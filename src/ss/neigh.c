@@ -8,6 +8,7 @@
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
 #include <sys/socket.h>
+#include "lib/compiler.h"
 #include "lib/log.h"
 #include "neigh.h"
 
@@ -21,7 +22,7 @@ struct message {
 		struct ndmsg neigh;
 	};
 	char attrs[1024];
-} __attribute__((aligned(NLMSG_ALIGNTO)));
+} __aligned(NLMSG_ALIGNTO);
 
 void neigh_init(void)
 {

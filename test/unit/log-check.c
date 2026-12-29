@@ -14,6 +14,7 @@ static int clock_now(clockid_t clock, struct timespec *ts)
 
 #define clock_gettime clock_now
 #define pr_fmt(fmt) "part: " fmt
+#include "../../src/lib/compiler.h"
 #include "../../src/lib/log.c"
 #include <sys/wait.h>
 
@@ -213,7 +214,7 @@ static void limits(void)
 	       written == 7 ? "<4>d\n<4>d\n<4>d\n" : "something else");
 }
 
-static void __attribute__((format(printf, 1, 2))) library(const char *fmt, ...)
+static void __printf(1, 2) library(const char *fmt, ...)
 {
 	va_list ap;
 
