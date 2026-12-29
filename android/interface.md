@@ -14,12 +14,13 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 `bpfroute app state`，一次；`bpfroute app state --follow`，先给现在的，之后每次变化给一行，标准输入关闭时退出。
 
 ```json
-{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
+{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
 ```
 
 | 字段 | 值 |
 | --- | --- |
 | `v` | 接口版本。破坏兼容时加一 |
+| `module` | `ok`；`restart` 装好了，重启手机后才由 init 启动；`disabled`、`removed` 在 KernelSU 里被停用、标记移除，现在照常，重启后不再有；`corrupt` 文件和打包时不同，重新安装 |
 | `run` | `off` 用户停止了；`starting`；`on`；`hold` 仅拦截；`bad` 配置有错，仍按上一份或保护状态运行；`down` 模块在 KernelSU 里被停用，或者 init 还不认识这个服务（刚装好、还没有重启手机） |
 | `net` | 有没有可用的 uplink。没有在运行时为 `null` |
 | `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。由真实流量得出，不定时探测；只在连续几条连接都没有回应、分不清是服务器还是目标的问题时，守护进程自己经服务器完成一次请求，没有回应才是 `silent`，一分钟至多一次，结果要等几秒 |
@@ -43,7 +44,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 
 ## 语言
 
-`bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。模块自己的界面用它；App 不用执行，`app state --follow` 结束时会做同样的检查。
+`bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。App 不用执行，`app state --follow` 结束时会做同样的检查。
 
 ## 出站
 
@@ -189,6 +190,26 @@ end
 
 - 有联网权限（`packages.list` 里有 3003 这个组）的全部软件包，`uid` 是主用户的。隐藏类的模块会让 App 自己查不到其中一些。
 - `path` 是它的 APK，任何应用都能读，名称和图标从里面取。来自 `cmd package list packages -f -U`，系统没有回答时为 `null`。
+
+## 安装和移除
+
+`/data/adb/ksud module install module.zip`，首次安装和更新都是它。不能安装时返回非 0，输出里有一行说明原因，原来的模块继续运行：
+
+```json
+{"t":"error","code":"kernel"}
+```
+
+| `code` | 原因 |
+| --- | --- |
+| `kernelsu` | 应用或内核里的 KernelSU 比 3.3.2 旧 |
+| `late-load` | KernelSU 是开机以后才加载的 |
+| `arch` | 不是 arm64 |
+| `corrupt` | 文件和打包时不同，多半是空间不够 |
+| `kernel` | 内核不接受程序 |
+| `config` | 新版本看不懂现在能用的配置 |
+
+- 更新立即生效。首次安装后，命令已经能用，`module` 是 `restart`、`run` 是 `down`，`app start` 返回 `down`；设置了服务器的，重启手机后自己启动。
+- `bpfroute app remove`：停止，删掉 App 写的配置，在 KernelSU 里标记移除。App 被卸载时，模块自己做同样的事。
 
 ## 没有 root 或模块时
 

@@ -92,13 +92,11 @@ git diff --stat $(git merge-base main android) android -- src
 
 ## 改给 App 的接口
 
-App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。0.1.0 发布以后，删掉或改变已有的，`v` 加一，两边一起改。
+模块放在 App 的安装包里，由 App 安装和更新。更新 App 之后、更新模块之前，两边的版本会有一会儿不同，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。0.1.0 发布以后，删掉或改变已有的，`v` 加一，两边一起改。
 
 ## 给人看的文字
 
-模块有三处给人看的文字，都有简体中文和英文：界面（`module/webroot/page.js`）、模块列表的说明（`shown.c`）、安装程序的提示（`module/customize.sh`）。用词和写法以 App 的术语表为准：代理、直连、仅局域网、拒绝，出站，已开启，和 sing-box、v2rayNG、Clash Meta、Android 设置的官方译法一致，不用口语。日志和命令行只有英文，和 `main` 一样。
-
-`node test/page.mjs` 在浏览器里检查界面，也检查三处的两种语言是否齐全、有没有不该用的词。加一句文字时，两种语言一起加。
+KernelSU 模块列表里的说明（`shown.c`、`module/customize.sh`）有简体中文和英文，其余给人看的文字都在 App 里，模块只给它 `code`。用词和写法以 App 的术语表为准：代理、直连、仅局域网、拒绝，出站，已开启，和 sing-box、v2rayNG、Clash Meta、Android 设置的官方译法一致，不用口语。日志和命令行只有英文，和 `main` 一样。
 
 ## 依赖 Android 的地方
 
@@ -122,5 +120,7 @@ Android 升级大版本时逐条对照新的源码：
 | 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
 | App 单独设置的语言由 `cmd locale get-app-locales` 给出 | `language.c` | `LocaleManagerShellCommand.java` |
 | 系统语言改变时写入 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |
+| App 不在 `packages.list` 里，也不在 `cmd package list packages -u` 里，就是被卸载了 | `remove.c` | `Settings.java`、`PackageManagerShellCommand.java` 的 `runListPackages()` |
+| 模块怎样安装、更新、标记移除 | `module/`、`service.c` 的 `service_module()`、`test/run.py` 的 `ksud_install()` | KernelSU 的 `installer.sh`、`module.rs`、`hot_install.rs` |
 | 已安装应用的列表，每行第 6 项是权限组，联网的是 3003 | `apps.c`、`packages.c` | `Settings.java` 的 `writePackageListLPrInternal()` |
 | `cmd package list packages -f -U` 每行的写法 | `packages.c` | `PackageManagerShellCommand.java` |

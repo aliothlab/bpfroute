@@ -50,10 +50,21 @@ bool service_exchange(void);
 enum wanted { WANT_ON, WANT_HOLD, WANT_OFF };
 enum wanted service_wanted(void);
 void service_want(enum wanted what);
+/* Nobody has said so. */
+void service_unwant(void);
 /* KernelSU has the module switched off, or init does not know the service since the
  * phone started.
  */
 bool service_down(void);
+/* What becomes of the module when the phone starts again, or what is wrong with it. */
+enum module_state {
+	MODULE_OK,
+	MODULE_RESTART, /* only then is it in use */
+	MODULE_DISABLED,
+	MODULE_REMOVED,
+	MODULE_CORRUPT, /* files are not as they were packed: service.sh */
+};
+enum module_state service_module(void);
 /* false if none ran; true once it has ended */
 bool service_stop(void);
 

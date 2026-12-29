@@ -34,6 +34,7 @@
 #include "names.h"
 #include "pin.h"
 #include "note.h"
+#include "remove.h"
 #include "service.h"
 #include "shown.h"
 #include "settings.h"
@@ -310,6 +311,15 @@ int main(int argc, char **argv)
 		app_renew();
 		if (!service_renew())
 			not_yet();
+	} else if (!strcmp(command, "try") && argc == 2) {
+		/* of customize.sh */
+		prog_try();
+	} else if (!strcmp(command, "orphan") && argc == 2) {
+		/* of boot-completed.sh, and of the daemon */
+		remove_orphan();
+	} else if (!strcmp(command, "forget") && argc == 2) {
+		/* of uninstall.sh */
+		remove_files();
 	} else if (!strcmp(command, "stat") && argc == 2) {
 		show_stat();
 	} else if (!strcmp(command, "flows") && argc == 2) {

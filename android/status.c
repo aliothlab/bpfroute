@@ -163,6 +163,7 @@ static const char *key_state(const struct facts *facts)
 
 struct state {
 	const char *run, *server, *key;
+	enum module_state module;
 	enum known net;
 	long long since;
 };
@@ -195,9 +196,17 @@ static void tell(const struct state *now)
 		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
 	};
 
+	static const char *const modules[] = {
+		[MODULE_OK] = "ok",
+		[MODULE_RESTART] = "restart",
+		[MODULE_DISABLED] = "disabled",
+		[MODULE_REMOVED] = "removed",
+		[MODULE_CORRUPT] = "corrupt",
+	};
+
 	printf("{\"t\":\"state\",\"v\":1,\"version\":\"" VERSION
-	       "\",\"run\":\"%s\",\"net\":%s,\"server\":",
-	       now->run, known[now->net]);
+	       "\",\"module\":\"%s\",\"run\":\"%s\",\"net\":%s,\"server\":",
+	       modules[now->module], now->run, known[now->net]);
 	app_string(now->server);
 	fputs(",\"key\":", stdout);
 	app_string(now->key);
@@ -215,16 +224,16 @@ void show_state(bool follow)
 
 	do {
 		facts = facts_now();
-		now = (struct state){ .run = run_state(service_wanted(),
-						       facts) };
+		now = (struct state){ .run = run_state(service_wanted(), facts),
+				      .module = service_module() };
 		on = strcmp(now.run, "off") && strcmp(now.run, "down");
 		now.key = key_state(facts);
 		now.server = on ? server_state(facts) : NULL;
 		now.net = on ? has_network() : UNKNOWN;
 		now.since = on ? prog_since() : 0;
-		if (!same(was.run, now.run) || !same(was.key, now.key) ||
-		    !same(was.server, now.server) || was.net != now.net ||
-		    was.since != now.since)
+		if (!same(was.run, now.run) || was.module != now.module ||
+		    !same(was.key, now.key) || !same(was.server, now.server) ||
+		    was.net != now.net || was.since != now.since)
 			tell(&now);
 		was = now;
 		troubles_show(on);

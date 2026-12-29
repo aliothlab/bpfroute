@@ -87,7 +87,7 @@ $(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 	@mkdir -p $(OUT)
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
 
-# what the app of KernelSU installs
+# what app/ has in it and gives to KernelSU
 module: all
 	rm -rf $(OUT)/module
 	mkdir -p $(OUT)/module/bin
@@ -96,9 +96,10 @@ module: all
 	$(STRIP) -s -o $(OUT)/module/bin/resolve $(OUT)/resolve
 	sed 's/@VERSION@/$(VERSION)/; s/@CODE@/$(shell git rev-list --count HEAD)/' \
 		module/module.prop.in > $(OUT)/module/module.prop
-	cp -r module/*.sh module/initrc module/webroot $(OUT)/module/
-	rm -f $(OUT)/bpfroute-$(VERSION).zip
-	cd $(OUT)/module && zip -qrX ../bpfroute-$(VERSION).zip .
+	cp -r module/*.sh module/initrc $(OUT)/module/
+	cd $(OUT)/module && sha256sum bin/* initrc/* $(notdir $(filter-out %/customize.sh,$(wildcard module/*.sh))) > sha256sums
+	rm -f $(OUT)/module.zip
+	cd $(OUT)/module && zip -qrX ../module.zip .
 
 # what test/run.py needs besides the module
 test: module $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o

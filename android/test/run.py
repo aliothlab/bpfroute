@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """What the phone does, by the numbers of android/test-plan.md, on the kernel of
-a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]"""
-import itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback
+a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]. module.zip and
+the installer.sh of KernelSU (userspace/ksud/src/) are beside it."""
+import hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import world
 from world import *
@@ -59,6 +60,7 @@ com.tencent.mm 10124 0 /data/user/0/x default none 0 1
 com.example.second 10125 0 /data/user/0/x default none 0 1
 com.example.refused 10126 0 /data/user/0/x default none 0 1
 com.android.phone 1001 0 /data/user/0/x default:privapp none 0 1
+io.github.aliothlab.approuting 10140 0 /data/user/0/x default none 0 1
 """
 cases, results = [], []
 me = lambda f, name=UP: NETS[name]["me"][f]
@@ -919,30 +921,144 @@ def broken(f):
         write(HOME + "/bpfroute.conf", was)
 
 
+LIVE, STAGED, TRASH = MODULE, "/data/adb/modules_update/bpfroute", "/data/adb/ksu/hot_install_trash"
+PACKED, INSTALLER = "/test/module.zip", "/test/installer.sh"
+
+
+def packed(name, sums=True, **files):
+    """The module, but with these files in the place of its own. sums: also of them."""
+    path = f"/run/{name}.zip"
+    with zipfile.ZipFile(PACKED) as old, zipfile.ZipFile(path, "w") as new:
+        texts = {n: old.read(n) for n in old.namelist() if not n.endswith("/")}
+        texts.update({n.replace("bin_", "bin/"): v for n, v in files.items()})
+        if sums:
+            listed = [l.split("  ")[1] for l in texts["sha256sums"].decode().splitlines()]
+            texts["sha256sums"] = "".join(f"{hashlib.sha256(texts[n]).hexdigest()}  {n}\n" for n in listed).encode()
+        for n, v in texts.items():
+            new.writestr(n, v)
+    return path
+
+
+def ksud_install(path=PACKED, ksud=32767, kernel=32767, abi="arm64-v8a", **env):
+    """ksud module install, after module.rs and hot_install.rs of KernelSU 3.3.2, with its own
+    installer.sh: whether it worked, what the module has said of it, and whether it is used at
+    once."""
+    write("/run/bb/getprop", f'#!/bin/busybox sh\n[ "$1" = ro.product.cpu.abi ] && echo {abi}\nexit 0\n', 0o755)
+    shutil.rmtree(STAGED, ignore_errors=True)
+    os.makedirs(STAGED)
+    with zipfile.ZipFile(path) as z:
+        z.extractall(STAGED)
+    env = {**os.environ, "BOOTMODE": "true", "ASH_STANDALONE": "1", "KSU": "true", "KSU_KERNEL_VER_CODE": str(kernel), "KSU_VER_CODE": str(ksud), "KSU_MODULE": "bpfroute",
+           "OUTFD": "1", "ZIPFILE": path, "PATH": "/run/bb:" + os.environ["PATH"], **env}
+    p = subprocess.run(["busybox", "sh", "-c", open(INSTALLER).read() + "\ninstall_module\nexit 0\n"], capture_output=True, text=True, env=env, cwd="/")
+    said = [json.loads(l)["code"] for l in p.stdout.splitlines() if l.startswith("{")]
+    if p.returncode:
+        return False, said, None
+    marker = STAGED + "/.ksu_hot_install"
+    if not os.path.exists(marker):
+        os.makedirs(LIVE, exist_ok=True)
+        shutil.copy(STAGED + "/module.prop", LIVE)
+        write(LIVE + "/update", "")
+        return True, said, False
+    script = open(marker).read().strip()
+    os.unlink(marker)
+    os.makedirs(TRASH, exist_ok=True)
+    if os.path.exists(LIVE):
+        os.rename(LIVE, f"{TRASH}/bpfroute.{time.time_ns()}")
+    os.rename(STAGED, LIVE)
+    subprocess.run(["busybox", "sh", f"{LIVE}/{script}"], timeout=30, env=env)
+    return True, said, True
+
+
+def restarted():
+    """What KernelSU does when the phone starts, as far as this module goes."""
+    if os.path.exists(STAGED):
+        shutil.rmtree(LIVE, ignore_errors=True)
+        os.rename(STAGED, LIVE)
+    shutil.rmtree(TRASH, ignore_errors=True)
+    # what a start has another one of is the number in it
+    if os.path.exists(HOME + "/run/unknown"):
+        write(HOME + "/run/unknown", "of the start before\n")
+    return subprocess.run(["busybox", "sh", LIVE + "/service.sh"], capture_output=True, text=True)
+
+
+def pins():
+    return {os.path.join(d, n) for d, _, names in os.walk("/sys/fs/bpf") for n in names}
+
+
+def tree(path):
+    return {os.path.join(d, n): open(os.path.join(d, n), "rb").read() for d, _, names in os.walk(path) for n in names}
+
+
 @case("K8")
 def installed_by():
-    """What customize.sh says to the installer of KernelSU."""
-    write("/run/bin/getprop", '#!/bin/sh\n[ "$1" = init.svc.bpfroute ] && cat /run/svc 2> /dev/null\n', 0o755)
-    new = "/run/new"
-    sh(f"rm -rf {new}; cp -r {MODULE} {new}")
-
-    def install(ksud=32767, kernel=32767, late="", svc="running"):
-        write("/run/svc", svc)
-        script = f'ui_print() {{ echo "$1"; }}; set_perm_recursive() {{ :; }}; abort() {{ echo "$1"; exit 1; }}; KSU=true ARCH=arm64 MODPATH={new} KSU_LATE_LOAD={late} KSU_VER_CODE={ksud} KSU_KERNEL_VER_CODE={kernel}; . {new}/customize.sh; echo "hot=$MODULE_HOT_INSTALL_REQUEST"'
-        return subprocess.run(["busybox", "sh", "-c", script], capture_output=True, text=True, env={**os.environ, "PATH": "/run/bin:" + os.environ["PATH"]}).stdout
-    ok("K8", "a KernelSU without what this needs is named", all("3.3.2" in install(*v) and "hot=" not in install(*v) for v in ((32766, 32767), (32767, 32766))))
-    ok("K8", "so is one that comes after the start", "Late-load" in install(late="1"))
-    ok("K8", "an update is used at once", install().endswith("hot=true\n"), install())
-    ok("K8", "the first one from the next start on", install(svc="").endswith("Restart your device to finish installing\nhot=\n"), install(svc=""))
-    with open(new + "/initrc/bpfroute.rc", "a") as f:
-        f.write("    oneshot\n")
-    ok("K8", "so is one that init has to be told something else for", install().endswith("Restart your device to finish installing\nhot=\n"), install())
-    choose("zh-CN")
-    said = install(svc=""), install(late="1"), install(ksud=32766)
-    ok("K8", "all of that in Chinese, if that is the language", said[0].endswith("重启设备后生效\nhot=\n") and "不支持延迟加载模式" in said[1] and "需要 KernelSU 3.3.2 或更高版本" in said[2], said)
-    ok("K8", "and what stands with it until it runs", "description=在内核中按应用、域名和地址分流\n" in open(new + "/module.prop").read())
-    ok("K8", "with a mistake in the file it says so", "配置文件有误" not in said[0] and "配置文件有误" in broken(install))
+    """What is not taken, and that nothing has changed by it."""
+    usable()
+    stays, proxied, old, files, pinned = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4]), parts(), tree(LIVE), pins()
+    dies = lambda *words: b'#!/bin/busybox sh\ncase "$1" in ' + "|".join(words).encode() + b") exit 1;; esac\n"
+    no_kernel, no_conf = packed("kernel", bin_bpfroute=dies("try")), packed("config", bin_bpfroute=dies("check"))
+    broken_zip = packed("corrupt", bin_resolve=b"\0" * 4096, sums=False)
+    for what, want, how in (("the program ksud is too old", "kernelsu", {"ksud": 32766}), ("KernelSU in the kernel is too old", "kernelsu", {"kernel": 32766}),
+                            ("KernelSU has come after the start", "late-load", {"KSU_LATE_LOAD": "1"}), ("another processor", "arch", {"abi": "x86_64"}),
+                            ("a file is not as it was packed", "corrupt", {"path": broken_zip}), ("the kernel does not take the programs", "kernel", {"path": no_kernel}),
+                            ("it does not understand the configuration", "config", {"path": no_conf})):
+        r = ksud_install(**how)
+        ok("K8", f"{what}: refused, with the word for it", r == (False, [want], None), r)
+        ok("K8", f"{what}: nothing has changed", tree(LIVE) == files and parts() == old and stays.alive() and proxied.alive() and not os.path.exists(STAGED), (old, parts()))
+    r = bpfroute("try")
+    ok("K8", "nothing of the programs that were tried is left", r[0] == 0 and pins() == pinned, (r, pins()))
+    r = broken(ksud_install)
+    ok("K8", "a configuration that was wrong before is no reason", r == (True, [], True), r)
+    # what it says of itself until it runs
+    for tags, want in (("zh-CN", "在内核中按应用、域名和地址分流"), ("en-US", "Routes by app, domain, and address in the kernel")):
+        choose(tags)
+        r = ksud_install()
+        ok("K8", f"it is described in the language of the app: {tags}", r[0] and f"description={want}\n" in open(LIVE + "/module.prop").read(), r)
     choose(None)
+    usable()
+    old = parts()
+    r = ksud_install(packed("init", **{"initrc/bpfroute.rc": open(LIVE + "/initrc/bpfroute.rc", "rb").read() + b"    oneshot\n"}))
+    ok("K8", "one that init has to be told something else for waits for the next start", r == (True, [], False) and parts() == old and state()["module"] == "restart" and state()["run"] == "on", (r, state()))
+    shutil.rmtree(STAGED)
+    os.unlink(LIVE + "/update")
+
+
+@case("K16")
+def first_module():
+    """The app installs it, and everything can be set before the phone starts again."""
+    clean()
+    app_there()
+    shutil.rmtree(LIVE)
+    shutil.rmtree(HOME + "/run")
+    r = ksud_install()
+    s = state()
+    ok("K16", "it is there, and waits for the next start", r == (True, [], True) and (s["module"], s["run"]) == ("restart", "down"), (r, s))
+    r = asked("server", "set", input=server_is()), routes("direct com.tencent.mm@0"), asked("options", "set", input=lines_of("lan on"))
+    ok("K16", "a server, where apps go and the options can be set", r == ((0, []),) * 3, r)
+    r = asked("start")
+    ok("K16", "it is not started without init, which would not look after it", code(r) == "down" and not left() and state()["module"] == "restart", (r, left()))
+    r = ksud_install()
+    ok("K16", "another one before that changes nothing of it", r == (True, [], True) and state()["module"] == "restart" and not left(), (r, state()))
+    new_log()
+    r = restarted()
+    ok("K16", "with the next start it is on, by itself", r.returncode == 0 and usable() and (state()["module"], state()["run"]) == ("ok", "on"), (r, state()))
+    ok("K16", "as it was set", direct(4, app(WECHAT, tcp, WEB[4])) and asked("options")[1][0]["lan"] is True)
+    for mark, want in (("disable", "disabled"), ("remove", "removed")):
+        write(f"{LIVE}/{mark}", "")
+        s = state()
+        os.unlink(f"{LIVE}/{mark}")
+        ok("K16", f"switched off or removed in KernelSU, it says so and goes on: {want}", (s["module"], s["run"]) == (want, "on"), s)
+    # what there was of an update when the phone lost its power
+    good = open(LIVE + "/bin/resolve", "rb").read()
+    write(LIVE + "/bin/resolve", "")
+    r = restarted()
+    ok("K16", "a file is not as it was packed: that is found when the phone starts", state()["module"] == "corrupt", (r, state()))
+    r = ksud_install()
+    ok("K16", "installed again it is whole", r == (True, [], True) and open(LIVE + "/bin/resolve", "rb").read() == good and wait_for("ok", lambda: state()["module"] == "ok") and usable(), (r, state()))
+    r = restarted()
+    ok("K16", "and stays so", state()["module"] == "ok", (r, state()))
+    clean(CONF)
+    start()
 
 
 def count_failed(n):
@@ -964,7 +1080,6 @@ def updated():
     stays, old, was = Held(WECHAT, WEB[4]), parts(), log()
     ok("K9", "a count is there", stat()["relay_failed"] == 528, stat())
     cap.packets()
-    sh(f"cp -r {MODULE} /run/update; mkdir -p /run/trash; mv {MODULE} /run/trash/; mv /run/update {MODULE}")
     got, over = [], threading.Event()
 
     def goes_on():
@@ -972,8 +1087,8 @@ def updated():
             got.append(app(PROXIED, tcp, WEB[4], 443, 5, 2))
     asking = threading.Thread(target=goes_on)
     asking.start()
-    p = subprocess.run(["busybox", "sh", MODULE + "/hotinstall.sh"], capture_output=True, text=True)
-    ok("K9", "all three are of the new one", p.returncode == 0 and wait_for("the new ones", lambda: 0 not in parts() and not set(parts()) & set(old)) and
+    p = ksud_install()
+    ok("K9", "all three are of the new one", p == (True, [], True) and wait_for("the new ones", lambda: 0 not in parts() and not set(parts()) & set(old)) and
        all(os.readlink(f"/proc/{pid}/exe").startswith(MODULE) for pid in parts()), (p, old, parts(), log()[-1500:]))
     ok("K9", "and work", usable())
     over.set()
@@ -982,8 +1097,6 @@ def updated():
     ok("K9", "what is direct has gone on", stays.alive())
     ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counts of the version before: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
     ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
-    # it is the same version as before
-    sh("rm -rf /run/trash")
 
 
 def ctl(what):
@@ -1018,21 +1131,21 @@ def given_up():
 
 
 @case("K11")
-def page_of_the_module():
-    """What webroot/page.js runs, as the app of KernelSU does: in a root shell that ends."""
+def from_a_shell():
+    """What the app runs: in a root shell that ends."""
     def does(command):
         return subprocess.run(["busybox", "sh", "-c", f"{BPFROUTE} {command} </dev/null"], capture_output=True, text=True)
     usable()
-    ok("K11", "there is a page and no button that does something at once", os.path.exists(MODULE + "/webroot/index.html") and not os.path.exists(MODULE + "/action.sh"))
+    ok("K11", "in KernelSU there is no page and no button besides the app", not os.path.exists(MODULE + "/webroot") and not os.path.exists(MODULE + "/action.sh"))
     old, stays = parts(), Held(PROXIED, WEB[4])
-    said = [does("app state"), does("app language")]
-    ok("K11", "to look at it changes nothing", [r.returncode for r in said] == [0, 0] and [json.loads(l)["t"] for l in said[0].stdout.splitlines()] == ["state", "troubles"] and json.loads(said[0].stdout.splitlines()[0])["run"] == "on" and parts() == old and stays.alive(), said)
+    said = does("app state")
+    ok("K11", "to look at it changes nothing", said.returncode == 0 and [json.loads(l)["t"] for l in said.stdout.splitlines()] == ["state", "troubles"] and json.loads(said.stdout.splitlines()[0])["run"] == "on" and parts() == old and stays.alive(), said)
     r = does("app stop")
-    ok("K11", "off by one press", r.returncode == 0 and not left() and state()["run"] == "off", (r, left()))
+    ok("K11", "off by one command", r.returncode == 0 and not left() and state()["run"] == "off", (r, left()))
     r = does("app start")
     ok("K11", "and on again, which outlives the shell", r.returncode == 0 and state()["run"] == "on" and usable(), r)
     r = broken(lambda: does("check"))
-    ok("K11", "what is wrong with the configuration it can show", r.returncode and "nonsense" in r.stderr, r)
+    ok("K11", "what is wrong with the configuration can be shown", r.returncode and "nonsense" in r.stderr, r)
 
 
 @case("K12")
@@ -1856,7 +1969,7 @@ def first_time():
     clean()
     app_there()
     s = state()
-    ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "run", "net", "server", "key", "since")] == ["state", 1, "off", None, None, None, None], s)
+    ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "module", "run", "net", "server", "key", "since")] == ["state", 1, "ok", "off", None, None, None, None], s)
     ok("G1", "there is no server to show, no rule and no app", asked("server") == (0, [{"t": "server", "host": None, "dns": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
        and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": []}]))
     ok("G1", "it cannot start", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(asked("server", "adopt")) == "no-server")
@@ -2560,16 +2673,97 @@ def commands():
     ok("L1", "nor is there a line of it", not lines, lines)
 
 
+def listed_by_cmd(*names, status=0):
+    """cmd package list packages -u: PackageManagerShellCommand.java."""
+    lines = "\n".join(f"package:{n}" for n in names)
+    write("/system/bin/cmd", f"""#!/bin/busybox sh
+[ "$*" = "package list packages -u" ] && [ -p /proc/self/fd/1 ] || exit 1
+echo "{lines}"
+exit {status}
+""", 0o755)
+
+
+APP = "io.github.aliothlab.approuting"
+NO_APP = "".join(l + "\n" for l in LIST.splitlines() if APP not in l)
+
+
+@case("S11")
+def app_removed():
+    """The module comes with the app and goes with it, but only if that is sure."""
+    ksud = "/data/adb/ksud"
+    write(ksud, f'#!/bin/busybox sh\n[ "$*" = "module uninstall bpfroute" ] && busybox touch {MODULE}/remove\nexit 0\n', 0o755)
+    ok("S11", "it runs", managed())
+    old, marked = parts(), lambda: os.path.exists(MODULE + "/remove")
+    stays = Held(PROXIED, WEB[4])
+    same = lambda: parts() == old and stays.alive() and not marked() and usable()
+
+    def without(text, seconds):
+        """The list is another one for so long."""
+        write(PACKAGES + ".new", text, 0o640)
+        os.rename(PACKAGES + ".new", PACKAGES)
+        time.sleep(seconds)
+    listed_by_cmd("android", "com.example.app")
+    without(NO_APP, 2)
+    without(LIST, 7)
+    ok("S11", "an update takes it out of the list for a while: it goes on", same(), (old, parts(), log()[-1500:]))
+    for what, how in (("the system still has it", lambda: listed_by_cmd("android", APP)), ("the system does not answer", lambda: os.unlink("/system/bin/cmd")),
+                      ("the system has no answer", lambda: listed_by_cmd("", status=1)), ("another app has a longer name", lambda: listed_by_cmd("android", APP + ".more", APP))):
+        how()
+        without(NO_APP, 7)
+        ok("S11", f"{what}: it goes on", same(), (old, parts(), log()[-1500:]))
+        without(LIST, 0.5)
+    listed_by_cmd("android", "com.example.app")
+    without("", 7)
+    ok("S11", "a list with nothing in it says nothing", same(), (old, parts(), log()[-1500:]))
+    without(LIST, 0.5)
+    shutil.rmtree("/data/user/0")
+    listed_by_cmd("android", APP + ".more")
+    cap.packets()
+    without(NO_APP, 0)
+    got = app(PROXIED, tcp, WEB[4], 443, 5, 1)
+    ok("S11", "until that is sure nothing goes outside", by_proxy(4, got) or got.startswith("error") and not cap.packets(WEB[4]), got)
+    ok("S11", "gone for good: it ends, and KernelSU is told to remove the module", wait_for("the end", lambda: marked() and not left(), 20), (left(), log()[-1500:]))
+    ok("S11", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
+    ok("S11", "nothing that the app has written is left", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
+    ok("S11", "the log says why", "the app is not installed any more" in log() and "stopped, every app is direct" in log(), log()[-1500:])
+    os.unlink(MODULE + "/remove")
+    finished = lambda: subprocess.run(["busybox", "sh", MODULE + "/boot-completed.sh"], capture_output=True, text=True)
+    r = finished()
+    ok("S11", "removed while nothing ran: found when the phone starts", marked(), r)
+    os.unlink(MODULE + "/remove")
+    start(CONF)
+    usable()
+    old = parts()
+    r = finished()
+    ok("S11", "with a configuration and a key that the user has written it goes on", not marked() and parts() == old and usable(), (r, old, parts()))
+    without(LIST, 0)
+    ok("S11", "removed by the app itself", managed() and asked("remove") == (0, []) and marked() and not left() and sorted(os.listdir(HOME)) == ["run", "vps.key"], (left(), os.listdir(HOME)))
+    os.unlink(MODULE + "/remove")
+    os.unlink("/system/bin/cmd")
+    os.unlink(ksud)
+    clean(CONF)
+    start()
+
+
 @case("S8")
 def removed():
     write("/data/adb/ksu/bin/bpfroute", "")
-    p = subprocess.run(["busybox", "sh", MODULE + "/uninstall.sh"], capture_output=True, text=True)
+    uninstall = lambda: subprocess.run(["busybox", "sh", MODULE + "/uninstall.sh"], capture_output=True, text=True)
+    p = uninstall()
     ok("S8", "nothing of it is left", p.returncode == 0 and not left() and not os.path.exists(HOME + "/run") and not os.path.exists("/data/adb/ksu/bin/bpfroute"), (p, left()))
     ok("S8", "but what the user has written", sorted(os.listdir(HOME)) == ["bpfroute.conf", "vps.key"], os.listdir(HOME))
     ok("S8", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
+    ok("S8", "it runs", managed())
+    os.unlink(HOME + "/vps.key")
+    p = uninstall()
+    ok("S8", "of what the app has written nothing is", p.returncode == 0 and not left() and not os.path.exists(HOME), (p, left(), os.path.exists(HOME) and os.listdir(HOME)))
 
 
 def main():
+    # the shell of KernelSU has all of them built in
+    os.makedirs("/run/bb")
+    for name in subprocess.run(["busybox", "--list"], capture_output=True, text=True).stdout.split():
+        os.symlink(shutil.which("busybox"), "/run/bb/" + name)
     os.makedirs("/data/system", exist_ok=True)
     write(PACKAGES, LIST, 0o640)
     write(HOME + "/vps.key", KEY + "\n")

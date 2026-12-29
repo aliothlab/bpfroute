@@ -48,8 +48,12 @@
 #define READY_LOCK RUN_DIR "/ready"
 /* a word, or it is not there and this is to run */
 #define WANTED CONF_DIR "/wanted"
-/* since when init did not know the service: the start of the phone, by its number */
+/* since when init did not know the service: the start of the phone, by its number.
+ * module/customize.sh writes it for the first module.
+ */
 #define UNKNOWN RUN_DIR "/unknown"
+/* module/service.sh has found it so */
+#define CORRUPT RUN_DIR "/corrupt"
 #define BOOT_ID "/proc/sys/kernel/random/boot_id"
 /* seconds that a new configuration may take, with the check of the kernel's */
 #define READY_WITHIN 30
@@ -502,15 +506,42 @@ void service_want(enum wanted what)
 		write_line(WANTED, wanted_words[what]);
 }
 
-bool service_down(void)
+void service_unwant(void)
+{
+	unlink(WANTED);
+}
+
+static bool unknown_to_init(void)
 {
 	char now[40], since[40];
 
-	if (service_pid())
-		return false;
 	read_line(BOOT_ID, now, sizeof(now));
 	read_line(UNKNOWN, since, sizeof(since));
-	return !strcmp(now, since) || !access(MODULE_DIR "/disable", F_OK);
+	return !strcmp(now, since);
+}
+
+/* the marks that KernelSU has for a module: defs.rs */
+#define MARK_UPDATE MODULE_DIR "/update"
+#define MARK_DISABLE MODULE_DIR "/disable"
+#define MARK_REMOVE MODULE_DIR "/remove"
+
+bool service_down(void)
+{
+	return !service_pid() &&
+	       (unknown_to_init() || !access(MARK_DISABLE, F_OK));
+}
+
+enum module_state service_module(void)
+{
+	if (!access(MARK_REMOVE, F_OK))
+		return MODULE_REMOVED;
+	if (!access(MARK_DISABLE, F_OK))
+		return MODULE_DISABLED;
+	if (!access(CORRUPT, F_OK))
+		return MODULE_CORRUPT;
+	if (!access(MARK_UPDATE, F_OK) || (!service_pid() && unknown_to_init()))
+		return MODULE_RESTART;
+	return MODULE_OK;
 }
 
 /* Whether another process than this one is what this file is held by, within

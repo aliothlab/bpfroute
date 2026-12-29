@@ -18,6 +18,7 @@
 #include "connections.h"
 #include "map.h"
 #include "publish.h"
+#include "remove.h"
 #include "value.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
@@ -289,8 +290,10 @@ static void on_packages(struct watch *w, uint32_t events)
 			changed |= e->mask & IN_Q_OVERFLOW ||
 				   (e->len && !strcmp(e->name, PACKAGES));
 		}
-	if (changed)
-		read_packages();
+	if (!changed)
+		return;
+	read_packages();
+	remove_look();
 }
 
 void apps_start(void)
@@ -299,15 +302,14 @@ void apps_start(void)
 
 	if (!read_lists())
 		die("failed to read the lists of apps");
-	if (conf->napps || conf->napp_sets) {
-		packages.fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-		if (packages.fd < 0 ||
-		    inotify_add_watch(packages.fd, PACKAGES_DIR,
-				      IN_CLOSE_WRITE | IN_MOVED_TO) < 0 ||
-		    !watch_set(&packages, EPOLLIN))
-			die("inotify: " PACKAGES_DIR ": %s", strerror(errno));
-	}
+	packages.fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+	if (packages.fd < 0 ||
+	    inotify_add_watch(packages.fd, PACKAGES_DIR,
+			      IN_CLOSE_WRITE | IN_MOVED_TO) < 0 ||
+	    !watch_set(&packages, EPOLLIN))
+		die("inotify: " PACKAGES_DIR ": %s", strerror(errno));
 	read_packages();
+	remove_look();
 }
 
 /* The packages that have the number of one, among all. */

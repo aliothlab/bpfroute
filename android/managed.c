@@ -202,6 +202,19 @@ bool managed_before(const struct conf *c, const char *text)
 	       (shaped(c, shape_180) && !has(text, FORMAT, NULL));
 }
 
+bool managed_written(const char *path)
+{
+	char line[256];
+	FILE *f = fopen(path, "re");
+	bool written = f && fgets(line, sizeof(line), f) &&
+		       (is_line(line, FORMAT "\n") ||
+			is_line(line, FORMAT_BEFORE "\n"));
+
+	if (f)
+		fclose(f);
+	return written;
+}
+
 bool managed_lan(const struct conf *c)
 {
 	int i, set;

@@ -27,6 +27,7 @@
 #include "managed.h"
 #include "note.h"
 #include "parse.h"
+#include "remove.h"
 #include "replace.h"
 #include "rules.h"
 #include "service.h"
@@ -200,11 +201,6 @@ static char *text_now(void)
 	fclose(f);
 	return text;
 }
-
-/* What the user has chosen for all apps. As long as there is no configuration to say it
- * a file does: where that goes which no list has, and "lan" if that is open.
- */
-#define DEFAULT_PATH CONF_DIR "/default"
 
 struct common {
 	bool proxy, lan;
@@ -810,7 +806,7 @@ static void state_follow(void)
 	shown_language();
 }
 
-/* for the page of the module; and the list of modules should have the same */
+/* and the list of modules should have the same */
 static void show_language(void)
 {
 	printf("{\"t\":\"language\",\"tag\":\"%s\"}\n",
@@ -840,6 +836,7 @@ void app_command(char **argv)
 		{ { "start" }, start, "app start" },
 		{ { "stop" }, stop, "app stop" },
 		{ { "hold" }, hold, "app hold" },
+		{ { "remove" }, remove_module, "app remove" },
 		{ { "rules" }, show_rules, NULL },
 		{ { "packages" }, show_packages, NULL },
 		{ { "flows", "--follow" }, show_app_flows, NULL },

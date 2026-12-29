@@ -11,6 +11,8 @@
 
 /* Ends the program with a word of what is missing if this kernel cannot run it. */
 void prog_check_kernel(void);
+/* The same, and if it does not take the programs. Nothing of them stays. */
+void prog_try(void);
 /* whether programs of a run before decide now */
 bool prog_attached(void);
 /* The same, also of another version of this program. */

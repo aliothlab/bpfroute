@@ -12,19 +12,19 @@
 
 ## 安装
 
-在 KernelSU 应用中选择模块的 zip 文件安装，或者在电脑上执行：
+只装“分流”App 一个安装包，模块在它里面。在 KernelSU 里授予它超级用户权限，它就安装模块；首次安装后重启一次手机，此前已经可以设置服务器和每个应用的出站。
+
+更新 App 时模块一起更新，立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直连。新版本先核对文件、在内核里试加载、检查配置，有一样不行就不安装，原来的继续运行。
+
+卸载 App 时，模块停止分流，删掉 App 写的配置，下次重启手机时由 KernelSU 移除。手写并用自己密钥的配置不受影响。
+
+不用 App 时，也可以自己安装模块。没有配置文件时不会启动；`/data/adb/bpfroute/bpfroute.conf` 存在时，随手机启动：
 
 ```bash
-adb push bpfroute-VERSION.zip /data/local/tmp/
-adb shell su -c 'ksud module install /data/local/tmp/bpfroute-VERSION.zip'
+adb push module.zip /data/local/tmp/
+adb shell su -c 'ksud module install /data/local/tmp/module.zip'
 adb reboot
 ```
-
-更新的方法相同，安装后立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直连。首次安装，以及安装程序提示“重启设备后生效”时，需要重启。
-
-没有配置文件时不会启动。`/data/adb/bpfroute/bpfroute.conf` 存在时，随手机启动。
-
-卸载模块时停止分流，删掉程序和日志；配置和密钥留在 `/data/adb/bpfroute/`。
 
 ## 配置
 
@@ -206,13 +206,11 @@ route {
 
 “私人 DNS”里填了主机名时系统只用加密查询，`domain(…)` 对所有应用都不成立，日志里会说。请改成“自动”或“关闭”。
 
-## 模块的界面
+## KernelSU 模块列表
 
-在 KernelSU 的模块列表中轻点“打开”，可以查看状态，以及开启或关闭分流。网络中断时同样可用，不需要电脑。界面还显示网络和服务器的状态、开启时间和版本；配置有误时显示具体的错误。
+说明中显示当前状态：“正在开启…”“已开启”“代理流量已中断”“已关闭”。旁边的开关只表示模块已启用，关闭分流后它仍然是打开的。
 
-模块列表的说明中显示当前状态：“正在开启…”“已开启”“代理流量已中断”“已关闭”。旁边的开关只表示模块已启用，关闭分流后它仍然是打开的。
-
-界面、列表说明和安装程序的提示有简体中文和英文。在 App 中单独设置过语言时使用该语言，否则使用系统语言，两者都不是简体中文时使用英文。系统语言更改后列表说明随之更改，这一项在安装后首次重启起生效。
+说明有简体中文和英文。在 App 中单独设置过语言时使用该语言，否则使用系统语言，两者都不是简体中文时使用英文。系统语言更改后说明随之更改，这一项在安装后首次重启起生效。
 
 ## 使用
 
@@ -302,6 +300,6 @@ android/deps.sh NDK aarch64 SOURCES DEPS
 make -C android NDK=… DEPS=… module
 ```
 
-得到 `android/out/aarch64/bpfroute-VERSION.zip`。`VERSION` 和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
+得到 `android/out/aarch64/module.zip`，编译 App 时放进它的安装包。模块的版本和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
 
 [test-plan.md](test-plan.md) 是每一种情况和预期的结果，`test/run.py` 按它的编号在手机的内核上检查。

@@ -219,6 +219,22 @@ static void leave_out(void)
 		bpf_map__set_autocreate(maps[i], false);
 }
 
+void prog_try(void)
+{
+	struct bpf_map *map;
+
+	prog_check_kernel();
+	skel = bpfroute_bpf__open();
+	if (!skel)
+		die("failed to load object: %s", strerror(errno));
+	leave_out();
+	bpf_object__for_each_map(map, skel->obj)
+		bpf_map__set_pin_path(map, NULL);
+	if (bpfroute_bpf__load(skel))
+		die("BPF program load failed: %s", strerror(errno));
+	bpfroute_bpf__destroy(skel);
+}
+
 /* The conditions that are on who sends alone. system(essential) also is on what. */
 static __u64 who_bits(const struct conf *c)
 {

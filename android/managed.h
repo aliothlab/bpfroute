@@ -33,6 +33,8 @@ bool managed(const struct conf *c);
  * the LAN was open to all that go by the proxy. text: the file.
  */
 bool managed_before(const struct conf *c, const char *text);
+/* Whether this program wrote the file for the app, whatever else was put into it. */
+bool managed_written(const char *path);
 /* The text of such a file as it is written now. */
 char *managed_renewed(const char *text);
 /* The outbound that a server of the user is for, or -1. */
@@ -48,6 +50,10 @@ char *managed_with_lan(const char *text, bool lan);
 
 /* The file of a list. */
 const char *managed_list(int list);
+/* What the user has chosen for all apps. As long as there is no configuration to say it
+ * a file does: where that goes which no list has, and "lan" if that is open.
+ */
+#define DEFAULT_PATH CONF_DIR "/default"
 
 struct server {
 	char host[256];
