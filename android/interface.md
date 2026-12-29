@@ -26,7 +26,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 | `key` | `ok`；`locked` 首次解锁前读不到；`missing` App 数据被清除或文件不存在；`null` 还没有设置服务器 |
 | `since` | 用户开启的时刻，Unix 秒。中途进程被杀、重新加载都不变。`run` 是 `off` 时为 `null` |
 
-- 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，使用代理的应用不能联网。解锁后自己恢复，App 不用做什么。
+- 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，走代理的应用不能联网。解锁后自己恢复，App 不用做什么。
 - 开关的状态保存下来：用户停止以后，重启手机也不会自己启动。
 
 `state` 后面总有一行 `troubles`：哪些应用经代理的连接得不到回应。`--follow` 时，两行各自在内容变化时再给。
@@ -37,7 +37,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 
 - `apps` 是现在的全部，没有时为空数组。没有在运行时也为空。
 - 应用的 TCP 连接发出了数据，对端没有回应任何数据就结束，或者 10 秒没有回应，算一次；同时服务器要回应过别的连接，否则是服务器、网络或密钥的问题，看 `state`，不算在应用头上。连续 3 次、去往至少 2 个地址才列出。
-- 应用经代理收到任何数据，或者它的去向改了，就不再列出。
+- 应用经代理收到任何数据，或者它的出站改了，就不再列出。
 - `since` 是第一次的时刻，`name` 是最后一次的域名，不知道时为 `null`。系统替别的应用建立的，算那个应用的。
 - 连接有回应、但应用自己说地区不支持的，这里看不出来。
 
@@ -45,7 +45,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 
 `bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。模块自己的界面用它；App 不用执行，`app state --follow` 结束时会做同样的检查。
 
-## 去向
+## 出站
 
 `bpfroute app routes`
 
@@ -67,39 +67,58 @@ proxy com.bar@0
 end
 ```
 
-没有 `end` 就不改。每个包名都可以写，系统的也可以，四种去向都行。只断开去向变了的连接。
+没有 `end` 就不改。每个包名都可以写，系统的也可以，四种出站都行。只断开出站变了的连接。
 
 - 名单的变化不重新加载。`default` 变了要重新加载，1 秒左右，走代理的连接都会重连一次。
 - 还没有服务器时也可以写，存下来，设置服务器以后用它。
-- 程序自己不预设任何应用的去向。从 v0.1.0-171 或更早的版本更新时，名单里由程序放进去的 8 个系统组件去掉一次，别的都保留。
+- 程序自己不预设任何应用的出站。从 v0.1.0-171 或更早的版本更新时，名单里由程序放进去的 8 个系统组件去掉一次，别的都保留。
 - 包名没有安装也可以写，装上以后生效。整份至多 4096 个，超过时 `code` 为 `too-many`；写错的一行 `code` 为 `syntax`。
+
+## 选项
+
+`bpfroute app options` → `{"t":"options","lan":false,"network-check":true}`
+
+`bpfroute app options set`，标准输入每行一项，没有写到的不变：
+
+```
+lan on
+network-check off
+end
+```
+
+- `lan`：走代理的应用能不能访问局域网，包括多播和广播。默认 `off`：去局域网的走代理，等于访问不到。直连和仅局域网的应用不受影响。打开时，`rules` 里多一条 `kind` 为 `lan` 的规则。
+- `network-check`：系统检查网络能不能用、是否需要登录。它不走代理：登录之前代理不可能通。关闭就是系统设置 `captive_portal_mode 0`，下次连接网络时起生效，之后系统不再提示登录公共 WLAN。系统没有回答时为 `null`。
+- 没有服务器时也可以写，设置服务器以后用它。手写的配置：改 `lan` 时 `code` 为 `custom`。
 
 ## 服务器
 
-`bpfroute app server` → `{"t":"server","host":"…","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module"}`；没有时 `host` 为 `null`。`key` 是 `module`（在 /data/adb）或 `app`（在 App 的目录）。
+`bpfroute app server` → `{"t":"server","host":"…","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module","dns":null}`；没有时 `host` 为 `null`。`key` 是 `module`（在 /data/adb）或 `app`（在 App 的目录）。`dns` 是解析 `host` 时问的 DNS，`null` 是当时网络的；`host` 是 IP 地址时总是 `null`。没有 `dns` 这个字段的模块不支持指定。
 
 `bpfroute app server set`，标准输入：
 
 ```
 host vps.example.com
 port 8443
+dns 223.5.5.5
 key BASE64
 end
 ```
+
+`dns` 这一行可以没有，没有就是当时网络的。只能是一个 IPv4 或 IPv6 地址，不带端口；不能是回环、多播、全 0、链路本地地址，写错时 `code` 为 `syntax`。`host` 是 IP 地址时忽略它。用普通的 DNS 查询直连问它，它没有回应时不改问别的，`server` 为 `unresolved`。
 
 密钥由模块写进 App 解锁后才能读的目录 `/data/user/0/io.github.aliothlab.approuting/no_backup/server.key`，属主是 App 的 uid，权限 0600，带正确的 SELinux 标签；配置里只写路径，`/data/adb` 里原来的密钥文件在切换成功后删除。App 从自己的目录读它来显示和修改。属主和标签照抄 `no_backup` 目录的，所以这个目录要先由 App 建好（`getNoBackupFilesDir()` 会建）；没有时 `code` 为 `no-app`，首次解锁前为 `locked`。
 
 `bpfroute app server adopt`：地址不变，只把现在 `/data/adb` 里的密钥搬到上面的目录。首次选择 BPF、模块里已有配置时执行一次。
 
-- 它同时把配置改写成固定的样子（下面“当前规则”的次序），原来 `app(…)` 的去向都保留，旧文件留作 `/data/adb/bpfroute/bpfroute.conf.old`。
+- 它同时把配置改写成固定的样子（下面“当前规则”的次序），原来 `app(…)` 的出站都保留，旧文件留作 `/data/adb/bpfroute/bpfroute.conf.old`。
 - 手写配置里还有别的规则（按域名、IP 等）时不改，`code` 为 `custom`：这种配置由用户照 README 自己改一次，之后 App 就能管。
 - 已经是固定的样子、密钥也已经在 App 的目录时，什么都不做，退出 0。所以每次选择 BPF 时都可以执行。
 
-`bpfroute app server test`，标准输入同 `set`，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 10 秒。
+`bpfroute app server test`，标准输入同 `set`，用输入里的 `dns` 解析，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 10 秒。
 
 ## 开关
 
-`bpfroute app start`、`bpfroute app stop`、`bpfroute app hold`。做完才退出。`hold`：使用代理的应用不能联网，其余照旧；切换运行模式时用。
+`bpfroute app start`、`bpfroute app stop`、`bpfroute app hold`。做完才退出。`hold`：走代理的应用不能联网，其余照旧；切换运行模式时用。
 
 错误：`down` 同 `state` 的 `down`、`kernel` 内核不支持、`config` 配置有错、`no-server` 没有服务器、`timeout` 30 秒内没有做完（仍在继续，看 `state`）、`stopped` 做到一半时另一个命令停止了它。已经是那个状态时直接退出 0。
 
@@ -114,12 +133,12 @@ end
 {"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
 ```
 
-`kind`：`app` 由去向生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
+`kind`：`app` 由出站生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
 
 - 每个单独设置的应用一行，`n` 是显示的次序。
 - `gen` 由全部规则的内容得出，任何一条变了它就变。
 
-## 网络活动
+## 连接
 
 `bpfroute app flows --follow`，标准输入关闭时退出。每秒至多给一批，页面关着时手机上没有任何额外的程序在运行。依次是：
 

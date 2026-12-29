@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Which resolvers a network has is known to netd alone, so it is asked, as any app
- * does, by a program of its own, resolve.c. It runs as the user of the client, whose
+ * does, by a program of its own, resolve.c, which also asks those that the
+ * configuration names. It runs as the user of the client, whose
  * packets are not judged. It ends with the answer: nothing that came from outside is
  * read here but the addresses.
  */
@@ -51,12 +52,23 @@ static int answer = -1;
 static int retry = RETRY_MIN;
 static bool again;
 
-static bool from_network(const struct conf_out *o)
+/* What says who knows its name: NULL if it has an address, or hosts(5) is to know. */
+static const struct conf_out *resolver_of(const struct conf_out *o)
 {
 	int i = o->host && o->resolver[0] ? conf_find_out(conf, o->resolver) :
 					    -1;
 
-	return i >= 0 && conf->outs[i].original;
+	return i >= 0 ? &conf->outs[i] : NULL;
+}
+
+/* as resolve.c wants it */
+static void name_resolvers(const struct conf_out *o, char *text, size_t size)
+{
+	int i, n = 0;
+
+	for (i = 0; i < o->ndns; i++)
+		n += snprintf(text + n, size - n, "%s%s %u", i ? " " : "",
+			      ip_str(&o->dns[i].ip), ntohs(o->dns[i].port));
 }
 
 static void in(int seconds)
@@ -69,9 +81,11 @@ static void in(int seconds)
 
 static void __noreturn helper(int to)
 {
-	/* a name and the address that the client goes to now, of each */
+	/* a name, the address that the client goes to now, and who knows, of each */
 	char now[OUT_MAX][INET6_ADDRSTRLEN] = {};
-	char *argv[2 + 2 * OUT_MAX] = { (char *)"resolve" }, **arg = argv;
+	char ask[OUT_MAX][DNS_MAX * (INET6_ADDRSTRLEN + 7)] = {};
+	char *argv[2 + 3 * OUT_MAX] = { (char *)"resolve" }, **arg = argv;
+	const struct conf_out *resolver;
 	const gid_t inet = AID_INET;
 	sigset_t unblocked;
 	struct ip ip;
@@ -80,13 +94,16 @@ static void __noreturn helper(int to)
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
 	for (i = 0; i < conf->nouts; i++) {
-		if (!from_network(&conf->outs[i]))
+		resolver = resolver_of(&conf->outs[i]);
+		if (!resolver)
 			continue;
 		ip = (struct ip){};
 		hosts_find(HOSTS_PATH, conf->outs[i].host, &ip);
 		snprintf(now[i], sizeof(now[i]), "%s", ip_str(&ip));
 		*++arg = conf->outs[i].host;
 		*++arg = now[i];
+		name_resolvers(resolver, ask[i], sizeof(ask[i]));
+		*++arg = ask[i];
 	}
 	alarm(DEADLINE);
 	prog_release();
@@ -183,7 +200,7 @@ void names_start(void)
 	const struct conf_out *o;
 
 	for (o = conf->outs; o < conf->outs + conf->nouts; o++)
-		started |= from_network(o);
+		started |= !!resolver_of(o);
 	if (!started)
 		return;
 	next.fd = timerfd_create(CLOCK_BOOTTIME, TFD_CLOEXEC | TFD_NONBLOCK);

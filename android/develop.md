@@ -109,16 +109,16 @@ Android 升级大版本时逐条对照新的源码：
 | 标记的 21 位没有人用 | `bpf/android.h` 的 `MARK` | `system/netd` 的 `Fwmark.h` |
 | `netd` 的规则从 10000 开始 | `PRIORITY` | `RouteController.h` |
 | 每个网络一条优先级 16000 的规则，标记是网络编号加 0x10000，只许系统用的再加 0xc0000；默认网络另有一条 31000 的；路由表是接口号加 1000 | `nets.c`、`bpf/android.h` 的 `MARK_CHOSEN` 等 | `Fwmark.h`、`RouteController.cpp` 的 `modifyExplicitNetworkRule()`、`modifyDefaultNetwork()` |
-| 通话、短信、XCAP 用的网络只许系统使用；检查网络的进程是用户号 1073，464XLAT 是 1029 | `platform.c` 的 `essential`、`for_other_network()` | `NetworkCapabilities.java` 的 `RESTRICTED_CAPABILITIES`、`android_filesystem_config.h` |
+| 通话、短信、XCAP 用的网络只许系统使用；检查网络的进程是UID 1073，464XLAT 是 1029 | `platform.c` 的 `essential`、`for_other_network()` | `NetworkCapabilities.java` 的 `RESTRICTED_CAPABILITIES`、`android_filesystem_config.h` |
 | 对方结束连接的 FIN 也算进 `bytes_received`，而且在状态改变之前；`SOCK_DONE` 只由它设置 | `bpf/android.bpf.c` 的 `answered()` | 内核 `net/ipv4/tcp_input.c` 的 `tcp_data_queue()`、`tcp_fin()` |
-| 用户号怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
+| UID 怎样分给用户、应用、沙盒 | `PER_USER` 等 | `UserHandle.java`、`Process.java` |
 | `netd` 发出查询时，套接字算在应用名下 | `test-plan.md` D1 | `resolv` 的 `res_send.cpp` |
 | 移动数据的网卡上，高通的 `qcom_qos_reset_POSTROUTING`、`qcom_qos_filter_POSTROUTING` 把数据包的标记改成 0 或承载的编号，所以属于哪个网络要看套接字的标记 | `bpf/android.bpf.c` 的 `network_of()`、`test/qos.bpf.c` | 小米 15 的 `iptables -t mangle -S` |
 | `netd` 不缓存 TTL 为 0 的回答 | `relay.c` | `resolv` 的 `res_cache.cpp` |
 | 地址消失时 `netd` 断开用它的连接 | `test-plan.md` F6 | `NetlinkHandler.cpp` |
-| 用户号没有权限时不能访问局域网，例外的表的键 | `local.c`、`test/local.bpf.c` | `Connectivity` 的 `bpf/progs/netd.c`、`netd.h` |
+| UID 没有权限时不能访问局域网，例外的表的键 | `local.c`、`test/local.bpf.c` | `Connectivity` 的 `bpf/progs/netd.c`、`netd.h` |
 | 系统在有网络之前清空例外的表，只删有接口号的 | `local.c` | `BpfNetMaps.java` |
-| 小于 10000 的用户号经回环收发不需要权限。源码里已经有 `USE_LOOPBACK_INTERFACE`，注释说 27Q2 开始执行：那时客户端也要有 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
+| 小于 10000 的 UID 经回环收发不需要权限。源码里已经有 `USE_LOOPBACK_INTERFACE`，注释说 27Q2 开始执行：那时客户端也要有 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
 | 手机解锁后 `sys.user.0.ce_available` 变成 `true` | `unlocked.c` | `StorageManagerService.java` |
 | App 单独设置的语言由 `cmd locale get-app-locales` 给出 | `language.c` | `LocaleManagerShellCommand.java` |
 | 系统语言改变时写入 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |

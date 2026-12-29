@@ -6,30 +6,40 @@
 #include "bpf/android.h"
 
 const struct missing missing[] = {
-	{ "section", "inbound" },	 { "section global", "lan" },
-	{ "section global", "mark" },	 { "section global", "rule" },
-	{ "section global", "monitor" }, { "outbound", "owner" },
-	{ "outbound", "oifname" },	 { "outbound", "mark" },
-	{ "outbound", "table" },	 { "type", "tproxy" },
-	{ "condition", "skuid" },	 { "condition", "skgid" },
-	{ "condition", "proc" },	 { "condition", "unit" },
-	{ "condition", "unix" },	 { "condition", "iifname" },
-	{ "condition", "inbound" },	 { "condition", "smac" },
-	{ "condition", "saddr" },	 {},
+	{ "section", "inbound" },
+	{ "section global", "lan" },
+	{ "section global", "mark" },
+	{ "section global", "rule" },
+	{ "section global", "monitor" },
+	{ "outbound", "owner" },
+	{ "outbound", "oifname" },
+	{ "outbound", "mark" },
+	{ "outbound", "table" },
+	{ "type", "tproxy" },
+	{ "condition", "skuid" },
+	{ "condition", "skgid" },
+	{ "condition", "proc" },
+	{ "condition", "unit" },
+	{ "condition", "unix" },
+	{ "condition", "iifname" },
+	{ "condition", "inbound" },
+	{ "condition", "smac" },
+	{ "condition", "saddr" },
+	/* resolve.c asks for the servers, and says it in the file for hosts(5) */
+	{ "client", "resolver" },
+	{},
 };
 
 /* android_filesystem_config.h: AID_CLAT translates packets that were judged before it
  * had them, AID_NETWORK_STACK looks whether a network leads anywhere. Then the page on
- * which one signs in to a network, with the services of Google and without, and
- * calls by Wi-Fi: 3GPP TS 23.003, 19.4.2.9. See README.md for what each one is
- * for.
+ * which one signs in to a network, with the services of Google and without. See
+ * README.md for what each one is for.
  */
 const struct essential essential[] = {
 	{ "uid", "1029" },
 	{ "uid", "1073" },
 	{ "app", "com.google.android.captiveportallogin" },
 	{ "app", "com.android.captiveportallogin" },
-	{ "domain", "3gppnetwork.org" },
 	{},
 };
 

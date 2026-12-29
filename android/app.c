@@ -19,6 +19,7 @@
 #include "address.h"
 #include "app.h"
 #include "check.h"
+#include "cmd.h"
 #include "conf.h"
 #include "control.h"
 #include "language.h"
@@ -200,24 +201,43 @@ static char *text_now(void)
 	return text;
 }
 
-/* What becomes of an app that no list has, as long as there is no configuration to
- * say it.
+/* What the user has chosen for all apps. As long as there is no configuration to say it
+ * a file does: where that goes which no list has, and "lan" if that is open.
  */
 #define DEFAULT_PATH CONF_DIR "/default"
 
-static bool default_proxy(void)
+struct common {
+	bool proxy, lan;
+};
+
+static struct common common_now(void)
 {
-	char word[16] = "";
+	struct common c = { .proxy = true };
+	char word[16];
 	FILE *f;
 
 	if (read_now())
-		return managed_default_proxy(&now);
+		return (struct common){ managed_default_proxy(&now),
+					managed_lan(&now) };
 	f = fopen(DEFAULT_PATH, "re");
-	if (f && !fgets(word, sizeof(word), f))
-		*word = '\0';
+	while (f && fgets(word, sizeof(word), f)) {
+		if (!strcmp(word, OUT_DIRECT "\n"))
+			c.proxy = false;
+		else if (!strcmp(word, "lan\n"))
+			c.lan = true;
+	}
 	if (f)
 		fclose(f);
-	return strcmp(word, OUT_DIRECT "\n");
+	return c;
+}
+
+static void write_common(struct common c)
+{
+	char text[32];
+
+	snprintf(text, sizeof(text), "%s\n%s", c.proxy ? OUT_PROXY : OUT_DIRECT,
+		 c.lan ? "lan\n" : "");
+	replace_write(DEFAULT_PATH, text, strlen(text));
 }
 
 /* ---- which app goes where ---- */
@@ -298,7 +318,7 @@ static void show_routes(void)
 
 	managed_import(read_now() ? &now : NULL, add_entry, &all);
 	printf("{\"t\":\"routes\",\"default\":\"%s\",\"apps\":[",
-	       default_proxy() ? "proxy" : "direct");
+	       common_now().proxy ? "proxy" : "direct");
 	for (i = 0; i < all.n; i++)
 		printf("%s{\"app\":\"%s\",\"route\":\"%s\"}", i ? "," : "",
 		       all.e[i].name, list_words[all.e[i].list]);
@@ -384,14 +404,12 @@ static void set_routes(void)
 {
 	struct entries all = {};
 	bool proxy = read_routes(&all), other;
-	const char *text;
 
 	replace_alone();
 	if (!read_now()) {
 		/* put_server() goes by it */
-		text = proxy ? OUT_PROXY "\n" : OUT_DIRECT "\n";
 		write_lists(&all);
-		replace_write(DEFAULT_PATH, text, strlen(text));
+		write_common((struct common){ proxy, common_now().lan });
 		lists_done();
 		replace_done(DEFAULT_PATH);
 		return;
@@ -401,7 +419,7 @@ static void set_routes(void)
 	other = proxy != managed_default_proxy(&now);
 	write_lists(&all);
 	if (other)
-		write_conf(managed_edit(text_now(), NULL, proxy));
+		write_conf(managed_edit(text_now(), &now, NULL, proxy));
 	lists_done();
 	if (other) {
 		replace_done(CONF_PATH);
@@ -411,21 +429,119 @@ static void set_routes(void)
 	}
 }
 
+/* ---- what holds for all apps ---- */
+
+/* Android's own, NetworkStackUtils.java: 0 is that no network is asked whether it leads
+ * anywhere. Unless it is that one the networks are asked. A network goes by what it was
+ * when the phone joined it.
+ */
+#define CHECK "global", "captive_portal_mode"
+#define CMD_WITHIN 5000 /* ms */
+
+/* 1, 0, or -1 if the system does not answer. */
+static int network_check(void)
+{
+	char *const argv[] = { "cmd", "settings", "get", CHECK, NULL };
+	char *said = cmd_says(argv, CMD_WITHIN);
+	int on = said && *said ? strcmp(said, "0\n") != 0 : -1;
+
+	free(said);
+	return on;
+}
+
+static void set_network_check(bool on)
+{
+	char *const put[] = { "cmd", "settings", "put", CHECK, "0", NULL };
+	char *const delete[] = { "cmd", "settings", "delete", CHECK, NULL };
+
+	free(cmd_says(on ? delete : put, CMD_WITHIN));
+	if (network_check() != on)
+		die("the settings of the system did not change");
+}
+
+static void show_options(void)
+{
+	static const char *const words[] = { "null", "false", "true" };
+
+	printf("{\"t\":\"options\",\"lan\":%s,\"network-check\":%s}\n",
+	       words[common_now().lan + 1], words[network_check() + 1]);
+}
+
+static void set_lan(bool lan)
+{
+	struct common c = common_now();
+
+	if (c.lan == lan)
+		return;
+	c.lan = lan;
+	if (!read_now()) {
+		write_common(c);
+		replace_done(DEFAULT_PATH);
+		return;
+	}
+	if (!managed(&now))
+		fail_with(CUSTOM);
+	write_conf(managed_with_lan(text_now(), lan));
+	replace_done(CONF_PATH);
+	exchange();
+}
+
+/* What is not said stays as it is. */
+static void set_options(void)
+{
+	int lan = -1, check = -1, *which;
+	const char *word;
+	char *value;
+
+	while (next_line(&word, &value)) {
+		which = !strcmp(word, "lan")	       ? &lan :
+			!strcmp(word, "network-check") ? &check :
+							 NULL;
+		if (!which || *which >= 0 ||
+		    (strcmp(value, "on") && strcmp(value, "off")))
+			fail_with(SYNTAX);
+		*which = !strcmp(value, "on");
+	}
+	replace_alone();
+	if (check >= 0)
+		set_network_check(check);
+	if (lan >= 0)
+		set_lan(lan);
+}
+
 /* ---- the server ---- */
 
 static void show_server(void)
 {
-	const struct conf_out *o = server_now();
+	struct server server;
 
 	fputs("{\"t\":\"server\",\"host\":", stdout);
-	if (!o) {
-		puts("null}");
+	if (!server_now()) {
+		puts("null,\"dns\":null}");
 		return;
 	}
-	app_string(o->host ?: ip_str(&o->server.ip));
-	printf(",\"port\":%u,\"method\":\"2022-blake3-aes-256-gcm\",\"key\":\"%s\"}\n",
-	       ntohs(o->server.port),
-	       strcmp(o->key, APP_KEY) ? "module" : "app");
+	managed_says(&now, &server);
+	app_string(server.host);
+	printf(",\"port\":%s,\"method\":\"2022-blake3-aes-256-gcm\",\"key\":\"%s\",\"dns\":",
+	       server.port, strcmp(server.key, APP_KEY) ? "module" : "app");
+	if (*server.dns)
+		printf("\"%s\"}\n", server.dns);
+	else
+		puts("null}");
+}
+
+/* Whether it can be the address of a resolver. One of the link is of no use without the
+ * link.
+ */
+static bool one_host(const struct ip *ip)
+{
+	const struct in6_addr *a = (const void *)ip;
+	const __u32 v4 = ntohl(a->s6_addr32[3]);
+
+	if (is_v4(ip))
+		return v4 >> 24 && v4 >> 24 != 127 && v4 < 0xe0000000;
+	return !IN6_IS_ADDR_UNSPECIFIED(a) && !IN6_IS_ADDR_LOOPBACK(a) &&
+	       !IN6_IS_ADDR_MULTICAST(a) && !IN6_IS_ADDR_LINKLOCAL(a);
 }
 
 /* What the user has typed. The name or the address stands in the configuration as it
@@ -453,6 +569,9 @@ static void read_server(struct server *server, char key[KEY_TEXT + 1])
 			if (*end || !port || port != n)
 				fail_with(SYNTAX);
 			sprintf(server->port, "%u", port);
+		} else if (!strcmp(word, "dns") && !*server->dns &&
+			   ip_parse(value, &ip) && one_host(&ip)) {
+			strscpy(server->dns, ip_str(&ip), sizeof(server->dns));
 		} else if (!strcmp(word, "key") && !*key &&
 			   conf_good_key(value)) {
 			strscpy(key, value, KEY_TEXT + 1);
@@ -462,6 +581,8 @@ static void read_server(struct server *server, char key[KEY_TEXT + 1])
 	}
 	if (!*server->host || !*server->port || !*key)
 		fail_with(SYNTAX);
+	if (ip_parse(server->host, &ip))
+		*server->dns = '\0';
 }
 
 #define KEY_NEW APP_KEY ".new"
@@ -517,7 +638,7 @@ static void keep_old(void)
 static void put_server(const struct server *server, const char *key)
 {
 	const bool was = read_now(), edit = was && managed(&now);
-	const bool proxy = default_proxy();
+	const struct common common = common_now();
 	const struct conf_out *before = server_now();
 	struct entries all = {};
 
@@ -525,9 +646,11 @@ static void put_server(const struct server *server, const char *key)
 		fail_with(CUSTOM);
 	need_app();
 	if (edit) {
-		write_conf(managed_edit(text_now(), server, proxy));
+		write_conf(
+			managed_edit(text_now(), &now, server, common.proxy));
 	} else {
-		write_conf(managed_new(was ? &now : NULL, server, proxy));
+		write_conf(managed_new(was ? &now : NULL, server, common.proxy,
+				       common.lan));
 		managed_import(was ? &now : NULL, add_entry, &all);
 		write_lists(&all);
 	}
@@ -558,7 +681,7 @@ static void set_server(void)
 /* The same server, with its key where only an unlocked phone has it. */
 static void adopt_server(void)
 {
-	struct server server = { .key = APP_KEY };
+	struct server server;
 	const struct conf_out *o;
 	char key[KEY_TEXT + 1];
 	const char *why;
@@ -573,9 +696,8 @@ static void adopt_server(void)
 		return;
 	if (!conf_read_key(o->key, key, &why))
 		die("the key: %s", why);
-	snprintf(server.host, sizeof(server.host), "%s",
-		 o->host ?: ip_str(&o->server.ip));
-	snprintf(server.port, sizeof(server.port), "%u", ntohs(o->server.port));
+	managed_says(&now, &server);
+	server.key = APP_KEY;
 	put_server(&server, key);
 	explicit_bzero(key, sizeof(key));
 }
@@ -588,7 +710,7 @@ static void test_server(void)
 	int ms;
 
 	read_server(&server, key);
-	came = trial(server.host, server.port, key, &ms);
+	came = trial(&server, key, &ms);
 	explicit_bzero(key, sizeof(key));
 	if (came != TRIAL_OK)
 		fail_with(UNRESOLVED + (came - TRIAL_UNRESOLVED));
@@ -604,7 +726,7 @@ void app_renew(void)
 	if (!there(CONF_PATH) || !check_good(CONF_PATH))
 		return;
 	replace_alone();
-	if (!read_now() || !managed_before(&now))
+	if (!read_now() || !managed_before(&now, text_now()))
 		return;
 	write_conf(managed_renewed(text_now()));
 	managed_import(&now, add_entry, &all);
@@ -709,6 +831,8 @@ void app_command(char **argv)
 		{ { "language" }, show_language, NULL },
 		{ { "routes" }, show_routes, NULL },
 		{ { "routes", "set" }, set_routes, "app routes set" },
+		{ { "options" }, show_options, NULL },
+		{ { "options", "set" }, set_options, "app options set" },
 		{ { "server" }, show_server, NULL },
 		{ { "server", "set" }, set_server, "app server set" },
 		{ { "server", "adopt" }, adopt_server, "app server adopt" },

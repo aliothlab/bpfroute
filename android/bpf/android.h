@@ -12,14 +12,16 @@
  */
 #define MARK 0x200000
 /* What netd puts into the mark of a socket: the number of its network, that it was
- * chosen by who made the socket and is not the default one, and that who did so may
- * use the networks that only the system may. A rule for such a network asks for the
- * same bits. The number of the network of those who are connected to this phone is
- * 99: INetd.aidl.
+ * chosen by who made the socket and is not the default one, that it goes past a VPN
+ * even if nothing else may, and that who did so may use the networks that only the
+ * system may. A rule for such a network asks for the same bits. The number of the
+ * network of those who are connected to this phone is 99: INetd.aidl.
  */
 #define MARK_NETWORK 0xffff
 #define MARK_CHOSEN 0x10000
+#define MARK_PROTECTED 0x20000
 #define MARK_SYSTEM 0xc0000
+#define NET_LOCAL 99
 /* RouteController.h: the rules of a network that was chosen, and of the default one */
 #define PRIORITY_CHOSEN 16000
 #define PRIORITY_DEFAULT 31000
@@ -52,7 +54,7 @@
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
-#define UID_SYSTEM 1000
+#define UID_RADIO 1001
 #define MEDIA 1013
 struct tag {
 	__u32 uid;

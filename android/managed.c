@@ -18,31 +18,49 @@
 #include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 const char *const list_words[LISTS] = { "block", "lan-only", "direct",
 					"proxy" };
 
 /* AID_DNS, as netd: it tries encrypted queries first, see README.md */
 #define DNS_REJECT_TEXT "uid(1051) && dport(853, 443) -> reject"
-#define LAN_TEXT "daddr(@private) -> " OUT_DIRECT
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
+/* only if the user wants it */
+#define LAN_TEXT "daddr(@lan) -> " OUT_DIRECT
+/* until v0.1.0-180 it was there for everybody, with a set of its own */
+#define LAN_BEFORE_TEXT "daddr(@private) -> " OUT_DIRECT
 /* what stood there until v0.1.0-171, as the last one */
 #define SYSTEM_TEXT "uid(0-9999) -> " OUT_DIRECT
 
+#define BLOCK_TEXT "app(@block) -> reject"
+#define LAN_ONLY_TEXT "app(@lan-only) -> lan-only"
+#define DIRECT_TEXT "app(@direct) -> " OUT_DIRECT
+#define PROXY_TEXT "app(@proxy) -> " OUT_PROXY
+
 /* the rules, in their order; final comes after them */
+static const char *const shape[] = {
+	BLOCK_TEXT, LAN_ONLY_TEXT, DNS_REJECT_TEXT, EXEMPT_TEXT, DIRECT_TEXT,
+	PROXY_TEXT, NULL
+};
+static const char *const shape_180[] = { BLOCK_TEXT,	  LAN_ONLY_TEXT,
+					 DNS_REJECT_TEXT, EXEMPT_TEXT,
+					 LAN_BEFORE_TEXT, DIRECT_TEXT,
+					 PROXY_TEXT,	  NULL };
+static const char *const shape_171[] = { BLOCK_TEXT,	  LAN_ONLY_TEXT,
+					 DNS_REJECT_TEXT, LAN_BEFORE_TEXT,
+					 DIRECT_TEXT,	  PROXY_TEXT,
+					 SYSTEM_TEXT,	  NULL };
+
 static const struct {
 	const char *text;
 	int kind;
-} shape[] = {
-	{ "app(@block) -> reject", RULE_APP },
-	{ "app(@lan-only) -> lan-only", RULE_APP },
+} kinds[] = {
 	{ DNS_REJECT_TEXT, RULE_DNS },
 	{ EXEMPT_TEXT, RULE_EXEMPT },
 	{ LAN_TEXT, RULE_LAN },
-	{ "app(@direct) -> " OUT_DIRECT, RULE_APP },
-	{ "app(@proxy) -> " OUT_PROXY, RULE_APP },
+	{ LAN_BEFORE_TEXT, RULE_LAN },
 };
-#define SHAPE (ARRAY_SIZE(shape))
 
 const char *managed_list(int list)
 {
@@ -52,9 +70,25 @@ const char *managed_list(int list)
 	return path;
 }
 
+/* The first lines of the file. In one that has the others the rule for the LAN is not of
+ * the user's own will.
+ */
+#define FORMAT \
+	"# Format 2, by the app of the phone. It can be changed by hand: it needs"
+#define FORMAT_BEFORE \
+	"# The app of the phone changes this file, and it can be changed by hand: it needs"
+#define FORMAT_REST \
+	"# the rules that are here, in this order, and others may stand between them."
+
 /* What a new file has that the one before does not say. */
 #define UPLINKS "wlan*, rmnet_data*, v4-*, eth*"
+/* What only the devices of the same network have: RFC 1918, 4193, 3927, 4291; and what
+ * is sent to several of them. No proxy could reach any of it.
+ */
 #define PRIVATE "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
+#define LAN \
+	PRIVATE " 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8"
+#define LAN_SET "ipset lan { " LAN " }"
 #define CACHE 4096
 
 /* What this program itself had put on the list for direct until v0.1.0-171. */
@@ -100,42 +134,82 @@ int managed_kind(const struct conf *c, int route, int *set)
 		*set = i;
 		return RULE_APP;
 	}
-	for (i = 0; i < SHAPE; i++)
-		if (shape[i].kind != RULE_APP &&
-		    same(c->route_text[route], shape[i].text))
-			return shape[i].kind;
+	for (i = 0; i < ARRAY_SIZE(kinds); i++)
+		if (same(c->route_text[route], kinds[i].text))
+			return kinds[i].kind;
 	return RULE_CONF;
 }
 
-/* before: as it was until v0.1.0-171 */
-static bool shaped(const struct conf *c, bool before)
+static bool shaped(const struct conf *c, const char *const *text)
 {
 	const int proxy = conf_find_out(c, OUT_PROXY),
 		  direct = conf_find_out(c, OUT_DIRECT);
 	const __u8 last = c->routes[c->nroutes - 1].out;
-	const char *text;
-	size_t next = 0;
 	int i;
 
-	for (i = 0; i < c->nroutes && next < SHAPE + before; i++) {
-		if (before && shape[next].kind == RULE_EXEMPT)
-			next++;
-		text = next < SHAPE ? shape[next].text : SYSTEM_TEXT;
-		next += same(c->route_text[i], text);
-	}
-	return next == SHAPE + before && proxy >= 0 &&
-	       c->outs[proxy].shadowsocks && direct >= 0 &&
-	       !c->outs[direct].port && (last == proxy || last == direct);
+	for (i = 0; i < c->nroutes && *text; i++)
+		text += same(c->route_text[i], *text);
+	return !*text && proxy >= 0 && c->outs[proxy].shadowsocks &&
+	       direct >= 0 && !c->outs[direct].port &&
+	       (last == proxy || last == direct);
 }
 
 bool managed(const struct conf *c)
 {
-	return shaped(c, false);
+	return shaped(c, shape);
 }
 
-bool managed_before(const struct conf *c)
+/* Each line of a text, without the spaces before it. False at the end. */
+static bool each_line(const char **text, const char **from, char **line)
 {
-	return shaped(c, true);
+	size_t len;
+
+	free(*line);
+	*line = NULL;
+	if (!**text)
+		return false;
+	*from = *text;
+	len = strcspn(*text, "\n");
+	*line = strndup(*text, len);
+	if (!*line)
+		die("out of memory");
+	*text += len + ((*text)[len] == '\n');
+	return true;
+}
+
+/* As same(), but for the tabs before it too. */
+static bool is_line(const char *line, const char *what)
+{
+	return same(line + strspn(line, " \t"), what);
+}
+
+/* Whether a line is this one; or with a part, whether one has it that is not. */
+static bool has(const char *text, const char *what, const char *part)
+{
+	const char *from;
+	char *line = NULL;
+	bool found = false;
+
+	while (each_line(&text, &from, &line))
+		found |= is_line(line, what) ? !part :
+					       part && strstr(line, part);
+	return found;
+}
+
+bool managed_before(const struct conf *c, const char *text)
+{
+	return shaped(c, shape_171) ||
+	       (shaped(c, shape_180) && !has(text, FORMAT, NULL));
+}
+
+bool managed_lan(const struct conf *c)
+{
+	int i, set;
+
+	for (i = 0; i < c->nroutes; i++)
+		if (managed_kind(c, i, &set) == RULE_LAN)
+			return true;
+	return false;
 }
 
 int managed_server(const struct conf *c)
@@ -159,6 +233,44 @@ bool managed_default_proxy(const struct conf *c)
 	const __u8 last = c->routes[c->nroutes - 1].out;
 
 	return last < OUT_MAX && c->outs[last].shadowsocks;
+}
+
+static int resolver_of(const struct conf *c)
+{
+	const int server = managed_server(c);
+
+	return server < 0 ? -1 : conf_find_out(c, c->outs[server].resolver);
+}
+
+/* What goes past the proxy goes by this one. -1: there are others besides. */
+static int direct_of(const struct conf *c)
+{
+	const int server = managed_server(c), resolver = resolver_of(c);
+	int i, found = -1;
+
+	for (i = 0; i < c->nouts; i++) {
+		if (i == server || (i == resolver && c->nouts > 2))
+			continue;
+		if (found >= 0)
+			return -1;
+		found = i;
+	}
+	return found;
+}
+
+void managed_says(const struct conf *c, struct server *server)
+{
+	const struct conf_out *o = &c->outs[managed_server(c)];
+	const int i = o->host ? resolver_of(c) : -1;
+
+	*server = (struct server){ .key = o->key };
+	snprintf(server->host, sizeof(server->host), "%s",
+		 o->host ?: ip_str(&o->server.ip));
+	snprintf(server->port, sizeof(server->port), "%u",
+		 ntohs(o->server.port));
+	if (i >= 0 && c->outs[i].ndns)
+		strscpy(server->dns, ip_str(&c->outs[i].dns[0].ip),
+			sizeof(server->dns));
 }
 
 /* The apps of a rule that asks for nothing else. */
@@ -200,7 +312,7 @@ bool managed_can(const struct conf *c)
 {
 	int i, kind, set;
 
-	if (managed_server(c) < 0 || c->nouts != 2 || !takes_queries(c))
+	if (managed_server(c) < 0 || direct_of(c) < 0 || !takes_queries(c))
 		return false;
 	for (i = 0; i < c->nroutes; i++) {
 		kind = managed_kind(c, i, &set);
@@ -214,16 +326,17 @@ bool managed_can(const struct conf *c)
 	return true;
 }
 
-static void put_private(FILE *f, const struct conf *was)
+/* What somebody has written into their set besides. */
+static void put_others(FILE *f, const struct conf *was)
 {
+	const char *ip;
 	size_t i;
 
-	/* one that can be written so has no others */
-	for (i = 0; was && i < was->nnets; i++)
-		fprintf(f, " %s/%u", ip_str(&was->nets[i].net.ip),
-			was->nets[i].net.len);
-	if (!i)
-		fputs(" " PRIVATE, f);
+	for (i = 0; was && i < was->nnets; i++) {
+		ip = ip_str(&was->nets[i].net.ip);
+		if (!strstr(LAN, ip))
+			fprintf(f, " %s/%u", ip, was->nets[i].net.len);
+	}
 }
 
 static void put_resolvers(FILE *f, const struct conf_out *o, const char *other)
@@ -259,8 +372,24 @@ static const char *a_port(void)
 	return text;
 }
 
+/* Whether the server needs an outbound of its own to say who is asked for it. d: the
+ * one named OUT_DIRECT, or NULL if it is made anew.
+ */
+static bool needs_resolver(const struct server *server,
+			   const struct conf_out *d)
+{
+	return *server->dns || (d && !d->original);
+}
+
+static void put_resolver(FILE *f, const struct server *server)
+{
+	fprintf(f,
+		"\t" OUT_RESOLVER " {\n\t\ttype = direct\n\t\tdns = %s\n\t}\n",
+		*server->dns ? server->dns : "original");
+}
+
 char *managed_new(const struct conf *was, const struct server *server,
-		  bool proxy)
+		  bool proxy, bool lan)
 {
 	const struct conf_out *p = NULL, *d = NULL;
 	char *text = NULL;
@@ -271,11 +400,10 @@ char *managed_new(const struct conf *was, const struct server *server,
 		die("out of memory");
 	if (was) {
 		p = &was->outs[managed_server(was)];
-		d = &was->outs[!managed_server(was)];
+		d = &was->outs[direct_of(was)];
 	}
-	fputs("# The app of the phone changes this file, and it can be changed by hand: it needs\n"
-	      "# the rules that are here, in this order, and others may stand between them.\n"
-	      "global {\n\tnot-ready = reject\n\tuplink = ",
+	fputs(FORMAT "\n" FORMAT_REST "\n"
+		     "global {\n\tnot-ready = reject\n\tuplink = ",
 	      f);
 	for (i = 0; was && i < was->nuplinks; i++)
 		fprintf(f, "%s%s", i ? ", " : "", was->uplinks[i]);
@@ -289,19 +417,29 @@ char *managed_new(const struct conf *was, const struct server *server,
 	fprintf(f,
 		"\t}\n\t" OUT_PROXY " {\n\t\ttype = shadowsocks\n"
 		"\t\tserver = %s\n\t\tserver_port = %s\n"
-		"\t\tserver_resolver = " OUT_DIRECT "\n\t\tkey = %s\n"
-		"\t\tport = %s\n",
-		server->host, server->port, server->key, a_port());
+		"\t\tserver_resolver = %s\n\t\tkey = %s\n\t\tport = %s\n",
+		server->host, server->port,
+		needs_resolver(server, d) ? OUT_RESOLVER : OUT_DIRECT,
+		server->key, a_port());
 	put_resolvers(f, p, "1.1.1.1");
-	fputs("\t}\n}\n\nset {\n\tipset private {", f);
-	put_private(f, was);
-	fputs(" }\n", f);
+	fputs("\t}\n", f);
+	if (needs_resolver(server, d))
+		put_resolver(f, server);
+	fputs("}\n\nset {\n", f);
+	if (lan) {
+		fputs("\tipset lan { " LAN, f);
+		put_others(f, was);
+		fputs(" }\n", f);
+	}
 	for (i = 0; i < LISTS; i++)
 		fprintf(f, "\tapp %s { file(%s.list) }\n", list_words[i],
 			list_words[i]);
 	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\nroute {\n", f);
-	for (i = 0; i < SHAPE; i++)
-		fprintf(f, "\t%s\n", shape[i].text);
+	for (i = 0; shape[i]; i++)
+		fprintf(f, "\t%s\n%s", shape[i],
+			lan && !strcmp(shape[i], EXEMPT_TEXT) ? "\t" LAN_TEXT
+								"\n" :
+								"");
 	fprintf(f, "\tfinal -> %s\n}\n", proxy ? OUT_PROXY : OUT_DIRECT);
 	if (fclose(f))
 		die("out of memory");
@@ -309,7 +447,7 @@ char *managed_new(const struct conf *was, const struct server *server,
 }
 
 /* Where the word is that follows name in this block, or in the section itself if
- * block is NULL. The text has been read without a mistake.
+ * block is NULL. NULL: it is not there. The text has been read without a mistake.
  */
 static const char *find(const char *text, const char *section,
 			const char *block, const char *name)
@@ -330,11 +468,39 @@ static const char *find(const char *text, const char *section,
 		else if (block && depth == 1)
 			in_block = lex_is(block);
 	}
+	if (lex.tok == T_END)
+		return NULL;
 	lex_next();
 	lex_next();
-	if (lex.tok != T_WORD)
-		die(CONF_PATH ": no %s", name);
 	return lex.from;
+}
+
+/* Where this block of a section begins, or where the section ends if it has none.
+ * end: after the block.
+ */
+static const char *find_block(const char *text, const char *section,
+			      const char *block, const char **end)
+{
+	const char *from = NULL;
+	bool in_section = false;
+	int depth = 0;
+
+	for (lex_start(CONF_PATH, text); lex.tok != T_END; lex_next()) {
+		depth += (lex.tok == T_OPEN) - (lex.tok == T_CLOSE);
+		if (lex.tok == T_CLOSE && in_section && !depth)
+			return lex.from;
+		if (lex.tok == T_CLOSE && from && depth == 1) {
+			*end = lex.from + 1 + strcspn(lex.from, "\n");
+			return from;
+		}
+		if (lex.tok != T_WORD)
+			continue;
+		if (!depth)
+			in_section = lex_is(section);
+		else if (in_section && depth == 1 && lex_is(block))
+			from = lex.from;
+	}
+	die(CONF_PATH ": no %s", section);
 }
 
 static char *put(char *text, const char *section, const char *block,
@@ -343,6 +509,8 @@ static char *put(char *text, const char *section, const char *block,
 	const char *at = find(text, section, block, name);
 	char *with;
 
+	if (!at)
+		die(CONF_PATH ": no %s", name);
 	if (asprintf(&with, "%.*s%s%s", (int)(at - text), text, value,
 		     at + strlen(lex.word)) < 0)
 		die("out of memory");
@@ -350,10 +518,51 @@ static char *put(char *text, const char *section, const char *block,
 	return with;
 }
 
-char *managed_edit(char *text, const struct server *server, bool proxy)
+/* The block OUT_RESOLVER as this server needs it, or none. */
+static char *with_resolver(char *text, const struct server *server, bool needed)
 {
+	const char *end = NULL, *at;
+	char *with = NULL;
+	size_t size;
+	FILE *f = open_memstream(&with, &size);
+
+	if (!f)
+		die("out of memory");
+	at = find_block(text, "outbound", OUT_RESOLVER, &end);
+	/* with what stands before it in its line */
+	while (at > text && at[-1] != '\n')
+		at--;
+	fwrite(text, 1, at - text, f);
+	if (needed)
+		put_resolver(f, server);
+	fputs(end ?: at, f);
+	if (fclose(f))
+		die("out of memory");
+	free(text);
+	return with;
+}
+
+char *managed_edit(char *text, const struct conf *c,
+		   const struct server *server, bool proxy)
+{
+	char *host = NULL;
+	bool needed;
+
 	if (server) {
-		text = put(text, "outbound", OUT_PROXY, "server", server->host);
+		needed = needs_resolver(server,
+					&c->outs[conf_find_out(c, OUT_DIRECT)]);
+		text = with_resolver(text, server, needed);
+		if (find(text, "outbound", OUT_PROXY, "server_resolver"))
+			text = put(text, "outbound", OUT_PROXY,
+				   "server_resolver",
+				   needed ? OUT_RESOLVER : OUT_DIRECT);
+		else if (asprintf(&host, "%s\n\t\tserver_resolver = %s",
+				  server->host,
+				  needed ? OUT_RESOLVER : OUT_DIRECT) < 0)
+			die("out of memory");
+		text = put(text, "outbound", OUT_PROXY, "server",
+			   host ?: server->host);
+		free(host);
 		text = put(text, "outbound", OUT_PROXY, "server_port",
 			   server->port);
 		text = put(text, "outbound", OUT_PROXY, "key", server->key);
@@ -363,33 +572,63 @@ char *managed_edit(char *text, const struct server *server, bool proxy)
 		   proxy ? OUT_PROXY : OUT_DIRECT);
 }
 
-/* Line for line: others may stand between those that change. */
-char *managed_renewed(const char *text)
+static bool is_set(const char *line, const char *name)
 {
-	char *with = NULL, *line;
-	size_t size, len;
+	const size_t len = strlen(name);
+
+	line += strspn(line, " \t");
+	return !strncmp(line, "ipset ", 6) && !strncmp(line + 6, name, len) &&
+	       line[6 + len] == ' ';
+}
+
+/* Line for line: others may stand between those that change. A set that no rule has is a
+ * mistake. renew: it is one of an older version.
+ */
+static char *rewritten(const char *text, bool renew, bool lan)
+{
+	const bool has_exempt = has(text, EXEMPT_TEXT, NULL),
+		   has_set = strstr(text, "ipset lan "),
+		   set = lan || has(text, LAN_TEXT, "(@lan)"),
+		   set_before = has(text, LAN_BEFORE_TEXT, "(@private)");
+	const char *from;
+	char *with = NULL, *line = NULL;
+	size_t size;
 	FILE *f = open_memstream(&with, &size);
-	bool old;
 
 	if (!f)
 		die("out of memory");
-	for (; *text; text += len) {
-		len = strcspn(text, "\n");
-		line = strndup(text + strspn(text, " \t"),
-			       len - strspn(text, " \t"));
-		if (!line)
-			die("out of memory");
-		len += text[len] == '\n';
-		old = same(line, SYSTEM_TEXT);
-		if (!old)
-			fwrite(text, 1, len, f);
-		if (same(line, DNS_REJECT_TEXT))
+	if (renew)
+		fputs(FORMAT "\n" FORMAT_REST "\n", f);
+	while (each_line(&text, &from, &line)) {
+		if (is_line(line, LAN_TEXT) || is_line(line, LAN_BEFORE_TEXT) ||
+		    (is_set(line, "lan") && !set) ||
+		    (is_set(line, "private") && !set_before))
+			continue;
+		if (renew && (is_line(line, SYSTEM_TEXT) ||
+			      is_line(line, FORMAT_BEFORE) ||
+			      is_line(line, FORMAT_REST)))
+			continue;
+		fwrite(from, 1, text - from, f);
+		if (is_line(line, "set {") && set && !has_set)
+			fputs("\t" LAN_SET "\n", f);
+		if (is_line(line, DNS_REJECT_TEXT) && !has_exempt)
 			fputs("\t" EXEMPT_TEXT "\n", f);
-		free(line);
+		if (is_line(line, EXEMPT_TEXT) && lan)
+			fputs("\t" LAN_TEXT "\n", f);
 	}
 	if (fclose(f))
 		die("out of memory");
 	return with;
+}
+
+char *managed_renewed(const char *text)
+{
+	return rewritten(text, true, false);
+}
+
+char *managed_with_lan(const char *text, bool lan)
+{
+	return rewritten(text, false, lan);
 }
 
 struct importing {

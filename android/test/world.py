@@ -21,6 +21,8 @@ SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
 MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # where it is later
 ROUTER = "fe80::1"                                   # the link-local address of every router
 PUBLIC = "1.1.1.1"                                   # resolver of the proxy
+OWN = {4: "203.0.113.53", 6: "2001:db8:113::53"}     # resolver that only the user knows of
+MUTE = "203.0.113.54"                                # one that takes a query and does not answer
 NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1102},
         "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1103}}
 libc = ctypes.CDLL(None, use_errno=True)
@@ -193,10 +195,14 @@ ZONE = {PROBED: WEB, "web.example": WEB, "near.example": NEAR, "ss.example": SER
         "only4.example": {4: WEB[4]}, "portal.example": NEAR, "epdg.epc.pub.3gppnetwork.org": {4: "203.0.113.11"}}
 
 
-def respond(m, ttl=300):
+# what OWN alone has: the server by names that each have something else about them
+PRIVATE = {n + ".example": SERVER for n in ("private", "forged", "cut", "lost", "alias")}
+
+
+def respond(m, ttl=300, zone=ZONE):
     name, kind, end = question(m)
     f = {1: 4, 28: 6}.get(kind)
-    known = MOVED if name == "ss.example" and os.path.exists("/run/moved") else ZONE.get(name)
+    known = MOVED if name == "ss.example" and os.path.exists("/run/moved") else zone.get(name)
     if known and f in known:
         data = socket.inet_pton(AF[f], known[f])
         return m[:2] + b"\x81\x80\0\1\0\1\0\0\0\0" + m[12:end] + b"\xc0\x0c" + struct.pack("!HHIH", kind, 1, ttl, len(data)) + data
@@ -241,6 +247,58 @@ def resolver(f, address):
                 a = respond(m[2:])
                 c.sendall(struct.pack("!H", len(a)) + a)
                 c.close()
+
+
+def own_resolver(f):
+    """forged: before the answer come one to something else and one with another number; cut: the
+    whole only by TCP; lost: the first query of each kind; alias: the name is another one's."""
+    u, t, had = socket.socket(AF[f], socket.SOCK_DGRAM), socket.socket(AF[f]), set()
+    for s in (u, t):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((OWN[f], 53))
+    t.listen(16)
+    zone = {**ZONE, **PRIVATE}
+    while True:
+        for s in select.select([u, t], [], [])[0]:
+            if s is u:
+                m, peer = u.recvfrom(4096)
+                name, kind, end = question(m)
+                said(f"dns {OWN[f]} udp {name} {kind} from {peer[0]}")
+                a = respond(m, zone=zone)
+                if name == "lost.example" and kind not in had:
+                    had.add(kind)
+                    continue
+                if name == "cut.example":
+                    a = m[:2] + b"\x83\x80\0\1\0\0\0\0\0\0" + m[12:end]
+                if name == "alias.example":
+                    f2 = {1: 4, 28: 6}[kind]
+                    a = m[:2] + b"\x81\x80\0\1\0\2\0\0\0\0" + m[12:end] + b"\xc0\x0c" + struct.pack("!HHIH", 5, 1, 60, 5) + b"\2ss\xc0" + bytes([12 + 6]) + \
+                        b"\2ss\xc0" + bytes([12 + 6]) + struct.pack("!HHIH", kind, 1, 60, 4 if f2 == 4 else 16) + socket.inet_pton(AF[f2], SERVER[f2])
+                if name == "forged.example":
+                    far = respond(m.replace(b"\6forged", b"\3web"), zone=ZONE)
+                    u.sendto(far, peer)
+                    u.sendto(bytes([m[0] ^ 1]) + a[1:].replace(socket.inet_pton(AF[4], SERVER[4]), socket.inet_pton(AF[4], WEB[4])), peer)
+                    u.sendto(a[:7], peer)
+                u.sendto(a, peer)
+            else:
+                c, peer = t.accept()
+                m = c.recv(4096)
+                said(f"dns {OWN[f]} tcp {question(m[2:])[0]} {question(m[2:])[1]} from {peer[0]}")
+                a = respond(m[2:], zone=zone)
+                c.sendall(struct.pack("!H", len(a)) + a[:9])
+                time.sleep(0.05)
+                c.sendall(a[9:])
+                c.close()
+
+
+def mute():
+    u, t = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), socket.socket()
+    for s in (u, t):
+        s.bind((MUTE, 53))
+    t.listen(16)
+    while True:
+        m, peer = u.recvfrom(4096)
+        said(f"dns {MUTE} udp {question(m)[0]} {question(m)[1]} from {peer[0]}")
 
 
 def web_tcp(c, peer):
@@ -308,7 +366,7 @@ def web(f, address, port):
 
 def network():
     enter("net")
-    todo = [(resolver, (4, PUBLIC)), (ends, (WEB[4], 8446, True)), (ends, (WEB[4], 8447, False)), (ends, (NEAR[4], 8447, False))]
+    todo = [(resolver, (4, PUBLIC)), (own_resolver, (4,)), (own_resolver, (6,)), (mute, ()), (ends, (WEB[4], 8446, True)), (ends, (WEB[4], 8447, False)), (ends, (NEAR[4], 8447, False))]
     for f in (4, 6):
         for a in (WEB[f], NEAR[f], ZONE["www.cn.example"][f]):
             todo += [(web, (f, a, port)) for port in (80, 123, 443, 500, 853, 4500)]
@@ -829,7 +887,7 @@ class Capture:
                 a, b, proto, at = d[8:24], d[24:40], d[6], 40
             else:
                 continue
-            if a in me and b in to:
+            if (a in me or a[:2] == b"\xfe\x80") and b in to:
                 out.append((proto, struct.unpack("!H", d[at + 2:at + 4])[0], d[at + 13] if proto == 6 else 0))
 
 
@@ -892,9 +950,9 @@ def stat():
 def begin():
     sh("ip2 netns add phone; ip2 netns add net; ip2 -n phone link set lo up; ip2 -n net link set lo up")
     for f, bits in ((4, 32), (6, 128)):
-        for a in (WEB, NEAR, SERVER, MOVED, ZONE["www.cn.example"]):
+        for a in (WEB, NEAR, SERVER, MOVED, OWN, ZONE["www.cn.example"]):
             sh(f"ip2 -n net addr add {a[f]}/{bits} dev lo")
-    sh(f"ip2 -n net addr add {PUBLIC}/32 dev lo")
+    sh(f"ip2 -n net addr add {PUBLIC}/32 dev lo; ip2 -n net addr add {MUTE}/32 dev lo")
     enter("phone")
     for name, value in (("ipv4/conf/all/rp_filter", "0"), ("ipv4/conf/default/rp_filter", "0"), ("ipv4/conf/lo/rp_filter", "0"), ("ipv4/tcp_fwmark_accept", "1"),
                         ("ipv4/ping_group_range", "0 2147483647"), ("ipv4/fwmark_reflect", "1"), ("ipv6/fwmark_reflect", "1")):

@@ -80,10 +80,11 @@ static void came(struct child *c, int status)
 	bpf_map_update_elem(fd, &zero, &h, BPF_ANY);
 }
 
-static void __noreturn try(const struct conf_out *o)
+static void __noreturn try(void)
 {
 	const char *why;
-	char key[KEY_TEXT + 1], port[8], host[256];
+	char key[KEY_TEXT + 1];
+	struct server server;
 	sigset_t unblocked;
 	enum trial what;
 	int ms;
@@ -91,12 +92,11 @@ static void __noreturn try(const struct conf_out *o)
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
-	if (!conf_read_key(o->key, key, &why))
-		die("%s: %s", o->key, why);
-	snprintf(port, sizeof(port), "%u", ntohs(o->server.port));
-	snprintf(host, sizeof(host), "%s", o->host ?: ip_str(&o->server.ip));
+	managed_says(conf, &server);
+	if (!conf_read_key(server.key, key, &why))
+		die("%s: %s", server.key, why);
 	prog_release();
-	what = trial(host, port, key, &ms);
+	what = trial(&server, key, &ms);
 	explicit_bzero(key, sizeof(key));
 	_exit(what);
 }
@@ -104,18 +104,17 @@ static void __noreturn try(const struct conf_out *o)
 void server_try(void)
 {
 	static __u32 last;
-	int out = managed_server(conf);
 	__u32 now = since_start();
 	pid_t pid;
 
-	if (out < 0 || conf->key_missing || child.pid ||
+	if (managed_server(conf) < 0 || conf->key_missing || child.pid ||
 	    (last && now - last < TRY_EVERY))
 		return;
 	last = now;
 	child.exited = came;
 	pid = child_fork(&child);
 	if (!pid)
-		try(&conf->outs[out]);
+		try();
 	if (pid < 0)
 		pr_warn("%s", strerror(errno));
 }

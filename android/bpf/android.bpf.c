@@ -212,6 +212,23 @@ __weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid)
 	return other < RULE_MAX ? other : rule;
 }
 
+/* To all or to one of those on the same link, and never further. */
+static __always_inline bool on_link(const struct ip *ip)
+{
+	__u32 top;
+
+	if (!is_v4(ip))
+		return bpf_ntohl(ip->a[0]) >> 24 == 0xff || link_local(ip);
+	top = bpf_ntohl(ip->a[3]);
+	return top >> 28 == 14 || top == 0xffffffff;
+}
+
+/* An address of this phone. */
+static __always_inline bool own(const struct ip *ip)
+{
+	return !on_link(ip) && addr_is_local(ip);
+}
+
 /* RFC 1918 and RFC 4193 */
 static __always_inline bool in_lan(const struct ip *ip)
 {
@@ -254,7 +271,8 @@ static __always_inline __u8 way_of(__u8 out)
 }
 
 /* The rule for a flow, RULE_MAX if it is a query that is taken over. more: the
- * conditions that hold for it besides those on its two ends and on who sends it.
+ * conditions that hold for it besides those on its two ends and on who sends it. No
+ * proxy can reach what is on the link of this phone.
  */
 static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 			      __u32 for_uid, __u64 more, __u8 *out)
@@ -276,6 +294,8 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 	}
 	rule = rule_of(matched);
 	*out = out_of(rule);
+	if (proxy(*out) && on_link(&key->daddr))
+		*out = OUT_REJECT;
 	return rule;
 }
 
@@ -356,16 +376,12 @@ static __always_inline bool note(const struct flow_key *key,
 
 /* ---- what has to go as it is ---- */
 
-#define PORT_IKE 500
-#define PORT_IKE_NAT 4500
-#define PORT_NTP 123
-
-/* Whether the socket is one of the system's for a network that is not the default one,
- * such as that for calls or for MMS: only by that network can it reach what it is for.
- * The network was chosen by the mark, or by the interface alone. -1: netd has just
- * made it, and what kind it is comes at once.
+/* Whether the socket is for a network that is there for one thing alone, such as calls
+ * or MMS: only by that network can it reach what it is for. To those who are connected
+ * to this phone it is this phone that answers. -1: netd has just made the network, and
+ * what kind it is comes at once.
  */
-static __always_inline int for_other_network(__u32 uid, __u32 mark, __u32 bound,
+static __always_inline int for_other_network(__u32 uid, __u32 mark,
 					     __u32 ifindex)
 {
 	__u32 key = mark & MARK_CHOSEN ? NET_OF(mark & MARK_NETWORK) : ifindex;
@@ -375,34 +391,21 @@ static __always_inline int for_other_network(__u32 uid, __u32 mark, __u32 bound,
 		return -1;
 	if (net && *net == NET_SYSTEM)
 		return 1;
-	return uid % PER_USER < FIRST_APP && (mark & MARK_CHOSEN || bound) &&
-	       (!net || *net == NET_OTHER);
+	if (!net || !(mark & MARK_CHOSEN) || *net != NET_OTHER)
+		return 0;
+	return uid % PER_USER == UID_RADIO ||
+	       (mark & MARK_PROTECTED && (mark & MARK_NETWORK) == NET_LOCAL);
 }
 
-/* Whether that, or a call by Wi-Fi, which is a tunnel of its own to the operator, or
- * the time, which has to be right before a proxy answers.
- */
-static __noinline int is_essential(struct __sk_buff *skb,
-				   const struct flow_key *key, __u32 uid)
+static __noinline int is_essential(struct __sk_buff *skb, __u32 uid)
 {
-	bool system = uid % PER_USER < FIRST_APP;
 	struct bpf_sock *sk = skb->sk;
-	__u32 mark;
 
 	if (sk)
 		sk = bpf_sk_fullsock(sk);
-	if (!essential || !sk)
-		return 0;
-	mark = sk->mark;
-	if (key->proto == IPPROTO_UDP) {
-		if (key->dport == bpf_htons(PORT_NTP) && system)
-			return 1;
-		if ((key->dport == bpf_htons(PORT_IKE) ||
-		     key->dport == bpf_htons(PORT_IKE_NAT)) &&
-		    (system || (mark & MARK_SYSTEM) == MARK_SYSTEM))
-			return 1;
-	}
-	return for_other_network(uid, mark, sk->bound_dev_if, skb->ifindex);
+	return essential && sk ?
+		       for_other_network(uid, sk->mark, skb->ifindex) :
+		       0;
 }
 
 /* ---- what becomes of a packet ---- */
@@ -467,6 +470,24 @@ static __noinline bool shut(struct __sk_buff *skb, const struct pkt *p,
 		return false;
 	rule = closes_either(uid, for_whom(bpf_get_socket_cookie(skb), uid));
 	return rule < RULE_MAX && closed(rule, &p->key) == OUT_REJECT;
+}
+
+/* Whether an app may not answer who has come to it from elsewhere: it may if it could
+ * go there itself without a proxy. What the system listens on, as adb does, is the
+ * user's to switch off.
+ */
+static __noinline bool unwelcome(const struct flow_key *key, __u32 uid,
+				 __u32 for_uid)
+{
+	__u32 rule = closes_either(uid, for_uid);
+	__u8 out;
+
+	if (rule < RULE_MAX)
+		return closed(rule, key) == OUT_REJECT;
+	if (uid % PER_USER < FIRST_APP)
+		return false;
+	judge(key, uid, for_uid, 0, &out);
+	return way_of(out) == CHOICE_TURNS;
 }
 
 static __always_inline int pass(struct __sk_buff *skb)
@@ -614,7 +635,7 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		c.forced = there->forced;
 		out = c.forced - 1;
 	} else {
-		is = is_essential(skb, &p->key, uid);
+		is = is_essential(skb, uid);
 		if (is < 0)
 			return TCX_DROP; /* the next one, in a second */
 		if (is) {
@@ -655,8 +676,10 @@ static __noinline int tcp(struct __sk_buff *skb, struct pkt *p, __u32 uid)
 	if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN)
 		return connects(skb, p, sk, uid);
 	if (flags & TCP_SYN)
-		return shut(skb, p, uid) ? refuse(skb, p, PKT_WHOLE) :
-					   pass(skb);
+		return unwelcome(&p->key, uid,
+				 for_whom(bpf_get_socket_cookie(skb), uid)) ?
+			       refuse(skb, p, PKT_WHOLE) :
+			       pass(skb);
 	if (sk)
 		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (c)
@@ -669,15 +692,166 @@ static __noinline int tcp(struct __sk_buff *skb, struct pkt *p, __u32 uid)
 	return pass(skb);
 }
 
+/* ---- what no proxy takes ---- */
+
+#define ICMP_ECHO 8
+#define ICMPV6_ECHO_REQUEST 128
+
+/* What a tunnel of the kernel has made of a packet still has the socket that the packet
+ * inside is from, but the mark that netd has given the tunnel:
+ * fillNlAttrXfrmOutputMark() in XfrmController.cpp. Where the rules of Qualcomm have taken
+ * the mark away the packet goes as what is inside would.
+ */
+static __always_inline bool of_tunnel(struct __sk_buff *skb)
+{
+	const __u32 all = MARK_CHOSEN | MARK_PROTECTED | MARK_SYSTEM;
+	struct bpf_sock *sk = skb->sk;
+
+	if (sk)
+		sk = bpf_sk_fullsock(sk);
+	return !sk || ((skb->mark & all) == all && skb->mark != sk->mark);
+}
+
+/* What is sent in no connection and in no datagram: a ping, a tunnel's, or what a socket
+ * for whole packets sends. It goes where the rules let who sends it go without a proxy.
+ */
+static __noinline int no_flow(struct __sk_buff *skb, struct pkt *p, int kind,
+			      __u32 uid)
+{
+	__u32 for_uid = for_whom(bpf_get_socket_cookie(skb), uid);
+	__u8 out;
+	int is;
+
+	if (of_tunnel(skb))
+		return send(skb, p, kind, OUT_LOCAL);
+	is = is_essential(skb, uid);
+	if (is < 0)
+		return TCX_DROP;
+	judge(&p->key, uid, for_uid, is ? essential : 0, &out);
+	return send(skb, p, kind,
+		    way_of(out) == CHOICE_LEAVES ? OUT_LOCAL : OUT_REJECT);
+}
+
+/* What the kernel says itself to keep the link going, and its answers, are not
+ * judged: neighbours, groups, errors.
+ */
+static __always_inline bool of_kernel(struct __sk_buff *skb,
+				      const struct pkt *p, __u32 uid)
+{
+	__be16 off;
+	__u8 type;
+
+	switch (p->key.proto) {
+	case 0:
+	case IPPROTO_IGMP:
+		return true;
+	case IPPROTO_ICMP:
+	case IPPROTO_ICMPV6:
+		/* only the first of several fragments says what it is */
+		if (!p->v6 && !bpf_skb_load_bytes(skb, p->l3 + 6, &off, 2) &&
+		    off & bpf_htons(0x1fff))
+			return !uid;
+		return bpf_skb_load_bytes(skb, p->l4, &type, sizeof(type)) ||
+		       type != (p->v6 ? ICMPV6_ECHO_REQUEST : ICMP_ECHO);
+	}
+	return false;
+}
+
+#pragma clang attribute push(__attribute__((preserve_access_index)), \
+			     apply_to = record)
+typedef struct {
+	__s64 counter;
+} atomic64_t;
+
+struct sock_common___other_end {
+	__be32 skc_daddr;
+	__be16 skc_dport;
+	struct in6_addr skc_v6_daddr;
+	atomic64_t skc_cookie;
+};
+
+struct sock___marked {
+	__u32 sk_mark;
+};
+
+struct sock___owned {
+	struct {
+		__u32 val;
+	} sk_uid;
+	int sk_err;
+};
+#pragma clang attribute pop
+
 /* ---- UDP ---- */
 
-static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
-			  __u32 uid)
+/* Whose a datagram is: of the socket that the packet has, or of another one. */
+enum { NOBODYS, OWN, OF_ANOTHER };
+struct sender {
+	__u64 cookie;
+	__u32 uid;
+	__u32 is;
+};
+
+#define AF_PACKET 17
+
+/* A tunnel over UDP uses the port of a socket by which its keys were agreed on, as a
+ * call by Wi-Fi does: its packets go where those of the socket go.
+ */
+static __noinline void sender_of(struct __sk_buff *skb, const struct pkt *p,
+				 __u32 uid, struct sender *who)
 {
-	struct flow_choice *f, made = { .cookie = bpf_get_socket_cookie(skb),
-					.uid = uid,
-					.rule = RULE_MAX };
+	struct bpf_sock_tuple t = {};
 	struct bpf_sock *sk = skb->sk;
+	const void *at;
+	__u32 len;
+
+	who->cookie = 0;
+	who->uid = uid;
+	who->is = NOBODYS;
+	if (sk)
+		sk = bpf_sk_fullsock(sk);
+	if (sk && sk->family == AF_PACKET)
+		return;
+	if (sk && sk->protocol == IPPROTO_UDP &&
+	    sk->src_port == bpf_ntohs(p->key.sport)) {
+		who->cookie = bpf_get_socket_cookie(skb);
+		who->is = OWN;
+		return;
+	}
+	if (p->v6) {
+		__builtin_memcpy(t.ipv6.saddr, &p->key.daddr, 16);
+		__builtin_memcpy(t.ipv6.daddr, &p->key.saddr, 16);
+		t.ipv6.sport = p->key.dport;
+		t.ipv6.dport = p->key.sport;
+		len = sizeof(t.ipv6);
+	} else {
+		t.ipv4.saddr = p->key.daddr.a[3];
+		t.ipv4.daddr = p->key.saddr.a[3];
+		t.ipv4.sport = p->key.dport;
+		t.ipv4.dport = p->key.sport;
+		len = sizeof(t.ipv4);
+	}
+	sk = bpf_sk_lookup_udp(skb, &t, len, BPF_F_CURRENT_NETNS, 0);
+	if (!sk)
+		return;
+	/* Of a socket that was looked up only what struct bpf_sock has can be read:
+	 * the rest is by its address, for which it is only valid until the release.
+	 */
+	bpf_probe_read_kernel(&at, sizeof(at), &sk);
+	who->uid = app_of(BPF_CORE_READ((struct sock___owned *)at, sk_uid.val));
+	who->cookie = BPF_CORE_READ((struct sock_common___other_end *)at,
+				    skc_cookie.counter);
+	who->is = OF_ANOTHER;
+	bpf_sk_release(sk);
+}
+
+static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
+			  const struct sender *who)
+{
+	__u32 uid = who->uid;
+	struct flow_choice *f,
+		made = { .cookie = who->cookie, .uid = uid, .rule = RULE_MAX };
+	struct bpf_sock *sk = who->is == OWN ? skb->sk : NULL;
 	__u32 now = since_start();
 	struct choice *c;
 	__u64 more = 0;
@@ -686,12 +860,6 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 
 	if (sk)
 		sk = bpf_sk_fullsock(sk);
-	/* what a tunnel of the kernel has made of a packet still has the socket
-	 * that the packet inside is from
-	 */
-	if (!sk || sk->protocol != IPPROTO_UDP ||
-	    sk->src_port != bpf_ntohs(p->key.sport))
-		return send(skb, p, kind, OUT_LOCAL);
 	f = bpf_map_lookup_elem(&flows, &p->key);
 	if (f && f->cookie == made.cookie && f->config == cfg.id &&
 	    f->uid == uid && now - f->seen <= UDP_IDLE) {
@@ -702,11 +870,11 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 			f->seen = now;
 	} else {
 		made.for_uid = for_whom(made.cookie, uid);
-		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
+		c = sk ? bpf_sk_storage_get(&choices, sk, NULL, 0) : NULL;
 		if (c && c->forced) {
 			out = c->forced - 1;
 		} else {
-			is = is_essential(skb, &p->key, uid);
+			is = is_essential(skb, uid);
 			if (is < 0)
 				return TCX_DROP; /* the next one */
 			if (is) {
@@ -746,21 +914,9 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb,
 	return f && stays(f->out);
 }
 
-/* The resolver of a home network often is the link-local address of the router. Of all
- * that goes to such an address only a query that is taken over is judged. A mobile
- * network has none: there is no router on its link.
- */
-static __noinline bool asks_router(const struct flow_key *key, __u32 uid)
-{
-	static const struct program none;
-
-	return key->dport == bpf_htons(53) && link_local(&key->daddr) &&
-	       hijacks(uid_bits(uid) | dst_bits(&key->daddr, key->dport,
-						key->proto, WHO(uid), &none));
-}
-
 static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 {
+	struct sender who;
 	__u32 uid;
 	struct pkt p;
 	int kind;
@@ -777,7 +933,9 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 	if (kind == PKT_OTHER) {
 		if (shut(skb, &p, uid))
 			return refuse(skb, &p, kind);
-		return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
+		if (of_kernel(skb, &p, uid) || own(&p.key.daddr))
+			return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
+		return no_flow(skb, &p, kind, uid);
 	}
 	/* It speaks to its server from here, and to an app in the name of others: if
 	 * the app's address has gone, that finds its way out.
@@ -786,8 +944,7 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 		return bpf_map_lookup_elem(&local_addrs, &p.key.saddr) ?
 			       pass(skb) :
 			       TCX_DROP;
-	if (addr_is_local(&p.key.daddr) &&
-	    (kind == PKT_REST || !l3 || !asks_router(&p.key, uid))) {
+	if (own(&p.key.daddr)) {
 		if (!shut(skb, &p, uid))
 			return pass(skb);
 		return kind == PKT_REST ? TCX_DROP : refuse(skb, &p, kind);
@@ -796,7 +953,8 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 		return fragment(skb, &p);
 	if (p.key.proto == IPPROTO_TCP)
 		return tcp(skb, &p, uid);
-	return udp(skb, &p, kind, uid);
+	sender_of(skb, &p, uid, &who);
+	return who.is ? udp(skb, &p, kind, &who) : no_flow(skb, &p, kind, uid);
 }
 
 /* Wi-Fi: the packet stands behind an Ethernet header. */
@@ -935,25 +1093,6 @@ int client_tcp(struct bpf_iter__tcp *ctx)
 
 /* ---- the connections that were there before ---- */
 
-#pragma clang attribute push(__attribute__((preserve_access_index)), \
-			     apply_to = record)
-typedef struct {
-	__s64 counter;
-} atomic64_t;
-
-struct sock_common___other_end {
-	__be32 skc_daddr;
-	__be16 skc_dport;
-	struct in6_addr skc_v6_daddr;
-	atomic64_t skc_cookie;
-	int skc_bound_dev_if;
-};
-
-struct sock___marked {
-	__u32 sk_mark;
-};
-#pragma clang attribute pop
-
 static __always_inline void other_end(struct flow_key *key,
 				      struct sock_common *skc)
 {
@@ -982,10 +1121,7 @@ static __always_inline __u32 for_whom_sock(struct sock_common *skc, __u32 uid)
 static __always_inline void end_closed(struct sock_common *skc,
 				       const struct flow_key *key, __u32 uid)
 {
-	__u32 rule = closes_either(uid, for_whom_sock(skc, uid));
-
-	if (rule < RULE_MAX && !addr_is_local(&key->daddr) &&
-	    closed(rule, key) == OUT_REJECT)
+	if (!own(&key->daddr) && unwelcome(key, uid, for_whom_sock(skc, uid)))
 		bpf_sock_destroy(skc);
 }
 
@@ -1005,11 +1141,10 @@ static __always_inline __u64 essential_sock(struct tcp_sock *sk, __u32 uid,
 {
 	struct sock *base = &sk->inet_conn.icsk_inet.sk;
 	struct sock___marked *marked = (void *)base;
-	struct sock_common___other_end *there = (void *)&base->__sk_common;
 
 	if (was && was->is & CHOICE_IS_ESSENTIAL)
 		return essential;
-	return for_other_network(uid, marked->sk_mark, there->skc_bound_dev_if,
+	return for_other_network(uid, marked->sk_mark,
 				 base->sk_rx_dst_ifindex) > 0 ?
 		       essential :
 		       0;
@@ -1056,7 +1191,7 @@ int settle(struct bpf_iter__tcp *ctx)
 	if (!was && skc->skc_state != TCP_SYN_SENT && !on_uplink(sk))
 		return 0;
 	other_end(&key, skc);
-	if (addr_is_local(&key.daddr))
+	if (own(&key.daddr))
 		return 0;
 	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
 		now.way = CHOICE_INBOUND;
@@ -1178,13 +1313,6 @@ extern int CONFIG_HZ __kconfig;
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
-struct sock___owned {
-	struct {
-		__u32 val;
-	} sk_uid;
-	int sk_err;
-};
-
 struct sock_common___flags {
 	unsigned long skc_flags;
 };

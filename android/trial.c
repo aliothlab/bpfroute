@@ -17,6 +17,7 @@
 #include "address.h"
 #include "conf.h"
 #include "local.h"
+#include "managed.h"
 #include "trial.h"
 #include "value.h"
 #include "lib/log.h"
@@ -64,22 +65,26 @@ static int run(char *const argv[], const char *input, unsigned int seconds,
 	return WEXITSTATUS(status);
 }
 
-enum trial trial(const char *host, const char *port, const char *key, int *ms)
+enum trial trial(const struct server *server, const char *key, int *ms)
 {
+	char resolver[INET6_ADDRSTRLEN + 3] = "";
 	char address[INET6_ADDRSTRLEN], input[512], answer[256];
-	char *resolve[] = { (char *)"./resolve", (char *)host, (char *)"",
-			    NULL };
+	char *resolve[] = { (char *)"./resolve", (char *)server->host,
+			    (char *)"", resolver, NULL };
 	char *probe[] = { (char *)"./shadowsocks", (char *)"probe", NULL };
 	struct ip ip;
 	int status;
 
 	local_allow(user_id(CLIENT_USER));
-	if (!ip_parse(host, &ip) &&
+	if (*server->dns)
+		snprintf(resolver, sizeof(resolver), "%s 53", server->dns);
+	if (!ip_parse(server->host, &ip) &&
 	    (run(resolve, "", RESOLVE_WITHIN, answer, sizeof(answer)) ||
 	     !ip_parse(answer, &ip)))
 		return TRIAL_UNRESOLVED;
 	snprintf(address, sizeof(address), "%s", ip_str(&ip));
-	snprintf(input, sizeof(input), "%s %s %s\n", address, port, key);
+	snprintf(input, sizeof(input), "%s %s %s\n", address, server->port,
+		 key);
 	status = run(probe, input, 0, answer, sizeof(answer));
 	explicit_bzero(input, sizeof(input));
 	if (status < TRIAL_OK || status > TRIAL_SILENT)

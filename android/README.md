@@ -20,7 +20,7 @@ adb shell su -c 'ksud module install /data/local/tmp/bpfroute-VERSION.zip'
 adb reboot
 ```
 
-更新的方法相同，安装后立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直接连接。首次安装，以及安装程序提示“重启设备后生效”时，需要重启。
+更新的方法相同，安装后立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直连。首次安装，以及安装程序提示“重启设备后生效”时，需要重启。
 
 没有配置文件时不会启动。`/data/adb/bpfroute/bpfroute.conf` 存在时，随手机启动。
 
@@ -61,10 +61,6 @@ outbound {
 	}
 }
 
-set {
-	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
-}
-
 dns {
 	dport(53) -> hijack
 }
@@ -72,12 +68,22 @@ dns {
 route {
 	uid(1051) && dport(853, 443) -> reject
 	system(essential)            -> direct
-	daddr(@private)              -> direct
 	final                        -> proxy
 }
 ```
 
 `server`、`server_port` 和密钥换成你自己的，任何一个 Shadowsocks 2022（`2022-blake3-aes-256-gcm`）服务都行。有几个就写几个出站，名字自己取，`port` 各不相同，再在 `route` 里写各个应用使用哪个。`server` 可以是地址，也可以是名字：名字换了地址会自己跟过去，换网时立即重新查，平时最多 5 分钟，手机睡着的时间也算；服务器同时有 IPv6 和 IPv4 的地址时，用当时的网络去得了的，正在用的还去得了就不换。
+
+`server` 是域名时，它必须直连解析：代理要先知道服务器在哪里才能通。默认问当时网络的 DNS，网络提供方看得到这个域名。也可以指定一个 DNS，只有解析服务器域名时问它：
+
+```
+	server-dns {
+		type = direct
+		dns  = 223.5.5.5
+	}
+```
+
+再把 `proxy` 里的 `server_resolver` 改成 `server-dns`。用的是普通的 DNS 查询（UDP 53，答案太长或没有回应时用 TCP），沿途仍然看得到这个域名。它没有回应时不会改问别的 DNS。`server` 是 IP 地址时不需要解析。
 
 只有手机上有的：
 
@@ -87,7 +93,7 @@ route {
 | `not-ready = reject` | 手机启动后第一次加载成功之前，以及配置有错时，应用和系统都不能联网，只有“不能走代理的”那几项照常，包括电话和短信；别人连进来的（adb）也照常 |
 | `dns = original` | 用手机当时那个网络自己的 DNS。只能写在 `direct` 类型的出站 |
 | `app(包名)` | 这个应用，每个用户的都算；`app(包名@0)` 只算主用户的，`app(包名@10)` 只算 10 号用户的。应用的广告沙盒算应用自己 |
-| `uid(号)` `uid(从-到)` | 用户号。系统自己的都在 10000 以下 |
+| `uid(号)` `uid(从-到)` | UID。系统自己的都在 10000 以下 |
 | `system(essential)` | 系统的流量里技术上不能走代理的，见下面 |
 
 手机上没有 `inbound` 段，也没有 `lan`、`monitor`、`skuid`、`skgid`、`proc`、`unit`、`smac`、`saddr`、`iifname`、`tproxy` 这些：它们说的是电脑或路由器上才有的东西。
@@ -96,34 +102,56 @@ route {
 
 - `uid(1051) && dport(853, 443) -> reject`：1051 是系统的 DNS。“私人 DNS”在“自动”时，它先试加密查询；拒绝后立即改用普通查询，这样才知道是哪个应用问的哪个域名。
 - `system(essential) -> direct`：没有它，电话、短信和 Wi‑Fi 登录会出问题。
-- `daddr(@private) -> direct`：局域网的设备。
 - `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
+
+### 局域网
+
+局域网默认不放行：去局域网的流量和去互联网的一样走代理，家里的设备就访问不到。去链路本地地址、多播和广播的，代理到不了，立即拒绝。要放行，在 `system(essential)` 那一行后面加一条，`set` 里加上这些地址：
+
+```
+	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }
+```
+
+```
+	daddr(@lan) -> direct
+```
+
+投屏、打印、智能家居的 App 靠多播找设备，需要这一条，或者把那个应用设为直连。直连的应用不受影响。
 
 ### 不能走代理的
 
-程序不为任何应用预设去向：没有写到的都按 `final`，系统自己的也一样。只有下面这些例外，合在 `system(essential)` 里：
+标准和 GrapheneOS 的“始终开启的 VPN”加“屏蔽未使用 VPN 的连接”相同：能走代理的都走，对时和 Wi‑Fi 通话也是。程序不为任何应用预设出站：没有写到的都按 `final`，系统自己的也一样。只有下面这些例外，合在 `system(essential)` 里，它们不走代理是技术上做不到：
 
 | 什么 | 怎样认出来 | 走代理会怎样 |
 | --- | --- | --- |
-| 运营商专用网络里的流量：通话、短信、彩信、运营商的定位 | 系统为它单独选择了一个不是默认的网络。这个网络只许系统使用时，用户号不限；否则只算系统自己的（用户号小于 10000） | 那些服务器只在运营商自己的网络里，代理服务器到不了：VoLTE 通话、短信和彩信都不能用 |
-| Wi‑Fi 通话 | 去 500 和 4500 端口的 UDP（IKE 和 ESP），来自系统或有系统网络权限的组件；还有 `3gppnetwork.org` 下的域名 | 它自己就是一条到运营商的加密隧道，不少运营商按来源地址决定是否提供，从别的国家出去就不能用 |
-| 检查网络能不能用，Wi‑Fi 的登录页 | 用户号 1073，和两个登录页应用（带谷歌服务的是 `com.google.android.captiveportallogin`，别的是 `com.android.captiveportallogin`） | 需要登录的 Wi‑Fi 在登录前连不上代理服务器：查不出要登录，也打不开登录页。代理不通时，系统会以为整个网络都不能用而换掉它 |
-| 对时 | 去 123 端口的 UDP，来自系统 | 手机的时间和服务器相差 30 秒以上时，服务器拒绝所有连接。对时也走代理就再也对不准，代理一直不通 |
-| 对时要用的域名 | 平时按规则走代理。服务器没有回应，或者解锁前还没有密钥时，用户号 1000 的查询改用当时网络的 DNS | 同上。这时系统查询的域名当时的网络看得到，它的连接仍然不直接出去 |
-| 只有 IPv6 的蜂窝网里，IPv4 的转换 | 用户号 1029 | 它发出的是已经判断过的包，再判断一次就会绕回来 |
+| 运营商专用网络里的流量：VoLTE 和 VoNR 通话、短信 | 系统为它单独选择了一个不是默认的网络，而且这个网络只许系统使用。UID 不限 | 那些服务器只在运营商自己的网络里，代理服务器到不了 |
+| 彩信 | UID 1001（电话）单独选择了一个不是默认的网络 | 同上 |
+| 检查网络能不能用，Wi‑Fi 的登录页 | UID 1073，和两个登录页应用（带谷歌服务的是 `com.google.android.captiveportallogin`，别的是 `com.android.captiveportallogin`） | 需要登录的 Wi‑Fi 在登录前连不上代理服务器：查不出要登录，也打不开登录页。代理不通时，系统会以为整个网络都不能用而换掉它 |
+| 只有 IPv6 的蜂窝网里，IPv4 的转换 | UID 1029 | 它发出的是已经判断过的包，再判断一次就会绕回来 |
 
-代理客户端去服务器的连接、查询服务器的地址，不经过规则。用 `app(…) -> reject` 禁止某个组件时，这条规则在前面，禁止的算数。
+代理客户端去服务器的连接、解析服务器的域名，不经过规则。用 `app(…) -> reject` 拒绝某个组件时，这条规则在前面，拒绝的算数。
+
+检查网络的那一项可以关掉：`bpfroute app options set` 的 `network-check off`，就是 Android 自己的设置 `captive_portal_mode 0`，手机下次连接网络时起生效。关掉以后系统不再判断网络是否需要登录、能不能上网。
+
+这几件事和以前的版本不同：
+
+- 对时走代理。手机的时间和服务器相差 30 秒以上时，服务器拒绝所有连接，对时也就不通。这时请手动设置时间，或者等手机从运营商得到时间。
+- Wi‑Fi 通话走代理，这比 GrapheneOS 还严：那里它绕过 VPN。不少运营商按来源地址决定是否提供，从别的国家出去时可能注册不上。需要时把 Wi‑Fi 通话的组件（多数手机是 `com.google.android.iwlan`，高通平台的是 `vendor.qti.iwlan`）设为直连，它加密隧道里的语音跟着同一条路走。
+- ping 不是 TCP 也不是 UDP，代理带不了，走代理的应用 ping 时立即收到拒绝。
+- 走代理的应用在手机上监听时，局域网里别的设备连不上它。系统自己的（adb）和直连的应用照常。
+
+和 GrapheneOS 仍有差别的两处：Wi‑Fi 芯片自己发的保活包（发往 UDP 4500 端口，1 个字节）不经过内核，这里看不到；别的设备发来的 UDP 会送到正在监听的应用，应用的回答仍按规则走。
 
 ### 按应用
 
-少数应用直接连接，其余使用代理，在 `final` 之前写：
+少数应用直连，其余走代理，在 `final` 之前写：
 
 ```
 	app(com.tencent.mm, com.eg.android.AlipayGphone) -> direct
 	final                                            -> proxy
 ```
 
-少数应用使用代理，其余直接连接：
+少数应用走代理，其余直连：
 
 ```
 	app(org.telegram.messenger, com.android.chrome) -> proxy
@@ -140,7 +168,7 @@ route {
 - 排在最前面、只写了 `app()` 或 `uid()` 的 `reject` 什么都拦：互联网、局域网、多播、DNS 查询、别人连进来的。写在别的规则后面时，不拦链路本地地址和多播。
 - `lan-only` 只放行私有地址和局域网内的发现。它的 DNS 查询都拒绝，所以局域网的设备只能用 IP 地址或 `.local` 名称。家里的设备用公网 IPv6 地址时算互联网。它只能写在最前面。
 - 系统应用替它联网时，连接上有标记的也拦；没有标记的认不出来，比如推送、在浏览器里打开链接。
-- 用户号小于 10000 的也可以写，但 1000 是整个系统，对时也会断。
+- UID 小于 10000 的也可以写，但 1000 是整个系统，拒绝它会使对时停止。
 
 也可以把名单放在一个文件里，每行一个包名，`#` 后面是说明。`set` 里写：
 
@@ -150,15 +178,15 @@ route {
 
 `route` 里用 `app(@proxied)`。文件和配置放在同一个目录，还没有这个文件时就是空的名单。名单可以随时换，不用 `reload`，见下面的“换名单”。
 
-包名用 `adb shell pm list packages -U` 查，后面的数字是用户号。认的是用户号，所以：
+包名用 `adb shell pm list packages -U` 查，后面的数字是 UID。认的是 UID，所以：
 
-- 几个包共用一个用户号时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后用户号变了，自动跟上。
-- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们使用代理，即使发起下载的应用是直接连接的。
+- 几个包共用一个 UID时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后 UID 变了，自动跟上。
+- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们走代理，即使发起下载的应用是直连的。
 - 双开和工作资料里的是另一个用户，不写 `@` 就都算。
 
 ### 按国家
 
-让去国内的流量直接连接，需要两个列表，和配置放在同一个目录。`set` 里加：
+让去国内的流量直连，需要两个列表，和配置放在同一个目录。`set` 里加：
 
 ```
 	ipset cn  { file(cn.ip) }
@@ -194,7 +222,7 @@ route {
 | --- | --- |
 | `bpfroute check` | 检查配置，没有问题就什么都不说 |
 | `bpfroute start` | 启动，以后手机启动时自动启动 |
-| `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。去向不变的直接连接不断开，使用代理的会重连 |
+| `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。出站不变的直连不断开，走代理的会重连 |
 | `bpfroute stop` | 停止，网络恢复成没有它的样子。重启手机也不会自己启动，直到 `bpfroute start` |
 | `bpfroute flows` | 最近的连接：哪个应用、去哪里、走了哪个出站 |
 | `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
@@ -214,16 +242,16 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 - 读到的是所有名单完整的新内容，没有提到的名单变成空的。每个名单一个文件，最多一共 4096 个应用。
 - 先全部检查，有一处不对就什么都不改，并说明是第几行。没有 `end` 也不改：那是没有写完。
-- 命令返回时已经生效。只有去向变了的应用断开重连，别的连接都不断，客户端也不重新启动。
+- 命令返回时已经生效。只有出站变了的应用断开重连，别的连接都不断，客户端也不重新启动。
 - 没有在运行时只换文件，启动后生效。
 
 ### 交给 App 管
 
-`bpfroute app …` 读写状态、服务器、每个应用的去向、当前的规则和网络活动，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
+`bpfroute app …` 读写状态、服务器、每个应用的出站、当前的规则和连接，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
 
-App 只管固定样子的配置：一个服务器，规则是上面例子里的那几条，加上每个应用的去向。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
+App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是上面例子里的那几条，加上每个应用的出站和局域网的那一条。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
 
-接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直接连接的应用照常，使用代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能使用代理。
+接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直连的应用照常，走代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能走代理。
 
 ### 日志
 
@@ -234,14 +262,14 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 | 行 | 意思 |
 | --- | --- |
 | `net: tun0: not in uplink, not routing its traffic` | 有一个接口不归它管，通常是别的 VPN |
-| `names: failed to resolve server …` | 向当时的网络问不到代理服务器的地址，过几秒再问 |
+| `names: failed to resolve server …` | 解析不到代理服务器的域名，后面是原因，过几秒再问 |
 | `apps: app(…): not installed` | 配置里写的应用没有装，装上后自动生效 |
-| `apps: app(…): has the same number as …` | 后面这几个和它共用一个用户号，规则里没有写，但对它们也成立 |
+| `apps: app(…): has the same number as …` | 后面这几个和它共用一个 UID，规则里没有写，但对它们也成立 |
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
-| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直接连接的照常 |
-| `service: the phone is unlocked, reading the key` | 手机解锁了，使用代理的恢复 |
-| `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、用户号。上级里有应用时，用户号在 10000 以上的那个就是它，名字是包名 |
+| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
+| `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
+| `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、UID。上级里有应用时，UID 在 10000 以上的那个就是它，名字是包名 |
 | `service: stopped, every app is direct` | 停止做完了，从这时起所有应用均为直连 |
 | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
 | `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
@@ -251,10 +279,10 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
 | `load: counts of the version before: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
 | `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
-| `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、用户号、父进程，多少秒以前 |
+| `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、UID、父进程，多少秒以前 |
 | `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
 
-**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，使用代理的重连。恢复之前使用代理的不通，不会改为直接连接。
+**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
 
 ## 知道就好
 

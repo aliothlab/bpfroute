@@ -27,6 +27,7 @@
 #include "child.h"
 #include "conf.h"
 #include "hosts.h"
+#include "lex.h"
 #include "parse.h"
 #include "pin.h"
 #include "shadowsocks.h"
@@ -128,7 +129,9 @@ static void put_clients(int fd)
 				r++;
 			dprintf(fd, "name = %s\noutbound = %s\n", o->host,
 				r->name);
-			for (i = 0; i < r->ndns; i++)
+			for (i = 0;
+			     i < r->ndns && lex_exists("client", "resolver");
+			     i++)
 				put_address(fd, "resolver", &r->dns[i].ip,
 					    ntohs(r->dns[i].port));
 		}

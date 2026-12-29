@@ -8,7 +8,9 @@
  */
 enum trial { TRIAL_OK, TRIAL_UNRESOLVED, TRIAL_UNREACHABLE, TRIAL_SILENT };
 
-/* host: an address or a name. ms: how long it took, if it went well. */
-enum trial trial(const char *host, const char *port, const char *key, int *ms);
+struct server;
+
+/* ms: how long it took, if it went well. */
+enum trial trial(const struct server *server, const char *key, int *ms);
 
 #endif
