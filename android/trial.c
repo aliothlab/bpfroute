@@ -24,8 +24,10 @@
 
 /* android_filesystem_config.h: who may ask netd */
 #define AID_INET 3003
-/* seconds: together with those of probe.c not more than the app waits */
-#define RESOLVE_WITHIN 4
+/* seconds: netd asks the second resolver of a network 5 after the first,
+ * RES_TIMEOUT of resolv_private.h. With what probe.c takes, 17 is the most.
+ */
+#define RESOLVE_WITHIN 8
 
 /* Its answer up to the first space or the end of the line. Returns its status,
  * or -1.

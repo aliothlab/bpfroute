@@ -227,6 +227,15 @@ bool managed_lan(const struct conf *c)
 	return false;
 }
 
+const char *managed_proxy_dns(const struct conf *c)
+{
+	const int server = managed_server(c);
+
+	return server < 0 || !c->outs[server].ndns ?
+		       NULL :
+		       ip_str(&c->outs[server].dns[0].ip);
+}
+
 int managed_server(const struct conf *c)
 {
 	int i, found = -1;
@@ -404,7 +413,7 @@ static void put_resolver(FILE *f, const struct server *server)
 }
 
 char *managed_new(const struct conf *was, const struct server *server,
-		  bool proxy, bool lan)
+		  const struct common *common)
 {
 	const struct conf_out *p = NULL, *d = NULL;
 	char *text = NULL;
@@ -436,12 +445,12 @@ char *managed_new(const struct conf *was, const struct server *server,
 		server->host, server->port,
 		needs_resolver(server, d) ? OUT_RESOLVER : OUT_DIRECT,
 		server->key, a_port());
-	put_resolvers(f, p, "1.1.1.1");
+	put_resolvers(f, p, common->dns);
 	fputs("\t}\n", f);
 	if (needs_resolver(server, d))
 		put_resolver(f, server);
 	fputs("}\n\nset {\n", f);
-	if (lan) {
+	if (common->lan) {
 		fputs("\tipset lan { " LAN, f);
 		put_others(f, was);
 		fputs(" }\n", f);
@@ -452,10 +461,11 @@ char *managed_new(const struct conf *was, const struct server *server,
 	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\nroute {\n", f);
 	for (i = 0; shape[i]; i++)
 		fprintf(f, "\t%s\n%s", shape[i],
-			lan && !strcmp(shape[i], EXEMPT_TEXT) ? "\t" LAN_TEXT
-								"\n" :
-								"");
-	fprintf(f, "\tfinal -> %s\n}\n", proxy ? OUT_PROXY : OUT_DIRECT);
+			common->lan && !strcmp(shape[i], EXEMPT_TEXT) ?
+				"\t" LAN_TEXT "\n" :
+				"");
+	fprintf(f, "\tfinal -> %s\n}\n",
+		common->proxy ? OUT_PROXY : OUT_DIRECT);
 	if (fclose(f))
 		die("out of memory");
 	return text;
@@ -642,9 +652,33 @@ char *managed_renewed(const char *text)
 	return rewritten(text, true, false);
 }
 
-char *managed_with_lan(const char *text, bool lan)
+char *managed_with_lan(char *text, bool lan)
 {
-	return rewritten(text, false, lan);
+	char *with = rewritten(text, false, lan);
+
+	free(text);
+	return with;
+}
+
+char *managed_with_proxy_dns(char *text, const char *address)
+{
+	const char *at = find(text, "outbound", OUT_PROXY, "dns"), *end;
+	char *with;
+
+	if (!at)
+		die(CONF_PATH ": no dns");
+	/* all that are there: they are separated by commas */
+	do {
+		if (lex.tok == T_COMMA)
+			lex_next();
+		end = lex.from + strlen(lex.word);
+		lex_next();
+	} while (lex.tok == T_COMMA);
+	if (asprintf(&with, "%.*s%s%s", (int)(at - text), text, address, end) <
+	    0)
+		die("out of memory");
+	free(text);
+	return with;
 }
 
 struct importing {

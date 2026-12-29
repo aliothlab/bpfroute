@@ -2392,7 +2392,7 @@ def options():
     """What holds for all apps. The other one is Android's own setting, which a file stands for here."""
     clean()
     app_there()
-    ok("G14", "without the system one of them is not known", asked("options") == (0, [{"t": "options", "lan": False, "network-check": None}]), asked("options"))
+    ok("G14", "without the system one of them is not known", asked("options") == (0, [{"t": "options", "lan": False, "network-check": None, "proxy-dns": "1.1.1.1"}]), asked("options"))
     write("/system/bin/cmd", """#!/bin/busybox sh
 f=/run/captive_portal_mode
 case "$*" in
@@ -2401,7 +2401,7 @@ case "$*" in
 "settings delete global captive_portal_mode") rm -f $f; echo "Deleted 1 rows" ;;
 esac
 """, 0o755)
-    shown = lambda: {k: v for k, v in asked("options")[1][0].items() if k != "t"}
+    shown = lambda: {k: v for k, v in asked("options")[1][0].items() if k not in ("t", "proxy-dns")}
     put = lambda *lines: asked("options", "set", input=lines_of(*lines))
     ok("G14", "by default the networks are looked at and the LAN is closed", shown() == {"lan": False, "network-check": True}, shown())
     r = put("lan on")
@@ -2435,6 +2435,63 @@ esac
     os.unlink("/system/bin/cmd")
 
 
+@case("G16")
+def who_knows_the_names():
+    """Who is asked, through the proxy, for the names of the apps that go by it."""
+    clean()
+    app_there()
+    shown = lambda: asked("options")[1][0]["proxy-dns"]
+    put = lambda *lines: asked("options", "set", input=lines_of(*lines))
+    ask = lambda: isinstance(query(PROXIED, "web.example", net=UP), bytes) and sorted({l.split()[1] for l in heard() if "web.example" in l})
+    ok("G16", "it is 1.1.1.1 unless the user says something else", shown() == PUBLIC, shown())
+    r = put(f"proxy-dns {OWN[4]}")
+    ok("G16", "it can be named before there is a server", r == (0, []) and shown() == OWN[4], (r, shown()))
+    routes("direct com.tencent.mm@0", default="direct")
+    put("lan on")
+    ok("G16", "it stays when something else is chosen", shown() == OWN[4] and asked("options")[1][0]["lan"] and asked("routes")[1][0]["default"] == "direct", open(HOME + "/default").read())
+    routes("direct com.tencent.mm@0")
+    put("lan off")
+    r = asked("server", "set", input=server_is()), asked("start")
+    text = open(HOME + "/bpfroute.conf").read()
+    ok("G16", "the server comes with it", r == ((0, []),) * 2 and f"		dns = {OWN[4]}\n" in text and shown() == OWN[4] and usable(), (r, text))
+    heard()
+    query(PROXIED, "web.example", net=UP)
+    what = [l for l in heard() if "web.example" in l]
+    ok("G16", "it is asked, alone and by the server", what and all(l.startswith(f"dns {OWN[4]} ") and not l.endswith((f" from {me(4)}", f" from {me(6)}")) for l in what), what)
+    ok("G16", "what it has said is remembered", ask() == [])
+    stays = Held(WECHAT, WEB[4])
+    r = put(f"proxy-dns {OWN[6]}")
+    now = open(HOME + "/bpfroute.conf").read()
+    ok("G16", "another one: only it is changed in the file", r == (0, []) and shown() == OWN[6] and now == text.replace(f"		dns = {OWN[4]}\n", f"		dns = {OWN[6]}\n"), (r, now))
+    heard()
+    r = query(PROXIED, "web.example", net=UP)
+    what = [l for l in heard() if "web.example" in l]
+    ok("G16", "it is asked, nothing is remembered from the one before", isinstance(r, bytes) and what and all(l.startswith(f"dns {OWN[6]} ") for l in what), (r, what, log()[-1500:]))
+    ok("G16", "what is direct goes on, and its resolver is the one of the network", stays.alive() and isinstance(query(WECHAT, "web.example", net=UP), bytes) and not [l for l in heard() if OWN[6] in l])
+    old = parts()
+    ok("G16", "the same again does nothing", put(f"proxy-dns {OWN[6]}") == (0, []) and parts() == old)
+    r = asked("server", "set", input=server_is(SERVER[4]))
+    ok("G16", "it stays with another server", r == (0, []) and shown() == OWN[6], (r, shown()))
+    asked("server", "set", input=server_is())
+    r = put("lan on", f"proxy-dns {MUTE}")
+    ok("G16", "two at once", r == (0, []) and shown() == MUTE and asked("options")[1][0]["lan"] and usable(), (r, shown()))
+    heard()
+    r = query(PROXIED, "video.example", net=UP)
+    what = [l for l in heard() if "video.example" in l]
+    ok("G16", "one that does not answer: there is no answer, and nobody else is asked", not isinstance(r, bytes) and what and all(l.startswith(f"dns {MUTE} ") for l in what), (r, what))
+    was = open(HOME + "/bpfroute.conf").read()
+    write(HOME + "/bpfroute.conf", was.replace(f"dns = {MUTE}", f"dns = {OWN[4]}, [{OWN[6]}]:53  # mine"))
+    ok("G16", "of several the first is shown", shown() == OWN[4], shown())
+    r = put(f"proxy-dns {PUBLIC}")
+    ok("G16", "one takes the place of all, and what stands behind stays", r == (0, []) and open(HOME + "/bpfroute.conf").read() == was.replace(f"dns = {MUTE}", f"dns = {PUBLIC}  # mine"), open(HOME + "/bpfroute.conf").read())
+    was = open(HOME + "/bpfroute.conf").read()
+    for what, dns in (("a name", "dns.example"), ("a port", OWN[4] + ":53"), ("this phone", "127.0.0.1"), ("a group", "ff02::fb"), ("no address", "::"), ("one of the link", ROUTER)):
+        r = put("lan off", f"proxy-dns {dns}")
+        ok("G16", f"{what} is refused", code(r) == "syntax" and open(HOME + "/bpfroute.conf").read() == was, r)
+    r = put(f"proxy-dns {OWN[4]}", f"proxy-dns {OWN[6]}")
+    ok("G16", "so are two", code(r) == "syntax" and open(HOME + "/bpfroute.conf").read() == was, r)
+
+
 @case("G15")
 def who_knows_the_server():
     """The user can name who is asked where the server is: then nobody else is."""
@@ -2450,6 +2507,10 @@ def who_knows_the_server():
 
     r = asked("server", "test", input=by("private.example"))
     ok("G15", "the network does not know this name", code(r) == "unresolved", r)
+    open("/run/first_mute", "w").close()
+    r = asked("server", "test", input=by("ss.example"))
+    os.unlink("/run/first_mute")
+    ok("G15", "the first one of the network does not answer: the second is waited for", code(r) is None, r)
     for f in (4, 6):
         heard()
         r = asked("server", "test", input=by("private.example", OWN[f]))

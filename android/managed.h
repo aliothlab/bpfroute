@@ -49,16 +49,32 @@ bool managed_can(const struct conf *c);
 bool managed_default_proxy(const struct conf *c);
 /* Whether what goes by the proxy may still reach the devices of the LAN. */
 bool managed_lan(const struct conf *c);
-/* The text of a file that is managed, where that is so or not. */
-char *managed_with_lan(const char *text, bool lan);
+/* The first that is asked for the names of what goes by the proxy, or NULL if
+ * nobody is.
+ */
+const char *managed_proxy_dns(const struct conf *c);
+/* The text of a file that is managed, where that is so or not, and where this
+ * one alone is asked. text is given back.
+ */
+char *managed_with_lan(char *text, bool lan);
+char *managed_with_proxy_dns(char *text, const char *address);
 
 /* The file of a list. */
 const char *managed_list(int list);
 /* What the user has chosen for all apps. As long as there is no configuration
- * to say it a file does: where that goes which no list has, and "lan" if that
- * is open.
+ * to say it a file does, a line for each: where that goes which no list has,
+ * "lan" if that is open, and the address of who knows the names of what goes by
+ * the proxy.
  */
 #define DEFAULT_PATH CONF_DIR "/default"
+
+struct common {
+	bool proxy, lan;
+	char dns[INET6_ADDRSTRLEN]; /* empty: nobody */
+};
+
+/* who that is unless the user names another one */
+#define PROXY_DNS "1.1.1.1"
 
 struct server {
 	char host[256];
@@ -72,7 +88,7 @@ struct server {
 void managed_says(const struct conf *c, struct server *server);
 /* A whole file. was: what the rest is taken from, or NULL. */
 char *managed_new(const struct conf *was, const struct server *server,
-		  bool proxy, bool lan);
+		  const struct common *common);
 /* The text of c, which is managed, with these in it. server may be NULL. */
 char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy);

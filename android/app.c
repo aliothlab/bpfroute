@@ -211,37 +211,42 @@ static char *text_now(void)
 	return text;
 }
 
-struct common {
-	bool proxy, lan;
-};
-
 static struct common common_now(void)
 {
-	struct common c = { .proxy = true };
-	char word[16];
+	struct common c = { .proxy = true, .dns = PROXY_DNS };
+	char word[64];
+	struct ip ip;
 	FILE *f;
 
-	if (read_now())
-		return (struct common){ managed_default_proxy(&now),
-					managed_lan(&now) };
+	if (read_now()) {
+		c.proxy = managed_default_proxy(&now);
+		c.lan = managed_lan(&now);
+		snprintf(c.dns, sizeof(c.dns), "%s",
+			 managed_proxy_dns(&now) ?: "");
+		return c;
+	}
 	f = fopen(DEFAULT_PATH, "re");
 	while (f && fgets(word, sizeof(word), f)) {
-		if (!strcmp(word, OUT_DIRECT "\n"))
+		word[strcspn(word, "\n")] = '\0';
+		if (!strcmp(word, OUT_DIRECT))
 			c.proxy = false;
-		else if (!strcmp(word, "lan\n"))
+		else if (!strcmp(word, "lan"))
 			c.lan = true;
+		else if (ip_parse(word, &ip))
+			snprintf(c.dns, sizeof(c.dns), "%s", ip_str(&ip));
 	}
 	if (f)
 		fclose(f);
 	return c;
 }
 
-static void write_common(struct common c)
+static void write_common(const struct common *c)
 {
-	char text[32];
+	char text[32 + sizeof(c->dns)];
 
-	snprintf(text, sizeof(text), "%s\n%s", c.proxy ? OUT_PROXY : OUT_DIRECT,
-		 c.lan ? "lan\n" : "");
+	snprintf(text, sizeof(text), "%s\n%s%s\n",
+		 c->proxy ? OUT_PROXY : OUT_DIRECT, c->lan ? "lan\n" : "",
+		 c->dns);
 	replace_write(DEFAULT_PATH, text, strlen(text));
 }
 
@@ -412,12 +417,15 @@ static void set_routes(void)
 {
 	struct entries all = {};
 	bool proxy = read_routes(&all), other;
+	struct common common;
 
 	replace_alone();
 	if (!read_now()) {
 		/* put_server() goes by it */
 		write_lists(&all);
-		write_common((struct common){ proxy, common_now().lan });
+		common = common_now();
+		common.proxy = proxy;
+		write_common(&common);
 		lists_done();
 		replace_done(DEFAULT_PATH);
 		return;
@@ -471,18 +479,24 @@ static void show_options(void)
 {
 	static const char *const words[] = { "null", "false", "true" };
 
-	printf("{\"t\":\"options\",\"lan\":%s,\"network-check\":%s}\n",
-	       words[common_now().lan + 1], words[network_check() + 1]);
+	const struct common c = common_now();
+
+	printf("{\"t\":\"options\",\"lan\":%s,\"network-check\":%s,\"proxy-dns\":",
+	       words[c.lan + 1], words[network_check() + 1]);
+	if (*c.dns)
+		printf("\"%s\"}\n", c.dns);
+	else
+		puts("null}");
 }
 
-static void set_lan(bool lan)
+static void set_common(const struct common *c)
 {
-	struct common c = common_now();
+	const struct common was = common_now();
+	const bool other_dns = strcmp(c->dns, was.dns);
 	char *text;
 
-	if (c.lan == lan)
+	if (c->lan == was.lan && !other_dns)
 		return;
-	c.lan = lan;
 	if (!read_now()) {
 		write_common(c);
 		replace_done(DEFAULT_PATH);
@@ -491,20 +505,51 @@ static void set_lan(bool lan)
 	if (!managed(&now))
 		fail_with(CUSTOM);
 	text = text_now();
-	write_conf(managed_with_lan(text, lan));
-	free(text);
+	if (c->lan != was.lan)
+		text = managed_with_lan(text, c->lan);
+	if (other_dns)
+		text = managed_with_proxy_dns(text, c->dns);
+	write_conf(text);
 	replace_done(CONF_PATH);
 	exchange();
+}
+
+/* Whether it can be the address of a resolver. One of the link is of no use
+ * without the link.
+ */
+static bool one_host(const struct ip *ip)
+{
+	const struct in6_addr *a = (const void *)ip;
+	const __u32 v4 = ntohl(a->s6_addr32[3]);
+
+	if (is_v4(ip))
+		return v4 >> 24 && v4 >> 24 != 127 && v4 < 0xe0000000;
+	return !IN6_IS_ADDR_UNSPECIFIED(a) && !IN6_IS_ADDR_LOOPBACK(a) &&
+	       !IN6_IS_ADDR_MULTICAST(a) && !IN6_IS_ADDR_LINKLOCAL(a);
+}
+
+static void read_dns(const char *value, char dns[INET6_ADDRSTRLEN])
+{
+	struct ip ip;
+
+	if (!ip_parse(value, &ip) || !one_host(&ip))
+		fail_with(SYNTAX);
+	strscpy(dns, ip_str(&ip), INET6_ADDRSTRLEN);
 }
 
 /* What is not said stays as it is. */
 static void set_options(void)
 {
 	int lan = -1, check = -1, *which;
+	char dns[INET6_ADDRSTRLEN] = "", *value;
+	struct common common;
 	const char *word;
-	char *value;
 
 	while (next_line(&word, &value)) {
+		if (!strcmp(word, "proxy-dns") && !*dns) {
+			read_dns(value, dns);
+			continue;
+		}
 		which = !strcmp(word, "lan")	       ? &lan :
 			!strcmp(word, "network-check") ? &check :
 							 NULL;
@@ -516,8 +561,12 @@ static void set_options(void)
 	replace_alone();
 	if (check >= 0)
 		set_network_check(check);
+	common = common_now();
 	if (lan >= 0)
-		set_lan(lan);
+		common.lan = lan;
+	if (*dns)
+		strscpy(common.dns, dns, sizeof(common.dns));
+	set_common(&common);
 }
 
 /* ---- the server ---- */
@@ -539,20 +588,6 @@ static void show_server(void)
 		printf("\"%s\"}\n", server.dns);
 	else
 		puts("null}");
-}
-
-/* Whether it can be the address of a resolver. One of the link is of no use
- * without the link.
- */
-static bool one_host(const struct ip *ip)
-{
-	const struct in6_addr *a = (const void *)ip;
-	const __u32 v4 = ntohl(a->s6_addr32[3]);
-
-	if (is_v4(ip))
-		return v4 >> 24 && v4 >> 24 != 127 && v4 < 0xe0000000;
-	return !IN6_IS_ADDR_UNSPECIFIED(a) && !IN6_IS_ADDR_LOOPBACK(a) &&
-	       !IN6_IS_ADDR_MULTICAST(a) && !IN6_IS_ADDR_LINKLOCAL(a);
 }
 
 /* What the user has typed. The name or the address stands in the configuration
@@ -580,9 +615,8 @@ static void read_server(struct server *server, char key[KEY_TEXT + 1])
 			if (*end || !port || port != n)
 				fail_with(SYNTAX);
 			sprintf(server->port, "%u", port);
-		} else if (!strcmp(word, "dns") && !*server->dns &&
-			   ip_parse(value, &ip) && one_host(&ip)) {
-			strscpy(server->dns, ip_str(&ip), sizeof(server->dns));
+		} else if (!strcmp(word, "dns") && !*server->dns) {
+			read_dns(value, server->dns);
 		} else if (!strcmp(word, "key") && !*key &&
 			   conf_good_key(value)) {
 			strscpy(key, value, KEY_TEXT + 1);
@@ -661,8 +695,7 @@ static void put_server(const struct server *server, const char *key)
 		text = managed_edit(text_now(), &now, server, common.proxy);
 		write_conf(text);
 	} else {
-		write_conf(managed_new(was ? &now : NULL, server, common.proxy,
-				       common.lan));
+		write_conf(managed_new(was ? &now : NULL, server, &common));
 		managed_import(was ? &now : NULL, add_entry, &all);
 		write_lists(&all);
 	}

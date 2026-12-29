@@ -458,8 +458,12 @@ def getaddrinfo(c):
     """What the C library asks netd for."""
     uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
     words = c.recv(4096).rstrip(b"\0").decode().split(" ")
+    if len(words) < 2:  # who asks has been killed
+        return c.close()
     said(f"netd {words[0]} {words[1]} for {uid}")
     found = []
+    if os.path.exists("/run/first_mute"):  # res_send.cpp: RES_TIMEOUT, then the second one
+        time.sleep(5)
     try:
         net = open("/run/default").read()
     except FileNotFoundError:
