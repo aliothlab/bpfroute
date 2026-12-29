@@ -165,9 +165,10 @@ static bool same_question(const uint8_t *p, const uint8_t *q, size_t n)
 static uint32_t ttl_of(const uint8_t *p)
 {
 	uint32_t ttl;
+	__be32 raw;
 
-	memcpy(&ttl, p, sizeof(ttl));
-	ttl = ntohl(ttl);
+	memcpy(&raw, p, sizeof(raw));
+	ttl = ntohl(raw);
 	return ttl > INT32_MAX ? 0 : ttl;
 }
 

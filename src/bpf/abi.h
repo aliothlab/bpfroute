@@ -54,7 +54,7 @@ enum {
 #define FRAG_IDLE 60
 
 struct ip {
-	__u32 a[4];
+	__be32 a[4];
 };
 
 struct endpoint {

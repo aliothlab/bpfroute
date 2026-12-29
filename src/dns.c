@@ -442,7 +442,7 @@ static const struct endpoint *resolver(__u8 out)
  */
 static bool caches_itself(const struct endpoint *e)
 {
-	const __u32 *a = e->ip.a;
+	const __be32 *a = e->ip.a;
 
 	if (is_v4(&e->ip))
 		return ntohl(a[3]) >> 24 == 127;

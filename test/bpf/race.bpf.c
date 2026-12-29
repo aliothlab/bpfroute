@@ -33,12 +33,12 @@ static __always_inline void make(struct flow_key *key, struct flow *f, __u32 n,
 
 	__builtin_memset(key, 0, sizeof(*key));
 	__builtin_memset(f, 0, sizeof(*f));
-	key->sport = n;
+	key->sport = bpf_htons(n);
 	f->noted.source = version;
 	f->gen = version;
 	for (i = 0; i < 4; i++)
-		f->to.ip.a[i] = version;
-	f->to.port = n;
+		f->to.ip.a[i] = bpf_htonl(version);
+	f->to.port = bpf_htons(n);
 }
 
 static __always_inline bool is_whole(const struct flow *f, __u32 n)
@@ -47,8 +47,8 @@ static __always_inline bool is_whole(const struct flow *f, __u32 n)
 
 	differ = (__u32)f->noted.source ^ version;
 	for (i = 0; i < 4; i++)
-		differ |= READ_ONCE(f->to.ip.a[i]) ^ version;
-	return !differ && f->to.port == (__be16)n;
+		differ |= bpf_ntohl(READ_ONCE(f->to.ip.a[i])) ^ version;
+	return !differ && f->to.port == bpf_htons(n);
 }
 
 static long write_one(__u64 i, void *unused)
@@ -195,7 +195,7 @@ static long grow_one(__u64 i, void *ctx)
 	if (n >= NOTED_MAX)
 		return 1;
 	make(&key, &f, n, n);
-	key.saddr.a[0] = n;
+	key.saddr.a[0] = bpf_htonl(n);
 	if (step->what == PUT) {
 		there[n] = !bpf_map_update_elem(&many, &key, &f, BPF_NOEXIST);
 		__sync_fetch_and_add(there[n] ? &ngrown : &nrefused, 1);

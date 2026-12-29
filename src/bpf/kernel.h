@@ -16,6 +16,13 @@
 
 #define __maybe_unused __attribute__((__unused__))
 
+/* for sparse, which tells __be32 from __u32: this change of type is meant */
+#ifdef __CHECKER__
+#define __force __attribute__((__force__))
+#else
+#define __force
+#endif
+
 /* A word that another CPU may be writing is read once and whole. */
 #define READ_ONCE(x) (*(const volatile typeof(x) *)&(x))
 

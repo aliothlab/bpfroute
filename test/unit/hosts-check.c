@@ -25,9 +25,11 @@ static void write_file(const char *text, size_t n)
 static void check(const char *what, const char *text, const char *name,
 		  const char *want)
 {
-	struct ip ip = { { 1, 2, 3, 4 } }, wanted = ip;
+	struct ip ip, wanted;
 	bool found, good;
 
+	memset(&ip, 1, sizeof(ip));
+	wanted = ip;
 	write_file(text, strlen(text));
 	if (want && !ip_parse(want, &wanted))
 		abort();

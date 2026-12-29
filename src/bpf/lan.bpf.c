@@ -36,10 +36,11 @@ __noinline int rewrite(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 	bool udp = p->key.proto == IPPROTO_UDP;
 	__u32 sum = p->l4 + (udp ? 6 : 16);
 	__u64 zero0 = udp ? BPF_F_MARK_MANGLED_0 : 0;
+	__u32 from, to;
 	__s64 diff;
 
 	if (p->v6) {
-		diff = bpf_csum_diff((__be32 *)old_ip, 16, (__be32 *)ip, 16, 0);
+		diff = bpf_csum_diff((void *)old_ip, 16, (void *)ip, 16, 0);
 		if (diff < 0 ||
 		    bpf_l4_csum_replace(skb, sum, 0, diff,
 					BPF_F_PSEUDO_HDR | BPF_F_IPV6 |
@@ -48,16 +49,19 @@ __noinline int rewrite(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 					0))
 			return -1;
 	} else if (old_ip->a[3] != ip->a[3]) {
-		if (bpf_l4_csum_replace(skb, sum, old_ip->a[3], ip->a[3],
+		from = (__force __u32)old_ip->a[3];
+		to = (__force __u32)ip->a[3];
+		if (bpf_l4_csum_replace(skb, sum, from, to,
 					BPF_F_PSEUDO_HDR | zero0 | 4) ||
-		    bpf_l3_csum_replace(skb, p->l3 + 10, old_ip->a[3], ip->a[3],
-					4) ||
+		    bpf_l3_csum_replace(skb, p->l3 + 10, from, to, 4) ||
 		    bpf_skb_store_bytes(skb, p->l3 + (source ? 12 : 16),
 					&ip->a[3], 4, 0))
 			return -1;
 	}
 	if (old_port != port) {
-		if (bpf_l4_csum_replace(skb, sum, old_port, port, zero0 | 2) ||
+		from = (__force __u16)old_port;
+		to = (__force __u16)port;
+		if (bpf_l4_csum_replace(skb, sum, from, to, zero0 | 2) ||
 		    bpf_skb_store_bytes(skb, p->l4 + (source ? 0 : 2), &port, 2,
 					0))
 			return -1;
@@ -352,8 +356,8 @@ int lan_ingress(struct __sk_buff *skb)
 	 */
 	if (skb->vlan_present && (skb->vlan_tci & VLAN_VID_MASK))
 		return TCX_NEXT;
-	if (skb->protocol == bpf_htons(ETH_P_8021Q) ||
-	    skb->protocol == bpf_htons(ETH_P_8021AD))
+	if (skb_protocol(skb) == bpf_htons(ETH_P_8021Q) ||
+	    skb_protocol(skb) == bpf_htons(ETH_P_8021AD))
 		return drop(STAT_MALFORMED);
 	kind = parse(skb, ETH_HLEN, &p);
 	if (kind == PKT_OTHER)

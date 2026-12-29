@@ -8,6 +8,25 @@
 
 #define MAPPED bpf_htonl(0xffff)
 
+/* What the kernel gives to a program has addresses in network byte order, in
+ * fields of type __u32; those of a context are read and written one by one.
+ */
+#define ctx_load_ip6(to, from)                       \
+	do {                                         \
+		(to)[0] = (__force __be32)(from)[0]; \
+		(to)[1] = (__force __be32)(from)[1]; \
+		(to)[2] = (__force __be32)(from)[2]; \
+		(to)[3] = (__force __be32)(from)[3]; \
+	} while (0)
+
+#define ctx_store_ip6(to, from)                     \
+	do {                                        \
+		(to)[0] = (__force __u32)(from)[0]; \
+		(to)[1] = (__force __u32)(from)[1]; \
+		(to)[2] = (__force __u32)(from)[2]; \
+		(to)[3] = (__force __u32)(from)[3]; \
+	} while (0)
+
 static __always_inline void map4(struct ip *ip, __be32 v4)
 {
 	ip->a[0] = 0;
@@ -38,7 +57,7 @@ static __always_inline bool same_addr(const struct endpoint *a,
 	return same_ip(&a->ip, &b->ip) && a->port == b->port;
 }
 
-static __always_inline void copy6(struct ip *ip, const __u32 *v6)
+static __always_inline void copy6(struct ip *ip, const __be32 *v6)
 {
 	ip->a[0] = v6[0];
 	ip->a[1] = v6[1];

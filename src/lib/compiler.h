@@ -10,6 +10,13 @@
 #define __aligned(x) __attribute__((__aligned__(x)))
 #define __used __attribute__((__used__))
 
+/* for sparse, which tells __be32 from __u32: this change of type is meant */
+#ifdef __CHECKER__
+#define __force __attribute__((__force__))
+#else
+#define __force
+#endif
+
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 
 #endif

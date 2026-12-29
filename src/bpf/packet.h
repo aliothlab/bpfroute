@@ -47,6 +47,11 @@ struct pkt {
 	__u8 v6;
 };
 
+static __always_inline __be16 skb_protocol(const struct __sk_buff *skb)
+{
+	return (__force __be16)skb->protocol;
+}
+
 /* RFC 8200 4: the headers between the IPv6 header and what it carries. */
 static __always_inline int skip_exthdrs(struct __sk_buff *skb, struct pkt *p)
 {
@@ -77,7 +82,7 @@ static __always_inline int skip_exthdrs(struct __sk_buff *skb, struct pkt *p)
 			size = (h.len + 2) * 4;
 		} else if (p->key.proto == NEXTHDR_FRAGMENT) {
 			size = sizeof(h);
-			p->frag_id = h.id;
+			p->frag_id = (__force __u32)h.id;
 			p->frag_proto = h.nexthdr;
 			if (h.off & bpf_htons(0xfff8))
 				return PKT_REST;
@@ -101,20 +106,20 @@ __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 
 	__builtin_memset(p, 0, sizeof(*p));
 	p->l3 = l3;
-	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+	if (skb_protocol(skb) == bpf_htons(ETH_P_IP)) {
 		if (bpf_skb_load_bytes(skb, l3, &ip, sizeof(ip)) || ip.ihl < 5)
 			return PKT_BAD;
 		map4(&p->key.saddr, ip.saddr);
 		map4(&p->key.daddr, ip.daddr);
 		p->key.proto = ip.protocol;
 		p->l4 = l3 + ip.ihl * 4;
-		p->frag_id = ip.id;
+		p->frag_id = (__force __u16)ip.id;
 		p->frag_proto = ip.protocol;
 		if (ip.frag_off & bpf_htons(0x1fff))
 			kind = PKT_REST;
 		else if (ip.frag_off & bpf_htons(0x2000))
 			kind = PKT_FIRST;
-	} else if (skb->protocol == bpf_htons(ETH_P_IPV6)) {
+	} else if (skb_protocol(skb) == bpf_htons(ETH_P_IPV6)) {
 		if (bpf_skb_load_bytes(skb, l3, &ip6, sizeof(ip6)))
 			return PKT_BAD;
 		p->v6 = 1;

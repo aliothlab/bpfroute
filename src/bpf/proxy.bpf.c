@@ -105,16 +105,10 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	bool lan;
 	__u8 *out;
 
-	key.saddr.a[0] = ctx->remote_ip6[0];
-	key.saddr.a[1] = ctx->remote_ip6[1];
-	key.saddr.a[2] = ctx->remote_ip6[2];
-	key.saddr.a[3] = ctx->remote_ip6[3];
-	key.daddr.a[0] = ctx->local_ip6[0];
-	key.daddr.a[1] = ctx->local_ip6[1];
-	key.daddr.a[2] = ctx->local_ip6[2];
-	key.daddr.a[3] = ctx->local_ip6[3];
-	remote4 = ctx->remote_ip4;
-	local4 = ctx->local_ip4;
+	ctx_load_ip6(key.saddr.a, ctx->remote_ip6);
+	ctx_load_ip6(key.daddr.a, ctx->local_ip6);
+	remote4 = (__force __be32)ctx->remote_ip4;
+	local4 = (__force __be32)ctx->local_ip4;
 	if (ctx->family == AF_INET) {
 		map4(&key.saddr, remote4);
 		map4(&key.daddr, local4);

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include "../../src/bpf/abi.h"
 #include "../../src/entry.h"
@@ -297,7 +298,7 @@ static struct dns_query_src lan_host(__u64 mac)
 
 static struct ip address(__u32 addr)
 {
-	return (struct ip){ .a[3] = addr };
+	return (struct ip){ .a[3] = htonl(addr) };
 }
 
 static char other[DNS_NAME];
@@ -352,7 +353,7 @@ static void who_asked(void)
 {
 	struct dns_query_src a = process(1, 10, "a"), b = process(2, 10, "a"),
 			     c = process(3, 10, "c"), d = process(4, 11, "a"),
-			     none = process(5, 10, ""), host = lan_host(1);
+			     none = process(5, 10, ""), device = lan_host(1);
 
 	reset(128);
 	check("the first answer is no conflict", !answer(&a, 1, "x"));
@@ -366,10 +367,10 @@ static void who_asked(void)
 	check("the program has the last", BY(PROGRAM, &a, 1) == 1);
 	check("another program has its own", BY(PROGRAM, &c, 1) == 3 &&
 						     BY(PROGRAM, &d, 1) == -1 &&
-						     BY(LAN, &host, 1) == -1);
-	answer(&host, 1, "xyzw");
-	check("a LAN host has its own, and is no process with its number",
-	      BY(LAN, &host, 1) == 4 && BY(PROCESS, &a, 1) == 2);
+						     BY(LAN, &device, 1) == -1);
+	answer(&device, 1, "xyzw");
+	check("a LAN device has its own, and is no process with its number",
+	      BY(LAN, &device, 1) == 4 && BY(PROCESS, &a, 1) == 2);
 	answer(&none, 1, "xyzw");
 	check("without a file name there is no program",
 	      BY(PROCESS, &none, 1) == 4 && BY(PROGRAM, &none, 1) == -1);
@@ -417,7 +418,7 @@ static void fair(void)
 /* Somebody with any number of names against everybody else. */
 static void sides(void)
 {
-	struct dns_query_src here = process(1, 10, "here"), other;
+	struct dns_query_src here = process(1, 10, "here"), another;
 	struct dns_query_src there = lan_host(1);
 	bool kept = true;
 	__u32 i, j;
@@ -426,8 +427,8 @@ static void sides(void)
 	for (i = 0; i < 64; i++)
 		answer(&here, i, "here");
 	for (i = 100; i < 4000; i++) {
-		other = lan_host(i);
-		answer(&other, i, "x");
+		another = lan_host(i);
+		answer(&another, i, "x");
 	}
 	for (j = 0; j < 64; j++)
 		kept &= BY(PROCESS, &here, j) == 4 &&
@@ -438,8 +439,8 @@ static void sides(void)
 	for (i = 0; i < 128; i++)
 		answer(&there, i, "there");
 	for (i = 100; i < 4000; i++) {
-		other = process(i, i, "other");
-		answer(&other, i, "x");
+		another = process(i, i, "other");
+		answer(&another, i, "x");
 	}
 	for (j = 0; j < 128; j++)
 		kept &= BY(LAN, &there, j) == 5;
@@ -617,23 +618,23 @@ static bool strings_agree(void)
 	int i, j, k, n = 0, parts = 0, programs = 0;
 	const struct record *r;
 	const struct string_part *part;
-	__u64 numbers[2], key;
+	__u64 held[2], key;
 
 	for (i = 0; i < tables[RECORDS].n; i++) {
 		r = (const void *)tables[RECORDS].values[i];
-		numbers[0] = r->name;
-		numbers[1] = r->program;
+		held[0] = r->name;
+		held[1] = r->program;
 		for (k = 0; k < 2; k++) {
-			if (!numbers[k] && r->kind == ASKED_BY_LAN)
+			if (!held[k] && r->kind == ASKED_BY_LAN)
 				continue;
-			for (j = 0; j < n && seen[j] != numbers[k]; j++)
+			for (j = 0; j < n && seen[j] != held[k]; j++)
 				;
 			if (j < n)
 				continue;
-			seen[n++] = numbers[k];
+			seen[n++] = held[k];
 			programs += k;
 			for (j = 0; j < (k ? 2 : 7); j++, parts++) {
-				key = string_key(numbers[k], j);
+				key = string_key(held[k], j);
 				part = find(STRINGS, &key);
 				if (!part)
 					return false;

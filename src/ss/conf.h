@@ -36,7 +36,7 @@ struct server {
  */
 struct client {
 	char name[NAME];
-	in_port_t port; /* host byte order */
+	uint16_t port;
 	struct sockaddr_in6 server;
 	char host[NAME_MAX_LEN + 1];
 	struct resolvers resolvers;

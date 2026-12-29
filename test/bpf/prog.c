@@ -257,7 +257,7 @@ static size_t build(__u8 *f, const struct pkt *p)
 	struct tcphdr *th;
 	struct udphdr *uh;
 	struct iphdr *ip4;
-	__u16 check;
+	__be16 check;
 	__u8 *next;
 
 	memset(f, 0, 256);
@@ -288,8 +288,8 @@ static size_t build(__u8 *f, const struct pkt *p)
 		}
 		if (p->fragment) {
 			__u8 *h = f + at;
-			__u16 off = htons(p->frag << 3 | p->more);
-			__u32 id = htonl(p->id);
+			__be16 off = htons(p->frag << 3 | p->more);
+			__be32 id = htonl(p->id);
 
 			*next = IPPROTO_FRAGMENT;
 			memset(h, 0, 8);
@@ -338,7 +338,7 @@ static size_t build(__u8 *f, const struct pkt *p)
 		len = at - l4;
 		check = htons(
 			~sum16(th, len, pseudo(&s, &d, IPPROTO_TCP, len)));
-		th->check = check;
+		th->check = (__force __sum16)check;
 	} else if (p->proto == IPPROTO_UDP) {
 		uh = (void *)(f + at);
 		uh->source = htons(p->sport);
@@ -351,7 +351,7 @@ static size_t build(__u8 *f, const struct pkt *p)
 		len = at - l4;
 		check = htons(
 			~sum16(uh, len, pseudo(&s, &d, IPPROTO_UDP, len)));
-		uh->check = check ? check : 0xffff;
+		uh->check = (__force __sum16)(check ? check : htons(0xffff));
 	} else {
 		memset(f + at, 0, 8);
 		f[at] = v6 ? 128 : 8;
@@ -361,7 +361,8 @@ static size_t build(__u8 *f, const struct pkt *p)
 		ip6->payload_len = htons(at - l3 - sizeof(*ip6));
 	} else {
 		ip4->tot_len = htons(at - l3);
-		ip4->check = htons(~sum16(ip4, ip4->ihl * 4, 0));
+		ip4->check =
+			(__force __sum16)htons(~sum16(ip4, ip4->ihl * 4, 0));
 	}
 	return p->cut ? l3 + p->cut : at;
 }
@@ -1428,12 +1429,12 @@ static void test_hijacked(void)
 	{
 		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 4800, 53,
 				 .size = 20 };
-		__u8 f[4096];
-		size_t n = build(f, &p);
+		__u8 frame[4096];
+		size_t n = build(frame, &p);
 
-		f[ETH_HLEN + 26] = 0;
-		f[ETH_HLEN + 27] = 0;
-		r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0, 0);
+		frame[ETH_HLEN + 26] = 0;
+		frame[ETH_HLEN + 27] = 0;
+		r = run_frame(skel->progs.lan_ingress, frame, n, lan, 0, 0, 0);
 		check(r.verdict == TCX_NEXT && !r.f[ETH_HLEN + 26] &&
 			      !r.f[ETH_HLEN + 27],
 		      "%d %02x%02x", r.verdict, r.f[ETH_HLEN + 26],
@@ -1444,11 +1445,11 @@ static void test_hijacked(void)
 		for (int proto = 6; proto <= 17; proto += 11) {
 			struct pkt p = { s->src, s->foreign, proto, 4900,
 					 53,	 TH_SYN,     21 };
-			__u8 f[4096];
-			size_t n = build(f, &p);
+			__u8 frame[4096];
+			size_t n = build(frame, &p);
 
-			r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0,
-				      BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
+			r = run_frame(skel->progs.lan_ingress, frame, n, lan, 0,
+				      0, BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
 			check(!r.err && r.mark == MARK_HIJACK,
 			      "%s proto %d: %s", s->name, proto,
 			      strerror(-r.err));
@@ -1653,6 +1654,7 @@ static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 	struct result r = {};
 	__u8 f[4096];
 	size_t n = build(f, p);
+	__be16 len = htons(udp_len);
 
 	o.data_in = f;
 	o.data_size_in = n;
@@ -1662,8 +1664,7 @@ static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 	o.ctx_size_in = sizeof(in);
 	o.ctx_out = &out;
 	o.ctx_size_out = sizeof(out);
-	udp_len = htons(udp_len);
-	memcpy(f + n - p->size - 4, &udp_len, sizeof(udp_len));
+	memcpy(f + n - p->size - 4, &len, sizeof(len));
 	r.err = bpf_prog_test_run_opts(bpf_program__fd(skel->progs.lan_ingress),
 				       &o);
 	r.verdict = (int)o.retval;
@@ -2036,6 +2037,45 @@ static void leaves_by_any(void)
 	set_gen(DIRECT, 0, 1);
 }
 
+/* syn: from another address of this host */
+static void leaves_by_address(const struct side *s, const struct pkt *syn)
+{
+	const char *addr = s == sides ? "10.2.0.2" : "2a07:b944::2:2";
+	const struct ip from = ip(addr);
+	const struct pkt rst = { addr, s->cn, 6, 7102, 443, TH_RST };
+	struct result r;
+	__u8 f[4096];
+	size_t n;
+
+	begin("[OIB-03] %s: what this host sends from the address of that interface leaves by it alone",
+	      s->name);
+	put(skel->maps.exit_addrs, &from, &(__u8){ DIRECT });
+	for (int i = 0; i < 3; i++) {
+		const __u32 by[] = { uplink, uplink + 1, 0 };
+
+		leaves_by(by[i]);
+		n = build(f, &rst);
+		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+		check(r.verdict == (i ? TCX_DROP : TCX_NEXT) && r.n == n &&
+			      !memcmp(r.f, f, n),
+		      "it leaves by %u: %d", by[i], r.verdict);
+		r = run_frame(skel->progs.uplink_egress, f, n, lan, 0, 0, 0);
+		check(r.verdict == TCX_NEXT, "to a LAN: %d", r.verdict);
+		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, lan,
+			      0);
+		check(r.verdict == TCX_NEXT, "from a LAN: %d", r.verdict);
+		n = build(f, syn);
+		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+		check(r.verdict == TCX_NEXT, "another address: %d", r.verdict);
+	}
+	leaves_by_any();
+	n = build(f, &rst);
+	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
+	check(r.verdict == TCX_NEXT, "the address means nothing any more: %d",
+	      r.verdict);
+	bpf_map__delete_elem(skel->maps.exit_addrs, &from, sizeof(from), 0);
+}
+
 static void test_exits(void)
 {
 	struct result r;
@@ -2110,44 +2150,7 @@ static void test_exits(void)
 			      MARK_EXIT, lan, 0);
 		check(r.verdict == TCX_NEXT,
 		      "the number means nothing any more: %d", r.verdict);
-
-		begin("[OIB-03] %s: what this host sends from the address of that interface leaves by it alone",
-		      s->name);
-		const char *addr = s == sides ? "10.2.0.2" : "2a07:b944::2:2";
-		const struct ip from = ip(addr);
-		const struct pkt rst = { addr, s->cn, 6, 7102, 443, TH_RST };
-
-		put(skel->maps.exit_addrs, &from, &(__u8){ DIRECT });
-		for (int i = 0; i < 3; i++) {
-			const __u32 by[] = { uplink, uplink + 1, 0 };
-
-			leaves_by(by[i]);
-			n = build(f, &rst);
-			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
-				      0, 0, 0);
-			check(r.verdict == (i ? TCX_DROP : TCX_NEXT) &&
-				      r.n == n && !memcmp(r.f, f, n),
-			      "it leaves by %u: %d", by[i], r.verdict);
-			r = run_frame(skel->progs.uplink_egress, f, n, lan, 0,
-				      0, 0);
-			check(r.verdict == TCX_NEXT, "to a LAN: %d", r.verdict);
-			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
-				      0, lan, 0);
-			check(r.verdict == TCX_NEXT, "from a LAN: %d",
-			      r.verdict);
-			n = build(f, &syn);
-			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
-				      0, 0, 0);
-			check(r.verdict == TCX_NEXT, "another address: %d",
-			      r.verdict);
-		}
-		leaves_by_any();
-		n = build(f, &rst);
-		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
-		check(r.verdict == TCX_NEXT,
-		      "the address means nothing any more: %d", r.verdict);
-		bpf_map__delete_elem(skel->maps.exit_addrs, &from, sizeof(from),
-				     0);
+		leaves_by_address(s, &syn);
 	}
 	forget_flows();
 }
@@ -2263,8 +2266,8 @@ static int look(__u8 proto, const char *src, __u16 sport, const char *dst,
 		memcpy(c.remote_ip6, &s, 16);
 		memcpy(c.local_ip6, &d, 16);
 	} else {
-		c.remote_ip4 = s.a[3];
-		c.local_ip4 = d.a[3];
+		c.remote_ip4 = (__force __u32)s.a[3];
+		c.local_ip4 = (__force __u32)d.a[3];
 	}
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.proxy_sk_lookup),
 				   &o))
@@ -2960,7 +2963,7 @@ static void test_filled(void)
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY, "%d %u",
 	      r.verdict, r.mark);
 	for (i = 1; i < NOTED_MAX; i++) {
-		key.saddr.a[0] = i;
+		key.saddr.a[0] = htonl(i);
 		if (!publish_once(fd, &key, &f))
 			die("map lan_flows: entry %u: %s", i, strerror(errno));
 	}
@@ -3012,7 +3015,7 @@ static void expired_at_once(void)
 	opts.data_in = queries;
 	opts.data_size_in = sizeof(queries);
 	for (i = 0; i < EXPIRE_MAX; i++) {
-		key.sport = i;
+		key.sport = htons(i);
 		f.noted.state = i & 1 ? NOTED_STATE(0, seconds()) : was;
 		put(skel->maps.lan_flows, &key, &f);
 		queries[i].table = NOTED_LAN_FLOWS;
@@ -3024,7 +3027,7 @@ static void expired_at_once(void)
 	check(opts.retval == EXPIRE_MAX / 2, "%d at once: %u went", EXPIRE_MAX,
 	      opts.retval);
 	for (i = 0; i < EXPIRE_MAX; i++) {
-		key.sport = i;
+		key.sport = htons(i);
 		wrong += (!bpf_map_lookup_elem(fd, &key, &f)) != (i & 1);
 	}
 	check(!wrong, "%d of them are not as they were to be", wrong);
@@ -3121,7 +3124,7 @@ static void hushed_at_once(void)
 	opts.data_size_out = sizeof(queries);
 	for (i = 0; i < SILENCE_MAX; i++) {
 		keys[i] = (struct flow_key){ .saddr = ip("192.168.50.12"),
-					     .sport = i,
+					     .sport = htons(i),
 					     .proto = 6,
 					     .ifindex = lan };
 		queries[i].key = keys[i];

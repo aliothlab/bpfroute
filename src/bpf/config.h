@@ -56,12 +56,12 @@ struct exit {
 
 struct lpm4 {
 	__u32 len;
-	__u32 addr;
+	__be32 addr;
 };
 
 struct lpm6 {
 	__u32 len;
-	__u32 addr[4];
+	__be32 addr[4];
 };
 
 struct proc_name {

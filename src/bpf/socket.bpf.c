@@ -533,36 +533,30 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 
 static __always_inline void get4(struct bpf_sock_addr *ctx, struct endpoint *a)
 {
-	map4(&a->ip, ctx->user_ip4);
-	a->port = ctx->user_port;
+	map4(&a->ip, (__force __be32)ctx->user_ip4);
+	a->port = (__force __be16)ctx->user_port;
 	a->pad = 0;
 }
 
 static __always_inline void get6(struct bpf_sock_addr *ctx, struct endpoint *a)
 {
-	a->ip.a[0] = ctx->user_ip6[0];
-	a->ip.a[1] = ctx->user_ip6[1];
-	a->ip.a[2] = ctx->user_ip6[2];
-	a->ip.a[3] = ctx->user_ip6[3];
-	a->port = ctx->user_port;
+	ctx_load_ip6(a->ip.a, ctx->user_ip6);
+	a->port = (__force __be16)ctx->user_port;
 	a->pad = 0;
 }
 
 static __always_inline void put4(struct bpf_sock_addr *ctx,
 				 const struct endpoint *a)
 {
-	ctx->user_ip4 = a->ip.a[3];
-	ctx->user_port = a->port;
+	ctx->user_ip4 = (__force __u32)a->ip.a[3];
+	ctx->user_port = (__force __u16)a->port;
 }
 
 static __always_inline void put6(struct bpf_sock_addr *ctx,
 				 const struct endpoint *a)
 {
-	ctx->user_ip6[0] = a->ip.a[0];
-	ctx->user_ip6[1] = a->ip.a[1];
-	ctx->user_ip6[2] = a->ip.a[2];
-	ctx->user_ip6[3] = a->ip.a[3];
-	ctx->user_port = a->port;
+	ctx_store_ip6(ctx->user_ip6, a->ip.a);
+	ctx->user_port = (__force __u16)a->port;
 }
 
 /* The address of this host that the peer spoke to, if it is known. */
@@ -656,7 +650,7 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 		return 0;
 	get4(ctx, &to);
 	if (ctx->msg_src_ip4) {
-		map4(&from, ctx->msg_src_ip4);
+		map4(&from, (__force __be32)ctx->msg_src_ip4);
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
 		if (stuck_on_loopback(ctx, &from, &to))
@@ -664,11 +658,11 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 		return 1;
 	}
 	if (!is_zero(&chosen.ip)) {
-		ctx->msg_src_ip4 = chosen.ip.a[3];
+		ctx->msg_src_ip4 = (__force __u32)chosen.ip.a[3];
 		return 1;
 	}
 	if (answers_from(ctx, &to, &from) && is_v4(&from))
-		ctx->msg_src_ip4 = from.a[3];
+		ctx->msg_src_ip4 = (__force __u32)from.a[3];
 	return 1;
 }
 
@@ -682,10 +676,7 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 	if (!outgoing6(ctx, false, &chosen))
 		return 0;
 	get6(ctx, &to);
-	from.a[0] = ctx->msg_src_ip6[0];
-	from.a[1] = ctx->msg_src_ip6[1];
-	from.a[2] = ctx->msg_src_ip6[2];
-	from.a[3] = ctx->msg_src_ip6[3];
+	ctx_load_ip6(from.a, ctx->msg_src_ip6);
 	if (!is_zero(&from)) {
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
@@ -698,10 +689,7 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 		if (!answers_from(ctx, &to, &from) || is_v4(&from))
 			return 1;
 	}
-	ctx->msg_src_ip6[0] = from.a[0];
-	ctx->msg_src_ip6[1] = from.a[1];
-	ctx->msg_src_ip6[2] = from.a[2];
-	ctx->msg_src_ip6[3] = from.a[3];
+	ctx_store_ip6(ctx->msg_src_ip6, from.a);
 	return 1;
 }
 
@@ -766,12 +754,9 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 	}
 	if (bpf_get_netns_cookie(ctx) != cfg.netns)
 		return false;
-	key.ip.a[0] = sk->src_ip6[0];
-	key.ip.a[1] = sk->src_ip6[1];
-	key.ip.a[2] = sk->src_ip6[2];
-	key.ip.a[3] = sk->src_ip6[3];
+	ctx_load_ip6(key.ip.a, sk->src_ip6);
 	if (is_v4(&peer->ip))
-		map4(&key.ip, sk->src_ip4);
+		map4(&key.ip, (__force __be32)sk->src_ip4);
 	key.port = bpf_htons(sk->src_port);
 	key.proxy_port = bpf_ntohs(peer->port);
 	r = bpf_map_lookup_elem(&tcp_redirects, &key);
@@ -826,25 +811,16 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 	    !is_proxy(bpf_get_current_uid_gid()) ||
 	    bpf_get_netns_cookie(ctx) != cfg.netns)
 		return false;
-	t.ipv6.daddr[0] = sk->dst_ip6[0];
-	key.ip.a[0] = t.ipv6.daddr[0];
-	t.ipv6.daddr[1] = sk->dst_ip6[1];
-	key.ip.a[1] = t.ipv6.daddr[1];
-	t.ipv6.daddr[2] = sk->dst_ip6[2];
-	key.ip.a[2] = t.ipv6.daddr[2];
-	t.ipv6.daddr[3] = sk->dst_ip6[3];
-	key.ip.a[3] = t.ipv6.daddr[3];
-	t.ipv6.saddr[0] = sk->src_ip6[0];
-	t.ipv6.saddr[1] = sk->src_ip6[1];
-	t.ipv6.saddr[2] = sk->src_ip6[2];
-	t.ipv6.saddr[3] = sk->src_ip6[3];
+	ctx_load_ip6(t.ipv6.daddr, sk->dst_ip6);
+	copy6(&key.ip, t.ipv6.daddr);
+	ctx_load_ip6(t.ipv6.saddr, sk->src_ip6);
 	t.ipv6.sport = bpf_htons(port);
 	t.ipv6.dport = sk->dst_port;
 	len = sizeof(t.ipv6);
 	if (sk->family == AF_INET || is_v4(&key.ip)) {
-		map4(&key.ip, sk->dst_ip4);
-		t.ipv4.saddr = sk->src_ip4;
-		t.ipv4.daddr = sk->dst_ip4;
+		map4(&key.ip, (__force __be32)sk->dst_ip4);
+		t.ipv4.saddr = (__force __be32)sk->src_ip4;
+		t.ipv4.daddr = (__force __be32)sk->dst_ip4;
 		t.ipv4.sport = bpf_htons(port);
 		t.ipv4.dport = sk->dst_port;
 		len = sizeof(t.ipv4);
@@ -892,12 +868,9 @@ int getsockname6(struct bpf_sock_addr *ctx)
 
 static __always_inline void local_of(struct ip *ip, struct bpf_sock_ops *ops)
 {
-	__be32 v4 = ops->local_ip4;
+	__be32 v4 = (__force __be32)ops->local_ip4;
 
-	ip->a[0] = ops->local_ip6[0];
-	ip->a[1] = ops->local_ip6[1];
-	ip->a[2] = ops->local_ip6[2];
-	ip->a[3] = ops->local_ip6[3];
+	ctx_load_ip6(ip->a, ops->local_ip6);
 	if (ops->family == AF_INET)
 		map4(ip, v4);
 }
@@ -931,18 +904,15 @@ subflow_listens(struct bpf_sock_ops *ops, struct bpf_sock *sk)
 static __always_inline void redirect_key(struct bpf_sock_ops *ops,
 					 struct redirect_key *key)
 {
-	__be32 v4 = ops->local_ip4;
+	__be32 v4 = (__force __be32)ops->local_ip4;
 
-	key->ip.a[0] = ops->local_ip6[0];
-	key->ip.a[1] = ops->local_ip6[1];
-	key->ip.a[2] = ops->local_ip6[2];
-	key->ip.a[3] = ops->local_ip6[3];
+	ctx_load_ip6(key->ip.a, ops->local_ip6);
 	if (ops->family == AF_INET ||
 	    (!ops->remote_ip6[0] && !ops->remote_ip6[1] &&
-	     ops->remote_ip6[2] == MAPPED))
+	     (__force __be32)ops->remote_ip6[2] == MAPPED))
 		map4(&key->ip, v4);
 	key->port = bpf_htons(ops->local_port);
-	key->proxy_port = bpf_ntohl(ops->remote_port);
+	key->proxy_port = bpf_ntohl((__force __be32)ops->remote_port);
 }
 
 /* A connection that goes to a proxy or to the relay instead. */
@@ -1034,12 +1004,9 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		}
 		if (!cfg.monitor)
 			break;
-		peer.saddr.a[0] = ops->remote_ip6[0];
-		peer.saddr.a[1] = ops->remote_ip6[1];
-		peer.saddr.a[2] = ops->remote_ip6[2];
-		peer.saddr.a[3] = ops->remote_ip6[3];
+		ctx_load_ip6(peer.saddr.a, ops->remote_ip6);
 		if (ops->family == AF_INET)
-			map4(&peer.saddr, ops->remote_ip4);
+			map4(&peer.saddr, (__force __be32)ops->remote_ip4);
 		/* what this host sends to itself is not told */
 		ifindex = came_in_on(sk);
 		if (!bpf_map_lookup_elem(&local_addrs, &peer.daddr) ||
@@ -1054,7 +1021,8 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 			break;
 		info->watched = 1;
 		end_with_state(ops, info);
-		peer.sport = bpf_htons(bpf_ntohl(ops->remote_port));
+		peer.sport =
+			bpf_htons(bpf_ntohl((__force __be32)ops->remote_port));
 		peer.dport = bpf_htons(port);
 		peer.proto = IPPROTO_TCP;
 		event->cookie = bpf_get_socket_cookie(ops);
@@ -1113,14 +1081,10 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 
 	if (bpf_get_netns_cookie(sk) != cfg.netns)
 		return 1;
-	if (v6) {
-		ip.a[0] = sk->src_ip6[0];
-		ip.a[1] = sk->src_ip6[1];
-		ip.a[2] = sk->src_ip6[2];
-		ip.a[3] = sk->src_ip6[3];
-	} else {
-		map4(&ip, sk->src_ip4);
-	}
+	if (v6)
+		ctx_load_ip6(ip.a, sk->src_ip6);
+	else
+		map4(&ip, (__force __be32)sk->src_ip4);
 	if (uid && cfg.relay_port && port == cfg.relay_port && bound_here(&ip))
 		return 0;
 	if (cfg.server_uid && uid != cfg.server_uid &&

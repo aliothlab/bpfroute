@@ -208,15 +208,12 @@ static __always_inline bool goes_to_peer(struct __sk_buff *skb,
 	struct ipv6hdr ip6;
 	struct iphdr ip;
 
-	peer.a[0] = sk->dst_ip6[0];
-	peer.a[1] = sk->dst_ip6[1];
-	peer.a[2] = sk->dst_ip6[2];
-	peer.a[3] = sk->dst_ip6[3];
-	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+	ctx_load_ip6(peer.a, sk->dst_ip6);
+	if (skb_protocol(skb) == bpf_htons(ETH_P_IP)) {
 		if (bpf_skb_load_bytes(skb, 0, &ip, sizeof(ip)))
 			return false;
 		map4(&to, ip.daddr);
-		map4(&peer, sk->dst_ip4);
+		map4(&peer, (__force __be32)sk->dst_ip4);
 	} else {
 		if (bpf_skb_load_bytes(skb, 0, &ip6, sizeof(ip6)))
 			return false;
@@ -418,13 +415,13 @@ static __always_inline __u8 *exit_of_source(struct __sk_buff *skb)
 	struct ip from;
 	__be32 v4;
 
-	if (skb->protocol == bpf_htons(ETH_P_IP)) {
+	if (skb_protocol(skb) == bpf_htons(ETH_P_IP)) {
 		if (bpf_skb_load_bytes_relative(
 			    skb, offsetof(struct iphdr, saddr), &v4, sizeof(v4),
 			    BPF_HDR_START_NET))
 			return NULL;
 		map4(&from, v4);
-	} else if (skb->protocol != bpf_htons(ETH_P_IPV6) ||
+	} else if (skb_protocol(skb) != bpf_htons(ETH_P_IPV6) ||
 		   bpf_skb_load_bytes_relative(
 			   skb, offsetof(struct ipv6hdr, saddr), &from,
 			   sizeof(from), BPF_HDR_START_NET)) {
@@ -485,7 +482,7 @@ int uplink_egress(struct __sk_buff *skb)
 	}
 	if (*framing == UPLINK_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
 		return TCX_DROP;
-	eth.h_proto = skb->protocol;
+	eth.h_proto = skb_protocol(skb);
 	if (bpf_skb_store_bytes(skb, 0, &eth, sizeof(eth), 0))
 		return TCX_DROP;
 	return bpf_redirect(LOOPBACK_IFINDEX, BPF_F_INGRESS);

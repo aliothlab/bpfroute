@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include <bpf/bpf.h>
 #define pr_fmt(...) "sweep: " __VA_ARGS__
 #include "../../src/lib/compiler.h"
@@ -48,7 +49,7 @@ static int fake_lookup(int fd, const void *key, void *value)
 {
 	(void)fd;
 	(void)value;
-	return ((const struct ip *)key)->a[0] == LOCAL ? 0 : -1;
+	return ((const struct ip *)key)->a[0] == htonl(LOCAL) ? 0 : -1;
 }
 
 static __u32 asked;
@@ -69,7 +70,7 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 	    opts->data_size_out != opts->data_size_in)
 		abort();
 	for (k = 0; k < n; k++) {
-		i = query[k].key.saddr.a[1];
+		i = ntohl(query[k].key.saddr.a[1]);
 		if (filled != NOTED_LAN_FLOWS || table[i].gone ||
 		    table[i].flow.noted.state != query[k].state)
 			abort();
@@ -77,7 +78,7 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 		memset(&query[k], 0xff, sizeof(query[k]));
 		query[k].via = (struct neighbour){
 			.ifindex = i & 1 ? 0 : 1,
-			.ip.a[0] = table[i].flow.noted.source,
+			.ip.a[0] = htonl(table[i].flow.noted.source),
 		};
 	}
 	opts->retval = n;
@@ -86,7 +87,7 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 
 void nl_ask_neighbour(const struct neighbour *who)
 {
-	neighbours[who->ip.a[0]]++;
+	neighbours[ntohl(who->ip.a[0])]++;
 }
 
 static int fake_run(int fd, struct bpf_test_run_opts *opts)
@@ -101,7 +102,7 @@ static int fake_run(int fd, struct bpf_test_run_opts *opts)
 		abort();
 	opts->retval = n;
 	for (; n; n--, query++) {
-		i = ((const struct flow_key *)query->key)->saddr.a[1];
+		i = ntohl(((const struct flow_key *)query->key)->saddr.a[1]);
 		if (query->table != filled || table[i].gone ||
 		    table[i].flow.noted.state != query->state)
 			abort();
@@ -203,8 +204,8 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 {
 	int i = nentries++;
 
-	table[i].key.saddr.a[0] = LOCAL;
-	table[i].key.saddr.a[1] = i;
+	table[i].key.saddr.a[0] = htonl(LOCAL);
+	table[i].key.saddr.a[1] = htonl(i);
 	table[i].key.proto = proto;
 	table[i].flow.noted.source = source;
 	table[i].flow.noted.state = NOTED_STATE(bits, NOW - idle);
@@ -416,7 +417,7 @@ static void test_full(void)
 		add(5, 60, 17, 0);
 	while (nentries < NOTED_MAX) {
 		i = add(100 + nentries, 1, 17, 0);
-		table[i].key.saddr.a[0] = LOCAL + 1;
+		table[i].key.saddr.a[0] = htonl(LOCAL + 1);
 	}
 	sweep(true);
 	check("what proxies send to LAN hosts is of one source, from however many sockets",

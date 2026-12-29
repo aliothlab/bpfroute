@@ -104,8 +104,7 @@ union control {
 	char buf[CMSG_SPACE(sizeof(struct sockaddr_in6)) +
 		 CMSG_SPACE(sizeof(struct sockaddr_in))];
 	char info[CMSG_SPACE(sizeof(struct in6_pktinfo))];
-	struct cmsghdr align;
-};
+} __aligned(alignof(struct cmsghdr));
 
 /* ---- sending: as many at once as go through the same socket ---- */
 
@@ -271,7 +270,8 @@ static unsigned int addr_hash(const struct sockaddr_in6 *a)
 	uint64_t v[2];
 
 	memcpy(v, &a->sin6_addr, sizeof(v));
-	return (v[0] ^ v[1] ^ a->sin6_port) * 0x9e3779b97f4a7c15 >> 32;
+	return (v[0] ^ v[1] ^ ntohs(a->sin6_port)) * 0x9e3779b97f4a7c15ull >>
+	       32;
 }
 
 /* A server finds them by the client's number, a client by the program. */
@@ -640,7 +640,7 @@ static struct refusal answer_open(struct session *s, uint8_t *p, size_t n,
 				  struct packet *k)
 {
 	const struct key *key = &s->from->client->key;
-	struct sender *in = NULL, new = {};
+	struct sender *server = NULL, new = {};
 	struct refusal why;
 	int i;
 
@@ -649,15 +649,15 @@ static struct refusal answer_open(struct session *s, uint8_t *p, size_t n,
 		return why;
 	for (i = 0; i < 2; i++)
 		if (s->in[i].aead.ctx && s->in[i].id == k->session)
-			in = &s->in[i];
-	if (in && !window_fits(&in->window, k->id))
+			server = &s->in[i];
+	if (server && !window_fits(&server->window, k->id))
 		return REFUSED(PACKET_ID);
-	if (!in && s->in[1].aead.ctx &&
+	if (!server && s->in[1].aead.ctx &&
 	    loop_now() - s->in[1].seen < 2 * TS_MAX * 1000)
 		return REFUSED(SERVER_SESSIONS);
-	if (!in && !aead_open(&new.aead, key, k->head, 8, false))
+	if (!server && !aead_open(&new.aead, key, k->head, 8, false))
 		return REFUSED(NO_MEMORY);
-	why = packet_body(in ? &in->aead : &new.aead, true, p, n, k);
+	why = packet_body(server ? &server->aead : &new.aead, true, p, n, k);
 	if (!why.reason && k->client != s->id)
 		why = REFUSED(OTHER_SESSION);
 	if (!why.reason && k->target.name[0])
@@ -666,15 +666,15 @@ static struct refusal answer_open(struct session *s, uint8_t *p, size_t n,
 		aead_close(&new.aead);
 		return why;
 	}
-	if (!in) {
+	if (!server) {
 		aead_close(&s->in[1].aead);
 		s->in[1] = s->in[0];
-		in = &s->in[0];
-		*in = new;
-		in->id = k->session;
+		server = &s->in[0];
+		*server = new;
+		server->id = k->session;
 	}
-	window_add(&in->window, k->id);
-	in->seen = loop_now();
+	window_add(&server->window, k->id);
+	server->seen = loop_now();
 	return ACCEPTED;
 }
 

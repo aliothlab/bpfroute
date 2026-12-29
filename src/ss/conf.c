@@ -66,7 +66,7 @@ static void name_set(char out[NAME], const char *s)
 	strscpy(out, s, NAME);
 }
 
-static in_port_t port_get(const char *s)
+static uint16_t port_get(const char *s)
 {
 	unsigned long n;
 	char *end;

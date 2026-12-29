@@ -119,12 +119,9 @@ static __always_inline bool bound_here(const struct ip *ip)
 
 static __always_inline void sock_address(struct bpf_sock *sk, struct ip *ip)
 {
-	ip->a[0] = sk->src_ip6[0];
-	ip->a[1] = sk->src_ip6[1];
-	ip->a[2] = sk->src_ip6[2];
-	ip->a[3] = sk->src_ip6[3];
+	ctx_load_ip6(ip->a, sk->src_ip6);
 	if (sk->family == AF_INET)
-		map4(ip, sk->src_ip4);
+		map4(ip, (__force __be32)sk->src_ip4);
 }
 
 static __always_inline bool sock_bound_here(struct bpf_sock *sk)

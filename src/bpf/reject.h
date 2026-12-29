@@ -65,7 +65,7 @@ static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 		.proto = bpf_htonl(proto),
 	};
 
-	return bpf_csum_diff(NULL, 0, (__be32 *)&ph, sizeof(ph), 0);
+	return bpf_csum_diff(NULL, 0, (void *)&ph, sizeof(ph), 0);
 }
 
 /* Writes the IP header of an answer with len bytes behind it; its length. */
@@ -99,7 +99,7 @@ static __always_inline int ip_header(void *h, bool v6, const struct ip *saddr,
 	sum = bpf_csum_diff(NULL, 0, h, sizeof(*ip), 0);
 	if (sum < 0)
 		return -1;
-	ip->check = ~fold(sum);
+	ip->check = (__force __sum16)~fold(sum);
 	return sizeof(*ip);
 }
 
@@ -154,12 +154,12 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 					th.syn + th.fin);
 	}
 	ph = pseudo_sum(&p->key.daddr, &p->key.saddr, IPPROTO_TCP, sizeof(rst));
-	sum = bpf_csum_diff(NULL, 0, (__be32 *)&rst, sizeof(rst), 0);
+	sum = bpf_csum_diff(NULL, 0, (void *)&rst, sizeof(rst), 0);
 	hl = ip_header(&ip, p->v6, &p->key.daddr, &p->key.saddr, IPPROTO_TCP,
 		       sizeof(rst));
 	if (ph < 0 || sum < 0 || hl < 0)
 		return TCX_DROP;
-	rst.check = fold(ph);
+	rst.check = (__force __sum16)fold(ph);
 
 	/* A sum the device made of the bytes that came goes when the length
 	 * changes. A checksum the sender left to the device stays left to it:
@@ -225,12 +225,12 @@ static __always_inline int port_unreachable(struct __sk_buff *skb,
 		sum = pseudo_sum(own, &p->key.saddr, proto,
 				 sizeof(*icmp) + quote);
 	if (sum >= 0)
-		sum = bpf_csum_diff(NULL, 0, (__be32 *)icmp,
+		sum = bpf_csum_diff(NULL, 0, (void *)icmp,
 				    (sizeof(*icmp) + quote + 3) & ~3u,
-				    fold(sum));
+				    (__force __wsum)fold(sum));
 	if (sum < 0)
 		return TCX_DROP;
-	icmp->sum = ~fold(sum);
+	icmp->sum = (__force __sum16)~fold(sum);
 	if (bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
 		return TCX_DROP;
 	return send_back(skb, mac);

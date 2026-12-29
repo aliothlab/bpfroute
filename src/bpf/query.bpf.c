@@ -125,7 +125,7 @@ static __noinline bool reaches(struct __sk_buff *skb,
 	if (fib.family == AF_INET)
 		map4(&via->ip, fib.ipv4_dst);
 	else
-		copy6(&via->ip, fib.ipv6_dst);
+		ctx_load_ip6(via->ip.a, fib.ipv6_dst);
 	if (ret == BPF_FIB_LKUP_RET_NO_NEIGH)
 		return false;
 	__builtin_memcpy(mac.a, fib.dmac, ETH_ALEN);
