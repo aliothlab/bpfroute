@@ -2,7 +2,9 @@
 #ifndef BPF_TAKEOVER_H
 #define BPF_TAKEOVER_H
 
-#include "policy.h"
+#include "kernel.h"
+#include "config.h"
+#include "maps.h"
 
 /* What the dns section says of a flow: whether the relay answers it. */
 __weak __noinline bool hijacks(__u64 matched)

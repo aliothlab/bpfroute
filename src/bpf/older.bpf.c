@@ -10,7 +10,13 @@
  * That is known only when every process has been looked at, while others may be
  * using the socket. So it is worked out aside, and put in place in one step.
  */
+#include "kernel.h"
+#include "abi.h"
+#include "count.h"
+#include "event.h"
 #include "identity.h"
+#include "maps.h"
+#include "policy.h"
 #include "report.h"
 
 struct {

@@ -2,9 +2,20 @@
 /* The sockets of this host: who made them, where connect() and sendmsg() go,
  * and what a process is told of the addresses that were changed.
  */
-#include "identity.h"
-#include "report.h"
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "config.h"
+#include "count.h"
+#include "entry.h"
+#include "event.h"
 #include "exit.h"
+#include "flow.h"
+#include "identity.h"
+#include "maps.h"
+#include "policy.h"
+#include "publish.h"
+#include "report.h"
 #include "takeover.h"
 
 SEC("cgroup/sock_create")

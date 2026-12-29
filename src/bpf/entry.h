@@ -16,8 +16,10 @@
 #define BPF_ENTRY_H
 
 #include "kernel.h"
-#include "maps.h"
+#include "abi.h"
+#include "config.h"
 #include "count.h"
+#include "maps.h"
 
 /* how often to try again what another CPU is changing */
 #define ENTRY_TRIES 3

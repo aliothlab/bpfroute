@@ -2,8 +2,14 @@
 /* The proxies' sockets: finding them, and handing them what the rules send to
  * a proxy.
  */
-#include "identity.h"
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "count.h"
 #include "flow.h"
+#include "identity.h"
+#include "maps.h"
+#include "policy.h"
 
 static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 					   bool udp)

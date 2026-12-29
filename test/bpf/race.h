@@ -2,6 +2,8 @@
 #ifndef RACE_H
 #define RACE_H
 
+#include <linux/types.h>
+
 /* what is done to a table that grows, in this order */
 enum { PUT, FIND, TAKE };
 

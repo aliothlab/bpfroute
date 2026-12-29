@@ -5,10 +5,12 @@
 #ifndef BPF_POLICY_H
 #define BPF_POLICY_H
 
+#include "kernel.h"
+#include "abi.h"
 #include "address.h"
-#include "entry.h"
-#include "publish.h"
+#include "config.h"
 #include "maps.h"
+#include "publish.h"
 
 static __always_inline bool link_local(const struct ip *ip)
 {

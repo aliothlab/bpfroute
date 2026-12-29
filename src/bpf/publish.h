@@ -6,7 +6,7 @@
 #define BPF_PUBLISH_H
 
 #include "kernel.h"
-#include "maps.h"
+#include "abi.h"
 
 static __always_inline bool published_copy(void *map, const void *key,
 					   void *copy, __u32 size)

@@ -3,6 +3,11 @@
 #ifndef BPF_FLOW_H
 #define BPF_FLOW_H
 
+#include "kernel.h"
+#include "abi.h"
+#include "count.h"
+#include "entry.h"
+#include "maps.h"
 #include "packet.h"
 #include "policy.h"
 

@@ -2,6 +2,8 @@
 #ifndef BPF_KERNEL_H
 #define BPF_KERNEL_H
 
+/* What every program needs comes with this file. */
+/* IWYU pragma: begin_exports */
 #include <stdbool.h>
 #include <stddef.h>
 #include <linux/bpf.h>
@@ -10,6 +12,7 @@
 #include <linux/in6.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
+/* IWYU pragma: end_exports */
 
 #define __maybe_unused __attribute__((unused))
 
@@ -33,6 +36,8 @@
 #define ENOPROTOOPT 92
 #define ENETUNREACH 101
 #define ECONNREFUSED 111
+
+extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym;
 
 /* The kernel fields read here, found by name when the program is loaded. */
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
@@ -172,7 +177,5 @@ struct bpf_iter__tcp {
 };
 
 #pragma clang attribute pop
-
-extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym;
 
 #endif

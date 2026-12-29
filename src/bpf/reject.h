@@ -6,7 +6,12 @@
 #define BPF_REJECT_H
 
 #include <linux/if_packet.h>
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "maps.h"
 #include "packet.h"
+#include "publish.h"
 
 #define IP_DF 0x4000
 #define TTL 64

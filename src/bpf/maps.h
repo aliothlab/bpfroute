@@ -10,8 +10,8 @@
 #define BPF_MAPS_H
 
 #include "kernel.h"
+#include "abi.h"
 #include "config.h"
-#include "event.h"
 #include "stats.h"
 
 extern struct config cfg;

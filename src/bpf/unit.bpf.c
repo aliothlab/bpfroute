@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* unit(): the cgroups made after the programs were loaded. */
+#include "kernel.h"
+#include "config.h"
 #include "entry.h"
+#include "maps.h"
 
 struct cgroup_path {
 	char s[CGROUP_PATH];

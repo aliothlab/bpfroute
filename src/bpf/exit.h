@@ -9,7 +9,11 @@
 #ifndef BPF_EXIT_H
 #define BPF_EXIT_H
 
-#include "flow.h"
+#include "kernel.h"
+#include "abi.h"
+#include "config.h"
+#include "count.h"
+#include "maps.h"
 
 /* in tc_index: a packet that has left by the interface it has to */
 #define LEAVES_RIGHT 0xb2f1

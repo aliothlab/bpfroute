@@ -7,6 +7,8 @@
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
+#include "kernel.h"
+#include "abi.h"
 #include "address.h"
 
 #define NEXTHDR_HOP 0

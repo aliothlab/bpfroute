@@ -3,6 +3,12 @@
 #ifndef BPF_IDENTITY_H
 #define BPF_IDENTITY_H
 
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "config.h"
+#include "count.h"
+#include "maps.h"
 #include "policy.h"
 
 /* The name of the file the process runs, if it fits. */

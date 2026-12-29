@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "kernel.h"
+#include "abi.h"
 #include "packet.h"
 
 #define DHCP_CLIENT 68

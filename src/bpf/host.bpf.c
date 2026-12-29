@@ -2,9 +2,20 @@
 /* The datagrams of this host's sockets, and what every packet of theirs has to
  * pass on its way out. Its connections are decided in socket.bpf.c.
  */
-#include "identity.h"
-#include "report.h"
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "config.h"
+#include "count.h"
+#include "entry.h"
+#include "event.h"
 #include "exit.h"
+#include "flow.h"
+#include "identity.h"
+#include "maps.h"
+#include "packet.h"
+#include "policy.h"
+#include "report.h"
 
 /* What the kernel takes from a program that decides over what is sent. The last
  * is a packet that is lost on the way, not one that may not go: who sent it is

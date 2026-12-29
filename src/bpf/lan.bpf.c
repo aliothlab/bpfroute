@@ -2,9 +2,21 @@
 /* The packets of the hosts on the interfaces in lan: judged where they come in,
  * by the first of a flow. What goes back to them is not judged.
  */
-#include "report.h"
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "config.h"
+#include "count.h"
+#include "entry.h"
+#include "event.h"
 #include "exit.h"
+#include "flow.h"
+#include "maps.h"
+#include "packet.h"
+#include "policy.h"
+#include "publish.h"
 #include "reject.h"
+#include "report.h"
 #include "takeover.h"
 
 #define VLAN_VID_MASK 0x0fff

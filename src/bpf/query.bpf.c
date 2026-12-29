@@ -2,7 +2,14 @@
 /* What the daemon and the commands ask of the kernel. These programs are only
  * ever run by hand, with the question in place of a packet.
  */
+#include "kernel.h"
+#include "abi.h"
+#include "address.h"
+#include "config.h"
+#include "entry.h"
 #include "flow.h"
+#include "maps.h"
+#include "policy.h"
 
 /* `bpfroute route`: the outbound of a connection to a destination from somebody
  * that no condition names, by the code that decides it for packets.

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "kernel.h"
+#include "config.h"
 #include "maps.h"
 
 /* The configuration as the programs read it, written before any is attached. */

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* unix(): connect() to a socket in the file system. */
 #include <linux/un.h>
+#include "kernel.h"
+#include "abi.h"
+#include "config.h"
 #include "identity.h"
+#include "maps.h"
+#include "policy.h"
 
 /* What dns says of a process that connects to a socket in the file system:
  * its first rule that holds and does not hijack.

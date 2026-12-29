@@ -3,6 +3,11 @@
 #ifndef REPORT_H
 #define REPORT_H
 
+#include "kernel.h"
+#include "abi.h"
+#include "count.h"
+#include "event.h"
+#include "maps.h"
 #include "policy.h"
 
 extern __u64 event_woken;
