@@ -34,5 +34,7 @@ F
 systemctl --root="$root" enable job.service systemd-networkd.service systemd-resolved.service
 systemctl --root="$root" mask systemd-networkd-wait-online.service systemd-firstboot.service
 cp "$root"/usr/lib/modules/*/vmlinuz "$dir/vmlinuz"
+# made just now: ldconfig, the catalogue and the like need not run at every boot
+touch "$root/etc/.updated" "$root/var/.updated"
 truncate -s 6G "$dir/guest.img"
 mkfs.ext4 -q -F -d "$root" "$dir/guest.img"
