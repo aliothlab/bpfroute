@@ -8,7 +8,7 @@ plugins {
 	alias(libs.plugins.compose)
 }
 
-fun git(vararg args: String) = providers.exec { commandLine("git", *args) }.standardOutput.asText.get().trim()
+fun output(vararg command: String) = providers.exec { commandLine(*command) }.standardOutput.asText.get().trim()
 
 android {
 	namespace = "io.github.aliothlab.approuting"
@@ -23,8 +23,8 @@ android {
 		minSdk = 37
 		targetSdk = 37
 		// as the module has them
-		versionCode = git("rev-list", "--count", "HEAD").toInt()
-		versionName = git("describe", "--tags", "--always", "--dirty")
+		versionCode = output("git", "rev-list", "--count", "HEAD").toInt()
+		versionName = output(file("../version.sh").path)
 		ndk { abiFilters += "arm64-v8a" }
 	}
 

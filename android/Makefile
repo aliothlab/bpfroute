@@ -22,8 +22,7 @@ WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
        -Wold-style-definition -Wundef -Wvla \
        -Wcast-function-type -Wdate-time -Wenum-conversion \
        -Wimplicit-fallthrough -Wunused-const-variable -Wno-macro-redefined
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
-		   echo unknown)
+VERSION ?= $(shell ./version.sh 2>/dev/null || echo unknown)
 
 # What src/ takes for granted comes first, so that its files are used as they are.
 ALL_CFLAGS = $(STD) -include older.h -iquote $(OUT) -iquote $(S) \
