@@ -30,7 +30,7 @@ jobs=$(nproc)
 fetch() # FILE URL SHA256
 {
 	test -e "$sources/$1" || {
-		curl -fsSL -o "$sources/$1.part" "$2"
+		curl -fsSL --retry 5 -o "$sources/$1.part" "$2"
 		mv "$sources/$1.part" "$sources/$1"
 	}
 	echo "$3  $sources/$1" | sha256sum -c --quiet
@@ -39,9 +39,11 @@ fetch() # FILE URL SHA256
 fetch $elfutils.tar.bz2 \
 	https://sourceware.org/elfutils/ftp/${elfutils#*-}/$elfutils.tar.bz2 \
 	1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904
-fetch $zlib.tar.gz https://zlib.net/$zlib.tar.gz \
+fetch $zlib.tar.gz \
+	https://github.com/madler/zlib/releases/download/v${zlib#*-}/$zlib.tar.gz \
 	02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
-fetch $openssl.tar.gz https://www.openssl.org/source/$openssl.tar.gz \
+fetch $openssl.tar.gz \
+	https://github.com/openssl/openssl/releases/download/$openssl/$openssl.tar.gz \
 	cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
 test -e "$sources/libbpf" ||
 	git clone -q --depth 1 -b $libbpf https://github.com/libbpf/libbpf \
