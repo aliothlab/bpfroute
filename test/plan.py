@@ -57,6 +57,15 @@ def ticked(text):
     return re.findall(r"`([^`]+)`", text)
 
 
+def circular(edges):
+    """What comes back to itself along these."""
+    while leaves := {b for _, b in edges} - {a for a, _ in edges}:
+        edges = {(a, b) for a, b in edges if b not in leaves}
+    while roots := {a for a, _ in edges} - {b for _, b in edges}:
+        edges = {(a, b) for a, b in edges if a not in roots}
+    return {a for a, _ in edges}
+
+
 def layering():
     """What the table of the layers does not allow, and what it has that is not so."""
     text = (root / "doc/architecture.md").read_text()
@@ -89,13 +98,14 @@ def layering():
             if not fine:
                 out.append(f"{path.relative_to(root)}: {include}: not allowed by the layers of doc/architecture.md")
     out += [f"doc/architecture.md: {a} → {b}: not used" for a, b in sorted(named - used)]
+    out += [f"doc/architecture.md: {name}: needs itself" for name in sorted(circular(named))]
     out += [f"doc/architecture.md: {name}: in the layers or in src, not in both" for name in sorted(found ^ set(layer))]
     return out
 
 
 wrong += layering()
 readme = (root / "README.md").read_text()
-keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/conf.c").read_text(), re.M)
+keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/parse.c").read_text(), re.M)
 wrong += [f"README.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", readme, re.M)]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
 

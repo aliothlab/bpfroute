@@ -27,10 +27,15 @@ void lex_fail(const char *fmt, ...)
 	die("%s:%d: %s", lex.path, lex.line, text);
 }
 
-void lex_start(const char *path, const char *text)
+void lex_at(const char *path, int line)
 {
 	lex.path = path;
-	lex.line = 1;
+	lex.line = line;
+}
+
+void lex_start(const char *path, const char *text)
+{
+	lex_at(path, 1);
 	next_line = 1;
 	at = text;
 	lex_next();

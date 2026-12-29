@@ -8,7 +8,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../src/conf.h"
+#include "../../src/parse.h"
 #include "../../src/domain.h"
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"

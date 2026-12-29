@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../src/conf.h"
+#include "../../src/parse.h"
 
 #define ENTRIES 6
 #define DIFFERS 3

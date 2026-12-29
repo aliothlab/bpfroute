@@ -20,6 +20,7 @@
 #include "map.h"
 #include "monitor.h"
 #include "net.h"
+#include "parse.h"
 #include "shadowsocks.h"
 #include "show.h"
 #include "sockets.h"
@@ -38,8 +39,6 @@
 #define USAGE                                                             \
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
 	" route ADDRESS|NAME|URL...]"
-
-const struct conf *conf;
 
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.

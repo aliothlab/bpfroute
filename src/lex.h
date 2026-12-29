@@ -29,7 +29,7 @@ enum token {
 };
 
 /* Where it is read. A function that reads leaves the token after what it has
- * read at hand.
+ * read at hand. lex.c alone writes to this.
  */
 extern struct lex {
 	const char *path;
@@ -44,6 +44,8 @@ void __noreturn __printf(1, 2) lex_fail(const char *fmt, ...);
 
 /* from the first line of this text on */
 void lex_start(const char *path, const char *text);
+/* where something is wrong, or another file is read by itself */
+void lex_at(const char *path, int line);
 void lex_next(void);
 /* the token at hand, as the file has it */
 const char *lex_token(void);

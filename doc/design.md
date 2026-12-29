@@ -152,7 +152,8 @@ src/
   sweep.c  删掉没有用了的记录，表满了让谁让位
   stats.c  失败计数：读内核的，记守护进程自己的
   shadowsocks.c 带起服务端和客户端，把配置交给它们  ss/ 它们自己的程序，见 shadowsocks.md
-  conf.c   配置文件：每一节的键，一个键一行  rule.c 集合和规则：一种条件一行
+  conf.c   配置读好之后，别处问它的话  parse.c  配置文件：每一节的键，一个键一行
+           rule.c 集合和规则：一种条件一行
            lex.c 记号、块、哪一行错了  value.c 一个词说的是什么  domain.c 域名符合哪些条件
   table.c  地址表  vcalloc.h 没写过就不占内存的数组
   dns.c    转发 DNS 查询  cache.c  答案的缓存  records.c  谁问到了哪个地址

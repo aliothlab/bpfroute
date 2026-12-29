@@ -107,10 +107,9 @@ static void add_file(struct set *set, const char *name)
 	f = fopen(full, "r");
 	if (!f)
 		lex_fail("%s: %s", full, strerror(errno));
-	lex.path = full;
-	lex.line = 0;
+	lex_at(full, 0);
 	while (getline(&text, &size, f) > 0) {
-		lex.line++;
+		lex_at(full, lex.line + 1);
 		conf_note_text(into, text, strlen(text));
 		rest = text;
 		line = strsep(&rest, "#\n");
@@ -127,8 +126,7 @@ static void add_file(struct set *set, const char *name)
 	fclose(f);
 	pr_info("%s %s: %zu lines from %s", set->domain ? "domain" : "ipset",
 		set->name, n, full);
-	lex.path = was_path;
-	lex.line = was_line;
+	lex_at(was_path, was_line);
 }
 
 /* An element of a set, or the name of a file that has some. */
@@ -932,7 +930,7 @@ void rules_finish(void)
 
 	for (set = sets; set < sets + nsets; set++) {
 		if (!set->used) {
-			lex.line = set->line;
+			lex_at(lex.path, set->line);
 			lex_fail("%s %s is not used",
 				 set->domain ? "domain" : "ipset", set->name);
 		}

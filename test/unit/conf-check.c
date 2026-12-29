@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../src/address.h"
-#include "../../src/conf.h"
+#include "../../src/parse.h"
 #include "../../src/domain.h"
 #include "../../src/hosts.h"
 #include "../../src/lib/log.h"

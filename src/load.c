@@ -25,6 +25,7 @@
 #include "load.h"
 #include "map.h"
 #include "net.h"
+#include "parse.h"
 #include "pin.h"
 #include "place.h"
 #include "records.h"

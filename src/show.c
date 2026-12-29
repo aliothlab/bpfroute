@@ -20,6 +20,7 @@
 #include "conf.h"
 #include "domain.h"
 #include "entry.h"
+#include "parse.h"
 #include "pin.h"
 #include "publish.h"
 #include "records.h"
@@ -523,16 +524,13 @@ static void route_name(const char *name)
 	const char *why;
 	int i, error;
 	__u64 bits;
+	__u8 out;
 
 	if (!conf)
 		read_conf();
 	bits = domain_bits(conf, name);
-	for (i = 0; (bits & conf->routes[i].match) != conf->routes[i].match;
-	     i++)
-		;
-	o = conf->routes[i].out < conf->nouts ?
-		    &conf->outs[conf->routes[i].out] :
-		    NULL;
+	out = conf_route(conf, bits);
+	o = out < conf->nouts ? &conf->outs[out] : NULL;
 	printf("%s -> %s\n  dns  ", name, o ? o->name : "reject");
 	if (!o || !o->ndns) {
 		printf("refused\n");

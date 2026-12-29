@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../../src/conf.h"
+#include "../../src/parse.h"
 
 /* so that there are as many ways for them to hold as a __u64 has bits */
 #define CONDITIONS 6

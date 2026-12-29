@@ -24,7 +24,7 @@
 
 ## 守护进程的分层
 
-一个文件只能包含更低的层的头文件。同一层之间默认不能互相包含，例外都写在表里，多写的也算错。`make check-plan` 按这张表检查 `src/` 里的每一条 `#include`，也检查每个文件都在表里。
+一个文件只能包含更低的层的头文件。同一层之间默认不能包含，例外都写在表里，多写的也算错，绕成一圈的也算错：任何一个文件都能连同它下面的单独拿出来编译和测试。`make check-plan` 按这张表检查 `src/` 里的每一条 `#include`，也检查每个文件都在表里。
 
 | 层 | 文件 | 负责 | 同一层里可以用 |
 | --- | --- | --- | --- |
@@ -32,8 +32,9 @@
 | 6 | `load` `show` | 把下面几层装配起来；`stat`、`route`、`flush` 的输出 | |
 | 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`dns` → `records`；`monitor` → `dns` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `child` | 表的读写、钉住的名字、挂载点、内核的钩子、netlink、计数、子进程 | `link` → `map` `pin` |
-| 3 | `table` | 把配置里的地址排成内核查的表 | `table` → `conf` |
-| 3 | `conf` `rule` `domain` `value` `lex` | 读配置 | 互相 |
+| 3 | `table` | 把配置里的地址排成内核查的表 | |
+| 3 | `parse` `rule` `domain` `value` `lex` | 读配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
+| 2 | `conf` | 配置读好之后的样子，谁都从这里问 | |
 | 2 | `address` `entry` `hosts` `cache` `publish` `vcalloc` | 只算，不写日志 | `hosts` → `address`；`cache` → `vcalloc` |
 | 1 | `lib/` | 两个程序都要的：日志，事件循环和定时器 | 互相 |
 
@@ -52,7 +53,7 @@
 
 | 要加什么 | 加在哪里 | 还要做什么 | 漏了会怎样 |
 | --- | --- | --- | --- |
-| 一个配置项 | `conf.c` 里所在小节的 `struct key` 表：名字，解析它的函数 | README 里写明 | 没写进 README，`check-plan` 报错。“expected …”的提示由表生成 |
+| 一个配置项 | `parse.c` 里所在小节的 `struct key` 表：名字，解析它的函数 | README 里写明 | 没写进 README，`check-plan` 报错。“expected …”的提示由表生成 |
 | 一种条件（`skuid`、`dport` 这一类） | `rule.c` 的 `enum` 和 `kinds[]`：名字，说的是程序、设备、包还是名字，怎样记下一个值 | `maps.h` 的一张表，`fill.c` 填它，`policy.h` 里查它 | 有编号没有那一行，读第一份配置的测试就不过；没有查它，这个条件的网络测试不过 |
 | 一个失败计数 | `src/bpf/stats_list.h` 的一行 `KERNEL_STAT()` 或 `RELAY_STAT()`，只能加在各自的末尾 | [stat.md](stat.md) 一行 | `check-plan` 报错。表的大小固定为 64，加计数不改变钉住的布局 |
 | 一种拒绝的原因 | `src/ss/refusal_list.h` 的一行 `REFUSAL()`：名字，级别，文字 | [log.md](log.md) 一行 | `check-plan` 报错 |

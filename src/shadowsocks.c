@@ -27,6 +27,7 @@
 #include "child.h"
 #include "conf.h"
 #include "hosts.h"
+#include "parse.h"
 #include "pin.h"
 #include "shadowsocks.h"
 #include "lib/compiler.h"
