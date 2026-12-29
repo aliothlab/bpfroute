@@ -23,7 +23,7 @@
 #elif defined(__aarch64__)
 #define ARCH AUDIT_ARCH_AARCH64
 #else
-#error "which system calls are there?"
+#error "no system call filter for this architecture"
 #endif
 
 static const int calls[] = {
@@ -140,7 +140,7 @@ void confine(bool server)
 	no_files(server);
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) ||
 	    syscall(SYS_capset, &head, none))
-		die("cannot drop capabilities: %s", strerror(errno));
+		die("failed to drop capabilities: %s", strerror(errno));
 	filter_calls(calls, ARRAY_SIZE(calls) - (server ? 0 : CALLS_SERVER));
 }
 

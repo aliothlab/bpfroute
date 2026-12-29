@@ -77,55 +77,55 @@ $3
 client "name, resolver and address" "" "server = 192.0.2.1:8443
 name = a
 resolver = 192.0.2.2:53"
-client "name without a resolver" "c:6: client 'a' needs both name and resolver" "server = [::]:8443
+client "name without a resolver" "c:6: client 'a' requires both name and resolver" "server = [::]:8443
 name = a.example"
-client "resolver without a name" "c:6: client 'a' needs both name and resolver" "server = 192.0.2.1:8443
+client "resolver without a name" "c:6: client 'a' requires both name and resolver" "server = 192.0.2.1:8443
 resolver = 192.0.2.2:53"
-client "neither address nor name" "c:5: client 'a' needs the address" "server = [::]:8443"
+client "neither address nor name" "c:5: client 'a' requires the address" "server = [::]:8443"
 client "five resolvers" "c:8: more than 4 resolvers" "$(printf 'resolver = 192.0.2.2:53\n%.0s' 1 2 3 4 5)
 server = [::]:8443"
 client "resolver given by name" "c:4: not an address" "resolver = dns.example:53"
-client "two names" "c:5: 'name' is there twice" "name = a.example
+client "two names" "c:5: duplicate 'name'" "name = a.example
 name = a.example"
-client "invalid name" "c:4: not a name" "name = a..example"
-client "label of 64" "c:4: not a name" "name = $(printf '%064d' 0).example"
-client "name of 254" "c:4: not a name" "name = $(printf 'a.%.0s' $(seq 126))bb"
+client "invalid name" "c:4: not a domain name" "name = a..example"
+client "label of 64" "c:4: not a domain name" "name = $(printf '%064d' 0).example"
+client "name of 254" "c:4: not a domain name" "name = $(printf 'a.%.0s' $(seq 126))bb"
 client "name of 253" "" "server = [::]:8443
 resolver = 192.0.2.2:53
 name = $(printf 'a.%.0s' $(seq 126))b"
-client "two outbounds" "c:5: 'outbound' is there twice" "outbound = a
+client "two outbounds" "c:5: duplicate 'outbound'" "outbound = a
 outbound = b"
-client "outbound name too long" "c:4: the name is too long" "outbound = $(printf '%032d' 0)"
+client "outbound name too long" "c:4: name too long" "outbound = $(printf '%032d' 0)"
 try "empty file" "neither server nor client" <<< ""
 try "unknown global key" "c:1: unknown 'x'" <<< "x = 1"
-try "missing value" "c:1: 'origin' has no value" <<< "origin ="
+try "missing value" "c:1: missing value for 'origin'" <<< "origin ="
 try "missing =" "c:1: expected KEY = VALUE" <<< "origin yes"
-try "origin maybe" "c:1: origin is yes or no" <<< "origin = maybe"
+try "origin maybe" "c:1: origin must be yes or no" <<< "origin = maybe"
 for v in err warning notice info debug; do
 	try "log-level $v" "" <<< "log-level = $v
 $server"
 done
-try "log-level 7" "c:1: log-level is err, warning" <<< "log-level = 7"
+try "log-level 7" "c:1: log-level must be err, warning" <<< "log-level = 7"
 try "unknown block" "c:1: expected server NAME" <<< "relay a {"
-try "missing name" "c:1: a name has 1 to 31" <<< "server {"
-try "name of 32" "c:1: a name has 1 to 31" <<< "server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {"
-try "name with a space" "c:1: a name is one word" <<< "server a b {"
-try "block not closed" "c:3: the last block" <<< "$(echo "$server" | head -3)"
+try "missing name" "c:1: names must have 1 to 31" <<< "server {"
+try "name of 32" "c:1: names must have 1 to 31" <<< "server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {"
+try "name with a space" "c:1: names must not contain spaces" <<< "server a b {"
+try "block not closed" "c:3: missing '}'" <<< "$(echo "$server" | head -3)"
 try "extra closing brace" "c:5: expected KEY" <<< "$server
 }"
 try "nested block" "c:2: expected KEY" <<< "server a {
 server b {"
-try "missing key" "c:3: server 'a' needs" <<< "server a {
+try "missing key" "c:3: server 'a' requires" <<< "server a {
 listen = 1
 }"
-try "missing listen" "c:3: server 'a' needs" <<< "server a {
+try "missing listen" "c:3: server 'a' requires" <<< "server a {
 key = $key
 }"
-try "client without server" "c:4: client 'a' needs" <<< "client a {
+try "client without server" "c:4: client 'a' requires" <<< "client a {
 port = 1
 key = $key
 }"
-try "duplicate name" "c:8: there is a server 'a' already" <<< "$server
+try "duplicate name" "c:8: duplicate server 'a'" <<< "$server
 $server"
 try "server and client with the same name" "" <<< "$server
 client a {
@@ -151,12 +151,12 @@ listen = [::]:1
 listen = 192.0.2.1:2
 key = $key
 }"
-try "duplicate key setting" "c:3: 'key' is there twice" <<< "server a {
+try "duplicate key setting" "c:3: duplicate 'key'" <<< "server a {
 key = $key
 key = $key"
-try "key too short" "c:2: a key is" <<< "server a {
+try "key too short" "c:2: not a key" <<< "server a {
 key = AAECAwQFBgcICQoLDA0ODw=="
-try "two keys, SIP023" "c:2: a key is" <<< "server a {
+try "two keys, SIP023" "c:2: not a key" <<< "server a {
 key = $key:$key"
 try "unknown key in server" "c:2: unknown 'port'" <<< "server a {
 port = 1"

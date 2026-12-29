@@ -250,7 +250,7 @@ int helper_socket(const struct sockaddr_in6 *at)
 
 	if (send(helper, at, sizeof(*at), MSG_NOSIGNAL) != sizeof(*at) ||
 	    recvmsg(helper, &m, MSG_CMSG_CLOEXEC) != sizeof(fd))
-		die("the helper has gone");
+		die("helper process has exited");
 	if (fd < 0) {
 		errno = -fd;
 		return -1;

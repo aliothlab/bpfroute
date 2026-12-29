@@ -35,7 +35,7 @@ static void servers_moved(struct watch *w, uint32_t events)
 	(void)events;
 	at = malloc(n);
 	if (!at)
-		die("-s: no memory");
+		die("-s: out of memory");
 	while (read(w->fd, at, n) == (ssize_t)n)
 		news = true;
 	for (i = 0; news && i < conf.nclients; i++)
@@ -50,10 +50,10 @@ static void __noreturn show_usage(void)
 	      "  -c FILE  configuration file, - for standard input\n"
 	      "  -t       check the configuration and exit\n"
 	      "  -p FD    exit when the process of this pidfd exits\n"
-	      "  -r FD    remember in this file, of 8 bytes, how new the requests were that\n"
-	      "           were taken: what is older is not taken after a restart\n"
+	      "  -r FD    save the latest timestamp of accepted requests in this file of 8\n"
+	      "           bytes, and reject older requests after a restart\n"
 	      "  -s FD    read the addresses of the servers from this pipe: 16 bytes per\n"
-	      "           client, all zeros to have the client resolve its server's name\n"
+	      "           client, all zeros if the client has to resolve the name\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);
