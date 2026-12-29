@@ -257,6 +257,8 @@
 | LAN-10 | 有连接开着时换配置：`ve-*`、`ve-a`、`ve-a*, ve-b*`、都不写 | 不再相符的接口上没有管 LAN 主机的程序，表里没有它的编号；相符的照旧，开着的连接不断 | R2 W2 W3 |
 | LAN-11 | `lan = eth*`，上联也相符 | 当作写了 `eth0`，不去猜它是上联；本机、容器、热点照常 | W2 |
 | LAN-12 | 两个真的 systemd-nspawn 容器，`--network-veth`，名字短的和长得放不进接口名的；停掉一个再启动；本机的 systemd-networkd 用 systemd 自带的 `80-container-ve.network` | 接口都以 `ve-` 开头，太长的截短、换了结尾；启动后 1 秒内归它管，分流和 DNS 都对；停掉后什么都不剩 | R12；systemd-nspawn(1) 的 `--network-veth` |
+| LAN-13 | `lan` 里的接口是 netkit（L2）、macvlan 而不是 veth：设备去代理、直连、被拒绝的，两族，TCP、UDP、查询，传 2 MiB | 和 veth 后面的一样；没有一个包自己出去 | R1 R12；`drivers/net/netkit.c:netkit_xmit`、`drivers/net/macvlan.c:macvlan_handle_frame` 都把帧交给接收的一侧重新收一遍，tcx 在那里 |
+| LAN-14 | 容器的 macvlan 直接接在上联 `eth0` 上 | 它在网络里和本机并排，有自己的地址，包原样出去；本机的照常 | R1：只管 `lan` 里的设备；`drivers/net/macvlan.c:macvlan_queue_xmit` 直接交给 `eth0` |
 | LAPTOP-01 | 只有两个出站、没有热点的配置，出站按 slice 固定 | 与上面同样的预期；不在 `lan` 里的接口上的设备什么都得不到 | R1 R3 R7 |
 
 ### 从指定的接口出去
@@ -698,6 +700,8 @@
 | 停的时候守护进程恰好不在（刚崩溃，或者配置写错） | 流量立刻直连，但是一条谁也匹配不到的路由规则和 `accept_local` 留到下次启动或关机 | 还原它们要有进程去做；不影响任何流量 |
 | 走 TCP 的 WebRTC：TURN over TCP、TLS，ICE-TCP | 当普通的 TCP 判 | 本机的 TCP 在 `connect()` 时就要定出站，那时还没有内容；看得到内容时已经连上了 |
 | 不是从 STUN 开始的点对点 | 当普通的 UDP 判 | 只看第一个包：看每个包要慢得多，而且一条流的出站不能中途换（R2） |
+| 接在上联上的 macvlan、ipvlan | 直连出去 | 它们是网络里的另一台主机，不经过本机的路由。要归本程序管，换成网桥、veth 或 netkit，把本机这一侧写进 `lan` |
+| `lan` 的接口放进 VRF | 没有测 | 直连的包按那个 VRF 自己的表走，要由建它的人写回来的路由；本程序的规则在它前面，见 `net/ipv4/fib_rules.c` |
 | NAT64、464XLAT | 没有测 | 转换在运营商那边，或者由本机上另一个程序做；对本程序来说是一个普通的 IPv6 地址，或者一个没有二层头的上联，这两种都测了 |
 | 一次 `connect()` 之后，程序再换上段路由头或 IPv4 源路由选项 | 已经建立的连接之后的包按它走 | 只有自己写这样的程序才会；第一个包已经查过，之后每个包都查代价太大 |
 | 真实的无线网卡、真实的运营商网络 | 没有测 | 虚拟机里没有；`test/net/wifi.sh` 用模拟网卡跑同一套测试 |

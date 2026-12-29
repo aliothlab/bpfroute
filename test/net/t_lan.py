@@ -32,13 +32,18 @@ class Devices:
             subprocess.run([*(["ip", "netns", "exec", ns] if ns else []), "nft", "-f", "-"], input=rules, text=True, check=True)
         self.there = set()
 
-    def add(self, n, name):
+    def add(self, n, name, kind="veth"):
         """The interface name of this host, and device n behind it; the device, as a source. Without an address of its
         own udev would give it one a moment later, and the device would go on sending to the one before."""
         ns = f"d{n}"
         if n not in self.there:
             sh(f"ip netns add {ns}; ip -n {ns} link set lo up"); self.there.add(n)
-        sh(f"""ip link add '{name}' address 02:77:00:00:00:0{n} type veth peer name host0 netns {ns}
+        made = {"veth": f"ip link add '{name}' address 02:77:00:00:00:0{n} type veth peer name host0 netns {ns}",
+                "netkit": f"ip link add '{name}' type netkit mode l2 peer name host0 netns {ns}",
+                "macvlan": f"""ip link add under{n} type dummy; ip link set under{n} up
+                    ip link add '{name}' link under{n} type macvlan mode bridge
+                    ip link add host0 link under{n} netns {ns} type macvlan mode bridge"""}[kind]
+        sh(f"""{made}
             sysctl -qw 'net/ipv4/conf/{name}/forwarding=1' 'net/ipv6/conf/{name}/forwarding=1'
             ip addr add 10.77.{n}.1/24 dev '{name}'; ip addr add fd77:{n}::1/64 dev '{name}' nodad; ip link set '{name}' up
             ip -n {ns} addr add 10.77.{n}.2/24 dev host0; ip -n {ns} addr add fd77:{n}::2/64 dev host0 nodad; ip -n {ns} link set host0 up
@@ -289,6 +294,33 @@ def tests_wildcard():
                 reach(who, src, FOREIGN[v], 443, rig.hotspot if src == G else "main")
                 reach(who, src, CN[v], 80, "direct")
         reconfigured(devices.kept)
+
+
+def tests_kinds():
+    section("lan: the other interfaces of containers, and one that shares the uplink")
+    with Devices(lan_is("late1, late2")) as devices:
+        for n, (kind, name) in enumerate((("netkit", "late1"), ("macvlan", "late2")), 1):
+            case("LAN-13")
+            d = devices.add(n, name, kind)
+            within(f"{kind}: it is served", 1, lambda: lan_programs(name), BOTH)
+            before = devices.strays()
+            for v in (4, 6):
+                reach(f"behind {kind}", d, FOREIGN[v], 80, "main"); reach(f"behind {kind}", d, CN[v], 80, "direct")
+                refused(f"behind {kind}", d, FOREIGN[v], 3478)
+                for proto in ("udp", "tcp"):
+                    resolved_by(f"behind {kind}", d, FOREIGN[v], "example.com", PUBLIC_DNS, "main", proto, SITE[4])
+            got = at(d, tcp_bulk, FOREIGN[4]); check(f"{kind}: 2 MiB through the proxy, whole", "sha=MATCH" in got and EXIT["main"][4] in got, got[:80])
+            strays = devices.strays() - before; check(f"{kind}: not one packet got out by itself", strays == 0, strays)
+        case("LAN-14")
+        sh("""ip netns add shared; ip -n shared link set lo up; ip link add host0 link eth0 netns shared type macvlan mode bridge
+            ip -n shared addr add 10.99.0.66/24 dev host0; ip -n shared link set host0 up; ip -n shared route add default via 10.99.0.1""")
+        try:
+            before = known(); got = at(("shared", None), tcp, FOREIGN[4], 80)
+            check("a macvlan of the uplink itself is a neighbour of this host: its packets go out as they are", "src=10.99.0.66 " in got, got)
+            reach("this host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+            check("and its address is nobody's of this host", known() == before, "")
+        finally:
+            sh("ip netns del shared")
 
 
 class Machine:

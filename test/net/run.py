@@ -24,6 +24,7 @@ SECTIONS = {
     "lan-rename": t_lan.tests_rename,
     "lan-wildcard": t_lan.tests_wildcard,
     "lan-nspawn": t_lan.tests_nspawn,
+    "lan-kinds": t_lan.tests_kinds,
     "answer": t_route.tests_answer,
     "service": t_route.tests_service,
     "dns": t_dns.tests_dns,
