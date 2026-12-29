@@ -62,7 +62,7 @@ global {
 | `dns-cache` | [DNS 缓存](#缓存)的条数，1 到 65536 | 不缓存 |
 | `mark` | [防火墙标记](#防火墙标记) | 见下文 |
 | `rule` | bpfroute 添加的策略路由：`priority` 为优先级，`table` 为路由表编号 | 无 |
-| `monitor` | [监控页面](operation.md#监测)。`address` 只能是回环地址，`geoip` 为 GeoIP 数据库的绝对路径或相对于 `/var/lib/bpfroute/` 的路径，可省略 | 不启用 |
+| `monitor` | [监控页面](operation.md#监控页面)。`address` 只能是回环地址，`geoip` 为 GeoIP 数据库的绝对路径或相对于 `/var/lib/bpfroute/` 的路径，可省略 | 不启用 |
 
 使用代理出站时，`mark.tproxy`、`rule.priority` 和 `rule.table` 必填。使用[指定网卡](#指定网卡)时，`rule.priority` 必填。
 
