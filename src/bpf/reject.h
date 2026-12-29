@@ -29,7 +29,9 @@ struct icmp {
 	__be32 unused;
 };
 
+/* taken: whether an answer is being written here */
 struct answer {
+	__u32 taken;
 	__u8 b[sizeof(struct ipv6hdr) + sizeof(struct icmp) + QUOTE6 + 4];
 };
 
@@ -211,18 +213,18 @@ static __always_inline bool unreachable_header(struct icmp *icmp,
  * first cut down to its IP header: that drops a checksum left to the device,
  * which would otherwise be written into the quote later.
  */
-static __always_inline int port_unreachable(struct __sk_buff *skb,
-					    const struct pkt *p,
-					    const struct mac *mac)
+static __always_inline int write_unreachable(struct __sk_buff *skb,
+					     const struct pkt *p,
+					     const struct mac *mac,
+					     struct answer *a)
 {
-	__u32 ifindex = skb->ifindex, zero = 0, head, quote, whole;
+	__u32 ifindex = skb->ifindex, head, quote, whole;
 	struct dev_addrs dev;
-	struct answer *a = bpf_map_lookup_elem(&answer, &zero);
 	const struct ip *own;
 	struct icmp *icmp;
 	__be16 len;
 
-	if (!published(&dev_addrs, &ifindex, &dev) || !a)
+	if (!published(&dev_addrs, &ifindex, &dev))
 		return TCX_DROP;
 	own = p->v6 ? &dev.v6 : &dev.v4;
 	if (is_zero(own) ||
@@ -251,6 +253,25 @@ static __always_inline int port_unreachable(struct __sk_buff *skb,
 	    bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
 		return TCX_DROP;
 	return send_back(skb, mac);
+}
+
+/* With PREEMPT_RT the packet of another host may come in between on the same
+ * CPU. It must not get into this answer; it goes unanswered, like those that
+ * come faster than they are answered.
+ */
+static __always_inline int port_unreachable(struct __sk_buff *skb,
+					    const struct pkt *p,
+					    const struct mac *mac)
+{
+	__u32 zero = 0;
+	struct answer *a = bpf_map_lookup_elem(&answer, &zero);
+	int verdict;
+
+	if (!a || __sync_lock_test_and_set(&a->taken, 1))
+		return TCX_DROP;
+	verdict = write_unreachable(skb, p, mac, a);
+	__sync_lock_test_and_set(&a->taken, 0);
+	return verdict;
 }
 
 static __always_inline bool one_host(const struct ip *ip)

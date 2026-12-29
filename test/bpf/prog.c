@@ -2614,6 +2614,81 @@ static void test_races(void)
 	forget_domains();
 }
 
+/* Two LAN hosts are refused on the same CPU, and the one's packet comes while
+ * the other's is being answered. An answer that quotes somebody else's packet
+ * would hand it to a stranger.
+ */
+#define INTRUDER_PRIO 10
+
+struct refused_sender {
+	char letter;
+	__u16 port;
+	bool urgent;
+	int answers;
+	int wrong;
+};
+
+static void *be_refused(void *arg)
+{
+	const struct timespec pause = { .tv_nsec = 20000 };
+	struct sched_param param = { .sched_priority = INTRUDER_PRIO };
+	struct refused_sender *s = arg;
+	__u8 data[1100], f[4096];
+	struct pkt p = { "192.168.50.10",      "8.8.8.8",   17, s->port, 3478,
+			 .size = sizeof(data), .data = data };
+	const size_t head = ETH_HLEN + 20 + 8;
+	struct result r;
+	cpu_set_t cpu;
+	int i;
+
+	memset(data, s->letter, sizeof(data));
+	memset(&cpu, 0, sizeof(cpu));
+	CPU_SET(0, &cpu);
+	pthread_setaffinity_np(pthread_self(), sizeof(cpu), &cpu);
+	if (s->urgent)
+		pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+	for (i = 0; i < 20000 && !stop; i++) {
+		p.sport = s->port + i;
+		build(f, &p);
+		r = from_lan(&p);
+		if (r.verdict == REDIRECT) {
+			s->answers++;
+			s->wrong +=
+				r.n <= head ||
+				memcmp(r.f + head, f + ETH_HLEN, r.n - head);
+		}
+		if (s->urgent)
+			nanosleep(&pause, NULL);
+	}
+	return NULL;
+}
+
+static void test_interrupted(void)
+{
+	struct refused_sender senders[] = {
+		{ .letter = 'a', .port = 10000 },
+		{ .letter = 'b', .port = 40000, .urgent = true },
+	};
+	pthread_t threads[2];
+	int i;
+
+	begin("[RACE-02] an answer that another interrupts on its CPU quotes its own packet or is not sent");
+	forget_flows();
+	stop = false;
+	for (i = 0; i < 2; i++)
+		pthread_create(&threads[i], NULL, be_refused, &senders[i]);
+	pthread_join(threads[0], NULL);
+	stop = true;
+	pthread_join(threads[1], NULL);
+	for (i = 0; i < 2; i++) {
+		check(senders[i].answers > 0, "%c: no answer",
+		      senders[i].letter);
+		check(!senders[i].wrong, "%c: %d of %d answers",
+		      senders[i].letter, senders[i].wrong, senders[i].answers);
+	}
+	forget_flows();
+}
+
 /* ---- what is counted */
 
 static __u64 before[STAT_MAX];
@@ -3348,6 +3423,7 @@ int main(void)
 	test_delivered();
 	test_random_frames();
 	test_races();
+	test_interrupted();
 	test_counted();
 	test_replaced();
 	test_published_reads();
