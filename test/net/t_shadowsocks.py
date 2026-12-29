@@ -62,9 +62,9 @@ class Tunnels:
 
 
 def tests_inbound():
-    section("20  inbounds: what a device sends through the server is judged as the traffic of that device")
+    section("20  inbounds: traffic of a device through the server follows the rules of that device")
     if not OWN:
-        return print("# left out: env.sh had no OWN=1")
+        return print("# skipped: env.sh was run without OWN=1")
     ok, got = settled()
     if not check_own(ok, got):
         return
@@ -86,30 +86,30 @@ def tests_inbound():
             case("INB-02")
             far.reach("by its address:", (OTHER[4], 80), "proton")
             near.reach("by its MAC address:", (OTHER[4], 80), "hk"); near.reach("by its MAC address:", (OTHER[6], 80), "hk")
-            far.reach("by an IPv6 address that it does not come from:", (THIRD, 80), "main")
-            near.reach("not by the address of another device, nor by the user of the server:", (FOREIGN[4], 7), "main")
+            far.reach("by an IPv6 address other than its source:", (THIRD, 80), "main")
+            near.reach("not by the address of another device, or by the user of the server:", (FOREIGN[4], 7), "main")
             for proto in "tcp", "udp":
                 rig.world.mark(); got = far.ask((FOREIGN[4], 7), proto); leaked = [e for e in rig.world.new() if e.get("dst") == f"{FOREIGN[4]}:7"]
                 check(f"by inbound and address, {proto}: rejected", "src=" not in got and not leaked, (got, leaked))
             case("INB-03")
             far.reach("a name:", ("www.reddit.com", 80), "proton", LEARNED.values())
-            near.reach("the other device, another name of the same address:", ("shared.example.com", 80), "main", LEARNED.values())
-            far.reach("the first one again:", ("www.reddit.com", 80), "proton", LEARNED.values())
+            near.reach("other device, another name with the same address:", ("shared.example.com", 80), "main", LEARNED.values())
+            far.reach("first device again:", ("www.reddit.com", 80), "proton", LEARNED.values())
             got = [e for e in rig.dnslog.new() if e["name"] in ("www.reddit.com", "shared.example.com")]
-            check("the names were asked for at the resolvers of their outbounds",
+            check("the names were resolved through their outbounds",
                   {(e["name"], e["resolver"]) for e in got} == {("www.reddit.com", PROTON_DNS[4]), ("shared.example.com", PUBLIC_DNS[0])}, got)
             case("INB-04")
             monitored(far, near, mac)
             case("INB-05")
             for t in (HOTSPOT, 22), ("127.0.0.1", 22):
-                got = near.ask(t); check(f"an address of this host, {t[0]}: refused", got in ("closed", "ERR ECONNRESET"), got)
+                got = near.ask(t); check(f"address of this host, {t[0]}: rejected", got in ("closed", "ERR ECONNRESET"), got)
         case("INB-01")
         with Tunnels("p", HOST[6], 10000, (THIRD, 80), (FOREIGN[4], 80), (FOREIGN[6], 80)) as far:
             far.reach("over IPv6, by its address:", (THIRD, 80), "hk")
             far.reach("over IPv6:", (FOREIGN[4], 80), "main"); far.reach("over IPv6:", (FOREIGN[6], 80), "main")
         with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), key=base64.b64encode(bytes(32)).decode()) as far:
             for proto in "tcp", "udp":
-                got = far.ask((FOREIGN[4], 80), proto); check(f"with another key, {proto}: nothing", "src=" not in got, got)
+                got = far.ask((FOREIGN[4], 80), proto); check(f"with another key, {proto}: no response", "src=" not in got, got)
         case("INB-08")
         to_this_host()
         case("INB-06")
@@ -133,16 +133,16 @@ def monitored(far, near, mac):
     for who, proto, src, device in (("from the internet", "tcp", "99.99.99.2", None), ("from the hotspot", "udp", DEVICE, mac)):
         got = [e for e in begun if e["dst"] == FOREIGN[4] and e["proto"] == proto and e["src"] == src]
         e = got[0] if got else {}
-        check(f"{who}: the device, its address, the inbound; no process",
+        check(f"{who}: device with address and inbound, without a process",
               len(got) == 1 and e["dir"] == "lan" and e["inbound"] == "main" and e["mac"] == device and e["proc"] is e["if"] is None and e["sport"], got or begun)
     got = [e for e in seen if e["t"] == "dns" and e["name"] == "shared.example.com"]
-    check("the query for the name: of the device too", bool(got) and all((e["dir"], e["src"], e["inbound"], e["mac"]) == ("lan", DEVICE, "main", mac) for e in got), got)
+    check("query for the name: attributed to the device", bool(got) and all((e["dir"], e["src"], e["inbound"], e["mac"]) == ("lan", DEVICE, "main", mac) for e in got), got)
     got = [e for e in begun if e["dst"] in LEARNED.values()]
-    check("the connection to the name: with the name", bool(got) and got[0]["name"] == "shared.example.com", got)
+    check("connection to the name: with the name", bool(got) and got[0]["name"] == "shared.example.com", got)
     ended = lambda rows: {e["id"] for e in rows if e["t"] == "end"}
     ends = ended(seen + stream.read(1, lambda rows: {e["id"] for e in begun if e["proto"] == "tcp" and e["dir"] == "lan"} <= ended(seen + rows)))
-    check("the TCP connections: their ends", all(e["id"] in ends for e in begun if e["proto"] == "tcp" and e["dir"] == "lan"), (begun, ends))
-    check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
+    check("TCP connections: end events", all(e["id"] in ends for e in begun if e["proto"] == "tcp" and e["dir"] == "lan"), (begun, ends))
+    check("all events match doc/monitor.md", not Stream.wrong, Stream.wrong[:3])
 
 
 def declare(uid, inbound=b"main", size=56, kind=socket.SOCK_STREAM, option=ORIGIN, connected=False, level=SOL, outbound=None):
@@ -168,23 +168,23 @@ def declarations():
     for what, want, args in (
             ("the server", "taken", dict(uid=server)), ("the server, udp", "taken", dict(uid=server, kind=socket.SOCK_DGRAM)),
             ("the client", "EPERM", dict(uid=client)), ("anybody", "EPERM", dict(uid=65534)), ("root", "EPERM", dict(uid=0)),
-            ("an inbound that there is not", "EINVAL", dict(uid=server, inbound=b"nothing")), ("no inbound", "EINVAL", dict(uid=server, inbound=b"")),
-            ("a name without its end", "EINVAL", dict(uid=server, inbound=b"main" * 8)),
-            ("too short", "EINVAL", dict(uid=server, size=55)), ("too long", "EINVAL", dict(uid=server, size=57)), ("a page and more", "EINVAL", dict(uid=server, size=5000)),
+            ("unknown inbound", "EINVAL", dict(uid=server, inbound=b"nothing")), ("no inbound", "EINVAL", dict(uid=server, inbound=b"")),
+            ("name without a terminator", "EINVAL", dict(uid=server, inbound=b"main" * 8)),
+            ("too short", "EINVAL", dict(uid=server, size=55)), ("too long", "EINVAL", dict(uid=server, size=57)), ("more than one page", "EINVAL", dict(uid=server, size=5000)),
             ("another option", "ENOPROTOOPT", dict(uid=server, option=3)), ("another level", "ENOPROTOOPT", dict(uid=server, level=SOL + 1)),
-            ("a connection that is begun", "EINVAL", dict(uid=server, connected=True))):
+            ("a connecting socket", "EINVAL", dict(uid=server, connected=True))):
         got = at(here, lambda a: declare(**a), args)
-        check(f"names a device: {what}: {want}", got == want, got)
+        check(f"setsockopt(device): {what}: {want}", got == want, got)
     for what, want, args in (
             ("the client", "taken", dict(uid=client)), ("the client, udp", "taken", dict(uid=client, kind=socket.SOCK_DGRAM)),
             ("the server", "EPERM", dict(uid=server)), ("anybody", "EPERM", dict(uid=65534)), ("root", "EPERM", dict(uid=0)),
-            ("one of type shadowsocks", "EINVAL", dict(uid=client, outbound=b"main")), ("one of type tproxy", "EINVAL", dict(uid=client, outbound=b"proton")),
-            ("one that there is not", "EINVAL", dict(uid=client, outbound=b"nothing")), ("none", "EINVAL", dict(uid=client, outbound=b"")),
-            ("the beginning of one", "EINVAL", dict(uid=client, outbound=b"dire")), *((f"one, and something at {i}", "EINVAL", dict(uid=client, outbound=b"direct".ljust(i, b"\0") + b"x")) for i in (7, 8, 16, 24)),
-            ("too short", "EINVAL", dict(uid=client, size=31)), ("too long", "EINVAL", dict(uid=client, size=33)), ("a page and more", "EINVAL", dict(uid=client, size=5000)),
-            ("a connection that is begun", "EINVAL", dict(uid=client, connected=True))):
+            ("outbound of type shadowsocks", "EINVAL", dict(uid=client, outbound=b"main")), ("outbound of type tproxy", "EINVAL", dict(uid=client, outbound=b"proton")),
+            ("unknown outbound", "EINVAL", dict(uid=client, outbound=b"nothing")), ("none", "EINVAL", dict(uid=client, outbound=b"")),
+            ("prefix of an outbound name", "EINVAL", dict(uid=client, outbound=b"dire")), *((f"name with a nonzero byte at {i}", "EINVAL", dict(uid=client, outbound=b"direct".ljust(i, b"\0") + b"x")) for i in (7, 8, 16, 24)),
+            ("too short", "EINVAL", dict(uid=client, size=31)), ("too long", "EINVAL", dict(uid=client, size=33)), ("more than one page", "EINVAL", dict(uid=client, size=5000)),
+            ("a connecting socket", "EINVAL", dict(uid=client, connected=True))):
         got = at(here, lambda a: declare(**a), {"outbound": b"direct", **args})
-        check(f"names an outbound: {what}: {want}", got == want, got)
+        check(f"setsockopt(outbound): {what}: {want}", got == want, got)
 
 
 class Service:
@@ -238,10 +238,10 @@ def to_this_host():
                         if out == "direct":
                             check(f"{what}: {proto} to {a}: arrives", got == "pong" and [p for p, _ in seen] == [proto], (got, seen))
                         else:
-                            check(f"{what}: {proto} to {a}: refused, nobody here hears of it", got != "pong" and not seen, (got, seen))
+                            check(f"{what}: {proto} to {a}: rejected, nothing arrives", got != "pong" and not seen, (got, seen))
         for a in HOST.values():
             for proto, ask in ("tcp", tcp), ("udp", udp):
-                got = at(HOST_DEFAULT, ask, a, 7303); check(f"a program of this host, {proto} to {a}: as before", got == "pong", got)
+                got = at(HOST_DEFAULT, ask, a, 7303); check(f"local program, {proto} to {a}: not affected", got == "pong", got)
     finally:
         for s in services.values():
             s.close()
@@ -262,11 +262,11 @@ def the_ports():
                     t.reach("a device", (FOREIGN[v], port), "main")
         finally:
             world.kill(); world.wait()
-    for state in "there", "not there":
+    for state in "running", "stopped":
         for proto in "udp", "tcp", "mptcp":
             got = at(HOST_DEFAULT, takes_port, proto, 10000)
-            check(f"somebody else binds the server's port over {proto}, the server is {state}: refused", got.startswith("ERR"), got)
-        if state == "there":
+            check(f"another user binds the port of the server over {proto}, server {state}: refused", got.startswith("ERR"), got)
+        if state == "running":
             away(SERVER_USER)
     again(SERVER_USER)
 
@@ -279,9 +279,9 @@ def listening(port):
 
 
 def tests_listen():
-    section("22  address and port: where the servers and the page listen")
+    section("22  address and port: listening addresses of the servers and the monitor page")
     if not OWN:
-        return print("# left out: env.sh had no OWN=1")
+        return print("# skipped: env.sh was run without OWN=1")
     kept = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
     port = "port = 10000\n"
     target = (FOREIGN[4], 80)
@@ -289,22 +289,22 @@ def tests_listen():
     def listens(address, where, families, said):
         log = Journal()
         reconfigured(kept.replace(port, (f"address = {address}\n\t\t" if address else "") + port))
-        what = f"address = {address}" if address else "no address"
+        what = f"address = {address}" if address else "address not set"
         want = sorted((proto, a) for proto in ("tcp", "udp") for a in where); got = until(lambda: listening(10000), want, 10)
-        check(f"{what}: listens there and nowhere else", got == want, got)
+        check(f"{what}: listens on exactly these addresses", got == want, got)
         lines = log.read()
-        check(f"{what}: the log has it", ("info", f"config: inbound main: shadowsocks, {said}") in lines, [l for l in lines if "inbound" in l[1]])
+        check(f"{what}: logged", ("info", f"config: inbound main: shadowsocks, {said}") in lines, [l for l in lines if "inbound" in l[1]])
         for v in (4, 6):
             with Tunnels("p", HOST[v], 10000, target) as t:
                 if v in families:
                     t.reach(f"{what}: a device over IPv{v}", target, "main")
                 else:
                     for proto in "tcp", "udp":
-                        got = t.ask(target, proto); check(f"{what}: a device over IPv{v}, {proto}: nothing", "src=" not in got, got)
+                        got = t.ask(target, proto); check(f"{what}: a device over IPv{v}, {proto}: no response", "src=" not in got, got)
         for addr in "127.0.0.1", "::1", "0.0.0.0", "::":
             for proto in "udp", "tcp":
                 got = at(HOST_DEFAULT, takes_port, proto, 10000, addr)
-                check(f"{what}: somebody else binds {addr} over {proto}: refused", got.startswith("ERR"), got)
+                check(f"{what}: another user binds {addr} over {proto}: refused", got.startswith("ERR"), got)
 
     try:
         case("LST-01")
@@ -319,16 +319,16 @@ def tests_listen():
         reconfigured(kept.replace(port, "address = 0.0.0.0\n\t\t" + port).replace("port = 10001\n", "address = ::\n\t\t" + port))
         for v, out in (4, "main"), (6, "proton"):
             with Tunnels("p", HOST[v], 10000, target) as t:
-                t.reach(f"two inbounds at one port: over IPv{v}", target, out)
+                t.reach(f"two inbounds with the same port: over IPv{v}", target, out)
         case("LST-05")
         for a in "127.0.0.1", "::1":
             reconfigured(kept.replace("address = 127.0.0.1", f"address = {a}"))
             want = [("tcp", f"[{a}]" if ":" in a else a)]; got = until(lambda: listening(7799), want, 10)
-            check(f"the page: at {a} alone", got == want, got)
+            check(f"monitor page: listens on {a} only", got == want, got)
             s = socket.create_connection((a, 7799), timeout=3)
             s.sendall(f"GET / HTTP/1.1\r\nHost: {'[::1]' if ':' in a else a}:7799\r\n\r\n".encode())
             got = s.recv(100).split(b"\r\n")[0].decode(); s.close()
-            check(f"the page: served at {a}", got.startswith("HTTP/1.1 200"), got)
+            check(f"monitor page: served on {a}", got.startswith("HTTP/1.1 200"), got)
     finally:
         reconfigured(kept)
 
@@ -371,29 +371,29 @@ def shut_in(key):
             helper = pid != pid_of(user)
             name = f"{user}: {'the helper' if helper else 'the process'}:"
             got, may = status(pid)
-            check(f"{name} its user, no other group", (got["Uid"].split(), got["Gid"].split(), got["Groups"].split()) == ([str(who.pw_uid)] * 4, [str(who.pw_gid)] * 4, []),
+            check(f"{name} runs as its user, without other groups", (got["Uid"].split(), got["Gid"].split(), got["Groups"].split()) == ([str(who.pw_uid)] * 4, [str(who.pw_gid)] * 4, []),
                   {k: got[k] for k in ("Uid", "Gid", "Groups")})
             want = {"NET_RAW", "NET_BIND_SERVICE"} if helper else set()
-            check(f"{name} its capabilities", all(may[k] == want for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), may)
-            check(f"{name} no new privileges, a filter of system calls", (got["NoNewPrivs"], got["Seccomp"]) == ("1", "2"), (got["NoNewPrivs"], got["Seccomp"]))
+            check(f"{name} capabilities", all(may[k] == want for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), may)
+            check(f"{name} no_new_privs and a seccomp filter", (got["NoNewPrivs"], got["Seccomp"]) == ("1", "2"), (got["NoNewPrivs"], got["Seccomp"]))
             open_ = sorted({re.sub(r":\[.*", "", os.readlink(f"/proc/{pid}/fd/{f}")) for f in os.listdir(f"/proc/{pid}/fd")})
-            check(f"{name} nothing is open but sockets, and what it waits by", set(open_) <= {"socket", "anon_inode"} and
+            check(f"{name} open files: only sockets and anonymous inodes", set(open_) <= {"socket", "anon_inode"} and
                   not re.search("bpf|btf", sh(f"cat /proc/{pid}/fdinfo/* | grep -E '^(prog|map|link|btf)_'")), open_)
-            check(f"{name} nobody but root may look into it, no dump", os.stat(f"/proc/{pid}/environ").st_uid == 0 and
+            check(f"{name} only root can read its /proc files, no core dumps", os.stat(f"/proc/{pid}/environ").st_uid == 0 and
                   re.search(r"^Max core file size +0 +0 ", open(f"/proc/{pid}/limits").read(), re.M) is not None, os.stat(f"/proc/{pid}/environ").st_uid)
             env = open(f"/proc/{pid}/environ").read()
-            check(f"{name} its environment: the journal, and no key", re.fullmatch(r"JOURNAL_STREAM=\d+:\d+\0", env) is not None and key not in open(f"/proc/{pid}/cmdline").read(), env)
+            check(f"{name} environment: only the journal, no key", re.fullmatch(r"JOURNAL_STREAM=\d+:\d+\0", env) is not None and key not in open(f"/proc/{pid}/cmdline").read(), env)
     got = {(who, f): at((None, None), read_as, pwd.getpwnam(who).pw_uid, f) for who in ("nobody", *USERS) for f in (KEY, "/sys/fs/bpf")}
-    check("the key cannot be read by any of them", all(got[who, KEY] == "EACCES" for who in ("nobody", *USERS)), got)
-    check("no file that bpfroute writes has a key", not sh(f"grep -laF '{key}' /run/bpfroute/*"), sh("ls -l /run/bpfroute"))
+    check("the key file is not readable by any of them", all(got[who, KEY] == "EACCES" for who in ("nobody", *USERS)), got)
+    check("the key is not in any file written by bpfroute", not sh(f"grep -laF '{key}' /run/bpfroute/*"), sh("ls -l /run/bpfroute"))
     others = {p: open(f"/proc/{p}/comm").read().strip() for p in sh("cat /sys/fs/cgroup/system.slice/bpfroute.service/cgroup.procs").split()
               if not re.match("bpfroute-", open(f"/proc/{p}/cmdline").read())}
-    check("a server remembers the key: it is found where it is", remembers(pid_of(SERVER_USER), base64.b64decode(key)), "")
+    check("the key is found in the memory of the server", remembers(pid_of(SERVER_USER), base64.b64decode(key)), "")
     found = {p: remembers(p, key.encode(), base64.b64decode(key)) for p in others}
-    check("nor has the memory of the daemon, of the monitor", len(others) == 2 and not any(found.values()), (others, found))
-    check("the journal has no key", key not in sh("journalctl -o cat -u bpfroute"), "")
+    check("but not in that of the daemon or the monitor", len(others) == 2 and not any(found.values()), (others, found))
+    check("the key is not in the journal", key not in sh("journalctl -o cat -u bpfroute"), "")
     got = main_caps()
-    check("bpfroute has the four capabilities for them, and its own three", got == set(CAPS), got)
+    check("bpfroute has the four capabilities that they need and its own three", got == set(CAPS), got)
     got = sh("systemd-analyze security bpfroute | tail -1")
     check("systemd-analyze security: OK", float(re.search(r": ([\d.]+) ", got).group(1)) < 5, got)
 
@@ -429,9 +429,9 @@ def replayed(ahead):
 
 
 def tests_services():
-    section("21  the processes of shadowsocks: what they may, when they start, end and stay")
+    section("21  Shadowsocks processes: privileges and lifetime")
     if not OWN:
-        return print("# left out: env.sh had no OWN=1")
+        return print("# skipped: env.sh was run without OWN=1")
     ok, pids = settled()
     if not check_own(ok, pids):
         return
@@ -446,39 +446,39 @@ def tests_services():
     direct = Held(HOST_DEFAULT, CN[4])
     restart()
     ok, pids = settled(last=pids)
-    check("bpfroute starts again: others in place of both", ok, pids)
+    check("bpfroute restarted: both processes are replaced", ok, pids)
     got = [sh(f"ss -Hnt state established 'sport = :{h.port}'") for h in (*held, direct)]
-    check("connections through a client have ended, others go on", not got[0] and not got[1] and got[2], got)
+    check("connections through a client are closed, others continue", not got[0] and not got[1] and got[2], got)
     [h.end() for h in (*held, direct)]
     for v in (4, 6):
         reach("host", HOST_DEFAULT, FOREIGN[v], 80, "main")
 
     case("SSS-17")
     mode = os.stat("/run/bpfroute/newest-request")
-    check("what is kept for the next server: only root opens it", (mode.st_uid, mode.st_mode & 0o777, mode.st_size) == (0, 0o600, 8), mode)
+    check("the state kept for the next server is readable only by root", (mode.st_uid, mode.st_mode & 0o777, mode.st_size) == (0, 0o600, 8), mode)
     first, second, fresh = replayed(5)
-    check("a request from a clock ahead of this one: answered", first == "answered", first)
-    check("again after a restart: refused", second == "ECONNRESET", second)
-    check("one that is newer: answered", fresh == "answered", fresh)
+    check("request from a device whose clock is ahead: answered", first == "answered", first)
+    check("same request after a restart: refused", second == "ECONNRESET", second)
+    check("newer request: answered", fresh == "answered", fresh)
     ok, pids = settled()
 
     case("SSS-03")
     kept = reconfigured(lambda t: t.replace("server = 45.76.1.2\n", "server = 45.76.3.2\n"))
     ok, pids = settled(last=pids)
-    check("another server for an outbound: there is a client", ok, pids)
+    check("another server in an outbound: the client is running", ok, pids)
     for v in (4, 6):
-        got = at(HOST_DEFAULT, tcp, FOREIGN[v], 80); check(f"it goes by the new one, {FOREIGN[v]}", via(got, "proton", FOREIGN[v], 80), got)
+        got = at(HOST_DEFAULT, tcp, FOREIGN[v], 80); check(f"and uses the new server, {FOREIGN[v]}", via(got, "proton", FOREIGN[v], 80), got)
     other = base64.b64encode(os.urandom(32)).decode()
     with open(KEY.replace("test", "other"), "w") as f:
         os.fchmod(f.fileno(), 0o600); f.write(other + "\n")
     reconfigured(kept.replace("key = test.key", "key = other.key", 1))
     ok, pids = settled(last=pids)
-    check("another key for an inbound: there is a server", ok, pids)
-    reach("the client is as before: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    check("another key in an inbound: the server is running", ok, pids)
+    reach("client not affected: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), key=other) as t:
         t.reach("with the new key", (FOREIGN[4], 80), "main")
     with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80)) as t:
-        got = t.ask((FOREIGN[4], 80)); check("with the old key: nothing", "src=" not in got, got)
+        got = t.ask((FOREIGN[4], 80)); check("with the old key: no response", "src=" not in got, got)
 
     case("SSS-04")
     without = re.sub(r"\ninbound \{.*?\n\}\n", "\n", kept, flags=re.S)
@@ -486,24 +486,24 @@ def tests_services():
     without = re.sub(r"\n\tinbound\(main, proton\) \{.*?\n\t\}\n", "\n", without, flags=re.S)
     reconfigured(without)
     ok, pids = settled([CLIENT_USER])
-    check("no inbound any more: no server, the client is there", ok, pids)
+    check("no inbound: no server, the client is running", ok, pids)
     got = sh("bpftool prog show name take_option")
-    check("nor the program in the kernel that hears the two", not got, got)
+    check("and the setsockopt() program is not loaded", not got, got)
     reach("host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     reconfigured(foreign(kept))
     ok, pids = settled([SERVER_USER]); got = main_caps()
-    check("the clients are of another program: only the server is there", ok, pids)
-    check("and bpfroute has given up what only a client needs", got == set(CAPS) - {"NET_RAW"}, got)
+    check("external clients: only the server is running", ok, pids)
+    check("and bpfroute has dropped the capability that only a client needs", got == set(CAPS) - {"NET_RAW"}, got)
     reconfigured(foreign(without))
     ok, pids = settled([]); got = main_caps()
-    check("neither: no process", ok, pids)
-    check("and bpfroute has what it needs itself, and to start the monitor", got == {"BPF", "PERFMON", "NET_ADMIN", "SETUID", "SETGID"}, got)
+    check("no inbound and external clients: no processes", ok, pids)
+    check("bpfroute has its own capabilities and those for starting the monitor", got == {"BPF", "PERFMON", "NET_ADMIN", "SETUID", "SETGID"}, got)
     reconfigured(re.sub(r"\tmonitor \{.*?\n\t\}\n", "", foreign(without), flags=re.S))
     got = until(main_caps, {"BPF", "PERFMON", "NET_ADMIN"}, 20)
-    check("no monitor either: no more than it needs itself", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
+    check("no monitor either: only its own capabilities", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
     reconfigured(kept)
     ok, pids = settled()
-    check("as it was: both", ok, pids)
+    check("original configuration: both are running", ok, pids)
 
     case("SSS-05")
     time.sleep(10)
@@ -511,52 +511,52 @@ def tests_services():
     for u in USERS:
         sh(f"kill -KILL {pids[u]}")
     ok, pids = settled(last=pids)
-    check("killed: started again", ok, pids)
+    check("killed: restarted", ok, pids)
     want = {("warning", f"shadowsocks: {w}: terminated by signal SIGKILL, restarting in 1 s") for w in ("server", "client")}
-    check("the log says so", log.until(lambda _: want <= set(log.proxies)), log.proxies)
-    reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    check("logged", log.until(lambda _: want <= set(log.proxies)), log.proxies)
+    reach("after that: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     away(CLIENT_USER)
-    check("the client is not there, the server is", settled([SERVER_USER])[0], "")
-    refused("no client: host", HOST_DEFAULT, FOREIGN[4], 80, ("tcp",))
-    refused("no client: host", HOST_DEFAULT, FOREIGN[4], 80, ("udp",), prompt=False)
-    reach("no client: host", HOST_DEFAULT, CN[4], 80, "direct")
+    check("the client is stopped, the server is running", settled([SERVER_USER])[0], "")
+    refused("client stopped: host", HOST_DEFAULT, FOREIGN[4], 80, ("tcp",))
+    refused("client stopped: host", HOST_DEFAULT, FOREIGN[4], 80, ("udp",), prompt=False)
+    reach("client stopped: host", HOST_DEFAULT, CN[4], 80, "direct")
     again(CLIENT_USER)
-    reach("a client again: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    reach("client running again: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     sh(f"kill -STOP {pid_of(SERVER_USER)}")
     got = leave("KILL")
-    check(f"bpfroute killed ({got}): both are gone, one that does not hear too", settled([])[0], "")
+    check(f"bpfroute killed ({got}): both exit, including one that is stopped by a signal", settled([])[0], "")
     refused("bpfroute killed: host", HOST_DEFAULT, FOREIGN[6], 80, ("tcp",))
     reach("bpfroute killed: host", HOST_DEFAULT, CN[6], 80, "direct")
     back()
-    check("bpfroute is back: both too", settled()[0], "")
-    reach("then host", HOST_DEFAULT, FOREIGN[6], 80, "main")
+    check("bpfroute restarted: both are running", settled()[0], "")
+    reach("after that: host", HOST_DEFAULT, FOREIGN[6], 80, "main")
 
     case("SSS-06")
     stop()
     ok, got = settled([])
-    check("bpfroute stops: no process", ok, got)
+    check("bpfroute stopped: no processes", ok, got)
     p = subprocess.Popen([rig.daemon], stderr=subprocess.PIPE, text=True)
     next(l for l in p.stderr if "server ready: " in l)
     ok, got = settled()
-    check("run by hand: both are there", ok, got)
+    check("started manually: both are running", ok, got)
     p.kill(); p.wait(); p.stderr.close()
     got = until(lambda: sh("pgrep -a -f '^bpfroute-'"), "", 10)
-    check("killed, and no systemd to clean up: both end by themselves", not got, got)
+    check("killed, without systemd to clean up: both exit", not got, got)
     p = subprocess.Popen([rig.daemon], stderr=subprocess.DEVNULL); settled()
     p.send_signal(signal.SIGINT); p.wait()
     got = until(lambda: sh("pgrep -a -f '^bpfroute-'"), "", 10)
-    check("run by hand and interrupted: both end too", not got, got)
+    check("started manually and interrupted: both exit", not got, got)
     sh("systemctl start bpfroute")
     ok, got = settled()
-    check("bpfroute starts: both start", ok, got)
+    check("bpfroute started: both are running", ok, got)
     for _ in range(5):
         sh("systemctl stop bpfroute; systemctl start bpfroute")
     ok, got = settled()
-    check("stopped and started again at once, five times: both are there", ok, got)
+    check("stopped and started immediately, five times: both are running", ok, got)
     sh("systemctl restart bpfroute; until pgrep -f '^bpfroute-client '; do sleep 0.02; done; systemctl restart bpfroute")
     ok, got = settled()
-    check("started again when they had just begun: both are there", ok, got)
-    reach("then host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+    check("restarted while they are starting: both are running", ok, got)
+    reach("after that: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
     rig.relay = find_relay()
 
     case("SSS-09")
@@ -569,12 +569,12 @@ def tests_services():
     text = kept.replace("key = test.key", "key = gone.key", 1)
     open(conf, "w").write(text)
     got = sh("bpfroute check 2>&1; echo $?")
-    check("a key that is not there: check says so", got.endswith("\n1") and "gone.key: No such file" in got, got)
+    check("missing key file: reported by check", got.endswith("\n1") and "gone.key: No such file" in got, got)
     os.chmod(KEY, 0o644); open(conf, "w").write(kept)
     got = sh("bpfroute check 2>&1; echo $?")
-    check("a key that others can read: check says so", got.endswith("\n1") and "chmod 600" in got, got)
+    check("key file readable by others: reported by check", got.endswith("\n1") and "chmod 600" in got, got)
     os.chmod(KEY, 0o600)
-    check("everything as before", open(conf).read() == before and sh("bpfroute check >/dev/null 2>&1; echo $?") == "0", "")
+    check("restored: both are running", open(conf).read() == before and sh("bpfroute check >/dev/null 2>&1; echo $?") == "0", "")
     rig.relay = find_relay()
 
 
@@ -608,63 +608,63 @@ def named(kept):
 
     leads = lambda kind: leads_of(pid_of(CLIENT_USER), kind)
     try:
-        check("only addresses: /etc is not watched, the client has no pipe",
+        check("addresses only: /etc is not watched, the client has no pipe",
               "anon_inode:inotify" not in fds(daemon()) and not of_pipe(pid_of(CLIENT_USER)), (fds(daemon()), fds(pid_of(CLIENT_USER))))
         opened = lambda: sh(f"strace -f -e trace=openat bpfroute check 2>&1 | grep -c {HOSTS}")
-        got = opened(); check(f"nor does check read {HOSTS}", got == "0", got)
+        got = opened(); check(f"and check does not read {HOSTS}", got == "0", got)
         in_place(lines(VPS[4], VPS[6]))
         log = Journal()
         reconfigured(kept.replace(f"server = {VPS[4]}\n", f"server = {name}\n"))
         there = settled(); pids = daemon(), there[1]
-        check("by a name: both are there", *there)
-        got = opened(); check("check reads it", got == "1", got)
-        check("the log says what it stands for", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} resolved to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
-        check("the client has the pipe, the server has not", (len(of_pipe(pid_of(CLIENT_USER))), len(of_pipe(pid_of(SERVER_USER)))) == (1, 0), fds(pid_of(CLIENT_USER)))
+        check("server given by name: both are running", *there)
+        got = opened(); check(f"check reads {HOSTS}", got == "1", got)
+        check("the address is logged", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} resolved to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
+        check("the client has a pipe, the server does not", (len(of_pipe(pid_of(CLIENT_USER))), len(of_pipe(pid_of(SERVER_USER)))) == (1, 0), fds(pid_of(CLIENT_USER)))
         flows = {f"{who} {kind} ipv{v}": (Flow(src, kind, FOREIGN[v]), v) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for kind in ("tcp", "udp") for v in (4, 6)}
         for k, (f, v) in flows.items():
-            got = f.read(); check(f"{k} to {FOREIGN[v]} by main", f"src={EXIT['main'][v]}" in got, got)
-        check("of the two lines the first: they lead there", leads("u") == leads("t") == {VPS[4]}, (leads("u"), leads("t")))
-        for how, write, new in (("rewritten, IPv6 first", in_place, 6), ("replaced as sed -i and editors do, IPv4 alone", renamed, 4), ("replaced, IPv6 alone", renamed, 6)):
+            got = f.read(); check(f"{k} to {FOREIGN[v]} through main", f"src={EXIT['main'][v]}" in got, got)
+        check("the first of the two lines is used", leads("u") == leads("t") == {VPS[4]}, (leads("u"), leads("t")))
+        for how, write, new in (("rewritten in place, IPv6 first", in_place, 6), ("replaced by rename as sed -i and editors do, IPv4 only", renamed, 4), ("replaced, IPv6 only", renamed, 6)):
             log = Journal()
             write(lines(VPS[6], VPS[4]) if "first" in how else lines(VPS[new]))
-            check(f"{how}: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[new]} by {HOSTS}") in log.proxies), log.proxies)
-            got = until(lambda: leads("u"), {VPS[new]}, 5); check("UDP leads there", got == {VPS[new]}, got)
+            check(f"{how}: logged", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[new]} by {HOSTS}") in log.proxies), log.proxies)
+            got = until(lambda: leads("u"), {VPS[new]}, 5); check("UDP uses the new address", got == {VPS[new]}, got)
             for k, (f, v) in flows.items():
-                got = f.again(); check(f"what was open goes on: {k} to {FOREIGN[v]}", f"src={EXIT['main'][v]}" in got, got)
+                got = f.again(); check(f"existing flow continues: {k} to {FOREIGN[v]}", f"src={EXIT['main'][v]}" in got, got)
             for who, src in ("host", HOST_DEFAULT), ("c1", C1):
                 for v in (4, 6):
                     reach(f"{who}, new:", src, FOREIGN[v], 80, "main")
             held = Held(HOST_DEFAULT, FOREIGN[4]); got = until(lambda: leads("t"), {VPS[4], VPS[new]}, 10); held.end()
-            check("a new connection leads there, the old ones to where they did", got == {VPS[4], VPS[new]}, got)
-            reach("another outbound: host", HOST_HK, FOREIGN[4], 80, "hk")
-        check("nobody was started again", (daemon(), settled()[1]) == pids, pids)
+            check("new connections use the new address, existing ones keep theirs", got == {VPS[4], VPS[new]}, got)
+            reach("other outbound: host", HOST_HK, FOREIGN[4], 80, "hk")
+        check("no process was restarted", (daemon(), settled()[1]) == pids, pids)
         log = Journal()
         gone = ("warning", f"shadowsocks: outbound main: server {name} no longer in {HOSTS}, keeping {VPS[6]}")
         in_place(before + f"# {VPS[4]} {name}\n")
-        check("the name is gone: a warning", log.until(lambda _: gone in log.proxies), log.proxies)
+        check("name removed: warning", log.until(lambda _: gone in log.proxies), log.proxies)
         renamed(before)
-        reach("it stays where it was: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
-        got = leads("u"); check("so does UDP", got == {VPS[6]}, got)
+        reach("the address is kept: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+        got = leads("u"); check("for UDP as well", got == {VPS[6]}, got)
         got = sh("bpfroute check 2>&1; echo $?")
-        check("check says that there is no such name", got.endswith("\n1") and f"outbound main: {name} is not in {HOSTS} and there is no server_resolver" in got, got)
+        check("check reports that the name is missing", got.endswith("\n1") and f"outbound main: {name} is not in {HOSTS} and there is no server_resolver" in got, got)
         in_place(lines(VPS[4]))
-        check("it is there again: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
-        check("until then there was one warning, for two changes", log.proxies.count(gone) == 1, log.proxies)
+        check("name added again: logged", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
+        check("one warning for the two changes before that", log.proxies.count(gone) == 1, log.proxies)
         renamed(lines(VPS[6]))      # restore the address used when the daemon started
-        check("and at the other address again", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} changed to {VPS[6]} by {HOSTS}")) == 1), log.proxies)
+        check("after another change of the address", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} changed to {VPS[6]} by {HOSTS}")) == 1), log.proxies)
         away_and_back(name, lines, in_place, renamed)
         renew(CLIENT_USER)
-        reach("the client was killed: host", HOST_DEFAULT, FOREIGN[6], 80, "main")
+        reach("client killed: host", HOST_DEFAULT, FOREIGN[6], 80, "main")
         held = Held(HOST_DEFAULT, FOREIGN[4]); got = until(lambda: leads("t"), {VPS[6]}, 10); held.end()
-        check("the next one goes to where the server is now, not to where it was at first", got == {VPS[6]}, got)
+        check("the new one uses the current address, not the initial one", got == {VPS[6]}, got)
         many_changes(pid_of(CLIENT_USER), daemon(), lines, in_place, leads)
         case("SSS-18")
         text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
         block = lambda out: re.search(r"^\t%s \{\n.*?^\t\}\n" % out, text[text.index("\noutbound {"):], re.M | re.S).group(0)
         main, hk = block("main"), block("hk")
         renamed(lines(VPS[4])); reconfigured(text.replace(main, "\0").replace(hk, main).replace("\0", hk))
-        check("the outbounds are listed in another order: both are there", *settled())
-        for how, v in (("started", 4), ("the file changed", 6)):
+        check("outbounds listed in another order: both are running", *settled())
+        for how, v in (("started", 4), ("file changed", 6)):
             log = Journal(); renamed(lines(VPS[v]))
             if v == 6:
                 log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[v]} by {HOSTS}") in log.proxies)
@@ -684,19 +684,19 @@ def away_and_back(name, lines, in_place, renamed):
     now_at = lambda v: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[v]} by {HOSTS}")
     other = HOSTS + ".other"
     v = 6
-    for how, go, come in (("deleted, then a hard link", lambda: os.unlink(HOSTS), lambda: os.link(other, HOSTS)),
-                          ("renamed, then a symbolic link", lambda: os.rename(HOSTS, HOSTS + ".old"), lambda: os.symlink(other, HOSTS))):
+    for how, go, come in (("deleted, then replaced by a hard link", lambda: os.unlink(HOSTS), lambda: os.link(other, HOSTS)),
+                          ("renamed, then replaced by a symbolic link", lambda: os.rename(HOSTS, HOSTS + ".old"), lambda: os.symlink(other, HOSTS))):
         warning = gone[0], f"{gone[1]} {VPS[v]}"; v = 10 - v
         with open(other, "w") as f:
             f.write(lines(VPS[v]))
         log = Journal(); began = time.time(); go()
-        check(f"{how}: a warning that the name is gone", log.until(lambda _: warning in log.proxies), log.proxies)
-        in_time(f"{how}: in time", log.when.get(warning, 0) - began, 3)
-        reach(f"{how}: it stays where it was: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
+        check(f"{how}: warning that the name is missing", log.until(lambda _: warning in log.proxies), log.proxies)
+        in_time(f"{how}: within the limit", log.when.get(warning, 0) - began, 3)
+        reach(f"{how}: the address is kept: host", HOST_DEFAULT, FOREIGN[4], 80, "main")
         began = time.time(); come()
-        check(f"{how}: there again, at the other address", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
-        in_time(f"{how}: there again in time", log.when.get(now_at(v), 0) - began, 3)
-        check(f"{how}: nothing else was said", log.proxies == [warning, now_at(v)], log.proxies)
+        check(f"{how}: added again with the other address", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
+        in_time(f"{how}: added again within the limit", log.when.get(now_at(v), 0) - began, 3)
+        check(f"{how}: no other messages", log.proxies == [warning, now_at(v)], log.proxies)
         renamed(lines(VPS[v]))      # regular file again, nothing left to retry
     pid = int(sh("systemctl show -P MainPID bpfroute"))
     slept = lambda: re.search(r"^voluntary_ctxt_switches:\s+(\d+)", open(f"/proc/{pid}/status").read(), re.M).group(1)
@@ -706,14 +706,14 @@ def away_and_back(name, lines, in_place, renamed):
         time.sleep(0.01)
     in_place(lines(VPS[v]))
     log.until(lambda _: now_at(v) in log.proxies); time.sleep(4); log.read()
-    check("saved by an editor that puts the old one away first: the new address, no warning", log.proxies == [now_at(v)], log.proxies)
+    check("saved by an editor that renames the old file first: new address, no warning", log.proxies == [now_at(v)], log.proxies)
     most = int(open("/proc/sys/fs/inotify/max_queued_events").read())
     log = Journal(); v = 10 - v; os.kill(pid, signal.SIGSTOP)
     for n in range(most // 2 + 1):      # two events: create, close
         open(f"/etc/bpfroute-test{n % 2}", "w").close()
         os.unlink(f"/etc/bpfroute-test{n % 2}")
     in_place(lines(VPS[v])); os.kill(pid, signal.SIGCONT)
-    check("more happened in /etc than the kernel keeps for a reader that sleeps: the new address all the same", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
+    check("inotify queue overflow while the daemon is stopped: the new address is still used", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
     sh(f"rm -f {other} {HOSTS}.old {HOSTS}~")
     if v != 6:
         renamed(lines(VPS[6])); log.until(lambda _: now_at(6) in log.proxies)
@@ -754,75 +754,75 @@ def by_domain(kept):
     both, was = [30, VPS[4], VPS[6]], sockets()
     try:
         log = Journal(); rig.dnslog.mark(); known(vps1=both)
-        reconfigured(conf("vps1.example.net")); check("by a domain: both are there", *settled())
-        everywhere("systemd-resolved is asked")
-        check("the daemon says who is asked", log.until(lambda _: asks("vps1.example.net", "direct") in log.proxies), log.proxies)
-        check("the client says what the answer was, IPv6 first", log.until(lambda _: at_by_dns("vps1.example.net", 6, 4) in log.proxies), log.proxies)
-        got = leads(); check("IPv6 is taken", got == {VPS[6]}, got)
+        reconfigured(conf("vps1.example.net")); check("server given by domain name: both are running", *settled())
+        everywhere("resolved by systemd-resolved")
+        check("the daemon logs the resolver", log.until(lambda _: asks("vps1.example.net", "direct") in log.proxies), log.proxies)
+        check("the client logs the addresses, IPv6 first", log.until(lambda _: at_by_dns("vps1.example.net", 6, 4) in log.proxies), log.proxies)
+        got = leads(); check("IPv6 is used", got == {VPS[6]}, got)
         got = questions("vps1.example.net")
-        check("it was asked for directly, at the resolver of the machine", {g[:2] for g in got} == {("114.114.114.114", HOST[4])} and {g[2] for g in got} == {1, 28}, got)
-        got = sockets(); check("the daemon has no more sockets than before", got == was, (was, got))
+        check("queried directly at the system resolver", {g[:2] for g in got} == {("114.114.114.114", HOST[4])} and {g[2] for g in got} == {1, 28}, got)
+        got = sockets(); check("the daemon has no additional sockets", got == was, (was, got))
 
-        for where, behind, dns in ("in front", False, THIRD), ("behind", True, PUBLIC_DNS[0]):
+        for where, behind, dns in ("before", False, THIRD), ("after", True, PUBLIC_DNS[0]):
             name = "vps2.example.net" if behind else "vps3.example.net"
             known(vps2=both, vps3=both); rig.dnslog.mark(); log = Journal(); stream = Stream()
             sh(f"kill -STOP {far}")
             try:
-                reconfigured(conf(name, "asking", dns, behind)); check(f"another outbound of type direct, {where}: both are there", *settled())
-                check("main cannot be used: its server is known all the same", log.until(lambda _: {asks(name, "asking"), at_by_dns(name, 6, 4)} <= set(log.proxies)), log.proxies)
+                reconfigured(conf(name, "asking", dns, behind)); check(f"server_resolver of type direct, {where} main: both are running", *settled())
+                check("main is not usable: the name of its server is still resolved", log.until(lambda _: {asks(name, "asking"), at_by_dns(name, 6, 4)} <= set(log.proxies)), log.proxies)
             finally:
                 sh(f"kill -CONT {far}")
             got = questions(name)
-            check("its resolver was asked, directly, once for each kind; no rule of dns took that over", got == [(dns, HOST[4], 1), (dns, HOST[4], 28)], got)
+            check("the resolver is queried directly, once per type, regardless of the dns rules", got == [(dns, HOST[4], 1), (dns, HOST[4], 28)], got)
             everywhere(where)
             if behind:
                 stream.s.close(); stream = Stream(); stream.read(); renew(CLIENT_USER)
                 rows = stream.read(2, lambda rows: any(e["t"] == "begin" and e["dst"] == dns and e["relay"] for e in rows))
                 got = [e for e in rows if e["t"] == "begin" and e["dst"] == dns]
-                check("the monitor has the query as one of the program itself, by no rule", bool(got) and all(e["relay"] and e["proxy"] and e["rule"] is None and e["proc"] == "shadowsocks" for e in got), got)
+                check("the monitor reports the query as one of the proxy, without a rule", bool(got) and all(e["relay"] and e["proxy"] and e["rule"] is None and e["proc"] == "shadowsocks" for e in got), got)
             stream.s.close()
 
         case("SSS-11")
         known(vps4=[30, None, VPS[6]])
-        reconfigured(conf("vps4.example.net", "asking", THIRD)); check("both are there", *settled())
+        reconfigured(conf("vps4.example.net", "asking", THIRD)); check("both are running", *settled())
         pids = daemon(), settled()[1]
         flows = {f"{who} {kind} ipv{v}": (Flow(src, kind, FOREIGN[v]), v) for who, src in (("host", HOST_DEFAULT), ("c1", C1)) for kind in ("tcp", "udp") for v in (4, 6)}
 
         def goes_on(what):
             for k, (f, v) in flows.items():
-                got = f.again(); check(f"{what}: what was open goes on: {k} to {FOREIGN[v]}", f"src={EXIT['main'][v]}" in got, got)
+                got = f.again(); check(f"{what}: existing flow continues: {k} to {FOREIGN[v]}", f"src={EXIT['main'][v]}" in got, got)
         for f, _ in flows.values():
             f.read()
-        got = leads(); check("only IPv6 is known", got == {VPS[6]}, got)
+        got = leads(); check("only an IPv6 address", got == {VPS[6]}, got)
         log = Journal(); now = ("info", f"shadowsocks: outbound main: server vps4.example.net changed to {VPS[4]} by {HOSTS}"); began = time.time()
         with open(HOSTS, "a") as f:
             f.write(f"{VPS[4]} vps4.example.net\n")
-        check(f"written into {HOSTS}: the log says so", log.until(lambda _: now in log.proxies), log.proxies)
-        in_time("in time", log.when.get(now, 0) - began, 3)
-        got = until(leads, {VPS[4]}, 5); check("UDP leads there", got == {VPS[4]}, got)
-        goes_on("written"); everywhere("written"); rig.dnslog.mark()
+        check(f"added to {HOSTS}: logged", log.until(lambda _: now in log.proxies), log.proxies)
+        in_time("within the limit", log.when.get(now, 0) - began, 3)
+        got = until(leads, {VPS[4]}, 5); check("UDP uses the new address", got == {VPS[4]}, got)
+        goes_on("address added"); everywhere("address added"); rig.dnslog.mark()
         time.sleep(33)
-        got = questions("vps4.example.net"); check("nobody is asked any more, though the answer is too old", not got, got)
+        got = questions("vps4.example.net"); check("no more queries, even after the TTL has expired", not got, got)
         log = Journal(); began = time.time(); known(vps4=[30, None, VPS[6]])
         with open(HOSTS, "w") as f:
             f.write(before)
         gone = ("info", f"shadowsocks: outbound main: server vps4.example.net no longer in {HOSTS}, client resolves it through asking")
-        check("not there any more: the log says that, and what the answer is", log.until(lambda _: [gone, at_by_dns("vps4.example.net", 6)] == log.proxies), log.proxies)
-        in_time("in time", log.when.get(at_by_dns("vps4.example.net", 6), 0) - began, 3)
-        got = until(leads, {VPS[6]}, 5); check("UDP leads there", got == {VPS[6]}, got)
-        goes_on("not there"); everywhere("not there")
+        check("removed: logged, with the resolved address", log.until(lambda _: [gone, at_by_dns("vps4.example.net", 6)] == log.proxies), log.proxies)
+        in_time("within the limit", log.when.get(at_by_dns("vps4.example.net", 6), 0) - began, 3)
+        got = until(leads, {VPS[6]}, 5); check("UDP uses the new address", got == {VPS[6]}, got)
+        goes_on("removed"); everywhere("removed")
 
         case("SSS-12")
         log = Journal(); known(vps4=[30, VPS[4], None]); told = at_by_dns("vps4.example.net", 4)
-        check("the name has another address: it is taken when the old answer is too old", log.until(lambda _: told in log.proxies, 45), log.proxies)
-        got = until(leads, {VPS[4]}, 5); check("UDP leads there", got == {VPS[4]}, got)
-        goes_on("another address"); everywhere("another address")
-        check("nobody was started again", (daemon(), settled()[1]) == pids, pids)
+        check("the DNS record changes: used after the TTL has expired", log.until(lambda _: told in log.proxies, 45), log.proxies)
+        got = until(leads, {VPS[4]}, 5); check("UDP uses the new address", got == {VPS[4]}, got)
+        goes_on("changed record"); everywhere("changed record")
+        check("no process was restarted", (daemon(), settled()[1]) == pids, pids)
 
         case("SSS-16")
         log = Journal(); known(vps4=[30, None, VPS[6]]); rig.dnslog.mark(); renew(CLIENT_USER)
-        everywhere("the client was killed")
-        got = questions("vps4.example.net"); check("the next one has asked anew", got == [(THIRD, HOST[4], 1), (THIRD, HOST[4], 28)] and leads() == {VPS[6]}, (got, leads()))
+        everywhere("client killed")
+        got = questions("vps4.example.net"); check("the new one sends its own queries", got == [(THIRD, HOST[4], 1), (THIRD, HOST[4], 28)] and leads() == {VPS[6]}, (got, leads()))
         for f, _ in flows.values():
             f.close()
 
@@ -832,8 +832,8 @@ def by_domain(kept):
         try:
             open(path, "w").write(conf("vps5.example.net", "asking", THIRD))
             got = sh("bpfroute check >/dev/null 2>&1; echo $?; systemctl restart bpfroute; echo $?")
-            check("no network: check has nothing against it, and it starts", got == "0\n0", got)
-            check("both are there", *settled())
+            check("no network: check succeeds, and the service starts", got == "0\n0", got)
+            check("both are running", *settled())
             got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80); check("main fails", got.startswith("ERR"), got)
         finally:
             sh("ip link set eth0 up"); until(routes, [True, True], 30)
@@ -842,33 +842,33 @@ def by_domain(kept):
         # another interface
         until(lambda: sh("ip -6 -o addr show dev eth0 tentative"), "", 30)
         rig.relay = find_relay()
-        everywhere("there is a network, the first connection")
+        everywhere("network available, first connection")
         silent = "silent.example.net"       # this name gets no response
-        reconfigured(conf(silent, "asking", THIRD)); check("nobody answers: both are there", *settled())
-        refused("nobody answers: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False); refused("nobody answers: c1", C1, FOREIGN[6], 80, prompt=False)
+        reconfigured(conf(silent, "asking", THIRD)); check("resolver not responding: both are running", *settled())
+        refused("resolver not responding: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False); refused("resolver not responding: c1", C1, FOREIGN[6], 80, prompt=False)
         for v in (4, 6):
-            reach("nobody answers: host", HOST_DEFAULT, CN[v], 80, "direct")
+            reach("resolver not responding: host", HOST_DEFAULT, CN[v], 80, "direct")
 
         case("SSS-14")
         open(path, "w").write(conf("vps6.example.net", "asking", THIRD)); rig.dnslog.mark()
         got = sh("strace -f -qq -e trace=socket bpfroute check 2>&1; echo $?")
-        check("check: good, and it has no socket that a packet could leave through", got.endswith("0") and "AF_INET" not in got and not questions("vps6.example.net"), got)
+        check("check succeeds without opening an internet socket", got.endswith("0") and "AF_INET" not in got and not questions("vps6.example.net"), got)
         for what, text, want in (("no server_resolver", conf("vps6.example.net").replace("\t\tserver_resolver = direct\n", ""), f"vps6.example.net is not in {HOSTS} and there is no server_resolver"),
-                                 ("an address", conf("vps6.example.net", THIRD), f"unknown outbound '{THIRD}'"), ("another proxy", conf("vps6.example.net", "hk"), "outbound hk is not of type direct"),
+                                 ("an address", conf("vps6.example.net", THIRD), f"unknown outbound '{THIRD}'"), ("outbound of type tproxy", conf("vps6.example.net", "hk"), "outbound hk is not of type direct"),
                                  ("dns = none", conf("vps6.example.net", "asking", "none"), "outbound asking has dns = none")):
             open(path, "w").write(text)
-            got = sh("bpfroute check 2>&1; echo $?"); check(f"check: {what}: says so", got.endswith("\n1") and want in got, got)
+            got = sh("bpfroute check 2>&1; echo $?"); check(f"check: {what}: reported", got.endswith("\n1") and want in got, got)
 
         case("SSS-15")
-        log = Journal(); began = time.time(); reconfigured(conf("none.example.net", "asking", THIRD)); check("there is no such name: both are there", *settled())
-        refused("no such name: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False)
+        log = Journal(); began = time.time(); reconfigured(conf("none.example.net", "asking", THIRD)); check("nonexistent name: both are running", *settled())
+        refused("nonexistent name: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False)
         warning = ("warning", "shadowsocks: client main: failed to resolve server none.example.net: no such name")
-        check("a warning says why", log.until(lambda _: warning in log.proxies, 60), log.proxies)
+        check("warning with the reason", log.until(lambda _: warning in log.proxies, 60), log.proxies)
         took = log.when.get(warning, 0) - began
-        check("after half a minute, not at once", 30 <= took <= 40, took)
-        refused("no such name: host", HOST_DEFAULT, FOREIGN[6], 80, prompt=False)
-        known(none=both); everywhere("then there is one")
-        log.read(); check("there was one warning", log.proxies.count(warning) == 1 and at_by_dns("none.example.net", 6, 4) in log.proxies, log.proxies)
+        check("after 30 seconds, not immediately", 30 <= took <= 40, took)
+        refused("nonexistent name: host", HOST_DEFAULT, FOREIGN[6], 80, prompt=False)
+        known(none=both); everywhere("name added")
+        log.read(); check("one warning in total", log.proxies.count(warning) == 1 and at_by_dns("none.example.net", 6, 4) in log.proxies, log.proxies)
     finally:
         with open(HOSTS, "w") as f:
             f.write(before)
@@ -903,14 +903,14 @@ def many_changes(client, daemon, lines, write, leads):
             used = memory()
     now = until(waiting, 32, 5)     # the two addresses, once each
     more = memory() - used
-    check("it was told until the pipe was full, then what it had not read made room", (most, now) == (65536, 32), (i, most, now))
-    check("the daemon needs no more memory for that", more < 100, f"{more} KB after {i} changes")
+    check("changes are written until the pipe is full, then the unread ones are replaced", (most, now) == (65536, 32), (i, most, now))
+    check("the memory of the daemon does not grow", more < 100, f"{more} KB after {i} changes")
     write(lines("192.0.2.9")); until(waiting, 64, 10)
-    write(lines(VPS[6])); got = until(waiting, 96, 10); check("two more changes wait for it", got == 96, got)
+    write(lines(VPS[6])); got = until(waiting, 96, 10); check("two more changes are queued", got == 96, got)
     os.kill(client, signal.SIGCONT); os.close(pipe)
-    got = flow.again(); check("it hears again: what was open goes on", f"src={EXIT['main'][4]}" in got, got)
+    got = flow.again(); check("client resumed: existing flow continues", f"src={EXIT['main'][4]}" in got, got)
     got = until(lambda: leads("u"), {VPS[6]}, 10)
-    check("and leads to the last one", got == {VPS[6]}, got); flow.close()
+    check("and uses the last address", got == {VPS[6]}, got); flow.close()
 
 
 def read_as(uid, path):

@@ -130,7 +130,7 @@ t.said_to(unused, (lib.FOREIGN[4], 53), lib.asking(asked)); open(out, "w").write
 
 
 def tests_older():
-    section("older: sockets that were there before the programs")
+    section("older: sockets created before the programs were attached")
     conf = "/etc/bpfroute/bpfroute.conf"
     kept = open(conf).read()
     probe, ready, go, out = (f"{RUN}/older-{n}" for n in ("probe.py", "ready", "go", "out"))
@@ -179,49 +179,49 @@ def tests_older():
         def client(what, port, proto, v, want):
             at(PHONE, touch, HOST[v], port) if proto == "tcp" else at(PHONE, udp_clients, HOST[v], port, 1)
             rows = come_in(st.read(1), port, proto)
-            check(f"{what}: a client by {proto} over ipv{v}", len(rows) == 1 and (rows[0]["proc"], rows[0]["pid"]) == want, (want, rows[:2]))
+            check(f"{what}: {proto} client over ipv{v}", len(rows) == 1 and (rows[0]["proc"], rows[0]["pid"]) == want, (want, rows[:2]))
 
         py = os.path.basename(os.path.realpath(sys.executable))
         case("OLD-01")
         for proto, v in both:
-            client("a service from before", 5210, proto, v, (py, server.pid))
+            client("existing service", 5210, proto, v, (py, server.pid))
         for unit, tunnel, port in (("main", 7001, 10000), ("proton", 7101, 10001)):
             pid = pid_of(server_of(unit))
             for proto in ("tcp", "udp"):
                 at(PHONE, tcp, "127.0.0.1", tunnel, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", tunnel)
                 rows = come_in(st.read(1.5), port, proto)
-                check(f"ssserver@{unit} from before: the phone by {proto}", bool(rows) and {(e["proc"], e["pid"]) for e in rows} == {(SERVER, pid)}, (pid, rows[:2]))
+                check(f"existing ssserver@{unit}: the phone over {proto}", bool(rows) and {(e["proc"], e["pid"]) for e in rows} == {(SERVER, pid)}, (pid, rows[:2]))
         case("OLD-02")
         for v in (4, 6):
-            client("a service from before that listens by MPTCP", 5211, "tcp", v, (py, multipath.pid))
+            client("existing MPTCP service", 5211, "tcp", v, (py, multipath.pid))
         case("OLD-03")
-        check("a child with a lower number than its parent", lower < late.pid, (lower, late.pid))
-        for what, port, pid in (("shared with a child: its maker's", 5212, creator.pid), ("shared with a child of a lower number: its maker's", 5213, late.pid),
-                                ("closed by its maker, two children have it: the first one's", 5214, heir)):
+        check("a child has a lower PID than its parent", lower < late.pid, (lower, late.pid))
+        for what, port, pid in (("shared with a child: attributed to the creator", 5212, creator.pid), ("shared with a child with a lower PID: attributed to the creator", 5213, late.pid),
+                                ("closed by the creator and shared by two children: attributed to the first one", 5214, heir)):
             for proto, v in both:
                 client(what, port, proto, v, (py, pid))
-        client("made by systemd for a service: systemd's, as when it is made later", 5215, "tcp", 4, ("systemd", 1))
+        client("socket activation: attributed to systemd, like sockets created later", 5215, "tcp", 4, ("systemd", 1))
         case("OLD-04")
-        client("its process has gone to another network namespace since", 5216, "tcp", 4, (py, abroad.pid))
+        client("the process has moved to another network namespace", 5216, "tcp", 4, (py, abroad.pid))
         got = at(C2, touch, sh("ip -n c1 -4 -o addr show host0 | awk '$4 ~ /\\.10\\// {print $4}' | cut -d/ -f1"), 5217)
         rows = come_in(st.read(1), 5217, "tcp")
-        check("a service in a container's network namespace is reached, and is not this host's", got == "touched" and not rows, (got, rows[:2]))
+        check("service in the network namespace of a container: reachable, not attributed to this host", got == "touched" and not rows, (got, rows[:2]))
         case("OLD-05")
         for v, p in probes.items():
-            for what in ("a udp socket connected before, by send()", "a udp socket not used before, by sendto()", "a tcp socket not used before"):
+            for what in ("connected udp socket, send()", "unused udp socket, sendto()", "unused tcp socket"):
                 p.stdin.write("\n"); p.stdin.flush(); got = p.stdout.readline().strip()
-                check(f"proc() holds for {what}, ipv{v} -> hk", via(got, "hk", FOREIGN[v], 443), got)
+                check(f"proc() matches {what}, ipv{v} -> hk", via(got, "hk", FOREIGN[v], 443), got)
         got = plain.run(said_to)
-        check("another program's from before, to the same port -> main", via(got, "main", FOREIGN[4], 443), got)
+        check("existing socket of another program, same port -> main", via(got, "main", FOREIGN[4], 443), got)
         rig.dnslog.mark(); open(go, "w").close(); got = awaited(out)
-        check("unit() holds for a udp socket connected before -> proton", via(got, "proton", FOREIGN[4], 80), got)
+        check("unit() matches a connected udp socket -> proton", via(got, "proton", FOREIGN[4], 80), got)
         seen = [e for e in rig.dnslog.new() if e["name"] == asked]
-        check("and in the dns section: its query passes as it is, to where the unit goes",
+        check("and in the dns section: its query is passed on and uses the outbound of the unit",
               [(e["resolver"], e["src"]) for e in seen] == [(FOREIGN[4], EXIT["proton"][4])], seen)
         case("OLD-06")
-        client("a listener in no process, on its way over a unix socket: nobody's", 5218, "tcp", 4, (None, None))
+        client("listening socket in an unread SCM_RIGHTS message: not attributed", 5218, "tcp", 4, (None, None))
         got = flying.run(landed)
-        check("a udp socket connected before that was on its way: by its group -> proton", via(got, "proton", FOREIGN[4], 80), got)
+        check("connected udp socket in an unread message: matches its group -> proton", via(got, "proton", FOREIGN[4], 80), got)
         st.s.close()
 
         case("OLD-07")
@@ -234,7 +234,7 @@ def tests_older():
             st = Stream(); st.read(1.5)
             at(PHONE, knock, HOST[4], 5220, LAST)
             rows = [e for e in st.read(4, lambda rows: sum(e["t"] == "begin" and e.get("dir") == "in" and 5220 <= e["dport"] <= LAST for e in rows) >= 2 * (LAST - 5219)) if e["t"] == "begin" and e["dir"] == "in" and 5220 <= e["dport"] <= LAST]
-            check("services begun one after another while the programs were being attached: each is known",
+            check("services started while the programs are attached: all are known",
                   got == "opened" and len(rows) == 2 * (LAST - 5219) and {(e["proc"], e["pid"]) for e in rows} == {(py, maker.pid)},
                   (got, len(rows), {(e["proc"], e["pid"]) for e in rows}))
             maker.end(); holders.remove(maker); st.s.close()

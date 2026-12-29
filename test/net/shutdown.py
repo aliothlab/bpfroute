@@ -43,8 +43,8 @@ def try_until_the_end(mode):
     console = open("/dev/ttyS0", "w", buffering=1)
     late = {got for who, got in tries if who != "systemd"}
     ok = (lost is None and late == {True}) if mode == "running" else (tries.get(("systemd", True), 0) > 100 and late == {False})
-    print("\n# who process 1 was, whether it was refused, how often:", tries, file=console)
-    print(f"{'ok' if ok else 'not ok'} {CASE[mode]} # first lost while process 1 was {lost}", file=console)
+    print("\n# name of PID 1, result, count:", tries, file=console)
+    print(f"{'ok' if ok else 'not ok'} {CASE[mode]} # first failure while PID 1 was {lost}", file=console)
 
 
 def main(mode):

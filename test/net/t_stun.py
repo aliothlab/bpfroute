@@ -89,7 +89,7 @@ def rejected(what, src, dst, data=None, port=80, want=None):
 def learn(src, suffix):
     server = rig.gateway[src[0]][4] if src[0] else "127.0.0.1"
     for qtype in (1, 28):
-        got = at(src, dns, server, unique(suffix), qtype); check(f"asked for {suffix}", LEARNED[4 if qtype == 1 else 6] in got, got)
+        got = at(src, dns, server, unique(suffix), qtype); check(f"queried {suffix}", LEARNED[4 if qtype == 1 else 6] in got, got)
 
 
 def more(fd, data):
@@ -168,7 +168,7 @@ def everywhere():
             goes(f"{who} STUN elsewhere", src, FOREIGN[v], "main")
             rejected(f"{who} STUN to an address of @cn", src, CN[v])
             rejected(f"{who} STUN to a foreign address of a name in @cn", src, LEARNED[v])
-            goes(f"{who} STUN to a VPS", src, VPS[v], "direct"); goes(f"{who} STUN to the network", src, PRIVATE[v], "direct")
+            goes(f"{who} STUN to a VPS", src, VPS[v], "direct"); goes(f"{who} STUN to a LAN address", src, PRIVATE[v], "direct")
             for dst, out in ((FOREIGN[v], "main"), (CN[v], "direct"), (LEARNED[v], "direct"), (VPS[v], "direct"), (PRIVATE[v], "direct")):
                 goes(f"{who} other UDP", src, dst, out, OTHER)
                 reach(who, src, dst, 80, out, ("tcp",))
@@ -185,12 +185,12 @@ def ruled(cases):
               bool(row) and (row["proto"], outs.get(row["out"]), row["rule"]) == ("udp", out, rule), row or rows[:3])
         if row and out == "reject":
             after = rows[rows.index(row) + 1:][:1]
-            check("and it is over at once", bool(after) and after[0]["t"] == "end" and after[0]["id"] == row["id"], after)
-    st.s.close(); check("every event as doc/monitor.md has it", not Stream.wrong, Stream.wrong[:3])
+            check("ended immediately", bool(after) and after[0]["t"] == "end" and after[0]["id"] == row["id"], after)
+    st.s.close(); check("all events match doc/monitor.md", not Stream.wrong, Stream.wrong[:3])
 
 
 def tests_stun_block():
-    section("39  the same as a block: domain(@cn) || daddr(@cn) { … }")
+    section("39  equivalent block: domain(@cn) || daddr(@cn) { … }")
     case("STUN-21")
     with with_rules(BLOCK, instead=True):
         everywhere()
@@ -201,26 +201,26 @@ def tests_stun_block():
 
 
 def tests_stun():
-    section("36  WebRTC: refused to addresses and to domains of @cn, by the other rules elsewhere")
+    section("36  WebRTC: rejected to addresses and domains of @cn, other rules apply elsewhere")
     case("STUN-11")
     with with_rules(BY_NAME, BY_ADDRESS):
         everywhere()
         case("STUN-14")
         for v in (4, 6):
             got = at(HOST_DEFAULT, in_turn, 80, [(CN[v], message()), (CN[v], message()), (FOREIGN[v], message()), (CN[v], OTHER), (FOREIGN[v], OTHER)]).split(" | ")
-            check(f"one socket, not connected, {CN[v]} and {FOREIGN[v]}: each EPERM at once, the others go",
+            check(f"one unconnected socket, {CN[v]} and {FOREIGN[v]}: EPERM for the former, the latter are sent",
                   got[:2] + got[3:4] == ["ERR EPERM"] * 3 and all(via(g, "main", FOREIGN[v], 80) for g in got[2::2]), got)
         case("STUN-15")
         for v in (4, 6):
             for way in WAYS:
                 rig.world.mark(); got = at(HOST_DEFAULT, by_way, way, CN[v], message()); leaked = arrived_at(CN[v])
-                check(f"STUN by {way} to {CN[v]}: refused", got.startswith("ERR") and not leaked, (got, leaked))
+                check(f"STUN by {way} to {CN[v]}: rejected", got.startswith("ERR") and not leaked, (got, leaked))
                 got = at(HOST_DEFAULT, by_way, way, CN[v], OTHER); check(f"other UDP by {way} to {CN[v]} -> direct", via(got, "direct", CN[v], 80), got)
                 if way != "large":      # sslocal does not send datagrams that exceed one packet
                     got = at(HOST_DEFAULT, by_way, way, FOREIGN[v], message()); check(f"STUN by {way} to {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
         rig.world.mark(); got = json.loads(at(HOST_DEFAULT, sendmmsg_to, [(FOREIGN[4], 80), (CN[4], 80)], message()))
-        check("STUN by sendmmsg(), the second to @cn: only the first goes", via(got.get(FOREIGN[4], ""), "main", FOREIGN[4], 80) and not arrived_at(CN[4]), got)
-        rig.world.mark(); got = at(HOST_DEFAULT, mapped, CN[4], message()); check(f"STUN to ::ffff:{CN[4]}: refused", got == "ERR EPERM" and not arrived_at(CN[4]), got)
+        check("STUN by sendmmsg(), the second to @cn: only the first is sent", via(got.get(FOREIGN[4], ""), "main", FOREIGN[4], 80) and not arrived_at(CN[4]), got)
+        rig.world.mark(); got = at(HOST_DEFAULT, mapped, CN[4], message()); check(f"STUN to ::ffff:{CN[4]}: rejected", got == "ERR EPERM" and not arrived_at(CN[4]), got)
         got = at(HOST_DEFAULT, mapped, FOREIGN[4], message()); check(f"STUN to ::ffff:{FOREIGN[4]} -> main", via(got, "main", FOREIGN[4], 80), got)
         case("STUN-17")
         for v in (4, 6):
@@ -228,11 +228,11 @@ def tests_stun():
                 pid, r = forked(HOST_DEFAULT, called_by, port, first, CN[v])
                 got = at(("w", None), calls, CN[v], HOST[v], port); said = result(pid, r)
                 want = ("EPERM called EPERM", "ERR timeout") if first else ("called answered", f"0x0101 from {HOST[v]}")
-                check(f"{CN[v]} calls: {'the flow was refused before, and so is the answer' if first else 'it is answered, directly'}", (said, got) == want, (said, got))
+                check(f"{CN[v]} calls: {'flow rejected before, response rejected as well' if first else 'answered directly'}", (said, got) == want, (said, got))
         case("STUN-19")
         for port, proto_dst, out in ((7001, "8.8.8.8:80", "main"), (7002, "220.181.38.148:80", None)):
             rig.world.mark(); got = at(PHONE, ask, "127.0.0.1", port, message()); seen = arrived_at(*proto_dst.split(":"))
-            check(f"a device from the internet, STUN to {proto_dst}: {out or 'refused, it hears nothing'}",
+            check(f"device on the internet, STUN to {proto_dst}: {out or 'rejected, no response'}",
                   f"src={EXIT[out][4]} dst={proto_dst}" in got if out else got == "ERR timeout" and not seen, (got, seen))
             got = at(PHONE, ask, "127.0.0.1", port, OTHER); check(f"other UDP to {proto_dst}", f"src={EXIT[out or 'direct'][4]} dst={proto_dst}" in got, got)
     if OWN:
@@ -240,17 +240,17 @@ def tests_stun():
         kept = reconfigured(lambda t: t.replace("\nroute {\n", "\nroute {\n\tinbound(main) && proto(stun) -> reject\n"))
         try:
             with Tunnels("p", HOST[4], 10000, (HOST[4], 7306), (FOREIGN[4], 443)) as t:
-                got = at(t.src, ask, "127.0.0.1", t.ports[FOREIGN[4], 443], message()); check("a rule for STUN of an inbound: refused", got == "ERR timeout", got)
-                got = at(t.src, ask, "127.0.0.1", t.ports[HOST[4], 7306], message()); check("to this host itself it is like any other UDP", got == "pong", got)
+                got = at(t.src, ask, "127.0.0.1", t.ports[FOREIGN[4], 443], message()); check("STUN rule for an inbound: rejected", got == "ERR timeout", got)
+                got = at(t.src, ask, "127.0.0.1", t.ports[HOST[4], 7306], message()); check("STUN to this host: treated as other UDP", got == "pong", got)
         finally:
             service.close(); reconfigured(kept)
 
 
 def tests_stun_rules():
-    section("37  proto(stun): the two rules one by one, fixed sources, flows that go on, what is told")
+    section("37  proto(stun): each rule alone, fixed sources, existing flows, reported rules")
     case("STUN-12")
     for what, rules, by_address, by_name in (("only daddr()", {"lines": (BY_ADDRESS,)}, None, "direct"), ("only domain()", {"lines": (BY_NAME,)}, "direct", None),
-                                             ("both below domain(@cn) -> direct", {"lines": (), "below": BY_NAME + BY_ADDRESS}, None, "direct")):
+                                             ("both in a block with domain(@cn) -> direct", {"lines": (), "below": BY_NAME + BY_ADDRESS}, None, "direct")):
         with with_rules(*rules["lines"], below=rules.get("below", "")):
             for who, src in SENDERS[:2]:
                 sh(rig.flush); learn(src, CN_NAME)
@@ -292,29 +292,29 @@ def tests_stun_rules():
 
     for who in talks:
         for v in (4, 6):
-            says("before there is a rule, media first", who, f"a{v}", CN[v], OTHER, "direct")
+            says("before the rules are added, media first", who, f"a{v}", CN[v], OTHER, "direct")
             says("STUN first", who, f"b{v}", CN[v], message(), "direct")
     with with_rules(BY_NAME, BY_ADDRESS):
         for who in talks:
             for v in (4, 6):
-                says("with the rules, what was open: STUN", who, f"a{v}", CN[v], message(), "direct")
-                says("and the other", who, f"b{v}", CN[v], message(), "direct")
-                says("a new one, STUN first", who, f"c{v}", CN[v], message(), None)
+                says("rules added, existing flow: STUN", who, f"a{v}", CN[v], message(), "direct")
+                says("rules added, other existing flow", who, f"b{v}", CN[v], message(), "direct")
+                says("new flow, STUN first", who, f"c{v}", CN[v], message(), None)
                 says("then media", who, f"c{v}", CN[v], OTHER, None)
-                says("a new one, media first", who, f"d{v}", CN[v], OTHER, "direct")
+                says("new flow, media first", who, f"d{v}", CN[v], OTHER, "direct")
                 says("then STUN", who, f"d{v}", CN[v], message(), "direct")
-                says("elsewhere, STUN first", who, f"e{v}", FOREIGN[v], message(), "main")
+                says("other destination, STUN first", who, f"e{v}", FOREIGN[v], message(), "main")
                 says("then media", who, f"e{v}", FOREIGN[v], OTHER, "main")
     for who in talks:
         for v in (4, 6):
-            says("without the rules again, the one that was refused", who, f"c{v}", CN[v], message(), None)
-            says("the one that was not", who, f"d{v}", CN[v], message(), "direct")
-            says("a new one", who, f"f{v}", CN[v], message(), "direct")
+            says("rules removed, previously rejected flow", who, f"c{v}", CN[v], message(), None)
+            says("previously accepted flow", who, f"d{v}", CN[v], message(), "direct")
+            says("new flow", who, f"f{v}", CN[v], message(), "direct")
         talks[who].close()
 
 
 def tests_stun_oifname():
-    section("38  proto(stun) beside an outbound with oifname")
+    section("38  proto(stun) with an outbound that has oifname")
     case("STUN-18")
     both = lambda a: f"daddr({a[4]}, {a[6]})"
     rules = (f"\tproto(udp, stun) && {both(OUT)} && dport(443) -> proton\n"
@@ -324,15 +324,15 @@ def tests_stun_oifname():
         reconfigured(vpn.config.replace("\nroute {\n", "\nroute {\n" + rules, 1)); vpn.before = vpn.passed("w")
         for v in (4, 6):
             loose = lambda dst, data: at(HOST_DEFAULT, in_turn, 80, [(dst, data)])
-            for what, dst, stun, other in (("by wg0, STUN is refused", OUT[v], None, "wg0"), ("by wg0, STUN would go to a proxy", OUT2[v], None, "wg0"),
-                                           ("directly, STUN is refused", CN[v], None, "direct"), ("by one proxy, STUN by another", SITE[v], "hk", "main"),
-                                           ("by a proxy, a rule for LAN hosts", FOREIGN[v], "main", "main")):
-                for how, run in (("connected", lambda dst, data: at(HOST_DEFAULT, ask, dst, 80, data)), ("not connected", loose)):
+            for what, dst, stun, other in (("wg0, STUN rejected", OUT[v], None, "wg0"), ("wg0, STUN to a proxy", OUT2[v], None, "wg0"),
+                                           ("direct, STUN rejected", CN[v], None, "direct"), ("one proxy, STUN to another", SITE[v], "hk", "main"),
+                                           ("one proxy, rule for LAN devices", FOREIGN[v], "main", "main")):
+                for how, run in (("connected", lambda dst, data: at(HOST_DEFAULT, ask, dst, 80, data)), ("unconnected", loose)):
                     rig.world.mark(); got = run(dst, message())
-                    check(f"{what}: host, {how}, STUN to {dst} -> {stun or 'refused'}", via(got, stun, dst, 80) if stun else got == "ERR EPERM" and not arrived_at(dst), got)
+                    check(f"{what}: host, {how}, STUN to {dst} -> {stun or 'rejected'}", via(got, stun, dst, 80) if stun else got == "ERR EPERM" and not arrived_at(dst), got)
                     got = run(dst, OTHER); check(f"{what}: host, {how}, other UDP to {dst} -> {other}", via(got, other, dst, 80), got)
-            goes("a rule for all of UDP, by wg0: host STUN", HOST_DEFAULT, OUT[v], "wg0", port=443)
-            rejected("c1 STUN, else by wg0", C1, OUT[v]); goes("c1 STUN, else by wg0", C1, OUT2[v], "main"); rejected("c1 STUN", C1, CN[v])
-            goes("c1 STUN, by wg0", C1, FOREIGN[v], "wg0"); goes("c1 STUN, by hk", C1, SITE[v], "hk")
+            goes("rule for all UDP, wg0: host STUN", HOST_DEFAULT, OUT[v], "wg0", port=443)
+            rejected("c1 STUN, otherwise wg0", C1, OUT[v]); goes("c1 STUN, otherwise wg0", C1, OUT2[v], "main"); rejected("c1 STUN", C1, CN[v])
+            goes("c1 STUN, by wg0", C1, FOREIGN[v], "wg0"); goes("c1 STUN -> hk", C1, SITE[v], "hk")
             goes("c1 other UDP", C1, OUT[v], "wg0", OTHER); goes("c1 other UDP", C1, FOREIGN[v], "main", OTHER)
-        vpn.kept_in("STUN and the rest")
+        vpn.kept_in("STUN and other traffic")

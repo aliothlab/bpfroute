@@ -180,7 +180,7 @@ def listening_to(proto, dst, port, w):
 
 def tests_gone():
     """The client is gone while the proxy keeps responding."""
-    section("gone: answers of the proxy for addresses that are not here any more")
+    section("gone: proxy responses to addresses that no longer exist here")
     said = lambda f, *whom: b"SECRET" in f and {socket.inet_pton(fam(a), a) for a in whom} & set(l3(f)[2:4])
     clear = lambda f: said(f, *FOREIGN.values())
     server = forked(("w", None), pushing, 8088, 150)
@@ -191,11 +191,11 @@ def tests_gone():
                 def closes():
                     pid, r = forked(src, listening_to, "udp", dst, 8088); os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
                 got = heard("w", "eth0", lambda f: said(f, dst), closes)
-                check(f"v{v} {who} hangs up, {what}: the other end is {'told' if dst == CN[v] else 'not told past the proxy'}", bool(got) == (dst == CN[v]), got[:5])
+                check(f"v{v} {who} closes, {what}: the remote end {'is notified' if dst == CN[v] else 'is not notified outside the proxy'}", bool(got) == (dst == CN[v]), got[:5])
     case("ERR-03")
     kids = [forked(C1, listening_to, proto, FOREIGN[v], 8088) for v in (4, 6) for proto in ("tcp", "udp")]
     got = heard("w", "eth0", clear, lambda: sh("ip -n c1 link set host0 down; ip neigh flush dev vz-nspawn; ip -6 neigh flush dev vz-nspawn")) + heard("w", "eth0", clear, lambda: time.sleep(3))
-    check("c1 does not answer any more: this host does not tell the other end past the proxy", not got, got[:5])
+    check("c1 stops responding: this host does not notify the remote end outside the proxy", not got, got[:5])
     sh("ip -n c1 link set host0 up"); readdress()
     for pid, r in kids:
         os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
@@ -207,9 +207,9 @@ def tests_gone():
              "ip route replace default via 10.99.0.1; ip -6 route replace default via fd99::1", "ip addr flush dev eth0 scope global; networkctl reconfigure eth0")):
         kids = [forked(src, listening_to, proto, FOREIGN[v], 8088) for v in (4, 6) for proto in ("tcp", "udp")]
         got = heard("w", "eth0", clear, lambda: None)
-        check(f"{who} listens to somebody outside, and all of it goes through the proxy", not got, got[:5])
+        check(f"{who} receives a stream from a remote host, all through the proxy", not got, got[:5])
         got = heard("w", "eth0", clear, lambda: sh(go))
-        check(f"{who} is gone: nothing the proxy still has for it goes out in the clear", not got, got[:5])
+        check(f"{who} is gone: remaining data of the proxy does not leave unencrypted", not got, got[:5])
         sh(come); time.sleep(4)
         for pid, r in kids:
             os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
@@ -227,7 +227,7 @@ V4 = "Address=10.99.0.2/24\nGateway=10.99.0.1\nDNS=114.114.114.114\n"
 
 
 def tests_ipv6():
-    section("ipv6: addresses and routers that are advertised")
+    section("ipv6: advertised addresses and routers")
     kept = open(NETWORK).read(); started = []
     sh(f"ip -n w addr add {ROUTER}/64 dev eth0 nodad; ip -n w addr add {OTHER}/64 dev eth0 nodad;"
        f"ip -n w addr add {FIRST}::1/64 dev eth0 nodad; ip -n w addr add {SECOND}::1/64 dev eth0 nodad; ip -n w addr add {FIRST}::dead/64 dev eth0 nodad")
@@ -252,14 +252,14 @@ def tests_ipv6():
         for a in (f"{ROUTER}/64", f"{OTHER}/64", f"{FIRST}::1/64", f"{SECOND}::1/64", f"{FIRST}::dead/64"):
             sh(f"ip -n w addr del {a} dev eth0")
     got = wait_for(lambda: at(HOST_DEFAULT, tcp, CN[6], 80))
-    check("with the addresses of before: host tcp direct", via(got, "direct", CN[6], 80), got)
+    check("with the previous addresses: host tcp direct", via(got, "direct", CN[6], 80), got)
 
 
 def advertised(kept):
     case("IP6-01")
     got = until(lambda: len(own(FIRST)) >= 2 and ROUTER in sh("ip -6 route show default"), True, 30)
-    check("a stable and a temporary address, and the router is a link-local one", got, (own(FIRST), sh("ip -6 route show default")))
-    within("the programs know every one of them", 1, lambda: set(own(FIRST)) <= known(), True)
+    check("a stable and a temporary address, and a link-local router", got, (own(FIRST), sh("ip -6 route show default")))
+    within("all of them are known to the programs", 1, lambda: set(own(FIRST)) <= known(), True)
     temporary = own(FIRST, "temporary")
     near("host", HOST_DEFAULT, CN[6], 80, FIRST, wanted=temporary)
     near("host by group", HOST_DIRECT, FOREIGN[6], 80, FIRST, wanted=temporary)
@@ -275,7 +275,7 @@ def advertised(kept):
         kind = "temporary" if a in temporary else "stable"
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             got = at(PHONE, fn, a, 5201 + n)
-            check(f"somebody outside {proto} -> the {kind} address: answered from it", got == "pong", got)
+            check(f"remote host {proto} -> {kind} address: response from that address", got == "pong", got)
     for pid, r in child:
         os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r)
 
@@ -283,8 +283,8 @@ def advertised(kept):
     sh(f"ip -6 addr add {FIRST}::dead/64 dev eth0")
     until(lambda: "dadfailed" in sh(f"ip -6 addr show dev eth0 to {FIRST}::dead"), True, 10)
     state = sh(f"ip -6 addr show dev eth0 to {FIRST}::dead")
-    check("an address that another machine has: the kernel does not use it", "dadfailed" in state, state)
-    check("and the programs do not take it for this host's", f"{FIRST}::dead" not in known(), known())
+    check("duplicate address: not used by the kernel", "dadfailed" in state, state)
+    check("and not treated as local by the programs", f"{FIRST}::dead" not in known(), known())
     reach("host", HOST_DEFAULT, f"{FIRST}::dead", 80, "main", ("tcp",))
     reach("c1", C1, f"{FIRST}::dead", 80, "main")
     sh(f"ip -6 addr del {FIRST}::dead/64 dev eth0")
@@ -298,13 +298,13 @@ def link_local():
     server = f"{ROUTER}%eth0"
     case("IP6-04")
     got = until(lambda: ROUTER in sh("resolvectl dns eth0"), True, 20)
-    check("systemd-resolved has the resolver that the router advertised", got, sh("resolvectl dns eth0"))
+    check("systemd-resolved uses the advertised resolver", got, sh("resolvectl dns eth0"))
     for proto in ("udp", "tcp"):
         resolved_by("host", HOST_DEFAULT, server, "example.com", PUBLIC_DNS, "main", proto, SITE[4])
         resolved_by("host by group", HOST_HK, server, "example.com", (CF_DNS[4], CF_DNS[6]), "hk", proto, SITE[4])
     for connected in (True, False):
         qname = unique("example.com"); got = at(HOST_DEFAULT, ask_from, server, qname, connected); seen = asked(qname)
-        check(f"a query to a link-local resolver, {'connected' if connected else 'sendto()'}: answered by the outbound's, and seems to be from the one asked",
+        check(f"query to a link-local resolver, {'connected' if connected else 'sendto()'}: answered through the outbound, with the source address of the resolver queried",
               got == "rcode=0 answers=1 the one asked" and seen and all(e["resolver"] in PUBLIC_DNS for e in seen), (got, seen))
     mine = {ns: sh(f"ip -6 -o addr show dev {dev} scope link | awk '{{print $4}}' | cut -d/ -f1") for ns, dev in (("c1", "vz-nspawn"), ("g", "wlan0"))}
     for who, src, dev, resolvers, out in (("c1", C1, "host0", PUBLIC_DNS, "main"), ("c2", C2, "host0", ("10.2.0.1", "2a07:b944::2:1"), "proton")):
@@ -312,7 +312,7 @@ def link_local():
             resolved_by(who, src, f"{mine['c1']}%{dev}", "example.com", resolvers, out, proto, SITE[4])
         for connected in (True, False):
             got = at(src, ask_from, f"{mine['c1']}%{dev}", unique("example.com"), connected)
-            check(f"{who} asks the bridge's link-local address, {'connected' if connected else 'sendto()'}", got == "rcode=0 answers=1 the one asked", got)
+            check(f"{who} query to the link-local address of the bridge, {'connected' if connected else 'sendto()'}", got == "rcode=0 answers=1 the one asked", got)
 
     case("IP6-05")
     near("host", HOST_DEFAULT, server, 80, "fe80")
@@ -321,21 +321,21 @@ def link_local():
     here = sh("ip -6 -o addr show dev eth0 scope link | awk '{print $4}' | cut -d/ -f1")
     for proto, fn in (("tcp", tcp), ("udp", udp)):
         got = at(("w", None), fn, f"{here}%eth0", 5201)
-        check(f"a neighbour {proto} -> this host's link-local address", got == "pong", got)
+        check(f"neighbour {proto} -> link-local address of this host", got == "pong", got)
         sh(f"nft insert rule inet KILLSWITCH input iifname vz-nspawn {proto} dport 5201 accept")
         got = at(C1, fn, f"{mine['c1']}%host0", 5201)
-        check(f"c1 {proto} -> the bridge's link-local address", got == "pong", got)
+        check(f"c1 {proto} -> link-local address of the bridge", got == "pong", got)
         got = at(C1, fn, f"{mine['c1']}%host0", 34684)
-        check(f"c1 {proto} -> a proxy's port on the bridge's link-local address: nothing", got.startswith("ERR"), got)
+        check(f"c1 {proto} -> proxy port on the link-local address of the bridge: no response", got.startswith("ERR"), got)
     os.kill(child[0], signal.SIGKILL); os.waitpid(child[0], 0); os.close(child[1])
 
     case("IP6-06")
     report = lambda f: l3(f)[1] == 0 and f[54] == 58 and f[62] == 143 and socket.inet_pton(socket.AF_INET6, "ff02::1:2345") in f
     got = heard("w", "eth0", report, lambda: at(HOST_DEFAULT, joins, "ff02::1:2345", "eth0"))
-    check("host joins a group: the listener report is on the link", got, got)
+    check("host joins a group: the listener report is sent", got, got)
     solicited = lambda f: l3(f)[1] == 58 and f[54] == 135
     got = heard("w", "eth0", solicited, lambda: (sh("ip -6 neigh flush dev eth0"), at(HOST_DEFAULT, udp, CN[6], 80)))
-    check("neighbours are still looked for", got, got)
+    check("neighbour discovery still works", got, got)
 
 
 def headers():
@@ -352,21 +352,21 @@ def headers():
     case("IP6-08")
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         for proto in ("tcp", "udp"):
-            for what, dst, first in (("a direct one, by way of one that is not", CN[6], FOREIGN[6]), ("one that is not, by way of a direct one", FOREIGN[6], CN[6])):
+            for what, dst, first in (("direct address, via one that is not", CN[6], FOREIGN[6]), ("proxied address, via a direct one", FOREIGN[6], CN[6])):
                 to = socket.inet_pton(socket.AF_INET6, first)
                 got = heard("w", "eth0", lambda f: l3(f)[1] in (6, 17, 43) and l3(f)[3] == socket.inet_pton(socket.AF_INET6, FOREIGN[6]),
                             lambda: at(src, with_header, dst, 443, proto, RTHDR, by_way_of(first, dst)))
-                check(f"{who} {proto} to {what}: nothing goes direct to the one that is not", not got, got)
+                check(f"{who} {proto} to {what}: nothing is sent direct to the proxied address", not got, got)
 
     case("IP6-09")
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         for size in (1300, 3000, 9000):
             got = at(src, in_fragments, CN[6], 80, size)
-            check(f"{who} udp of {size} bytes, in fragments, direct", f"len={size}" in got and out_of(got).startswith(FIRST), got)
+            check(f"{who} udp of {size} bytes, fragmented, direct", f"len={size}" in got and out_of(got).startswith(FIRST), got)
             rig.world.mark(); got = at(src, in_fragments, FOREIGN[6], 3478, size)
-            check(f"{who} udp of {size} bytes, in fragments, refused", got in ("ERR ECONNREFUSED", "ERR EPERM") and not rig.world.new(), got)
+            check(f"{who} udp of {size} bytes, fragmented, refused", got in ("ERR ECONNREFUSED", "ERR EPERM") and not rig.world.new(), got)
         got = at(src, in_fragments, FOREIGN[6], 80, 1300)
-        check(f"{who} udp of 1300 bytes, in fragments, -> main", via(got, "main", FOREIGN[6], 80) and "len=1300" in got, got)
+        check(f"{who} udp of 1300 bytes, fragmented, -> main", via(got, "main", FOREIGN[6], 80) and "len=1300" in got, got)
 
 
 def reported():
@@ -375,22 +375,22 @@ def reported():
     try:
         for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
             got = at(src, tcp_bulk, VPS[6])
-            check(f"{who} tcp 2 MiB over a link of 1280 behind the router", "sha=MATCH" in got and out_of(got).startswith(FIRST), got[:90])
+            check(f"{who} tcp 2 MiB, path MTU 1280", "sha=MATCH" in got and out_of(got).startswith(FIRST), got[:90])
             sh("ip -6 route flush cache; ip -n c1 -6 route flush cache")
             got = at(src, twice, VPS[6], 80, 1400)
-            check(f"{who} udp of 1400 bytes over it: too big, then in fragments", "len=1400" in got, got)
+            check(f"{who} udp of 1400 bytes, path MTU 1280: EMSGSIZE, then fragmented", "len=1400" in got, got)
             sh("ip -6 route flush cache; ip -n c1 -6 route flush cache")
     finally:
         sh("ip -n w link set xm mtu 1500")
     case("IP6-11")
     got = at(HOST_DEFAULT, too_far, VPS[6], 80, 1)
-    check("host udp with one hop left: the router's word reaches the socket", got.startswith("EHOSTUNREACH origin=3 type=3 by 2a02:db1:"), got)
+    check("host udp with hop limit 1: the error of the router reaches the socket", got.startswith("EHOSTUNREACH origin=3 type=3 by 2a02:db1:"), got)
     got = at(C1, too_far, VPS[6], 80, 1)
-    check("c1 udp with one hop left: this host says so", got.startswith("EHOSTUNREACH origin=3 type=3 by") and rig.gateway["c1"][6] in got, got)
+    check("c1 udp with hop limit 1: error from this host", got.startswith("EHOSTUNREACH origin=3 type=3 by") and rig.gateway["c1"][6] in got, got)
     got = at(C1, too_far, VPS[6], 80, 2)
-    check("c1 udp with two hops left: the next router says so", got.startswith("EHOSTUNREACH origin=3 type=3 by 2a02:db1:"), got)
+    check("c1 udp with hop limit 2: error from the next router", got.startswith("EHOSTUNREACH origin=3 type=3 by 2a02:db1:"), got)
     got = at(HOST_DEFAULT, too_far, FOREIGN[6], 80, 1)
-    check("host udp with one hop left -> main: the proxy is here", via(got, "main", FOREIGN[6], 80), got)
+    check("host udp with hop limit 1 -> main: the proxy is local", via(got, "main", FOREIGN[6], 80), got)
 
 
 def lan():
@@ -402,27 +402,27 @@ def lan():
     for a in more + [""]:
         for proto in ("tcp", "udp"):
             got = at(C2, bound_from, (a, 0), proto, FOREIGN[6], 80)
-            check(f"c2, known by its MAC, {proto} from {a or 'the address it picks'} -> proton", via(got, "proton", FOREIGN[6], 80), got)
+            check(f"c2, matched by MAC, {proto} from {a or 'the default address'} -> proton", via(got, "proton", FOREIGN[6], 80), got)
     case("IP6-13")
     victim = sh("ip -n c2 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")
     mine = sh("ip -n c1 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1"); rig.world.mark()
     at(C1, spoofed6, mine, 20223, FOREIGN[6], 80); at(C1, spoofed6, mine, 20223, CN[6], 80); seen = arrived(lambda seen: len(seen) >= 2)
-    check("what c1 builds itself, from its own address, arrives", len(seen) == 2, seen)
-    for what, claimed in (("an address outside", CN[6]), ("this host's", own(FIRST)[0]), ("one on no interface", "fd77::7")):
+    check("raw packet of c1 with its own address arrives", len(seen) == 2, seen)
+    for what, claimed in (("an external address", CN[6]), ("the address of this host", own(FIRST)[0]), ("an address that is not on any interface", "fd77::7")):
         rig.world.mark()
         got = at(C1, spoofed6, claimed, 20223, FOREIGN[6], 80) + " " + at(C1, spoofed6, claimed, 20223, CN[6], 80)
         time.sleep(0.4); seen = [e for e in rig.world.new() if e.get("dst", "").startswith((FOREIGN[6], CN[6]))]
-        check(f"c1 claims to be {what}: nothing arrives", got == "sent sent" and not seen, (got, seen))
+        check(f"c1 with the source address of {what}: nothing arrives", got == "sent sent" and not seen, (got, seen))
     at(C1, spoofed6, victim, 20224, FOREIGN[6], 80); time.sleep(0.3)
     got = at(C2, bound_from, ("", 20224), "udp", FOREIGN[6], 80)
-    check("c1 claims to be c2: c2's own go where they went", via(got, "proton", FOREIGN[6], 80), got)
+    check("c1 with the source address of c2: traffic of c2 is not affected", via(got, "proton", FOREIGN[6], 80), got)
     linked = sh("ip -n c1 -6 -o addr show host0 scope link | awk '{print $4}' | cut -d/ -f1")
     rig.world.mark(); at(C1, spoofed6, linked, 20225, CN[6], 80); time.sleep(0.4); seen = rig.world.new()
-    check("a link-local source does not leave the link", not seen, seen)
+    check("a link-local source address does not leave the link", not seen, seen)
     here = sh("ip -6 -o addr show vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
     refusals = lambda: int(re.search(r"^rp_filter +(\d+)", sh("bpfroute stat"), re.M).group(1))
     before = refusals(); got = at(C1, spoofed6, here, 20226, own(FIRST)[0], find_relay()); until(refusals, before + 1, 5)
-    check("c1 claims to be this host on the link: refused", got == "sent" and refusals() == before + 1, (got, before, refusals()))
+    check("c1 with the link-local address of this host: rejected", got == "sent" and refusals() == before + 1, (got, before, refusals()))
     for v, dst in (("tcp", tcp), ("udp", udp)):
         got = at(C1, dst, victim, 20299)
         check(f"c1 {v} -> c2 on the same bridge", got == "ERR ECONNREFUSED", got)
@@ -455,14 +455,14 @@ def delegated():
             if n:
                 lends(prefix); sh("networkctl reconfigure eth0")
             got = until(lambda: bool(having(prefix)) and bool(own(FIRST)), True, 60)
-            check(f"the network lends {'a' if not n else 'another'} prefix: c1 has an address of its own in it", got, (having(prefix), sh("ip -6 -o addr show dev vz-nspawn scope global"), sh(f"tail -3 {RUN}/kea.log")))
+            check(f"{'first' if not n else 'second'} delegated prefix: c1 gets an address in it", got, (having(prefix), sh("ip -6 -o addr show dev vz-nspawn scope global"), sh(f"tail -3 {RUN}/kea.log")))
             time.sleep(1); readdress(); rig.gateway = gateways()
-            near("c1, not translated,", C1, CN[6], 80, prefix)
+            near("c1, without NAT,", C1, CN[6], 80, prefix)
             reach("c1", C1, FOREIGN[6], 80, "main"); refused("c1", C1, FOREIGN[6], 3478); reach("c2", C2, FOREIGN[6], 80, "proton")
-            got = at(C1, twice, VPS[6], 80, 3000); check("c1 udp in fragments, direct", "len=3000" in got and out_of(got).startswith(prefix), got)
+            got = at(C1, twice, VPS[6], 80, 3000); check("c1 udp, fragmented, direct", "len=3000" in got and out_of(got).startswith(prefix), got)
             for proto in ("udp", "tcp"):
                 resolved_by("c1", C1, rig.gateway["c1"][6], "example.com", PUBLIC_DNS, "main", proto, SITE[4])
-        check("the programs know this host's address in it", any(a.startswith(lent[1]) for a in known()), known())
+        check("the address of this host in the prefix is known to the programs", any(a.startswith(lent[1]) for a in known()), known())
     finally:
         sh(f"pkill kea-dhcp6; rm -f {drop}; networkctl reload; networkctl reconfigure vz-nspawn")
         for prefix in lent:
@@ -480,12 +480,12 @@ def changes():
     old = own(FIRST)
     advertise([(FIRST, 40, 0), (SECOND, 60, 40)])
     got = until(lambda: len(own(SECOND)) >= 2 and not own(FIRST, "-deprecated"), True, 30)
-    check("the network renumbers: new addresses, the old ones are deprecated", got, sh("ip -6 -o addr show dev eth0 scope global"))
-    within("the programs know old and new", 1, lambda: set(own()) <= known(), True)
+    check("renumbering: new addresses, the old ones are deprecated", got, sh("ip -6 -o addr show dev eth0 scope global"))
+    within("the programs know the old and new addresses", 1, lambda: set(own()) <= known(), True)
     for what, (f, _) in flows.items():
         got = out_of(f.again())
-        check(f"open: {what}: goes on from where it was", got == begun[what], (begun[what], got))
-    near("new: host", HOST_DEFAULT, CN[6], 80, SECOND); near("new: c1", C1, CN[6], 80, SECOND)
+        check(f"existing connection: {what}: not interrupted", got == begun[what], (begun[what], got))
+    near("new connection: host", HOST_DEFAULT, CN[6], 80, SECOND); near("new connection: c1", C1, CN[6], 80, SECOND)
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         reach(f"new: {who}", src, FOREIGN[6], 80, "main")
         refused(who, src, own(SECOND)[0], 34684, prompt=who == "host")
@@ -495,10 +495,10 @@ def changes():
     direct = lambda f: l3(f)[1] in (6, 17) and socket.inet_pton(socket.AF_INET6, FOREIGN[6]) in l3(f)[2:4]
     leaked = heard("w", "eth0", direct, lambda: None)
     got = until(lambda: not own(FIRST), True, 60)
-    within("and the programs have forgotten them", 1, lambda: not known() & set(old), True)
-    check("the old addresses are gone", got, own())
+    within("and are no longer known to the programs", 1, lambda: not known() & set(old), True)
+    check("the old addresses are removed", got, own())
     leaked += heard("w", "eth0", direct, lambda: [f.again() for f, dst in flows.values() if dst == FOREIGN[6]])
-    check("what was open through a proxy: nothing of it is seen on the uplink", not leaked, leaked)
+    check("existing proxied connections: nothing leaves through the uplink", not leaked, leaked)
     for f, _ in flows.values():
         f.close()
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
@@ -507,15 +507,15 @@ def changes():
     case("IP6-16")
     advertise([(SECOND, 60, 40)], router=ROUTER, lifetime=0)
     until(lambda: "default" not in sh("ip -6 route show default"), True, 20)
-    got = sh("ip -6 route show default"); check("the router resigns: no way out by IPv6", not got, got)
+    got = sh("ip -6 route show default"); check("the router withdraws: no IPv6 default route", not got, got)
     refused("host", HOST_DEFAULT, CN[6], 80); refused("c1", C1, CN[6], 80, prompt=False)
-    got = at(HOST_DEFAULT, tcp, FOREIGN[6], 80); check("host tcp -> main, whose server is reached by IPv4, all the same", via(got, "main", FOREIGN[6], 80), got)
-    got = at(HOST_DEFAULT, udp, FOREIGN[6], 80); check("host udp: the kernel has no route and says so", got == "ERR ENETUNREACH", got)
+    got = at(HOST_DEFAULT, tcp, FOREIGN[6], 80); check("host tcp -> main, whose server is reached over IPv4, still works", via(got, "main", FOREIGN[6], 80), got)
+    got = at(HOST_DEFAULT, udp, FOREIGN[6], 80); check("host udp: unreachable error from the kernel", got == "ERR ENETUNREACH", got)
     sh("nft insert rule inet KILLSWITCH input iifname vz-nspawn meta mark 1 accept")
-    reach("c1, let in by the mark,", C1, FOREIGN[6], 80, "main")
+    reach("c1, accepted because of the mark,", C1, FOREIGN[6], 80, "main")
     advertise([(SECOND, 60, 40)], router=OTHER)
     got = until(lambda: OTHER in sh("ip -6 route show default"), True, 20)
-    check("another router takes over", got, sh("ip -6 route show default"))
+    check("another router becomes the default", got, sh("ip -6 route show default"))
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         near(who, src, CN[6], 80, SECOND); reach(who, src, FOREIGN[6], 80, "main")
 
@@ -535,7 +535,7 @@ def alone():
             open(of_client(o), "w").write(text.replace(EXIT[o][4] + "\n", EXIT[o][6] + "\n") if OWN else text.replace(EXIT[o][4], EXIT[o][6]))
             sh(f"systemctl restart {'bpfroute' if OWN else client_of(o)}")
         until(lambda: "10.99" not in sh("ip -4 addr show dev eth0") and bool(own(SECOND)), True, 20); time.sleep(2)
-        check("the uplink has no IPv4", not sh("ip -4 route show default"), sh("ip -4 route show"))
+        check("uplink without IPv4", not sh("ip -4 route show default"), sh("ip -4 route show"))
         for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
             reach(who, src, FOREIGN[6], 80, "main"); near(who, src, CN[6], 80, SECOND)
             got = at(src, tcp, FOREIGN[4], 80)
@@ -543,7 +543,7 @@ def alone():
             refused(who, src, CN[4], 80, prompt=who == "host")
         reach("c1", C1, FOREIGN[4], 80, "main", ("udp",))
         got = at(HOST_DEFAULT, udp, FOREIGN[4], 80)
-        check("host udp to an IPv4 address: the kernel has no route and says so", got == "ERR ENETUNREACH", got)
+        check("host udp to an IPv4 address: unreachable error from the kernel", got == "ERR ENETUNREACH", got)
         for proto in ("udp", "tcp"):
             resolved_by("host by group", HOST_HK, "::1", "example.com", tuple(CF_DNS.values()), "hk", proto, SITE[4])
         resolved_by("c1", C1, rig.gateway["c1"][6], "example.com", PUBLIC_DNS, "main", "tcp", SITE[4])

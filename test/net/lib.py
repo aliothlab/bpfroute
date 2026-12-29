@@ -267,21 +267,21 @@ def while_shut():
     icmp, nd, mld = bytes([8, 0]) + bytes(6), bytes([135, 0]) + bytes(22), bytes([58, 0, 5, 2, 0, 0, 1, 0]) + bytes([143, 0]) + bytes(26)
     for name, wrap, n_tcp, n_udp in (("ipv4", v4, 6, 17), ("ipv6", v6, 6, 17)):
         yield f"{name} tcp syn", wrap(n_tcp, tcp_(0x02)), 0
-        yield f"{name} tcp syn+ack to a caller", wrap(n_tcp, tcp_(0x12)), 1
-        yield f"{name} tcp ack on a connection it answered", wrap(n_tcp, tcp_(0x10)), 1
+        yield f"{name} tcp syn+ack to a client", wrap(n_tcp, tcp_(0x12)), 1
+        yield f"{name} tcp ack on an accepted connection", wrap(n_tcp, tcp_(0x10)), 1
         yield f"{name} udp to a resolver", wrap(n_udp, udp_(53)), 0
         yield f"{name} udp to port 443", wrap(n_udp, udp_(443)), 0
         yield f"{name} gre", wrap(47, bytes(8)), 0
     yield "ipv4 dhcp", v4(17, udp_(67, 68)), 1
     yield "ipv4 udp to port 67 from any other port", v4(17, udp_(67)), 0
     yield "ipv4 ping", v4(1, icmp), 1
-    yield "ipv4 the rest of a fragmented udp datagram", v4(17, b"q" * 8, frag=185), 0
+    yield "ipv4 later fragments of a udp datagram", v4(17, b"q" * 8, frag=185), 0
     yield "ipv6 dhcp", v6(17, udp_(547, 546)), 1
     yield "ipv6 udp to port 547 from any other port", v6(17, udp_(547)), 0
     yield "ipv6 neighbour solicitation", v6(58, nd), 1
     yield "ipv6 multicast listener report", v6(0, mld), 1
-    yield "ipv6 udp behind a hop-by-hop header", v6(0, bytes([17, 0, 1, 4, 0, 0, 0, 0]) + udp_(443)), 0
-    yield "ipv6 udp behind a fragment header", v6(44, bytes([17, 0, 0, 0, 0, 0, 0, 1]) + udp_(443)), 0
+    yield "ipv6 udp after a hop-by-hop header", v6(0, bytes([17, 0, 1, 4, 0, 0, 0, 0]) + udp_(443)), 0
+    yield "ipv6 udp after a fragment header", v6(44, bytes([17, 0, 0, 0, 0, 0, 0, 1]) + udp_(443)), 0
 
 
 def dns_big(server, qname):
@@ -590,7 +590,7 @@ def judge_unreachable(frame, pending, sents, gw):
     v6 = hl == 40; cap = 1232 if v6 else 548
     sent = next((f for f in sents if l3(f)[4][:cap] == quote), None)
     if not sent:
-        return f"unreachable BAD quote of {len(quote)} is none of what was sent"
+        return f"unreachable BAD quote of {len(quote)} matches no packet sent"
     bad = ip_faults(frame, sent, socket.inet_pton(socket.AF_INET6 if v6 else socket.AF_INET, gw), hl + 8 + len(quote))
     if icmp[:2] != (b"\x01\x04" if v6 else b"\x03\x03") or icmp[4:8] != bytes(4): bad.append(f"icmp={icmp[:8].hex()}")
     if pending or csum((pseudo(src, dst, 58, len(icmp)) if v6 else b"") + icmp) != 0xffff: bad.append("sum")
@@ -879,7 +879,7 @@ def refused_or(who, src, dst, port, out):
     seconds."""
     for proto, fn in (("tcp", tcp), ("udp", udp)):
         got = at(src, fn, dst, port)
-        check(f"{who} {proto} {dst}:{port} fails, or -> {out} once that is back", got.startswith("ERR") or got == "closed" or via(got, out, dst, port), got)
+        check(f"{who} {proto} {dst}:{port} fails, or -> {out} once the client is back", got.startswith("ERR") or got == "closed" or via(got, out, dst, port), got)
 
 
 def monitors():
@@ -1068,7 +1068,7 @@ def until(fn, want, seconds):
         by = sys._getframe(1)
         while by.f_back and by.f_code.co_filename == __file__:
             by = by.f_back
-        check(f"waited {seconds} s for nothing, {os.path.basename(by.f_code.co_filename)}:{by.f_lineno}", False, got)
+        check(f"timeout after {seconds} s, {os.path.basename(by.f_code.co_filename)}:{by.f_lineno}", False, got)
     return got
 
 
@@ -1080,8 +1080,8 @@ SLOW = os.environ.get("KSFT_MACHINE_SLOW") == "yes"
 def in_time(what, took, most, least=0):
     late = took > most
     if late and SLOW:
-        print(f"#   late, on a slow machine: {what}", flush=True)
-    check(what, took >= least and (SLOW or not late), f"{took:.2f} s, {most} s at the most")
+        print(f"#   too late, ignored on a slow machine: {what}", flush=True)
+    check(what, took >= least and (SLOW or not late), f"{took:.2f} s, limit {most} s")
 
 
 # The relay waits 5 seconds for a resolver. Its clock has a resolution of one

@@ -28,8 +28,8 @@ try:
     for scope in SCOPES.values():
         os.makedirs(scope[1])
     order = (("direct.slice", SCOPES["direct"], "direct"), ("host", HOST_DEFAULT, "main"),
-             ("proton.slice", SCOPES["proton"], "proton"), ("a slice without a line", SCOPES["hk"], "main"),
-             ("a group without a line", HOST_HK, "main"), ("c1", C1, "main"))
+             ("proton.slice", SCOPES["proton"], "proton"), ("slice without a rule", SCOPES["hk"], "main"),
+             ("group without a rule", HOST_HK, "main"), ("c1", C1, "main"))
     for who, src, out in order:
         if who == "host":
             rig.world.mark()
@@ -45,9 +45,9 @@ try:
     for v in (4, 6):
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             got = at(G, fn, FOREIGN[v], 80)
-            check(f"a device on an interface that is not in lan: {proto} {FOREIGN[v]} fails", got.startswith("ERR"), got)
+            check(f"device on an interface not in lan: {proto} {FOREIGN[v]} fails", got.startswith("ERR"), got)
     leaked = [e for e in rig.world.new() if e.get("src") in HOST.values() and e.get("dst", "").rsplit(":", 1)[0] in FOREIGN.values()]
-    check("nothing for a foreign address left this host directly", not leaked, leaked[:2])
+    check("no direct connection from this host to a foreign address", not leaked, leaked[:2])
 
     at(HOST_DEFAULT, dns, "127.0.0.1", "www.reddit.com"); at(HOST_DEFAULT, dns, "127.0.0.1", "www.reddit.com", 28)
     for v in (4, 6):

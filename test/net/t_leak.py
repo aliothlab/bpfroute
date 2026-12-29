@@ -75,14 +75,14 @@ def one_round(askers, first):
 
 
 def tests_leak(fill=6000, warm=3, rounds=6):
-    section("leak: the same traffic again and again")
+    section("leak: repeated traffic")
     askers = {(src, server): Process(src) for src, server in ((C1, rig.gateway["c1"][4]), (HOST_DEFAULT, "127.0.0.1"))}
     watching = Stream(); watching.read(1); before = sizes(), held()
     for (src, server), asker in askers.items():
         got = int(asker.run(ask_many, server, 0, fill))
-        check(f"{fill} names, more than are kept, are answered", got > fill * 0.95, got)
+        check(f"{fill} names, more than the maximum number of records, are resolved", got > fill * 0.95, got)
     got = sh(f"journalctl -u {rig.daemon} -o cat _PID=$(systemctl show -P MainPID {rig.daemon}) | grep -c failed")
-    check("every answer is recorded", got == "0", got)
+    check("every response is recorded", got == "0", got)
     # the pages of the connection table are allocated on first use, so fill it:
     # 8192 entries for this host and for other hosts each
     for _ in range(5):
@@ -94,13 +94,13 @@ def tests_leak(fill=6000, warm=3, rounds=6):
     case("LEAK-01")
     for who, kb in zip(("the daemon", "the monitor"), zip(*[s[:2] for s in seen])):
         first, last = max(kb[warm:warm + rounds // 2]), max(kb[-(rounds // 2):])
-        check(f"{who} holds no more after {rounds} rounds than after {rounds // 2}", last <= first + 128, kb)
+        check(f"{who} uses no more memory after {rounds} rounds than after {rounds // 2}", last <= first + 128, kb)
     case("LEAK-02")
     for asker in askers.values():
         asker.close()
     watching.s.close()
     left = until(lambda: all(n <= before[0][t] + 5 for t, n in sizes().items()), True, 200)
-    check("three minutes later nothing is left of it in the kernel's tables", left, (before[0], sizes()))
+    check("no entries left in the maps after three minutes", left, (before[0], sizes()))
     if OWN:
         case("LEAK-03"); tunnelled()
 
@@ -124,5 +124,5 @@ def tunnelled(rounds=5):
             if n % rounds == rounds - 1:
                 time.sleep(200); left.append([sum(anonymous(u + " ")) for u in USERS])
     for who, (first, last) in zip(USERS, zip(*left)):
-        check(f"{who}: what is left after {2 * rounds} rounds is no more than after {rounds}, and less than 4 MiB",
+        check(f"{who}: memory after {2 * rounds} rounds is not higher than after {rounds}, and below 4 MiB",
               last <= first + 128 and last < 4096, (first, last))

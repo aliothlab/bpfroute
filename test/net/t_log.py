@@ -58,17 +58,17 @@ def said(what, log, want, exact=(), quiet=0.5, beside=()):
     plain = iter(exact)
     want = [w for part in want for w in ([(l, re.escape(m)) for l, m in next(plain)] if part is None else [part])]
     log.until(lambda got: len(got) >= len(want) and len(log.proxies) >= len(beside)); time.sleep(quiet); got, others = log.both()
-    bad = next((f"line {n}: {g}, not {w}" for n, (g, w) in enumerate(zip(got, want), 1)
+    bad = next((f"line {n}: {g}, expected {w}" for n, (g, w) in enumerate(zip(got, want), 1)
                 if g[0] != w[0] or not re.fullmatch(w[1], g[1])), None)
     if not bad and len(got) != len(want):
-        bad = f"{len(got)} lines, not {len(want)}: {(got[len(want):] or want[len(got):])[0]}"
+        bad = f"{len(got)} lines, expected {len(want)}: {(got[len(want):] or want[len(got):])[0]}"
     if not bad and sorted(others) != sorted(beside):
         bad = f"of shadowsocks: {others}"
     check(what, not bad, bad or f"{len(got)} lines")
 
 
 def tests_log():
-    section("log: what the daemon says of itself")
+    section("log: messages of the daemon")
     log = Journal()
     kept = open(CONF).read()
 
@@ -88,7 +88,7 @@ def tests_log():
     stop(); log.new()
     restart()
     links = len(os.listdir(LINKS))
-    said("the first start, line for line", log,
+    said("first start, all messages", log,
          [begins(), ("info", "load: rejecting outgoing connections until startup is finished"), *config(OUTS),
           ("info", "load: loaded \\d+ programs"), taken(),
           ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None,
@@ -99,7 +99,7 @@ def tests_log():
     case("LOG-03")
     # an LSM link does not support BPF_LINK_UPDATE and is attached again
     restart()
-    said("started again: nothing in the system is changed, nothing says so", log,
+    said("restart: no messages about the system, as nothing changes", log,
          [("info", ENDS), begins(), ("info", "load: recovered links from previous run, programs still attached"),
           *config(OUTS), ("info", "load: loaded \\d+ programs"), taken(), None,
           ("info", f"load: attached {links} links, {links - 1} reused"), ("info", "ready"), PAGE],
@@ -107,7 +107,7 @@ def tests_log():
 
     case("LOG-13")
     stop()
-    said("stopped: what is undone", log,
+    said("stop: changes that are reverted", log,
          [("info", "received SIGINT, shutting down"), ("info", f"load: detached {links} links"), None, ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
          [routing("removed")])
     afresh()
@@ -124,79 +124,79 @@ def tests_log():
                  *routing("removed"), *[(l, m.replace("100: ", "101: ")) for l, m in routing("added")])
     log.until(lambda got: all(w in got for w in (*wants, PAGE))); got = log.new()
     for want in wants:
-        check(f"another configuration: {want[1]}", got.count(want) == 1, got)
+        check(f"changed configuration: {want[1]}", got.count(want) == 1, got)
     open(CONF, "w").write(kept)
     changed(lambda t: re.sub(r"\tmonitor \{.*?\n\t\}\n", "", t, flags=re.S))
     log.until(lambda got: READY in got); time.sleep(1); got = log.new()
     want = [("info", f"load: {LINKS}/{n}: detached") for n in ("cgroup_mkdir", "cgroup_rmdir", "sock_release")]
-    check("and without unit() and monitor: what is no longer needed is named", sorted(g for g in got if "detached" in g[1]) == want, got)
-    check("and no page", not [g for g in got if g[1].startswith("monitor")], got)
+    check("without unit() and monitor: detached programs are listed", sorted(g for g in got if "detached" in g[1]) == want, got)
+    check("no monitor page", not [g for g in got if g[1].startswith("monitor")], got)
     stop(); log.new()
     changed(lambda t: t.replace("not-ready = reject", "")); log.until(lambda got: READY in got); got = log.new()
-    check("without not-ready: it says that", got[1] == ("info", "load: not-ready not configured, outgoing connections not routed until startup is finished"), got[:3])
+    check("without not-ready: logged", got[1] == ("info", "load: not-ready not configured, outgoing connections not routed until startup is finished"), got[:3])
     open(CONF, "w").write(kept); afresh()
 
     case("LOG-05")
     sh("ip link add wg7 type wireguard; ip link add late7 type dummy")
-    said("interfaces that appear", log, [None],
+    said("new interfaces", log, [None],
          [[("info", f"net: wg7: attached as layer 3 uplink"), ("info", f"net: late7: attached as uplink")]])
     sh("ip link set late7 name late8; ip link set late8 up; ip link set late8 down")
-    said("one that is renamed; that it goes up and down is nothing to say", log, [None],
+    said("renamed interface; up and down is not logged", log, [None],
          [[("info", f"net: late8: renamed from late7"), ("info", f"net: late8: attached as uplink")]])
     sh("ip link del late8; ip link del wg7")
-    said("and go", log, [None], [[("info", f"net: late8: removed"), ("info", f"net: wg7: removed")]])
+    said("removed interfaces", log, [None], [[("info", f"net: late8: removed"), ("info", f"net: wg7: removed")]])
     changed(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late7, wg7")); log.until(all_there); log.new()
     sh("ip link add late7 type dummy; ip link add wg7 type wireguard; ip link add vcan7 type vcan")
-    said("in lan: one it can serve and one it cannot; and one of a type it does not know", log, [None],
+    said("in lan: a supported and an unsupported one, and an unknown link type", log, [None],
          [[("info", f"net: late7: attached as LAN interface"),
            ("warning", f"net: wg7: in lan but not an Ethernet device, not routing its traffic"),
            ("info", f"net: wg7: attached as layer 3 uplink"),
            ("info", f"net: vcan7: unsupported link type 280, ignoring")]])
     sh("for i in 1 2 3; do ip link set vcan7 up; ip link set vcan7 down; done")
-    said("which is said once", log, [])
+    said("logged once", log, [])
     sh("ip link del late7; ip link del wg7; ip link del vcan7")
     open(CONF, "w").write(kept); afresh()
 
     case("LOG-06")
     sh("ip rule del priority 900; ip -6 route del local default dev lo table 100")
-    said("a rule and a route that somebody removed", log, [None],
+    said("a rule and a route are deleted externally", log, [None],
          [[routing("was removed, restored", "notice")[0], routing("was removed, restored", "notice")[3]]])
     # wait for a failed attempt before bringing lo up, otherwise nothing is
     # logged. The daemon retries every five seconds.
     sh("ip link set lo down"); log.until(lambda got: any("failed to add" in m for _, m in got)); sh("ip link set lo up")
     until(lambda: all("local default dev lo" in sh(f"ip {v} route show table 100") for v in ("-4", "-6")), True, 20); time.sleep(1)
     got = log.new()
-    check("lo goes down and comes back: what could not be put back is said once, and that it is there again",
+    check("lo goes down and up: failure and recovery are logged once",
           got and all(g in routing("was removed, restored", "notice") + routing("failed to add: Network is down, retrying every 5 s", "warning") for g in got)
           and len(got) == len(set(got)), got)
     routes = [sh(f"ip {v} route show table 100") for v in ("-4", "-6")]
-    check("and the routes are there", all("local default dev lo" in r for r in routes), routes)
+    check("the routes are restored", all("local default dev lo" in r for r in routes), routes)
     time.sleep(31)
     for _ in range(12):
         sh("ip rule del priority 900"); until(lambda: "lookup 100" in sh("ip rule show priority 900"), True, 5)
     again = routing("was removed, restored", "notice")[0]
-    said("somebody removes the rule all the time: three lines", log, [None], [[again] * 3])
-    check("and the rule is there", "lookup 100" in sh("ip rule show priority 900"), "")
+    said("the rule is deleted continuously: three messages", log, [None], [[again] * 3])
+    check("the rule is restored", "lookup 100" in sh("ip rule show priority 900"), "")
     time.sleep(31); sh("ip rule del priority 900")
-    said("later: how many were left out", log, [("notice", re.escape(again[1]) + r", \d similar messages suppressed")])
+    said("later: number of suppressed messages", log, [("notice", re.escape(again[1]) + r", \d similar messages suppressed")])
 
     case("LOG-07")
     sh("ip link add full0 type dummy")
     full = index("full0"); first = ("info", f"net: full0: attached as uplink")
     log.until(lambda got: first in got); held = fill_egress(full); got = log.new()
-    print(f"#   {len(held)} programs hold full0")
-    check("an interface with room for this program", first in got, got)
+    print(f"#   {len(held)} programs attached to full0")
+    check("an interface with room for one program", first in got, got)
     stop(); held += fill_egress(full); log.new()
     restart(); time.sleep(12)
     got = [g for g in log.new() if "full0" in g[1]]
     failing = f"net: full0: failed to attach: Numerical result out of range, retrying every 5 s"
-    check("one that is full: a warning, once, through two more tries", got == [("warning", failing)], got)
+    check("no room: one warning for three attempts", got == [("warning", failing)], got)
     began = time.time()
     for fd in held:
         os.close(fd)
     log.until(lambda got: first in got); got = [g for g in log.new() if "full0" in g[1]]
     check("room again: attached", got == [first], got)
-    in_time("at the next of its tries", log.when.get(first, 0) - began, 6)
+    in_time("at the next attempt", log.when.get(first, 0) - began, 6)
     sh("ip link del full0"); log.until(lambda got: any(m.endswith("removed") for _, m in got)); log.new()
 
     case("LOG-08")
@@ -204,27 +204,27 @@ def tests_log():
     ok = changed(lambda t: t.replace("type = direct", "type = x")); leave()
     number = open(path).read().splitlines().index("\t\ttype = x") + 1
     got = log.new()
-    check("a mistake in the configuration: the last line is an error with its place",
+    check("invalid configuration: the last message is an error with file and line",
           not ok and got[-1] == ("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks"), got[-2:])
     got = sh("bpfroute check 2>&1; echo $?")
-    check("and bpfroute check says the same", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks\n1", got)
+    check("same message from bpfroute check", got == f"bpfroute: config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks\n1", got)
     open(CONF, "w").write(kept)
     stop(); sh(f"mkdir -p {DROP}; printf '[Service]\\nLimitNOFILE=64\\n' > {DROP}/few.conf; systemctl daemon-reload")
     log.new(); ok = restart(); leave(); got = log.new()
-    check("the kernel refuses the programs: the last line is an error",
+    check("programs rejected by the kernel: the last message is an error",
           not ok and got[-1][0] == "err" and got[-1][1].startswith("load: BPF program load failed: "), got[-3:])
     sh(f"rm -r {DROP}; systemctl daemon-reload"); restart(); log.until(all_there); got = log.new()
-    check("started after that: this host still starts nothing, until it is ready",
+    check("started after that: outgoing connections are still rejected until ready",
           got[1] == ("info", "load: still rejecting outgoing connections until startup is finished") and
           ("info", "load: startup finished, accepting outgoing connections") in got, got[:3])
 
     case("LOG-09")
     time.sleep(10); began = time.time()
     sh(f"kill -9 {monitors()[0]}")
-    said("the monitor is killed", log, [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5 s"), PAGE]])
-    in_time("and the page is there again after five seconds", log.when.get(PAGE, 0) - began, 7, least=4)
+    said("monitor killed", log, [None], [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5 s"), PAGE]])
+    in_time("the page is available again after five seconds", log.when.get(PAGE, 0) - began, 7, least=4)
     sh(f"kill -9 {monitors()[0]}")
-    said("and again, soon after", log, [None], [[("err", "monitor: terminated by signal SIGKILL, not restarting")]], quiet=7)
+    said("killed again shortly after", log, [None], [[("err", "monitor: terminated by signal SIGKILL, not restarting")]], quiet=7)
     afresh()
 
     case("LOG-10")
@@ -233,24 +233,24 @@ def tests_log():
     unreachable = [("debug", f"shadowsocks: server main: failed to connect to {FOREIGN[4]}:853: Connection refused")] if OWN else []
 
     def refused_to_phone(want):
-        got = at(PHONE, tcp, "127.0.0.1", 7003, b"\n"); check("a device asks the server for what is refused", "src=" not in got, got)
+        got = at(PHONE, tcp, "127.0.0.1", 7003, b"\n"); check("a device requests a rejected destination", "src=" not in got, got)
         log.until(lambda got: len(log.proxies) >= len(want) + OWN); time.sleep(0.5)
         got, others = log.both()
         first = [o for o in others if o[0] == "notice" and NEW.fullmatch(o[1])]
-        check("the server was started again, so the address of the device is new to it: AD-01, AD-06", len(first) == OWN, others)
+        check("the server was restarted, so the address of the device is logged again: AD-01, AD-06", len(first) == OWN, others)
         return got, [o for o in others if o not in first]
     got = refused_to_phone([])
-    check("without log-level: nothing is said of that", got == ([], []), got)
+    check("without log-level: not logged", got == ([], []), got)
     level("debug"); log.until(all_there); got, others = log.both()
-    check("log-level = debug: those of shadowsocks say no more when they start", sorted(others) == BESIDE, others)
-    check("log-level = debug: every place it attaches to",
+    check("log-level = debug: no additional messages from the Shadowsocks processes at start", sorted(others) == BESIDE, others)
+    check("log-level = debug: every attachment",
           len([g for g in got if g[0] == "debug" and g[1].startswith(f"load: {LINKS}/")]) == len(os.listdir(LINKS)), got)
-    check("and what was there already", [g for g in got if "File exists" in g[1]] == routing("File exists", "debug"), got)
+    check("existing objects", [g for g in got if "File exists" in g[1]] == routing("File exists", "debug"), got)
 
     got = refused_to_phone(unreachable)
-    check("the server has the same level: what it cannot reach", got == ([], unreachable), got)
+    check("the server uses the same level: failed connections", got == ([], unreachable), got)
     got = sh("bpfroute check 2>&1; echo $?")
-    check("and a command says no more than before", got == "0", got)
+    check("commands print no additional messages", got == "0", got)
 
     case("LOG-11")
     rig.relay = find_relay()
@@ -262,31 +262,31 @@ def tests_log():
     for proto in ("udp", "tcp"):
         for qname in ("www.example.com", "refused.example", "www.baidu.com"):
             at(HOST_DEFAULT, dns, FOREIGN[4], qname, 1, proto)
-    said("connections and queries of every kind, at debug level: not a word", log, [])
+    said("all kinds of connections and queries at debug level: no messages", log, [])
     open(CONF, "w").write(kept); afresh()
 
     case("LOG-15")
     level("info"); log.until(all_there); info = log.both()
     restart(); log.until(all_there); again = log.both()
-    check("log-level = info is what there is without it: no debug, all else",
+    check("log-level = info equals the default: no debug messages",
           not [g for g in info[0] + again[0] if g[0] == "debug"] and again[0][:2] == [("info", ENDS), info[0][1]] and again[0][1][1].startswith("bpfroute "), again[0][:3])
     level("warning"); time.sleep(3); got = log.both()
-    check("log-level = warning: only the daemon before it, that it ends", got == ([("info", ENDS)], []), got)
+    check("log-level = warning: only the shutdown message of the previous daemon", got == ([("info", ENDS)], []), got)
     restart()
-    said("started again: not a word, not even before the configuration is read", log, [], quiet=3)
+    said("restart: no messages, not even before parsing the configuration", log, [], quiet=3)
     time.sleep(8); sh(f"kill -9 {monitors()[0]}")
-    said("the monitor is killed: that is said, and not that it is back", log, [None],
+    said("monitor killed: logged, but not the restart", log, [None],
          [[("warning", "monitor: terminated by signal SIGKILL, restarting in 5 s")]], quiet=8)
-    check("it is back", len(monitors()) == 1, monitors())
-    stop(); said("stopped: not a word", log, [])
-    level("err"); said("log-level = err, the first start: not a word", log, [], quiet=3)
+    check("monitor restarted", len(monitors()) == 1, monitors())
+    stop(); said("stop: no messages", log, [])
+    level("err"); said("log-level = err, first start: no messages", log, [], quiet=3)
     ok = changed(lambda t: t.replace("type = direct", "type = x")); leave(); got = log.new()
     number = open(CONF).read().splitlines().index("\t\ttype = x") + 1
-    check("a mistake further down: that, and nothing else",
+    check("error after log-level: only that error",
           not ok and set(got) == {("err", f"config: {CONF}:{number}: unknown type 'x', expected direct, tproxy, shadowsocks")}, got)
     open(CONF, "w").write(kept); ok = level("verbose"); leave(); got = log.new()
     number = open(CONF).read().splitlines().index("\tlog-level = verbose") + 1
-    check("a level that there is not: that is said, and what is said without one",
+    check("invalid level: logged, together with the messages of the default level",
           not ok and got[0][1].startswith("bpfroute ")
           and got[-1] == ("err", f"config: {CONF}:{number}: unknown level 'verbose', expected err, warning, notice, info, debug"), got)
     open(CONF, "w").write(kept); soon(); afresh()
@@ -301,21 +301,21 @@ def tests_log():
         for qname in (ruled, plain):
             at(src, dns, server, qname)
         log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: {plain} and {ruled} share {LEARNED[4]}, queried by {who}")]
-        check(f"two names with one address: which, which address, asked by {who}", got == want, got)
+        check(f"two names with the same address: names, address and client {who}", got == want, got)
     at(C1, dns, server, "a\n<3>b.reddit.com")
     log.until(bool); got = log.new(); want = [("notice", f"dns: domain conflict: a?<3>b.reddit.com and {plain} share {LEARNED[4]}, queried by {mac}")]
-    check("a name that holds the end of a line begins no other", got == want, got)
+    check("a line feed in a name does not start a new line", got == want, got)
     at(C1, dns, server, plain); time.sleep(0.5)
     got = log.new(), int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1)) - was
-    check("the fourth within half a minute is counted and not told", got == ([], 4), got)
+    check("the fourth within 30 seconds is counted but not logged", got == ([], 4), got)
 
     case("LOG-12")
     for command in ("check", "stat", "flush", f"route {FOREIGN[4]}"):
         got = sh(f"bpfroute {command} 2>&1 >/dev/null; echo $?")
-        check(f"bpfroute {command.split()[0]} that succeeds says nothing", got == "0", got)
+        check(f"bpfroute {command.split()[0]}: no output on success", got == "0", got)
     stop()
     got = sh("timeout -s INT 12 bpfroute run 2>&1 >/dev/null").splitlines()
-    check("in a terminal the service says the same, without levels",
+    check("on a terminal: same messages, without levels",
           all(l.startswith(("bpfroute: ", "shadowsocks: server ready: ", "shadowsocks: client ready: ")) for l in got) and "bpfroute: ready" in got
           and "bpfroute: received SIGINT, shutting down" in got and got[-1] == "bpfroute: load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0", got[-6:])
     afresh()
@@ -326,9 +326,9 @@ def tests_log():
     sh(f"systemd-run --wait --collect --expand-environment=no --unit=last-words sh -c 'for i in $(seq 200); do echo \"wrong$i = 1\" | {PROGRAM} -c -; done'; journalctl --sync")
     got = [json.loads(line) for line in sh(f"journalctl -t last-words -t bpfroute -t shadowsocks -t sh -u last-words -o json --after-cursor='{began}'").splitlines()]
     lines = [e["MESSAGE"] for e in got if e["PRIORITY"] == "3"]
-    check("200 times the last line before the end: each is there, in order",
+    check("last message before exit, 200 times: all are in the journal, in order",
           len(got) == len(lines) == 200 and all(re.search(rf"\bwrong{i}\b", l) for i, l in enumerate(lines, 1)), (len(got), lines[:2]))
-    check("and says which process it was", len({e["_PID"] for e in got}) == 200, len({e["_PID"] for e in got}))
+    check("with the PID of the process", len({e["_PID"] for e in got}) == 200, len({e["_PID"] for e in got}))
 
 
 def fill_egress(ifindex):
@@ -353,7 +353,7 @@ def fill_egress(ifindex):
 
 
 def tests_wildcard():
-    section("log: names of lan that end in *")
+    section("log: names in lan ending in *")
     case("LOG-16")
     log, kept = Journal(), open(CONF).read()
     waits = lambda got: [m for l, m in got if l == "info" and "waiting" in m]
@@ -364,16 +364,16 @@ def tests_wildcard():
         log.until(lambda got: PAGE in got and len(log.proxies) >= len(BESIDE)); return log.new()
 
     got = waits(begun(lambda t: t.replace("wlan0, vz-nspawn", "wlan0, vz-nspawn, late*, wg7*, ve-*", 1)))
-    check("none of them is there: each is said once, as it is written", got == [f"net: {n}: not present, waiting for it" for n in ("late*", "wg7*", "ve-*")], got)
+    check("no match: each pattern is logged once", got == [f"net: {n}: not present, waiting for it" for n in ("late*", "wg7*", "ve-*")], got)
     sh("ip link add late7 type dummy; ip link add wg71 type wireguard; ip link add late8 type dummy")
-    said("they appear: what is said is said of the interface", log, [None],
+    said("interfaces are created: messages contain the interface name", log, [None],
          [[("info", f"net: late7: attached as LAN interface"),
            ("warning", f"net: wg71: in lan but not an Ethernet device, not routing its traffic"),
            ("info", f"net: wg71: attached as layer 3 uplink"), ("info", f"net: late8: attached as LAN interface")]])
     sh("for i in 1 2 3; do ip link set late7 up; ip link set wg71 up; ip link set late7 down; ip link set wg71 down; done; ip link property add dev late8 altname ve-late8")
-    said("up and down, and another name beside its own: nothing", log, [])
+    said("up, down and an additional altname: no messages", log, [])
     got = waits(begun(lambda t: t))
-    check("started again: only the one is waited for that no interface has as its name", got == ["net: ve-*: not present, waiting for it"], got)
+    check("restart: only the pattern without a match is logged", got == ["net: ve-*: not present, waiting for it"], got)
     sh("ip link del late8; ip link del wg71; ip link del late7")
-    said("and go", log, [None], [[("info", f"net: {n}: removed") for n in ("late8", "wg71", "late7")]])
+    said("removed interfaces", log, [None], [[("info", f"net: {n}: removed") for n in ("late8", "wg71", "late7")]])
     reconfigured(kept)

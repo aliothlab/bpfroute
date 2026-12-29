@@ -97,7 +97,7 @@ def main():
         try:
             SECTIONS[key]()
         except Exception as e:
-            lib.check(f"the tests of {key} ran to their end", False, repr(e))
+            lib.check(f"tests of {key} completed", False, repr(e))
     return lib.report(time.time() - started)
 
 

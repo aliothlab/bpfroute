@@ -105,20 +105,20 @@ def without_waiting(dst):
 
 
 def tests_socket():
-    section("socket: what a program of this host sees of its own sockets")
+    section("socket: how a program on this host sees its own sockets")
     for v in (4, 6):
         case("SOCK-01")
         got = at(HOST_DEFAULT, with_control, FOREIGN[v], unique("example.com"))
-        check(f"v{v} a query by sendmsg() with a control message on a connected socket", got.startswith("answer"), got)
+        check(f"v{v} query by sendmsg() with a control message on a connected socket", got.startswith("answer"), got)
         case("SOCK-02")
         got = at(HOST_DEFAULT, peer_after_query, FOREIGN[v], FOREIGN[v], unique("example.com"))
-        check(f"v{v} getpeername() after a query to somebody else", got.startswith(f"('{FOREIGN[v]}', 80)"), got)
+        check(f"v{v} getpeername() after a query to another address", got.startswith(f"('{FOREIGN[v]}', 80)"), got)
         case("SOCK-03")
         got = at(HOST_DEFAULT, query_other_query, FOREIGN[v], FOREIGN[v], unique("example.com"))
-        check(f"v{v} ask, speak to another address, ask again", "ERR" not in got and got.count(f"from {FOREIGN[v]}") == 2, got)
+        check(f"v{v} query, datagram to another address, query again", "ERR" not in got and got.count(f"from {FOREIGN[v]}") == 2, got)
         case("SOCK-04")
         got = at(HOST_DEFAULT, two_threads, FOREIGN[v], CN[v], unique("example.com"))
-        check(f"v{v} two threads on one socket: no call fails", got == "{}", got)
+        check(f"v{v} two threads sharing a socket: no call fails", got == "{}", got)
         case("SOCK-05")
         got = at(HOST_DEFAULT, names, FOREIGN[v], 0)
         check(f"v{v} getpeername() of a proxied connection", got.startswith(f"('{FOREIGN[v]}', 80)") and via(got, "main", FOREIGN[v], 80), got)
@@ -126,20 +126,20 @@ def tests_socket():
         check(f"v{v} getpeername() of a direct connection", got.startswith(f"('{CN[v]}', 80)") and via(got, "direct", CN[v], 80), got)
         case("SOCK-06")
         got = at(HOST_DEFAULT, fast_open, FOREIGN[v])
-        check(f"v{v} MSG_FASTOPEN is judged as connect() is", got.startswith(f"('{FOREIGN[v]}', 7)") and EXIT["main"][v] in got, got)
+        check(f"v{v} MSG_FASTOPEN follows the same rules as connect()", got.startswith(f"('{FOREIGN[v]}', 7)") and EXIT["main"][v] in got, got)
         case("SOCK-07")
         for proto in ("tcp", "udp"):
             got = at(HOST_DEFAULT, connected_twice, proto, FOREIGN[v], CN[v]).split(" | ")
-            check(f"v{v} {proto} connected again elsewhere is judged again",
+            check(f"v{v} {proto} socket reconnected to another address is matched again",
                   len(got) == 2 and via(got[0], "main", FOREIGN[v], 80) and via(got[1], "direct", CN[v], 80)
                   and got[0].startswith(FOREIGN[v]) and got[1].startswith(CN[v]), got)
         case("SOCK-08")
         got = at(HOST_DEFAULT, without_waiting, FOREIGN[v])
-        check(f"v{v} connect() that does not wait", got.startswith("EINPROGRESS 0") and via(got, "main", FOREIGN[v], 80), got)
+        check(f"v{v} non-blocking connect()", got.startswith("EINPROGRESS 0") and via(got, "main", FOREIGN[v], 80), got)
 
 
 def tests_uring():
-    section("uring: sockets that io_uring makes, connects and writes to")
+    section("uring: sockets created, connected and written to by io_uring")
     by = {uring.SENDMSG: "SENDMSG", uring.SEND: "SEND", uring.SEND_ZC: "SEND_ZC"}
     for mode in uring.MODES:
         for v in (4, 6):
@@ -150,11 +150,11 @@ def tests_uring():
                     check(f"{mode} {fn.__name__} {dst} -> {out}", via(got, out, dst, 80), got)
             for op, what in by.items():
                 got = at(HOST_DEFAULT, uring.udp_to, mode, FOREIGN[v], 80, op)
-                check(f"{mode} {what} to {FOREIGN[v]} -> main, and the answer is from it", via(got, "main", FOREIGN[v], 80) and got.startswith(f"from={FOREIGN[v]} "), got)
+                check(f"{mode} {what} to {FOREIGN[v]} -> main, response from that address", via(got, "main", FOREIGN[v], 80) and got.startswith(f"from={FOREIGN[v]} "), got)
                 rig.dnslog.mark(); name = unique("example.com")
                 got = at(HOST_DEFAULT, uring.udp_to, mode, FOREIGN[v], 53, op, query(name))
                 seen = {e["resolver"] for e in rig.dnslog.new() if e["name"] == name}
-                check(f"{mode} {what} of a query to {FOREIGN[v]}: a resolver of main is asked", got.startswith(f"from={FOREIGN[v]} ") and seen and seen <= set(PUBLIC_DNS), (got, seen))
+                check(f"{mode} {what} of a query to {FOREIGN[v]}: sent to a resolver of main", got.startswith(f"from={FOREIGN[v]} ") and seen and seen <= set(PUBLIC_DNS), (got, seen))
             case("SOCK-12")
             for port, out in ((443, "hk"), (80, "main")):
                 got = sh(f"{RUN}/probe-proc {os.path.abspath(uring.__file__)} {mode} {FOREIGN[v]} {port}")
@@ -164,9 +164,9 @@ def tests_uring():
         rig.world.mark()
         for mode in uring.MODES:
             for fn in (uring.tcp, uring.udp):
-                got = at(HOST_DEFAULT, fn, mode, FOREIGN[4], 80); check(f"{mode} {fn.__name__} and no proxy: it fails", got.startswith("ERR"), got)
+                got = at(HOST_DEFAULT, fn, mode, FOREIGN[4], 80); check(f"{mode} {fn.__name__} without a proxy: fails", got.startswith("ERR"), got)
         leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
-        check("nothing of it came straight from this host", not leaked, leaked[:2])
+        check("nothing was sent direct", not leaked, leaked[:2])
 
 
 @contextlib.contextmanager
@@ -200,27 +200,27 @@ def to_the_link(dst, dev):
 
 
 def tests_paths():
-    section("paths: segments, shared sockets, errors and path MTU that routers report, addresses that change")
+    section("paths: segmentation, shared sockets, ICMP errors, path MTU and address changes")
     for v in (4, 6):
         case("SOCK-09")
         for dst, out in ((FOREIGN[v], "main"), (CN[v], "direct")):
             got = at(HOST_DEFAULT, in_segments, dst).split(" | ")
-            check(f"v{v} five datagrams in one call -> {out}",
+            check(f"v{v} five datagrams in one call (GSO) -> {out}",
                   len(got) == 5 and all(via(g, out, dst, 80) and "len=1000" in g for g in got), got)
         case("SOCK-10")
         for proto in ("tcp", "udp"):
             got = at(HOST_HK, made_then_joined, "tproxy-proton", proto, FOREIGN[v])
-            check(f"v{v} {proto} socket made in one group, used in another -> as it was made", via(got, "hk", FOREIGN[v], 80), got)
+            check(f"v{v} {proto} socket created in one group and used in another -> outbound of the creator", via(got, "hk", FOREIGN[v], 80), got)
         case("ERR-01")
         for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
             got = at(src, udp, CN[v], 81)
-            check(f"v{v} {who} udp, direct, to a port nobody has: the error of the other end arrives", got == "ERR ECONNREFUSED", got)
+            check(f"v{v} {who} udp, direct, to a closed port: the error of the remote end arrives", got == "ERR ECONNREFUSED", got)
             got = at(src, tcp, CN[v], 81)
-            check(f"v{v} {who} tcp, direct, to a port nobody has", got == "ERR ECONNREFUSED", got)
+            check(f"v{v} {who} tcp, direct, to a closed port", got == "ERR ECONNREFUSED", got)
         case("PMTU-01")
         sh(f"ip -{v} route add {CN[v]} via {PRIVATE[v]} mtu lock 1300")
         got = at(C1, tcp_bulk, CN[v])
-        check(f"v{v} c1 tcp 2 MiB over a narrower path, direct: the router's word of it arrives",
+        check(f"v{v} c1 tcp 2 MiB, direct, lower path MTU: the ICMP error of the router arrives",
               via(got, "direct", CN[v], 9) and "sha=MATCH" in got, got[:80])
         sh(f"ip -{v} route del {CN[v]}; ip -n c1 -{v} route flush cache")
     case("LINK-05")
@@ -233,12 +233,12 @@ def tests_paths():
             os.write(w, str(sum(l3(f)[3] == d for f, out, _ in frames(p) if not out)).encode()); os._exit(0)
         os.close(w); os.read(r, 1); at(HOST_DEFAULT, to_the_link, dst, "eth0")
         got = os.read(r, 9).decode(); os.close(r); os.waitpid(pid, 0)
-        check(f"host udp to {dst}: on the link, as it was sent", int(got) >= 1, got)
+        check(f"host udp to {dst}: sent on the link unchanged", int(got) >= 1, got)
     case("ADDR-01")
     began = time.time()
     sh("ip addr add 192.168.177.1/24 dev vz-nspawn; ip addr add 10.99.0.77/24 dev eth0; ip -6 addr add fd99::77/64 dev eth0 nodad")
     added = {"::ffff:192.168.177.1", "::ffff:10.99.0.77", "fd99::77"}
-    within("three addresses more: the programs know them", 1, lambda: added <= known(), True, began)
+    within("three addresses added: known to the programs", 1, lambda: added <= known(), True, began)
     try:
         for proto in ("udp", "tcp"):
             resolved_by("c1", C1, "192.168.177.1", "example.com", PUBLIC_DNS, "main", proto, SITE[4])
@@ -248,9 +248,9 @@ def tests_paths():
     finally:
         began = time.time()
         sh("ip addr del 192.168.177.1/24 dev vz-nspawn; ip addr del 10.99.0.77/24 dev eth0; ip -6 addr del fd99::77/64 dev eth0")
-    within("the addresses gone again: the programs have forgotten them", 1, lambda: not added & known(), True, began)
+    within("removed: no longer known to the programs", 1, lambda: not added & known(), True, began)
     got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
-    check("and with the addresses gone again: host tcp -> main", via(got, "main", FOREIGN[4], 80), got)
+    check("after that: host tcp -> main", via(got, "main", FOREIGN[4], 80), got)
 
 
 def held_mptcp(dst, r, w):
@@ -267,29 +267,29 @@ def serve_mptcp(port, w):
 
 
 def tests_mptcp():
-    section("mptcp: a socket whose subflows are the kernel's")
+    section("mptcp: subflows are created by the kernel")
     for v in (4, 6):
         case("MPTCP-01")
         got = at(HOST_DEFAULT, names, FOREIGN[v], MPTCP)
-        check(f"v{v} through the proxy, with the peer it asked for", got.startswith(f"('{FOREIGN[v]}', 80)") and via(got, "main", FOREIGN[v], 80), got)
+        check(f"v{v} through the proxy, getpeername() returns the destination", got.startswith(f"('{FOREIGN[v]}', 80)") and via(got, "main", FOREIGN[v], 80), got)
         got = at(HOST_DEFAULT, names, CN[v], MPTCP)
         check(f"v{v} direct", got.startswith(f"('{CN[v]}', 80)") and via(got, "direct", CN[v], 80), got)
         got = at(HOST_HK, names, FOREIGN[v], MPTCP)
-        check(f"v{v} by the group of who made the socket", via(got, "hk", FOREIGN[v], 80), got)
+        check(f"v{v} by the group of the process that created the socket", via(got, "hk", FOREIGN[v], 80), got)
         got = at(C1, names, FOREIGN[v], MPTCP)
         check(f"v{v} from a container", via(got, "main", FOREIGN[v], 80), got)
         rig.world.mark()
         got = at(HOST_DEFAULT, tcp_other, FOREIGN[v], 3478, fam(FOREIGN[v]), MPTCP)
-        check(f"v{v} to a refused port", got.startswith("ERR") and not rig.world.new(), got)
+        check(f"v{v} to a rejected port", got.startswith("ERR") and not rig.world.new(), got)
         case("MPTCP-02")
         st = Stream(); st.read(1)
         r, w = os.pipe()
         child = forked(HOST_DEFAULT, held_mptcp, FOREIGN[v], r)
         rows = st.read(1)
         row = next((e for e in rows if e["t"] == "begin" and e["dst"] == FOREIGN[v] and e["dport"] == 7), None)
-        check(f"v{v} the monitor shows it", bool(row) and not any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
+        check(f"v{v} reported by the monitor", bool(row) and not any(e["t"] == "end" and e["id"] == row["id"] for e in rows), rows[:3])
         os.write(w, b"-"); rows = st.read(1.5, lambda rows: over(rows, row))
-        check(f"v{v} and that it is over once closed", over(rows, row), rows[:3])
+        check(f"v{v} ends when it is closed", over(rows, row), rows[:3])
         os.close(w); os.close(r); os.close(child[1]); os.waitpid(child[0], 0); st.s.close()
     case("MPTCP-03")
     st = Stream(); st.read(1)
@@ -298,9 +298,9 @@ def tests_mptcp():
         for how, protocol in (("tcp", 0), ("mptcp", MPTCP)):
             got = at(PHONE, tcp_other, HOST[v], 5201, fam(HOST[v]), protocol); come = lambda rows: next((e for e in rows if e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5201), None)
             rows = st.read(2, lambda rows: over(rows, come(rows))); row = come(rows)
-            check(f"v{v} a client by {how} of a service that listens by MPTCP: the service is known",
+            check(f"v{v} client over {how} of an MPTCP service: attributed to the service",
                   got == "pong" and bool(row) and bool(row["proc"]) and row["pid"] == pid, (got, pid, rows[:3]))
-            check(f"v{v} and it is over once closed", over(rows, row), rows[:3])
+            check(f"v{v} ends when it is closed", over(rows, row), rows[:3])
     os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); os.close(r); st.s.close()
 
 
@@ -315,7 +315,7 @@ def world_at(port):
 
 
 def tests_ports():
-    section("ports: a remote port with the number of the relay's or a proxy's")
+    section("ports: remote ports equal to those of the relay or a proxy")
     case("PORT-01")
     server = world_at(rig.relay)
     try:
@@ -329,14 +329,14 @@ def tests_ports():
     case("PORT-03")
     for proto in ("udp", "tcp", "mptcp"):
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
-        check(f"somebody who is not root binds the relay's port over {proto}: refused", got.startswith("ERR"), got)
+        check(f"an unprivileged process binds the relay port over {proto}: refused", got.startswith("ERR"), got)
     leave()
     for proto in ("udp", "tcp", "mptcp"):
         got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
-        check(f"nor while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
+        check(f"also while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
     was = rig.relay
     back()
-    check("the relay comes back to its port", rig.relay == was, (was, rig.relay))
+    check("the relay uses its port again", rig.relay == was, (was, rig.relay))
     case("PORT-02")
     server = world_at(34685)
     try:
@@ -374,7 +374,7 @@ def mac(text):
 
 
 def tests_frames():
-    section("frames: packets a LAN host builds itself")
+    section("frames: packets crafted by a LAN device")
     own = mac(sh("ip -n c1 -br link show host0 | awk '{print $3}'")); bridge = mac(sh("ip -br link show vz-nspawn | awk '{print $3}'"))
     addr = {4: sh("ip -n c1 -4 -o addr show host0 | awk '{print $4}' | cut -d/ -f1 | head -1"),
             6: sh("ip -n c1 -6 -o addr show host0 scope global | awk '{print $4}' | cut -d/ -f1 | head -1")}
@@ -392,21 +392,21 @@ def tests_frames():
         plain = udp_frame(own, bridge, addr[v], CN[v], 80)
         case("FRAME-01")
         got = arrives("plain", [plain, udp_frame(own, bridge, addr[v], FOREIGN[v], 80, sport=20601)], 2)
-        check(f"v{v} the frames are good: one goes direct, one through main",
+        check(f"v{v} valid frames: one goes direct, one through main",
               got == sorted([(EXIT["direct"][v], f"{CN[v]}:80"), (EXIT["main"][v], f"{FOREIGN[v]}:80")]), got)
         case("FRAME-02")
         for what, tags in (("802.1Q in 802.1Q", b"\x81\x00\0\0\x81\x00\0\0"), ("802.1Q in 802.1ad", b"\x88\xa8\0\0\x81\x00\0\0"),
-                           ("a VLAN nobody has", b"\x81\x00\0\x05"), ("three tags", b"\x81\x00\0\0" * 3)):
+                           ("unknown VLAN", b"\x81\x00\0\x05"), ("three VLAN tags", b"\x81\x00\0\0" * 3)):
             got = arrives(what, [udp_frame(own, bridge, addr[v], dst, port, tags, sport=20602)
                                  for dst, port in ((FOREIGN[v], 80), (FOREIGN[v], 3478), (CN[v], 80))])
-            check(f"v{v} {what}: nothing gets out", got == [], got)
+            check(f"v{v} {what}: nothing is forwarded", got == [], got)
         got = arrives("priority tag", [udp_frame(own, bridge, addr[v], FOREIGN[v], 80, b"\x81\x00\xe0\0", sport=20603)])
-        check(f"v{v} a priority tag alone is taken off and changes nothing",
+        check(f"v{v} a priority tag alone is removed and has no effect",
               got in ([], [(EXIT["main"][v], f"{FOREIGN[v]}:80")]), got)
     case("FRAME-03")
     got = arrives("options", [udp_frame(own, bridge, addr[6], dst, port, extension=options, sport=20604)
                               for dst, port in ((FOREIGN[6], 80), (CN[6], 80), (FOREIGN[6], 3478))], 2)
-    check("v6 behind a header of options: judged as without it",
+    check("v6 packet with an options header: same result as without it",
           got == sorted([(EXIT["direct"][6], f"{CN[6]}:80"), (EXIT["main"][6], f"{FOREIGN[6]}:80")]), got)
 
 
@@ -444,6 +444,6 @@ def tests_uplinks():
                 leaked = [e for e in rig.world.new() if e.get("src") == back[v]]
                 check(f"{kind}: host {proto} {foreign[v]} -> main", via(got, "main", foreign[v], 80) and not leaked, got)
                 got = wait_for(lambda: at(HOST_DEFAULT, fn, cn[v], 80), 5)
-                check(f"{kind}: host {proto} {cn[v]} leaves through it", f"src={back[v]} dst={cn[v]}:80" in got, got)
+                check(f"{kind}: host {proto} {cn[v]} leaves through this interface", f"src={back[v]} dst={cn[v]}:80" in got, got)
         sh("ip link del up9; ip -n w link del up9")
         time.sleep(0.5)

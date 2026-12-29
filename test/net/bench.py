@@ -74,9 +74,9 @@ def memory(when):
     of = {k: int(sh(f"systemctl show -P {k} bpfroute")) >> 10 for k in ("MemoryCurrent", "MemoryPeak")}
     held = {i for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in OURS for i in p.get("map_ids", [])}
     maps = sum(m["bytes_memlock"] for m in json.loads(sh("bpftool -j map show")) if m["id"] in held) >> 10
-    print(f"{when}: the service {of['MemoryCurrent']} kB, at most {of['MemoryPeak']}; of that its tables {maps} kB, but for the buckets", flush=True)
+    print(f"{when}: service {of['MemoryCurrent']} kB, peak {of['MemoryPeak']}, of which maps {maps} kB without buckets", flush=True)
 
 
-sh("systemctl stop bpfroute; systemctl start bpfroute; sleep 5"); memory("just started")
-at(C1, many, 1000, 0); time.sleep(5); memory("1000 flows of a LAN host more")
+sh("systemctl stop bpfroute; systemctl start bpfroute; sleep 5"); memory("after start")
+at(C1, many, 1000, 0); time.sleep(5); memory("with 1000 LAN flows")
 at(C1, many, 9000, 1000); time.sleep(5); memory("10000")
