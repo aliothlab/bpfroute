@@ -71,7 +71,8 @@ struct key {
 	const char *now;
 };
 
-#define KEY(name, read, type, member) { name, read, offsetof(type, member), NULL }
+#define KEY(name, read, type, member) \
+	{ name, read, offsetof(type, member), NULL }
 /* one that is about more than one member */
 #define KEY_TO_ALL(name, read) { name, read, 0, NULL }
 #define OLD_KEY(name, now) { name, NULL, 0, now }

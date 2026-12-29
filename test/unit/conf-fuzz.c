@@ -103,7 +103,8 @@ int main(int argc, char **argv)
 {
 	static char text[1 << 16], said[4096];
 	char path[] = "/tmp/conf-fuzz.XXXXXX";
-	int i, rounds, status, bad = 0, taken = 0, fd = mkstemp(path), k_fd = mkstemp(key);
+	int i, rounds, status, bad = 0, taken = 0, fd = mkstemp(path),
+			       k_fd = mkstemp(key);
 	bool whole;
 	static struct conf c;
 	struct dirent *e;

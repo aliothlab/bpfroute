@@ -135,11 +135,11 @@ static void test_hints(void)
 	static const __u8 v6[16] = { 0x20, 1, 0x48, 0x60 },
 			  v4[] = { 9, 9, 9, 9 };
 	static const __u8 data[] = {
-		0, 1, 1, 'w', 0,			/* priority, target */
-		0, 1, 0, 3, 2, 'h', '3',		/* alpn */
-		0, 4, 0, 8, 8, 8, 8, 8, 8, 8, 4, 4,	/* ipv4hint */
-		0, 6, 0, 16, 0x20, 1, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		0, 0,					/* ipv6hint */
+		0, 1, 1, 'w', 0, /* priority, target */
+		0, 1, 0, 3,   2,    'h', '3', /* alpn */
+		0, 4, 0, 8,   8,    8,	 8,    8,    8, 8, 4, 4, /* ipv4hint */
+		0, 6, 0, 16,  0x20, 1,	 0x48, 0x60, 0, 0, 0, 0,
+		0, 0, 0, 0,   0,    0,	 0,    0, /* ipv6hint */
 	};
 	struct ip ips[MAX_ANSWERS];
 	size_t n, q, i, cut;

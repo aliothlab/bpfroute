@@ -122,21 +122,28 @@ static void rules(void)
 {
 	static const char no_room[] =
 		"one: failed to start: Resource temporarily unavailable, retrying in 5 s";
-	struct supervised s = { .name = "one", .start = begin, .ended = end,
-				.again = 1, .early = 5 };
+	struct supervised s = { .name = "one",
+				.start = begin,
+				.ended = end,
+				.again = 1,
+				.early = 5 };
 	struct supervised once = { .name = "two", .start = begin, .again = 5 };
 
 	supervise(&s);
 	expect("it runs at once", nstarted == 1 && s.child.pid && !due);
 	die_after(&s, 10000);
-	expect("after ten seconds", due == clock_ms + 1000 && nended == 1 &&
-	       !s.child.pid && level == LOG_WARNING &&
-	       !strcmp(last, "one: terminated by signal SIGKILL, restarting in 1 s"));
+	expect("after ten seconds",
+	       due == clock_ms + 1000 && nended == 1 && !s.child.pid &&
+		       level == LOG_WARNING &&
+		       !strcmp(last,
+			       "one: terminated by signal SIGKILL, restarting in 1 s"));
 	fire();
 	expect("it runs again", nstarted == 2 && s.child.pid);
 	die_after(&s, 9999);
-	expect("a moment before", due == clock_ms + 5000 &&
-	       !strcmp(last, "one: terminated by signal SIGKILL, restarting in 5 s"));
+	expect("a moment before",
+	       due == clock_ms + 5000 &&
+		       !strcmp(last,
+			       "one: terminated by signal SIGKILL, restarting in 5 s"));
 	room = false;
 	fire();
 	expect("no room", due == clock_ms + 5000 && !s.child.pid &&
@@ -148,8 +155,10 @@ static void rules(void)
 
 	supervise(&once);
 	die_after(&once, 9999);
-	expect("that is not started again", !due && level == LOG_ERR &&
-	       !strcmp(last, "two: terminated by signal SIGKILL, not restarting"));
+	expect("that is not started again",
+	       !due && level == LOG_ERR &&
+		       !strcmp(last,
+			       "two: terminated by signal SIGKILL, not restarting"));
 	expect("the other one still runs", s.child.pid && nended == 2);
 	die_after(&s, 10000);
 	expect("and is still heard of", nended == 3 && !s.child.pid);

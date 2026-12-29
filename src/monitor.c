@@ -1097,8 +1097,7 @@ static bool find_name(const struct domain_key *key, uint32_t rule,
  */
 static const char *name_of(const struct flow_event *s)
 {
-	struct domain_key key = { .ip = s->key.daddr,
-				  .who = s->process };
+	struct domain_key key = { .ip = s->key.daddr, .who = s->process };
 	bool device = s->key.ifindex || s->flags & EVENT_DEVICE;
 	static struct asked a;
 

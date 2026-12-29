@@ -25,8 +25,7 @@ struct exit_routing exit_routing(const struct conf_out *o)
 }
 
 /* The interface and the table of an outbound are nothing that its programs know. */
-static bool same_exit(const struct exit_routing *were,
-		      const struct conf_out *o)
+static bool same_exit(const struct exit_routing *were, const struct conf_out *o)
 {
 	const struct exit_routing is = exit_routing(o);
 	__u32 i;

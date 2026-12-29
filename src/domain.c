@@ -53,7 +53,7 @@ static size_t in_common(const char *a, const char *b)
 
 /* names: sorted, turned round; the same one may be there more than once */
 static void pack(struct conf *c, const struct domain_name *names, size_t count,
-			 size_t bytes)
+		 size_t bytes)
 {
 	const char *before = "";
 	size_t len = 0, same, i, n;
