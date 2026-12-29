@@ -211,7 +211,7 @@ shadowsocks-rust 和 sing-box 丢掉超过网卡 MTU 的 UDP 包，所以 9000 �
 
 | 编号 | 情况 | 预期 | 依据 |
 | --- | --- | --- | --- |
-| BR-01 | LAN 主机的流量经我们的客户端出去 | 和“互通”一样的全部内容 | bpfroute 的 README，`type = tproxy` |
+| BR-01 | LAN 主机的流量经我们的客户端出去 | 和“互通”一样的全部内容 | [配置](configuration.md#outbound)，`type = tproxy` |
 | BR-02 | 本机进程的流量 | 同上；目标看到的是远端服务器 | 同上 |
 | BR-03 | 客户端没在运行 | 连接被拒绝，不会直接出去 | 同上 |
 | BR-04 | 客户端重新启动 | 本机和 LAN 主机的 TCP、UDP 都恢复 | 同上 |

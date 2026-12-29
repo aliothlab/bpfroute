@@ -10,8 +10,9 @@ doc/stat.md explains every counter of src/bpf/stats_list.h, in the same order.
 doc/monitor.md has the fields that the tests hold every event against.
 
 doc/architecture.md has every file of the daemon in a layer, and every
-#include is one that the layers allow. README.md has every key of the
-configuration.
+#include is one that the layers allow.
+
+doc/configuration.md has every key of the configuration.
 
 doc/log.md and the source say the same: every line that the program can log
 and every reason that it can give has an example there, with its level, and
@@ -104,9 +105,9 @@ def layering():
 
 
 wrong += layering()
-readme = (root / "README.md").read_text()
+reference = (root / "doc/configuration.md").read_text()
 keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/parse.c").read_text(), re.M)
-wrong += [f"README.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", readme, re.M)]
+wrong += [f"doc/configuration.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", reference, re.M)]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
 
 

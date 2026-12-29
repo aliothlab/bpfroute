@@ -53,7 +53,7 @@
 
 | 要加什么 | 加在哪里 | 还要做什么 | 漏了会怎样 |
 | --- | --- | --- | --- |
-| 一个配置项 | `parse.c` 里所在小节的 `struct key` 表：名字，解析它的函数 | README 里写明 | 没写进 README，`check-plan` 报错。“expected …”的提示由表生成 |
+| 一个配置项 | `parse.c` 里所在小节的 `struct key` 表：名字，解析它的函数 | [configuration.md](configuration.md) 里写明 | 没写进去，`check-plan` 报错。“expected …”的提示由表生成 |
 | 一种条件（`skuid`、`dport` 这一类） | `rule.c` 的 `enum` 和 `kinds[]`：名字，说的是程序、设备、包还是名字，怎样记下一个值 | `maps.h` 的一张表，`fill.c` 填它，`policy.h` 里查它 | 有编号没有那一行，读第一份配置的测试就不过；没有查它，这个条件的网络测试不过 |
 | 一个失败计数 | `src/bpf/stats_list.h` 的一行 `KERNEL_STAT()` 或 `RELAY_STAT()`，只能加在各自的末尾 | [stat.md](stat.md) 一行 | `check-plan` 报错。表的大小固定为 64，加计数不改变钉住的布局 |
 | 一种拒绝的原因 | `src/ss/refusal_list.h` 的一行 `REFUSAL()`：名字，级别，文字 | [log.md](log.md) 一行 | `check-plan` 报错 |
@@ -88,7 +88,7 @@
 
 | 事实 | 源头 | 由它生成 | 由 `check-plan` 比对 |
 | --- | --- | --- | --- |
-| 配置项的名字 | `struct key` 表 | 解析、重复和未知时的提示 | README |
+| 配置项的名字 | `struct key` 表 | 解析、重复和未知时的提示 | [configuration.md](configuration.md) |
 | 计数的名字和说明 | `src/bpf/stats_list.h` | 枚举，`bpfroute stat` 的输出 | [stat.md](stat.md) |
 | 拒绝的原因、级别、文字 | `src/ss/refusal_list.h` | 枚举，日志 | [log.md](log.md) |
 | 日志的级别名 | `log_levels[]` | 两个程序的配置解析 | |
