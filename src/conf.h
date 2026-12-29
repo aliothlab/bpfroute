@@ -28,7 +28,8 @@
  * proxy is this program's own. host: the name of its server, if that is not an
  * address; what it stands for can change while the daemon runs. server: zeros if
  * only the client can find it out. resolver: the outbound whose dns it asks then,
- * and through which, or empty.
+ * and through which, or empty. url: who is asked in the place of dns, by a program
+ * of the platform; only for a server_resolver. resolver is then for the name in it.
  */
 struct conf_out {
 	char name[OUT_NAME];
@@ -48,6 +49,7 @@ struct conf_out {
 	char *key;
 	int ndns;
 	struct endpoint dns[DNS_MAX];
+	char *url;
 	/* a query goes to the resolver that it was sent to */
 	bool original;
 };

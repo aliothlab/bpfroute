@@ -83,7 +83,7 @@ static void came(struct child *c, int status)
 static void __noreturn try(void)
 {
 	const char *why;
-	char key[KEY_TEXT + 1];
+	char key[KEY_TEXT + 1], reason[REASON_MAX];
 	struct server server;
 	sigset_t unblocked;
 	enum trial what;
@@ -96,7 +96,7 @@ static void __noreturn try(void)
 	if (!conf_read_key(server.key, key, &why))
 		die("%s: %s", server.key, why);
 	prog_release();
-	what = trial(&server, key, &ms);
+	what = trial(&server, key, &ms, reason);
 	explicit_bzero(key, sizeof(key));
 	_exit(what);
 }

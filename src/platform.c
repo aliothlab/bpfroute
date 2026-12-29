@@ -23,6 +23,12 @@ bool platform_key_comes(const char *file)
 	return false;
 }
 
+const char *platform_resolver(const char *url)
+{
+	(void)url;
+	return NULL;
+}
+
 /* The marks, the priority and the table are the user's to choose: what else has
  * rules here is not known.
  */

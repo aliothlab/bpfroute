@@ -89,6 +89,29 @@ route {
 
 再把 `proxy` 里的 `server_resolver` 改成 `server-dns`。用的是普通的 DNS 查询（UDP 53，答案太长或没有回应时用 TCP），沿途仍然看得到这个域名。它没有回应时不会改问别的 DNS。`server` 是 IP 地址时不需要解析。
 
+不想让沿途看到，就用加密的 DNS，写一个：
+
+| 写法 | 含义 |
+| --- | --- |
+| `dns = tls://223.5.5.5` | DNS over TLS，默认端口 853，`tls://主机:端口` 换一个 |
+| `dns = https://223.5.5.5/dns-query` | DNS over HTTPS，默认端口 443，路径必须写 |
+
+主机写成域名时，`server-dns` 里再写 `server_resolver`，指定解析这个域名时问谁，只能是用普通 DNS 查询的出站：
+
+```
+	server-dns {
+		type = direct
+		dns  = https://dns.alidns.com/dns-query
+		server_resolver = server-dns-resolver
+	}
+	server-dns-resolver {
+		type = direct
+		dns  = 223.5.5.5
+	}
+```
+
+写成 `server_resolver = direct` 时问当时网络的 DNS。证书按系统信任的根证书和这个主机验证，不对就是失败，不退回不加密的查询。加密的 DNS 只用来解析服务器的域名，不能写在应用使用的出站上。
+
 只有手机上有的：
 
 | 写法 | 含义 |

@@ -21,6 +21,8 @@ extern const char *const list_words[LISTS];
 #define OUT_PROXY "proxy"
 /* what says who is asked for the server, if not those that OUT_DIRECT asks */
 #define OUT_RESOLVER "server-dns"
+/* and who for the name of that one, if it has one */
+#define OUT_BOOTSTRAP "server-dns-resolver"
 
 /* What kind of rule this is: RULE_* of bpf/android.h. set: that of an app_set,
  * if this is of it and of nothing else, or -1.
@@ -79,8 +81,11 @@ struct common {
 struct server {
 	char host[256];
 	char port[8];
-	/* who is asked where it is; empty: those of the network */
-	char dns[INET6_ADDRSTRLEN];
+	/* who is asked where it is, an address or as platform_resolver() has
+	 * it; then who is asked where that one is; empty: those of the network
+	 */
+	char dns[256];
+	char dns_resolver[INET6_ADDRSTRLEN];
 	const char *key; /* the path of its file */
 };
 

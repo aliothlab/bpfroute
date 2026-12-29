@@ -35,6 +35,11 @@ bool platform_owns_key(__u32 uid);
  */
 bool platform_key_comes(const char *file);
 
+/* Whom a program of this system can ask besides an address, for a server_resolver.
+ * Returns the host in it, or NULL if this is no such thing.
+ */
+const char *platform_resolver(const char *url);
+
 /* before the file is read */
 void platform_defaults(struct conf *c);
 

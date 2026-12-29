@@ -50,7 +50,10 @@ static void show_line(const char *s)
 		for (m = n; m && strchr(".:", s[m - 1]); m--)
 			;
 		port = memrchr(s, ':', m);
-		if (is_address(s, m)) {
+		if (!strncmp(s + n, "//", 2)) {
+			printf("<resolver>");
+			m = strcspn(s, " ,;\n");
+		} else if (is_address(s, m)) {
 			printf("<address>");
 		} else if (port && is_address(s, port - s)) {
 			printf("<address>");

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* An Android phone: see src/platform.h. */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "address.h"
+#include "lex.h"
 #include "platform.h"
+#include "value.h"
 #include "bpf/android.h"
 
 const struct missing missing[] = {
@@ -25,7 +30,7 @@ const struct missing missing[] = {
 	{ "condition", "inbound" },
 	{ "condition", "smac" },
 	{ "condition", "saddr" },
-	/* resolve.c asks for the servers, and says it in the file for hosts(5)
+	/* resolver/ asks for the servers, and says it in the file for hosts(5)
 	 */
 	{ "client", "resolver" },
 	{},
@@ -54,6 +59,46 @@ bool platform_owns_key(__u32 uid)
 bool platform_key_comes(const char *file)
 {
 	return !strcmp(file, APP_KEY) && access(file, F_OK);
+}
+
+/* resolver/ asks these: tls://HOST[:PORT] as RFC 7858 has it, and
+ * https://HOST[:PORT]/PATH as RFC 8484.
+ */
+const char *platform_resolver(const char *url)
+{
+	static char host[WORD_MAX], name[WORD_MAX];
+	const bool tls = !strncmp(url, "tls://", 6);
+	const char *at = url + (tls ? 6 : 8), *end;
+	struct ip ip;
+	char *rest;
+	long port;
+
+	if (!tls && strncmp(url, "https://", 8))
+		return NULL;
+	end = *at == '[' ? strchr(at, ']') : at + strcspn(at, ":/");
+	if (!end || end - at >= WORD_MAX)
+		return NULL;
+	snprintf(host, sizeof(host), "%.*s", (int)(end - at), at);
+	if (*at == '[') {
+		memmove(host, host + 1, strlen(host));
+		if (!ip_parse(host, &ip) || is_v4(&ip))
+			return NULL;
+		end++;
+	} else if (strchr(host, ':') ||
+		   (!ip_parse(host, &ip) && !parse_domain(host, name))) {
+		return NULL;
+	}
+	if (*end == ':') {
+		port = strtol(end + 1, &rest, 10);
+		if (end[1] < '1' || end[1] > '9' || port > 65535)
+			return NULL;
+		end = rest;
+	}
+	/* a file cannot have the others in a word */
+	return *end == (tls ? '\0' : '/') &&
+			       !end[strcspn(end, " \t\r\n{}(),=#&|>\"\\")] ?
+		       host :
+		       NULL;
 }
 
 /* What else has rules here is known, so these are not for the user to choose.

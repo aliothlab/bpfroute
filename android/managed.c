@@ -15,6 +15,7 @@
 #include "conf.h"
 #include "lex.h"
 #include "managed.h"
+#include "platform.h"
 #include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
@@ -259,21 +260,22 @@ bool managed_default_proxy(const struct conf *c)
 	return last < OUT_MAX && c->outs[last].shadowsocks;
 }
 
-static int resolver_of(const struct conf *c)
+/* Who is asked for the name in this one, or -1. */
+static int resolver_of(const struct conf *c, int out)
 {
-	const int server = managed_server(c);
-
-	return server < 0 ? -1 : conf_find_out(c, c->outs[server].resolver);
+	return out < 0 ? -1 : conf_find_out(c, c->outs[out].resolver);
 }
 
 /* What goes past the proxy goes by this one. -1: there are others besides. */
 static int direct_of(const struct conf *c)
 {
-	const int server = managed_server(c), resolver = resolver_of(c);
+	const int server = managed_server(c), resolver = resolver_of(c, server),
+		  bootstrap = resolver_of(c, resolver);
 	int i, found = -1;
 
 	for (i = 0; i < c->nouts; i++) {
-		if (i == server || (i == resolver && c->nouts > 2))
+		if (i == server || (i == resolver && c->nouts > 2) ||
+		    (i == bootstrap && c->nouts > 3))
 			continue;
 		if (found >= 0)
 			return -1;
@@ -285,13 +287,19 @@ static int direct_of(const struct conf *c)
 void managed_says(const struct conf *c, struct server *server)
 {
 	const struct conf_out *o = &c->outs[managed_server(c)];
-	const int i = o->host ? resolver_of(c) : -1;
+	const int i = o->host ? resolver_of(c, managed_server(c)) : -1,
+		  j = resolver_of(c, i);
 
 	*server = (struct server){ .key = o->key };
 	snprintf(server->host, sizeof(server->host), "%s",
 		 o->host ?: ip_str(&o->server.ip));
 	snprintf(server->port, sizeof(server->port), "%u",
 		 ntohs(o->server.port));
+	if (i >= 0 && c->outs[i].url)
+		strscpy(server->dns, c->outs[i].url, sizeof(server->dns));
+	if (j >= 0 && c->outs[j].ndns)
+		strscpy(server->dns_resolver, ip_str(&c->outs[j].dns[0].ip),
+			sizeof(server->dns_resolver));
 	if (i >= 0 && c->outs[i].ndns)
 		strscpy(server->dns, ip_str(&c->outs[i].dns[0].ip),
 			sizeof(server->dns));
@@ -405,11 +413,26 @@ static bool needs_resolver(const struct server *server,
 	return *server->dns || (d && !d->original);
 }
 
-static void put_resolver(FILE *f, const struct server *server)
+/* With who is asked for its own name, if that is one. */
+static void put_resolver(FILE *f, const struct server *server,
+			 const struct conf_out *d)
 {
-	fprintf(f,
-		"\t" OUT_RESOLVER " {\n\t\ttype = direct\n\t\tdns = %s\n\t}\n",
+	const char *host = platform_resolver(server->dns);
+	const bool named = host && !ip_parse(host, &(struct ip){}),
+		   other = *server->dns_resolver || (d && !d->original);
+
+	fprintf(f, "\t" OUT_RESOLVER " {\n\t\ttype = direct\n\t\tdns = %s\n",
 		*server->dns ? server->dns : "original");
+	if (named)
+		fprintf(f, "\t\tserver_resolver = %s\n",
+			other ? OUT_BOOTSTRAP : OUT_DIRECT);
+	fputs("\t}\n", f);
+	if (named && other)
+		fprintf(f,
+			"\t" OUT_BOOTSTRAP
+			" {\n\t\ttype = direct\n\t\tdns = %s\n\t}\n",
+			*server->dns_resolver ? server->dns_resolver :
+						"original");
 }
 
 char *managed_new(const struct conf *was, const struct server *server,
@@ -448,7 +471,7 @@ char *managed_new(const struct conf *was, const struct server *server,
 	put_resolvers(f, p, common->dns);
 	fputs("\t}\n", f);
 	if (needs_resolver(server, d))
-		put_resolver(f, server);
+		put_resolver(f, server, d);
 	fputs("}\n\nset {\n", f);
 	if (common->lan) {
 		fputs("\tipset lan { " LAN, f);
@@ -544,24 +567,37 @@ static char *put(char *text, const char *section, const char *block,
 	return with;
 }
 
-/* The block OUT_RESOLVER as this server needs it, or none. */
-static char *with_resolver(char *text, const struct server *server, bool needed)
+/* What stands before an outbound and what follows it. Without it, before and
+ * after the end of the last one.
+ */
+static void without_block(char *text, const char *block, size_t *from)
 {
-	const char *end = NULL, *at;
+	const char *end = NULL, *at = find_block(text, "outbound", block, &end);
+
+	/* with what stands before it in its line */
+	while (at > text && at[-1] != '\n')
+		at--;
+	*from = at - text;
+	if (end)
+		memmove(text + *from, end, strlen(end) + 1);
+}
+
+/* The blocks that say who is asked as this server needs them, or none. */
+static char *with_resolver(char *text, const struct server *server,
+			   const struct conf_out *d)
+{
 	char *with = NULL;
-	size_t size;
+	size_t size, from;
 	FILE *f = open_memstream(&with, &size);
 
 	if (!f)
 		die("out of memory");
-	at = find_block(text, "outbound", OUT_RESOLVER, &end);
-	/* with what stands before it in its line */
-	while (at > text && at[-1] != '\n')
-		at--;
-	fwrite(text, 1, at - text, f);
-	if (needed)
-		put_resolver(f, server);
-	fputs(end ?: at, f);
+	without_block(text, OUT_BOOTSTRAP, &from);
+	without_block(text, OUT_RESOLVER, &from);
+	fwrite(text, 1, from, f);
+	if (needs_resolver(server, d))
+		put_resolver(f, server, d);
+	fputs(text + from, f);
 	if (fclose(f))
 		die("out of memory");
 	free(text);
@@ -571,13 +607,14 @@ static char *with_resolver(char *text, const struct server *server, bool needed)
 char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy)
 {
+	const struct conf_out *d;
 	char *host = NULL;
 	bool needed;
 
 	if (server) {
-		needed = needs_resolver(server,
-					&c->outs[conf_find_out(c, OUT_DIRECT)]);
-		text = with_resolver(text, server, needed);
+		d = &c->outs[conf_find_out(c, OUT_DIRECT)];
+		needed = needs_resolver(server, d);
+		text = with_resolver(text, server, d);
 		if (find(text, "outbound", OUT_PROXY, "server_resolver"))
 			text = put(text, "outbound", OUT_PROXY,
 				   "server_resolver",

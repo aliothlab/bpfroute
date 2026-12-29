@@ -820,7 +820,8 @@ static void add_client_rule(void)
 	int out;
 
 	for (out = 0; out < into->nouts &&
-		      (into->outs[out].port || into->outs[out].oifname[0]);
+		      (into->outs[out].port || into->outs[out].oifname[0] ||
+		       into->outs[out].url);
 	     out++)
 		;
 	if (out == into->nouts)
@@ -885,6 +886,10 @@ static __u8 target(bool dns)
 		i = conf_find_out(into, lex.word);
 		if (i < 0)
 			lex_fail("unknown outbound '%s'", lex.word);
+		if (into->outs[i].url)
+			lex_fail(
+				"outbound %s: dns = %s is for a server_resolver alone",
+				lex.word, into->outs[i].url);
 		into->outs[i].used = true;
 		out = i;
 	}

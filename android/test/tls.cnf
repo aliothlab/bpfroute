@@ -1,0 +1,15 @@
+# of the test alone: see ../Makefile, and OWN in world.py
+[req]
+distinguished_name = name
+default_bits = 2048
+default_days = 3650
+encrypt_key = no
+prompt = no
+[name]
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign
+[resolver]
+basicConstraints = critical, CA:FALSE
+subjectAltName = DNS:dns.example, IP:203.0.113.53, IP:2001:db8:113::53
+extendedKeyUsage = serverAuth

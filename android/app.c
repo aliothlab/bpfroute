@@ -28,6 +28,7 @@
 #include "managed.h"
 #include "note.h"
 #include "parse.h"
+#include "platform.h"
 #include "remove.h"
 #include "replace.h"
 #include "rules.h"
@@ -86,6 +87,8 @@ static const struct {
 
 /* What is at fault if the program ends from here on. */
 static enum failure blame;
+/* more about it, or empty */
+static char reason[REASON_MAX];
 static pid_t self;
 /* What the user wants is written before it is known that it can be. */
 static struct {
@@ -100,9 +103,13 @@ static void say_failure(void)
 		return;
 	if (wanted.open && service_wanted() == wanted.want)
 		service_want(wanted.was);
-	if (blame < ARRAY_SIZE(failures))
-		printf("{\"t\":\"error\",\"code\":\"%s\",\"message\":\"%s\"}\n",
-		       failures[blame].word, failures[blame].text);
+	if (blame >= ARRAY_SIZE(failures))
+		return;
+	printf("{\"t\":\"error\",\"code\":\"%s\",\"message\":\"%s\"",
+	       failures[blame].word, failures[blame].text);
+	if (*reason)
+		printf(",\"reason\":\"%s\"", reason);
+	puts("}");
 }
 
 static void __noreturn fail_with(enum failure why)
@@ -537,6 +544,21 @@ static void read_dns(const char *value, char dns[INET6_ADDRSTRLEN])
 	strscpy(dns, ip_str(&ip), INET6_ADDRSTRLEN);
 }
 
+/* The same, or one that is asked by TLS or HTTPS. */
+static void read_resolver(const char *value, char *dns, size_t size)
+{
+	const char *host = platform_resolver(value);
+	struct ip ip;
+
+	if (!host) {
+		read_dns(value, dns);
+		return;
+	}
+	if (strlen(value) >= size || (ip_parse(host, &ip) && !one_host(&ip)))
+		fail_with(SYNTAX);
+	strscpy(dns, value, size);
+}
+
 /* What is not said stays as it is. */
 static void set_options(void)
 {
@@ -577,17 +599,17 @@ static void show_server(void)
 
 	fputs("{\"t\":\"server\",\"host\":", stdout);
 	if (!server_now()) {
-		puts("null,\"dns\":null}");
+		puts("null,\"dns\":null,\"dns-resolver\":null}");
 		return;
 	}
 	managed_says(&now, &server);
 	app_string(server.host);
 	printf(",\"port\":%s,\"method\":\"2022-blake3-aes-256-gcm\",\"key\":\"%s\",\"dns\":",
 	       server.port, strcmp(server.key, APP_KEY) ? "module" : "app");
-	if (*server.dns)
-		printf("\"%s\"}\n", server.dns);
-	else
-		puts("null}");
+	app_string(*server.dns ? server.dns : NULL);
+	fputs(",\"dns-resolver\":", stdout);
+	app_string(*server.dns_resolver ? server.dns_resolver : NULL);
+	puts("}");
 }
 
 /* What the user has typed. The name or the address stands in the configuration
@@ -595,8 +617,8 @@ static void show_server(void)
  */
 static void read_server(struct server *server, char key[KEY_TEXT + 1])
 {
+	const char *word, *host;
 	char name[256];
-	const char *word;
 	struct ip ip;
 	__u16 port;
 	char *value, *end;
@@ -616,7 +638,10 @@ static void read_server(struct server *server, char key[KEY_TEXT + 1])
 				fail_with(SYNTAX);
 			sprintf(server->port, "%u", port);
 		} else if (!strcmp(word, "dns") && !*server->dns) {
-			read_dns(value, server->dns);
+			read_resolver(value, server->dns, sizeof(server->dns));
+		} else if (!strcmp(word, "dns-resolver") &&
+			   !*server->dns_resolver) {
+			read_dns(value, server->dns_resolver);
 		} else if (!strcmp(word, "key") && !*key &&
 			   conf_good_key(value)) {
 			strscpy(key, value, KEY_TEXT + 1);
@@ -628,6 +653,9 @@ static void read_server(struct server *server, char key[KEY_TEXT + 1])
 		fail_with(SYNTAX);
 	if (ip_parse(server->host, &ip))
 		*server->dns = '\0';
+	host = platform_resolver(server->dns);
+	if (!host || ip_parse(host, &ip))
+		*server->dns_resolver = '\0';
 }
 
 #define KEY_NEW APP_KEY ".new"
@@ -755,7 +783,7 @@ static void test_server(void)
 	int ms;
 
 	read_server(&server, key);
-	came = trial(&server, key, &ms);
+	came = trial(&server, key, &ms, reason);
 	explicit_bzero(key, sizeof(key));
 	if (came != TRIAL_OK)
 		fail_with(UNRESOLVED + (came - TRIAL_UNRESOLVED));

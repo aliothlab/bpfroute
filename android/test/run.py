@@ -1897,6 +1897,13 @@ def lines_of(*lines, end=True):
     return "".join(l + "\n" for l in lines + (("end",) if end else ()))
 
 
+def trusted():
+    """As the module of Android that has them: the names are hashes of the subject."""
+    roots = "/apex/com.android.conscrypt/cacerts"
+    os.makedirs(roots, exist_ok=True)
+    shutil.copy("/test/ca.pem", roots + "/00000000.0")
+
+
 def server_is(host="ss.example", port=8443, key=KEY, *more, dns=None):
     return lines_of(f"host {host}", f"port {port}", *([] if dns is None else [f"dns {dns}"]), f"key {key}", *more)
 
@@ -1970,7 +1977,7 @@ def first_time():
     app_there()
     s = state()
     ok("G1", "without a server it is off and knows nothing else", [s[k] for k in ("t", "v", "module", "run", "net", "server", "key", "since")] == ["state", 1, "ok", "off", None, None, None, None], s)
-    ok("G1", "there is no server to show, no rule and no app", asked("server") == (0, [{"t": "server", "host": None, "dns": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
+    ok("G1", "there is no server to show, no rule and no app", asked("server") == (0, [{"t": "server", "host": None, "dns": None, "dns-resolver": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
        and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": []}]))
     ok("G1", "it cannot start", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(asked("server", "adopt")) == "no-server")
     ok("G1", "and nothing is written", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
@@ -1986,7 +1993,7 @@ def first_time():
     ok("G1", "its key is a file of the app's, for it alone", open(APP_KEY).read() == KEY + "\n" and (st.st_uid, st.st_gid, st.st_mode & 0o777) == (APP_UID, APP_UID, 0o600) and os.getxattr(APP_KEY, "security.selinux") == LABEL, st)
     text = open(HOME + "/bpfroute.conf").read()
     ok("G1", "and stands nowhere else", KEY not in text and not [n for n in os.listdir(HOME) if n != "run" and n != "vps.key" and KEY in open(HOME + "/" + n).read()] and not os.path.exists(APP_KEY + ".new"), text)
-    ok("G1", "it is shown", asked("server")[1] == [{"t": "server", "host": "ss.example", "port": 8443, "method": "2022-blake3-aes-256-gcm", "key": "app", "dns": None}], asked("server"))
+    ok("G1", "it is shown", asked("server")[1] == [{"t": "server", "host": "ss.example", "port": 8443, "method": "2022-blake3-aes-256-gcm", "key": "app", "dns": None, "dns-resolver": None}], asked("server"))
     ok("G1", "and the apps are where they were, no other one is there", asked("routes")[1][0] == got and not os.path.exists(HOME + "/default"), asked("routes"))
     s = state()
     ok("G1", "it is off, and has its key", (s["run"], s["key"]) == ("off", "ok"), s)
@@ -2463,6 +2470,7 @@ def who_knows_the_names():
     r = put(f"proxy-dns {OWN[6]}")
     now = open(HOME + "/bpfroute.conf").read()
     ok("G16", "another one: only it is changed in the file", r == (0, []) and shown() == OWN[6] and now == text.replace(f"		dns = {OWN[4]}\n", f"		dns = {OWN[6]}\n"), (r, now))
+    usable()
     heard()
     r = query(PROXIED, "web.example", net=UP)
     what = [l for l in heard() if "web.example" in l]
@@ -2511,6 +2519,11 @@ def who_knows_the_server():
     r = asked("server", "test", input=by("ss.example"))
     os.unlink("/run/first_mute")
     ok("G15", "the first one of the network does not answer: the second is waited for", code(r) is None, r)
+    open("/run/slow_netd", "w").close()
+    began = time.monotonic()
+    r = asked("server", "test", input=by("ss.example"))
+    os.unlink("/run/slow_netd")
+    ok("G15", "nobody of the network answers for long: it is given up in time", code(r) == "unresolved" and time.monotonic() - began < 9, (r, time.monotonic() - began))
     for f in (4, 6):
         heard()
         r = asked("server", "test", input=by("private.example", OWN[f]))
@@ -2577,6 +2590,124 @@ def who_knows_the_server():
     r = asked("server", "set", input=by("ss.example"))
     now = open(HOME + "/bpfroute.conf").read()
     ok("G15", "the network is asked where that is wanted, whoever else is asked for what is direct", r == (0, []) and "	server-dns {\n		type = direct\n		dns = original\n	}\n" in now and shown()["dns"] is None and usable(), (r, now))
+
+
+@case("G17")
+def asked_by_tls():
+    """Who is named can also be asked by TLS or HTTPS, and somebody else for its name."""
+    ok("G17", "it runs", managed())
+    text = lambda: open(HOME + "/bpfroute.conf").read()
+    was = text()
+    shown = lambda: [asked("server")[1][0][k] for k in ("dns", "dns-resolver")]
+
+    def by(dns, knows=None, name="private.example"):
+        more = [f"dns-resolver {knows}"] if knows else []
+        return lines_of(f"host {name}", "port 8443", f"dns {dns}", *more, f"key {KEY}")
+
+    def blocks(dns, resolver=None, knows=None):
+        b = f"	server-dns {{\n		type = direct\n		dns = {dns}\n" + (f"		server_resolver = {resolver}\n" if resolver else "") + "	}\n"
+        return b + (f"	server-dns-resolver {{\n		type = direct\n		dns = {knows}\n	}}\n" if knows else "")
+
+    for dns in ("tls://", "tls:///", "tls://dns.example/", "tls://dns.example/x", "tls://dns.example:0", "tls://dns.example:65536", "tls://dns.example:", "tls://dns.example:853x",
+                "tls://127.0.0.1", "tls://[::1]", "tls://::1", "tls://[1.1.1.1]", "tls://[fe80::1]", "tls://a b", "tls://-.!", "https://dns.example", "https://dns.example:443", "https:///dns-query",
+                "https://224.0.0.1/dns-query", "https://dns.example/a=b", "https://dns.example/{?dns}", "https://dns.example/a#b", "https://dns.example/a->b", "http://dns.example/dns-query",
+                "quic://dns.example", "HTTPS://dns.example/dns-query", "https://me@dns.example/dns-query", "https://" + "a" * 60 + ".example/" + "a" * 200):
+        r = asked("server", "set", input=by(dns))
+        ok("G17", f"{dns[:40]} is refused", code(r) == "syntax", r)
+    for knows in ("dns.example", OWN[4] + ":53", "127.0.0.1", "tls://" + OWN[4]):
+        r = asked("server", "set", input=by("tls://dns.example", knows))
+        ok("G17", f"{knows} is not who is asked for a name", code(r) == "syntax", r)
+    ok("G17", "nothing has changed", text() == was)
+
+    for dns, knows, want in (
+            (f"tls://{OWN[4]}", None, blocks(f"tls://{OWN[4]}")),
+            (f"https://[{OWN[6]}]:8443/dns-query", None, blocks(f"https://[{OWN[6]}]:8443/dns-query")),
+            ("tls://dns.example:8853", None, blocks("tls://dns.example:8853", "direct")),
+            ("https://dns.example/dns-query", OWN[4], blocks("https://dns.example/dns-query", "server-dns-resolver", OWN[4])),
+            ("https://dns.example/dns-query", OWN[6], blocks("https://dns.example/dns-query", "server-dns-resolver", OWN[6]))):
+        r = asked("server", "set", input=by(dns, knows))
+        now = text()
+        ok("G17", f"{dns}, {knows}: it stands so in the file, and nowhere else", r == (0, []) and now.count("server-dns {") == 1 and now.replace(want, "").replace("private.example", "ss.example").replace("server_resolver = server-dns", "server_resolver = direct").replace(f"port = {port_in(now)}", "") == was.replace(f"port = {port_in(was)}", ""), (r, now))
+        ok("G17", "it is shown", shown() == [dns, knows], shown())
+        ok("G17", "it stays when something else changes", routes("direct com.tencent.mm@0") == (0, []) and asked("server", "adopt") == (0, []) and shown() == [dns, knows] and want in text(), text())
+        ok("G17", "it is not in the log that is shown", not any(l in bpfroute("log")[1] for l in ("dns.example", OWN[4], OWN[6])))
+    r = asked("server", "set", input=by(f"tls://{OWN[4]}", OWN[6]))
+    ok("G17", "with an address nobody is asked for a name", r == (0, []) and shown() == [f"tls://{OWN[4]}", None], (r, shown()))
+    r = asked("server", "set", input=by("https://dns.example/dns-query", OWN[4], name="ss.example"))
+    text_direct = text().replace("		dns = original\n", f"		dns = {PUBLIC}\n")
+    write(HOME + "/bpfroute.conf", text_direct)
+    r = asked("server", "set", input=by("tls://dns.example"))
+    ok("G17", "the network is asked for the name, whoever else is asked for what is direct", r == (0, []) and blocks("tls://dns.example", "server-dns-resolver", "original") in text() and shown() == ["tls://dns.example", None], (r, text()))
+    write(HOME + "/bpfroute.conf", text().replace(f"		dns = {PUBLIC}\n", "		dns = original\n", 1))
+    r = asked("server", "set", input=server_is("ss.example"))
+    now = text()
+    ok("G17", "without it the file is as it was", r == (0, []) and now.replace(f"port = {port_in(now)}", "") == was.replace(f"port = {port_in(was)}", "") and shown() == [None, None] and usable(), now)
+
+    # asked in earnest
+    trusted()
+    reason = lambda r: r[1][-1].get("reason") if r[1] else r
+    for f in (4, 6):
+        for how, dns in (("tls", f"tls://{OWN[f]}" if f == 4 else f"tls://[{OWN[f]}]"), ("https", f"https://{OWN[f]}/dns-query" if f == 4 else f"https://[{OWN[f]}]/dns-query")):
+            heard()
+            r = asked("server", "test", input=by(dns))
+            what = [l for l in heard() if "private" in l]
+            ok("G17", f"IPv{f}, {how}: it is asked directly and alone, and nothing is asked plainly", code(r) is None and sorted(what) == [f"dns {OWN[4]} {how} private.example {k} from {me(f)}" for k in (1, 28)], (r, what))
+    for dns, knows in (("tls://dns.example", OWN[4]), ("https://dns.example/dns-query", OWN[6]), ("tls://dns.example", None)):
+        heard()
+        r = asked("server", "test", input=by(dns, knows))
+        what = heard()
+        named = {l.split()[1] for l in what if "dns.example" in l and l.startswith("dns ")}
+        ok("G17", f"{dns}: where it is is asked of {knows or 'the network'}", code(r) is None and named <= ({knows} if knows else set(NETS[UP]["gw"].values())) and named and not [l for l in what if "private" in l and " udp " in l], (r, what))
+    for what, dns, knows, name, why in (
+            ("signed by nobody that is trusted", f"tls://{OWN[4]}:8853", None, "private.example", "certificate"),
+            ("for another name", "tls://other.example", OWN[4], "private.example", "certificate-name"),
+            ("it says nothing", f"tls://{OWN[4]}:8854", None, "private.example", "silent"),
+            ("it is not there", f"tls://{MOVED[4]}", None, "private.example", "unreachable"),
+            ("it does not speak HTTP/2", f"https://{OWN[4]}:853/dns-query", None, "private.example", "http"),
+            ("it does not know the name", f"https://{OWN[4]}/dns-query", None, "none.example", "no-name"),
+            ("nobody knows where it is", "tls://absent.example", OWN[4], "private.example", "bootstrap.no-name"),
+            ("who should know does not answer", "tls://dns.example", MUTE, "private.example", "bootstrap.silent")):
+        heard()
+        began = time.monotonic()
+        r = asked("server", "test", input=by(dns, knows, name))
+        ok("G17", f"{what}: {why}", code(r) == "unresolved" and reason(r) == why and time.monotonic() - began < 9, (r, time.monotonic() - began))
+        ok("G17", "and nobody else is asked", not [l for l in heard() if name in l and " https " not in l])
+    clock = time.clock_gettime(time.CLOCK_REALTIME)
+    for years, why in ((20, "certificate-expired"), (-5, "certificate-early")):
+        time.clock_settime(time.CLOCK_REALTIME, clock + years * 31556952)
+        r = asked("server", "test", input=by(f"tls://{OWN[4]}"))
+        time.clock_settime(time.CLOCK_REALTIME, clock)
+        ok("G17", f"the clock is {abs(years)} years {'fast' if years > 0 else 'slow'}: {why}", code(r) == "unresolved" and reason(r) == why, r)
+
+    heard()
+    r = asked("server", "set", input=by("https://dns.example/dns-query", OWN[4]))
+    ok("G17", "the proxy works with it", r == (0, []) and usable() and wait_for("the state", lambda: state()["server"] == "ok" and state()["reason"] is None, 5), (r, state(), log()[-1500:]))
+    what = [l for l in heard() if "private" in l]
+    ok("G17", "the name was asked for there alone", what and all(" https " in l and l.endswith((me(4), me(6))) for l in what), what)
+    default(UP)
+    ok("G17", "and again when the network changes", wait_for("the question", lambda: any(" https private" in l for l in heard()), 20))
+    r = asked("server", "set", input=by(f"tls://{OWN[4]}:8853", name="alias.example"))
+    ok("G17", "if it cannot be asked, the state says why", r == (0, []) and wait_for("the state", lambda: (state()["server"], state()["reason"]) == ("unresolved", "certificate"), 15), (r, state()))
+    ok("G17", "and the log", "certificate" in bpfroute("log")[1] and "alias.example" not in bpfroute("log")[1], bpfroute("log")[1][-1500:])
+    r = asked("server", "set", input=server_is("ss.example"))
+    ok("G17", "with another one that is over", r == (0, []) and usable() and wait_for("the state", lambda: state()["server"] == "ok" and state()["reason"] is None, 5), state())
+
+    def checked(text):
+        write("/run/other.conf", text)
+        return bpfroute("check", "/run/other.conf")
+
+    names = lambda outs: checked(PHONE.replace("	vps {", outs + "	vps {").replace("server_resolver = direct", "server_resolver = names"))
+    direct = "		type = direct\n"
+    for what, outs, says in (
+            ("a name needs somebody", "	names {\n" + direct + "		dns = tls://dns.example\n	}\n", "dns = tls://dns.example needs a server_resolver"),
+            ("an address does not", "	names {\n" + direct + f"		dns = tls://{OWN[4]}\n		server_resolver = direct\n	}}\n", "takes no server_resolver"),
+            ("two", "	names {\n" + direct + f"		dns = tls://{OWN[4]}, tls://[{OWN[6]}]\n	}}\n", "only one can be specified"),
+            ("one besides an address", "	names {\n" + direct + f"		dns = tls://{OWN[4]}, {OWN[4]}\n	}}\n", "cannot be specified with other values"),
+            ("one that needs one itself", "	other {\n" + direct + "		dns = tls://a.example\n		server_resolver = direct\n	}\n	names {\n" + direct + "		dns = tls://dns.example\n		server_resolver = other\n	}\n", "has a dns to resolve itself")):
+        r = names(outs)
+        ok("G17", f"in a file: {what}", r[0] and says in r[1], r)
+    r = checked(PHONE.replace("	vps {", f"	names {{\n{direct}		dns = tls://{OWN[4]}\n	}}\n	vps {{").replace("daddr(@private)                     -> direct", "daddr(@private)                     -> names"))
+    ok("G17", "in a file: for the names of the apps", r[0] and "is for a server_resolver alone" in r[1], r)
 
 
 @case("G8")

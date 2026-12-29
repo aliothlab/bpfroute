@@ -6,7 +6,7 @@ What stands for Android is written after its source: the marks and the rules of
 netd (RouteController.cpp, Fwmark.h), who owns the socket of a query
 (resolv_private.h), what netd says to getaddrinfo() (DnsProxyListener.cpp).
 """
-import ctypes, fcntl, ipaddress, mmap, os, pwd, select, signal, socket, struct, subprocess, sys, threading, time
+import ctypes, fcntl, ipaddress, mmap, os, pwd, select, signal, socket, ssl, struct, subprocess, sys, threading, time
 
 HOME = "/data/adb/bpfroute"
 MODULE = "/data/adb/modules/bpfroute"
@@ -195,6 +195,10 @@ ZONE = {PROBED: WEB, "web.example": WEB, "near.example": NEAR, "ss.example": SER
         "only4.example": {4: WEB[4]}, "portal.example": NEAR, "epdg.epc.pub.3gppnetwork.org": {4: "203.0.113.11"}}
 
 
+# where a resolver by TLS is that has a name
+NAMED = {"dns.example": OWN, "other.example": OWN, "nowhere.example": {4: "203.0.113.55"}}
+ZONE |= NAMED
+
 # what OWN alone has: the server by names that each have something else about them
 PRIVATE = {n + ".example": SERVER for n in ("private", "forged", "cut", "lost", "alias")}
 
@@ -282,13 +286,81 @@ def own_resolver(f):
                 u.sendto(a, peer)
             else:
                 c, peer = t.accept()
-                m = c.recv(4096)
-                said(f"dns {OWN[f]} tcp {question(m[2:])[0]} {question(m[2:])[1]} from {peer[0]}")
-                a = respond(m[2:], zone=zone)
-                c.sendall(struct.pack("!H", len(a)) + a[:9])
-                time.sleep(0.05)
-                c.sendall(a[9:])
-                c.close()
+                with c:
+                    try:  # RFC 7766 6.2.1.1: two may come at once
+                        while True:
+                            m = exactly(c, struct.unpack("!H", exactly(c, 2))[0])
+                            said(f"dns {OWN[f]} tcp {question(m)[0]} {question(m)[1]} from {peer[0]}")
+                            a = respond(m, zone=zone)
+                            c.sendall(struct.pack("!H", len(a)) + a[:9])
+                            time.sleep(0.05)
+                            c.sendall(a[9:])
+                    except OSError:
+                        pass
+
+
+def exactly(c, n):
+    m = b""
+    while len(m) < n:
+        part = c.recv(n - len(m))
+        if not part:
+            raise ConnectionError
+        m += part
+    return m
+
+
+def by_tls(c, peer, zone):
+    """RFC 7858: as by TCP."""
+    while True:
+        m = exactly(c, struct.unpack("!H", exactly(c, 2))[0])
+        said(f"dns {OWN[4]} tls {question(m)[0]} {question(m)[1]} from {peer[0]}")
+        a = respond(m, zone=zone)
+        c.sendall(struct.pack("!H", len(a)) + a)
+
+
+def by_https(c, peer, zone):
+    """RFC 8484 over RFC 9113: a request is what the frames of data of a stream have."""
+    def frame(kind, flags, stream, data=b""):
+        c.sendall(struct.pack("!I", len(data))[1:] + bytes([kind, flags]) + struct.pack("!I", stream) + data)
+    assert exactly(c, 24) == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    frame(4, 0, 0)
+    bodies = {}
+    while True:
+        head = exactly(c, 9)
+        data = exactly(c, int.from_bytes(head[:3], "big"))
+        kind, flags, stream = head[3], head[4], int.from_bytes(head[5:], "big")
+        if kind == 4 and not flags & 1:
+            frame(4, 1, 0)
+        elif kind == 0:
+            bodies[stream] = bodies.get(stream, b"") + data
+            if flags & 1:
+                m = bodies.pop(stream)
+                said(f"dns {OWN[4]} https {question(m)[0]} {question(m)[1]} from {peer[0]}")
+                # RFC 7541: :status 200, and content-type, which is 31 of the static table
+                frame(1, 4, stream, b"\x88\x0f\x10\x17application/dns-message")
+                frame(0, 1, stream, respond(m, zone=zone))
+
+
+def resolver_by_tls(f, port, pem, answers):
+    """answers: None for one that says nothing once it is connected."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(f"/test/{pem}.pem")
+    context.set_alpn_protocols(["h2"] if answers == by_https else ["dot"])
+    s = socket.socket(AF[f])
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((OWN[f], port))
+    s.listen(16)
+
+    def serve(c, peer):
+        try:
+            with context.wrap_socket(c, server_side=True) as c:
+                if answers:
+                    answers(c, peer, {**ZONE, **PRIVATE})
+                time.sleep(30)
+        except OSError:
+            pass
+    while True:
+        threading.Thread(target=serve, args=s.accept(), daemon=True).start()
 
 
 def mute():
@@ -370,6 +442,9 @@ def network():
     for f in (4, 6):
         for a in (WEB[f], NEAR[f], ZONE["www.cn.example"][f]):
             todo += [(web, (f, a, port)) for port in (80, 123, 443, 500, 853, 4500)]
+    for f in (4, 6):
+        todo += [(resolver_by_tls, (f, 853, "tls", by_tls)), (resolver_by_tls, (f, 443, "tls", by_https)), (resolver_by_tls, (f, 8853, "other", by_tls)),
+                 (resolver_by_tls, (f, 8854, "tls", None))]
     for target, args in todo:
         threading.Thread(target=target, args=args, daemon=True).start()
     while True:
@@ -464,6 +539,9 @@ def getaddrinfo(c):
     found = []
     if os.path.exists("/run/first_mute"):  # res_send.cpp: RES_TIMEOUT, then the second one
         time.sleep(5)
+    if os.path.exists("/run/slow_netd"):  # nor does the second one, in two rounds
+        time.sleep(20)
+        return c.close()
     try:
         net = open("/run/default").read()
     except FileNotFoundError:

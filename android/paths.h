@@ -25,6 +25,9 @@
 #undef HOSTS_DIR
 #define HOSTS_DIR RUN_DIR
 
+/* why a server is not found, as long as that is so: a word of resolver/ */
+#define REASON_PATH RUN_DIR "/unresolved"
+
 /* A number of its own below 10000, which the firewall for apps in the
  * background leaves alone: android_filesystem_config.h has these for whoever
  * builds the system. The others are not there on Android, their sections are

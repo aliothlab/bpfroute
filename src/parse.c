@@ -545,6 +545,11 @@ static void read_resolvers(void *to)
 		} else if (!strcmp(lex.word, "original") &&
 			   lex_exists("dns", "original")) {
 			o->original = true;
+		} else if (platform_resolver(lex.word)) {
+			if (o->url)
+				lex_fail("%s and %s: only one can be specified",
+					 o->url, lex.word);
+			o->url = lex_strdup(lex.word);
 		} else {
 			if (o->ndns == DNS_MAX)
 				lex_fail("more than %d resolvers", DNS_MAX);
@@ -556,9 +561,11 @@ static void read_resolvers(void *to)
 			break;
 		lex_next();
 	}
-	if (none + o->original + !!o->ndns > 1)
+	if (none + o->original + !!o->url + !!o->ndns > 1)
 		lex_fail("%s cannot be specified with other values",
-			 none ? "none" : "original");
+			 none	     ? "none" :
+			 o->original ? "original" :
+				       o->url);
 	lex_end_line();
 }
 
@@ -677,6 +684,22 @@ static void check_oifname(const struct conf_out *o)
 				o->name, o->oifname);
 }
 
+/* Nobody else is asked for the name in it than who the file says. */
+static void check_url(const struct conf_out *o)
+{
+	const bool named = !ip_parse(platform_resolver(o->url), &(struct ip){});
+
+	if (o->tproxy || o->shadowsocks)
+		lex_fail("outbound %s: dns = %s takes one of type direct",
+			 o->name, o->url);
+	if (named && !o->resolver[0])
+		lex_fail("outbound %s: dns = %s needs a server_resolver",
+			 o->name, o->url);
+	if (!named && o->resolver[0])
+		lex_fail("outbound %s: dns = %s takes no server_resolver",
+			 o->name, o->url);
+}
+
 /* Which keys go with a type. */
 static void check_keys(const struct conf_out *o, unsigned int seen)
 {
@@ -701,7 +724,10 @@ static void check_keys(const struct conf_out *o, unsigned int seen)
 		lex_fail(
 			"outbound %s: type %s needs server, server_port and key",
 			o->name, type);
-	if (!o->shadowsocks && (server || port || o->key || o->resolver[0]))
+	if (o->url)
+		check_url(o);
+	else if (!o->shadowsocks &&
+		 (server || port || o->key || o->resolver[0]))
 		lex_fail(
 			"outbound %s: type %s takes no server, server_port, server_resolver or key",
 			o->name, type);
@@ -756,7 +782,11 @@ static void find_resolver(struct conf_out *o)
 		lex_fail(
 			"outbound %s: server_resolver: outbound %s is not of type direct",
 			o->name, r->name);
-	if (!r->ndns && !r->original)
+	if (o->url && r->url)
+		lex_fail(
+			"outbound %s: server_resolver: outbound %s has a dns to resolve itself",
+			o->name, r->name);
+	if (!r->ndns && !r->original && !r->url)
 		lex_fail(
 			"outbound %s: server_resolver: outbound %s has dns = none",
 			o->name, r->name);
@@ -1032,7 +1062,11 @@ static void log_summary(void)
 		pr_info("inbound %s: shadowsocks, %s", in->name.s, at);
 	}
 	for (o = into->outs; o < into->outs + into->nouts; o++) {
-		strcpy(resolvers, o->original ? "original" : "none");
+		strscpy(resolvers,
+			o->url	    ? o->url :
+			o->original ? "original" :
+				      "none",
+			sizeof(resolvers));
 		for (i = 0, n = 0; i < o->ndns; i++) {
 			endpoint_text(text, &o->dns[i].ip, o->dns[i].port);
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,

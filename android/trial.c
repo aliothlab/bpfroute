@@ -29,7 +29,7 @@
  */
 #define RESOLVE_WITHIN 8
 
-/* Its answer up to the first space or the end of the line. Returns its status,
+/* The first line of its answer. Returns its status,
  * or -1.
  */
 static int run(char *const argv[], const char *input, unsigned int seconds,
@@ -38,6 +38,7 @@ static int run(char *const argv[], const char *input, unsigned int seconds,
 	const __u32 uid = user_id(CLIENT_USER);
 	const gid_t inet = AID_INET;
 	int in[2], out[2], status;
+	size_t len = 0;
 	ssize_t n;
 	pid_t pid;
 
@@ -60,32 +61,41 @@ static int run(char *const argv[], const char *input, unsigned int seconds,
 	if (pid < 0 || write(in[1], input, strlen(input)) < 0)
 		die("%s: %s", argv[0], strerror(errno));
 	close(in[1]);
-	n = read(out[0], answer, size - 1);
-	answer[n < 0 ? 0 : n] = '\0';
-	answer[strcspn(answer, "\n ")] = '\0';
+	/* all of it: who writes to a pipe that nobody reads ends */
+	while ((n = read(out[0], answer + len, size - 1 - len)) > 0)
+		len += n;
+	answer[len] = '\0';
+	answer[strcspn(answer, "\n")] = '\0';
 	close(out[0]);
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
 		return -1;
 	return WEXITSTATUS(status);
 }
 
-enum trial trial(const struct server *server, const char *key, int *ms)
+enum trial trial(const struct server *server, const char *key, int *ms,
+		 char reason[REASON_MAX])
 {
-	char resolver[INET6_ADDRSTRLEN + 3] = "";
-	char address[INET6_ADDRSTRLEN], input[512], answer[256];
-	char *resolve[] = { (char *)"./resolve", (char *)server->host,
-			    (char *)"", resolver, NULL };
+	/* a line for each address, as long as a name can be */
+	char address[INET6_ADDRSTRLEN], input[512], answer[8192];
+	char *resolve[] = {
+		(char *)"./resolve", (char *)server->host,	   (char *)"",
+		(char *)server->dns, (char *)server->dns_resolver, NULL
+	};
 	char *probe[] = { (char *)"./shadowsocks", (char *)"probe", NULL };
 	struct ip ip;
 	int status;
 
 	local_allow(user_id(CLIENT_USER));
-	if (*server->dns)
-		snprintf(resolver, sizeof(resolver), "%s 53", server->dns);
-	if (!ip_parse(server->host, &ip) &&
-	    (run(resolve, "", RESOLVE_WITHIN, answer, sizeof(answer)) ||
-	     !ip_parse(answer, &ip)))
-		return TRIAL_UNRESOLVED;
+	*reason = '\0';
+	if (!ip_parse(server->host, &ip)) {
+		status = run(resolve, "", RESOLVE_WITHIN, answer,
+			     sizeof(answer));
+		if (status)
+			names_reason(answer, reason);
+		answer[strcspn(answer, " ")] = '\0';
+		if (status || !ip_parse(answer, &ip))
+			return TRIAL_UNRESOLVED;
+	}
 	snprintf(address, sizeof(address), "%s", ip_str(&ip));
 	snprintf(input, sizeof(input), "%s %s %s\n", address, server->port,
 		 key);

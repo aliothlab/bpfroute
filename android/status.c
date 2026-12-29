@@ -27,6 +27,7 @@
 #include "hosts.h"
 #include "load.h"
 #include "managed.h"
+#include "names.h"
 #include "pin.h"
 #include "rules.h"
 #include "service.h"
@@ -155,6 +156,19 @@ static const char *server_state(const struct facts *facts)
 	return h.answered ? "ok" : NULL;
 }
 
+/* Why its name is not found, or empty if that is not known. */
+static void read_reason(char reason[REASON_MAX])
+{
+	FILE *f = fopen(REASON_PATH, "re");
+
+	if (!f)
+		return;
+	if (!fgets(reason, REASON_MAX, f))
+		*reason = '\0';
+	reason[strcspn(reason, "\n")] = '\0';
+	fclose(f);
+}
+
 static const char *key_state(const struct facts *facts)
 {
 	if (!facts->server)
@@ -169,6 +183,7 @@ struct state {
 	enum module_state module;
 	enum known net;
 	long long since;
+	char reason[REASON_MAX];
 };
 
 static bool same(const char *a, const char *b)
@@ -212,6 +227,8 @@ static void tell(const struct state *now)
 	       "\",\"module\":\"%s\",\"run\":\"%s\",\"net\":%s,\"server\":",
 	       modules[now->module], now->run, known[now->net]);
 	app_string(now->server);
+	fputs(",\"reason\":", stdout);
+	app_string(*now->reason ? now->reason : NULL);
 	fputs(",\"key\":", stdout);
 	app_string(now->key);
 	if (now->since)
@@ -233,11 +250,14 @@ void show_state(bool follow)
 		on = strcmp(now.run, "off") && strcmp(now.run, "down");
 		now.key = key_state(facts);
 		now.server = on ? server_state(facts) : NULL;
+		if (same(now.server, "unresolved"))
+			read_reason(now.reason);
 		now.net = on ? has_network() : UNKNOWN;
 		now.since = on ? prog_since() : 0;
 		if (!same(was.run, now.run) || was.module != now.module ||
 		    !same(was.key, now.key) || !same(was.server, now.server) ||
-		    was.net != now.net || was.since != now.since)
+		    strcmp(was.reason, now.reason) || was.net != now.net ||
+		    was.since != now.since)
 			tell(&now);
 		was = now;
 		troubles_show(on);

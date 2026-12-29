@@ -42,7 +42,7 @@ SHARED = address addrs answers cache child conf dest dns domain entry fault \
 	 hosts lex link map message nl parse pin publish records routing rule \
 	 shadowsocks stats table upstream value vcalloc worker
 LIB = $(wildcard $(S)/lib/*.c)
-SOURCES = $(filter-out resolve.c probe.c,$(wildcard *.c)) $(LIB) \
+SOURCES = $(filter-out probe.c,$(wildcard *.c)) $(LIB) \
 	  $(filter $(SHARED:%=$(S)/%.c),$(wildcard $(S)/*.c))
 HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
 
@@ -73,8 +73,11 @@ $(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS) $(OUT)/version
 	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
 
 # with the C library of the phone, which knows how to ask netd
-$(OUT)/resolve: resolve.c $(S)/lib/log.c $(HEADERS) $(OUT)/version
-	$(CC) $(ALL_CFLAGS) resolve.c $(S)/lib/log.c -o $@ -Wl,-z,relro,-z,now $(LDFLAGS)
+RUST = resolver/target/$(ARCH)-linux-android/release/resolve
+$(OUT)/resolve: $(wildcard resolver/Cargo.* resolver/src/*.rs resolver/src/*/*.rs)
+	@mkdir -p $(OUT)
+	$(MAKE) -C resolver ARCH=$(ARCH) API=$(API) NDK=$(NDK)
+	cp $(RUST) $@
 
 $(OUT)/bpfroute.skel.h: $(OUT)/android.o $(OUT)/data.o
 	$(BPFTOOL) gen object $(OUT)/bpf.o $^
@@ -91,8 +94,8 @@ $(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 # for editors, and for clangd in them
 compile_commands.json: $(OUT)/bpfroute.skel.h
 	$(CC) $(ALL_CFLAGS) $(OWN_CFLAGS) -fsyntax-only -MJ $@.1 \
-		$(filter-out resolve.c probe.c,$(wildcard *.c))
-	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss -fsyntax-only -MJ $@.2 probe.c resolve.c
+		$(filter-out probe.c,$(wildcard *.c))
+	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss -fsyntax-only -MJ $@.2 probe.c
 	$(TOOLS)/clang $(BPF_CFLAGS) -fsyntax-only -MJ $@.3 \
 		$(wildcard bpf/*.bpf.c test/*.bpf.c)
 	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
@@ -113,10 +116,24 @@ module: all
 	cd $(OUT)/module && zip -qrX ../module.zip .
 
 # what test/run.py needs besides the module
-test: module $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o
+test: module $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o $(OUT)/tls.pem
 
 $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o: $(OUT)/%.o: test/%.bpf.c
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
+
+# Who the phone of the test trusts, and a resolver by TLS that it has signed. other.pem
+# is one of nobody's.
+$(OUT)/tls.pem: test/tls.cnf
+	@mkdir -p $(OUT)
+	openssl req -x509 -config $< -extensions ca -subj /CN=trusted -keyout $(OUT)/ca.key -out $(OUT)/ca.pem 2>&1
+	for of in tls other; do \
+		sign="-CA $(OUT)/ca.pem -CAkey $(OUT)/ca.key"; \
+		[ $$of = tls ] || sign=; \
+		openssl req -x509 -config $< -extensions resolver -subj /CN=dns.example \
+			$$sign -keyout $(OUT)/key -out $(OUT)/crt 2>&1 && \
+		cat $(OUT)/key $(OUT)/crt > $(OUT)/$$of.pem || exit 1; \
+	done
+	rm $(OUT)/ca.key $(OUT)/key $(OUT)/crt
 
 clean:
 	rm -rf out compile_commands.json
