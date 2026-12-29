@@ -122,7 +122,8 @@ static void test_answers(void)
 	m[12] = 0xc0;
 	m[13] = 12;
 	check("a name that points at itself ends", addresses(m, n, ips) >= 0);
-	q = n = ends(bytes(12, "\3www\7example\3com", 16));
+	n = ends(bytes(12, "\3www\7example\3com", 16));
+	q = n;
 	for (i = 0; i < 200; i++)
 		n = record_at(n, 1, 1, v4, 4);
 	m[2] |= 0x80;
@@ -168,7 +169,8 @@ static void test_hints(void)
 	m[q - 3] = TYPE_HTTPS;
 	n = record_at(record_at(q, TYPE_HTTPS, 1, data, 5), 1, 1, v4, 4);
 	m[2] |= 0x80;
-	m[7] = m[11] = 1;
+	m[7] = 1;
+	m[11] = 1;
 	check("the addresses beside it count",
 	      addresses(m, n, ips) == 1 && !memcmp(&ips[0].a[3], v4, 4));
 	m[q - 3] = TYPE_A;

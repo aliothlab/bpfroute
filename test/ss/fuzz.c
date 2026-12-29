@@ -85,7 +85,8 @@ static void fuzz_second(const uint8_t *data, size_t size)
 	struct target t;
 	size_t len;
 
-	seals.n = r.aead.n = 1;
+	seals.n = 1;
+	r.aead.n = 1;
 	seal(&seals, p, size);
 	if (!request_second(&r, p, &t, &payload, &len).reason) {
 		check(payload >= p && payload + len == p + size);

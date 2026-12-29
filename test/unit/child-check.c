@@ -120,6 +120,8 @@ static void fire(void)
 
 static void rules(void)
 {
+	static const char no_room[] =
+		"one: failed to start: Resource temporarily unavailable, retrying in 5 s";
 	struct supervised s = { .name = "one", .start = begin, .ended = end,
 				.again = 1, .early = 5 };
 	struct supervised once = { .name = "two", .start = begin, .again = 5 };
@@ -138,8 +140,8 @@ static void rules(void)
 	room = false;
 	fire();
 	expect("no room", due == clock_ms + 5000 && !s.child.pid &&
-	       level == LOG_WARNING &&
-	       !strcmp(last, "one: failed to start: Resource temporarily unavailable, retrying in 5 s"));
+				  level == LOG_WARNING &&
+				  !strcmp(last, no_room));
 	room = true;
 	fire();
 	expect("room again", nstarted == 3 && s.child.pid);

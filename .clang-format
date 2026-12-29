@@ -56,6 +56,7 @@ FixNamespaceComments: false
 
 ForEachMacros:
   - 'for_each_match'
+  - 'for_each_side'
   - 'bpf_object__for_each_map'
   - 'bpf_object__for_each_program'
   - 'json_array_foreach'

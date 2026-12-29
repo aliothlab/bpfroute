@@ -9,7 +9,7 @@ struct config cfg;
 struct rule routes[RULE_MAX];
 __u64 full_told;
 
-#define ROUNDS (1 << 14)
+#define ROUNDS 16384
 #define OTHERS 1024
 
 /* One flow is replaced again and again, others come and go beside it, and
