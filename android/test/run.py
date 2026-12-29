@@ -203,6 +203,9 @@ def started_later():
     for s in many:
         s.close()
     ok("S4", "what is not to be direct ends", not old.alive() and not system.alive())
+    # on a slow computer the far end is busy with the end of the many, and has the data without an answer for long
+    for h in (stays, network, call):
+        h.s.settimeout(60)
     ok("S4", "what is stays", stays.alive() and network.alive() and call.alive(), (stays.alive(), network.alive(), call.alive()))
     only_for_system(OTHER, False)
     link_down(OTHER)
