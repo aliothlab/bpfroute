@@ -1,3 +1,6 @@
+# what a command has left behind when it fails is no target
+.DELETE_ON_ERROR:
+
 PREFIX ?= /usr
 CC ?= cc
 CLANG ?= clang
