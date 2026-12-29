@@ -22,12 +22,46 @@ use tokio::time::{Instant, sleep_until};
 /// As BPF has it. RFC 4787 REQ-5 wants at least this for what is no request with one answer.
 const IDLE: Duration = Duration::from_secs(120);
 const DATAGRAM: usize = 65536;
+/// A QUIC connection without an answer for so long is a miss,
+const ANSWER: Duration = Duration::from_secs(10);
+/// if the app still tried after so long.
+const AGAIN: Duration = Duration::from_secs(2);
 
 struct Place {
 	used: Instant,
 	/// Has the server sent something from there?
 	answered: bool,
+	/// Set by a packet that has to be answered. Other packets promise nothing.
+	quic: Option<Quic>,
 	_open: Open,
+}
+
+struct Quic {
+	since: Instant,
+	again: bool,
+	missed: bool,
+}
+
+impl Place {
+	/// When there is something to do about it.
+	fn next(&self) -> Instant {
+		let idle = self.used + IDLE;
+		self.quic.as_ref().filter(|_| !self.answered).and_then(Quic::due).map_or(idle, |t| t.min(idle))
+	}
+}
+
+impl Quic {
+	/// The first packet of a client has a long header, a version, and this size: RFC 8999 5.1,
+	/// RFC 9000 14.1. A server answers it even if it does not know the version.
+	fn new(data: &[u8]) -> Option<Quic> {
+		let first = data.len() >= 1200 && data[0] & 0xc0 == 0xc0 && data[1..5] != [0; 4];
+		first.then(|| Quic { since: Instant::now(), again: false, missed: false })
+	}
+
+	/// When it is a miss, unless there is an answer.
+	fn due(&self) -> Option<Instant> {
+		(self.again && !self.missed).then(|| self.since + ANSWER)
+	}
 }
 
 /// Where the packets go out.
@@ -55,7 +89,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 	// until when a socket without an owner can show that it is still there
 	let mut unknown: Option<Instant> = None;
 	loop {
-		let idle = port.as_ref().map_or(unknown, |p| p.places.values().map(|p| p.used + IDLE).min());
+		let next = port.as_ref().map_or(unknown, |p| p.places.values().map(Place::next).min());
 		tokio::select! {
 			biased;
 			_ = &mut old => return,
@@ -87,7 +121,8 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					}
 					let port = port.as_mut().expect("it was made just now");
 					let open = tun.engine.journal.begin(Protocol::Udp, uid, head.dst, port.verdict, world.policy.generation);
-					port.places.insert(head.dst, Place { used: Instant::now(), answered: false, _open: open });
+					let quic = if port.verdict.route == Route::Proxy { Quic::new(head.payload(&p)) } else { None };
+					port.places.insert(head.dst, Place { used: Instant::now(), answered: false, quic, _open: open });
 				}
 				let port = port.as_mut().expect("a place belongs to a port");
 				port.send(&tun, &head, &p).await;
@@ -100,8 +135,9 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					Err(_) => {}
 				}
 			}
-			_ = until(idle) => {
+			_ = until(next) => {
 				let Some(port) = port.as_mut() else { return };
+				port.missed(&tun);
 				port.places.retain(|_, p| p.used.elapsed() < IDLE);
 				if port.places.is_empty() {
 					return;
@@ -149,6 +185,9 @@ impl Port {
 	async fn send(&mut self, tun: &Tun, head: &Head, p: &[u8]) {
 		if let Some(place) = self.places.get_mut(&head.dst) {
 			place.used = Instant::now();
+			if let Some(quic) = &mut place.quic {
+				quic.again |= quic.since.elapsed() >= AGAIN;
+			}
 		}
 		let network = tun.engine.world.borrow().network;
 		if network != self.network {
@@ -187,6 +226,21 @@ impl Port {
 		}
 	}
 
+	/// Whatever nobody answered in time.
+	fn missed(&mut self, tun: &Tun) {
+		for (dst, place) in &mut self.places {
+			if let Some(quic) = &mut place.quic
+				&& !place.answered
+				&& quic.due().is_some_and(|t| t <= Instant::now())
+			{
+				quic.missed = true;
+				if tun.engine.journal.missed(self.uid, dst.ip(), quic.since.into_std()) {
+					tun.engine.doubt();
+				}
+			}
+		}
+	}
+
 	fn take(&mut self, tun: &Tun, src: SocketAddr, from: SocketAddr, data: &[u8]) {
 		if from.is_ipv4() != src.is_ipv4() || data.len() > crate::engine::MTU - 48 {
 			return;
@@ -195,7 +249,7 @@ impl Port {
 			place.used = Instant::now();
 			if !place.answered && self.verdict.route == Route::Proxy {
 				place.answered = true;
-				tun.engine.journal.answered(Some(self.uid));
+				tun.engine.journal.answered(place.quic.is_some().then_some(self.uid));
 			}
 		}
 		if from.port() == RESOLVER.port() {

@@ -309,8 +309,9 @@ impl Relay<'_, '_> {
 	}
 
 	fn missed(&mut self) {
-		if let Some(n) = &self.notes
-			&& n.tun.engine.journal.missed(n.uid, n.dst)
+		if let Answer::Expected(until) = self.answer
+			&& let Some(n) = &self.notes
+			&& n.tun.engine.journal.missed(n.uid, n.dst, (until - ANSWER).into_std())
 		{
 			n.tun.engine.doubt();
 		}

@@ -94,6 +94,8 @@ struct Inner {
 	answered: bool,
 	tried: Option<Instant>,
 	misses: HashMap<i32, Misses>,
+	/// When an app last got an answer over TCP or QUIC.
+	heard: HashMap<i32, Instant>,
 	round: u64,
 }
 
@@ -230,12 +232,16 @@ impl Journal {
 		self.changed(i);
 	}
 
-	/// The server sent something that only it can have sent.
+	/// The server sent something that only it can have sent. The app is named when it was the first
+	/// answer to a connection of its own.
 	pub fn answered(&self, uid: Option<i32>) {
 		let mut i = self.lock();
 		let was = i.health.replace(Health::Ok);
 		let doubted = i.silent > 0 && i.misses.values().any(|m| m.count >= TROUBLES && m.several) && !i.answered;
 		(i.silent, i.answered) = (0, true);
+		if let Some(uid) = uid {
+			i.heard.insert(uid, Instant::now());
+		}
 		let gone = uid.and_then(|uid| i.misses.remove(&uid)).is_some_and(|m| m.count >= TROUBLES && m.several);
 		drop(i);
 		if was != Some(Health::Ok) || doubted || gone {
@@ -243,10 +249,14 @@ impl Journal {
 		}
 	}
 
-	/// The server took a connection of this app and what it said, and nothing came back. True when
-	/// it is time to find out whether that is the fault of the server.
-	pub fn missed(&self, uid: i32, dst: IpAddr) -> bool {
+	/// The server took a connection of this app and what it said at `since`, and nothing came back.
+	/// True when it is time to find out whether that is the fault of the server. An app that had an
+	/// answer to anything since then gets along without this one: browsers try QUIC and TCP at once.
+	pub fn missed(&self, uid: i32, dst: IpAddr, since: Instant) -> bool {
 		let mut i = self.lock();
+		if i.heard.get(&uid).is_some_and(|t| *t > since) {
+			return false;
+		}
 		let name = i.names.get(&(uid, dst)).cloned();
 		let m = i.misses.entry(uid).or_insert(Misses { since: now(), count: 0, first: dst, several: false, name: None });
 		m.count += 1;
@@ -300,7 +310,10 @@ impl Journal {
 
 	/// An app has no trouble with a route that it does not have any more.
 	pub fn forget_troubles(&self, keep: impl Fn(i32) -> bool) {
-		self.lock().misses.retain(|&uid, _| keep(uid));
+		let mut i = self.lock();
+		i.misses.retain(|&uid, _| keep(uid));
+		i.heard.retain(|&uid, _| keep(uid));
+		drop(i);
 		self.told();
 	}
 
@@ -483,24 +496,30 @@ mod tests {
 		let j = Journal::new();
 		j.answered(Some(1));
 		for n in 0..5 {
-			j.missed(10123, at(1).ip());
+			j.missed(10123, at(1).ip(), Instant::now());
 			// one place alone may be gone
 			assert_eq!(state(&j)["troubles"], json!([]), "{n}");
 		}
 		j.answered(None);
-		j.missed(10123, at(2).ip());
+		j.missed(10123, at(2).ip(), Instant::now());
 		assert_eq!(state(&j)["troubles"][0]["uid"], 10123);
 		assert_eq!(state(&j)["troubles"][0]["count"], 6);
+		let before = Instant::now();
 		j.answered(Some(10123));
+		assert_eq!(state(&j)["troubles"], json!([]));
+		// what was sent before that answer does not count, however late it is given up
+		for n in 1..=TROUBLES as u8 {
+			assert!(!j.missed(10123, at(n).ip(), before));
+		}
 		assert_eq!(state(&j)["troubles"], json!([]));
 	}
 
 	#[test]
 	fn the_server_is_tried_when_it_may_be_the_reason() {
 		let j = Journal::new();
-		assert!(j.missed(1, at(1).ip()), "it has never answered");
-		assert!(!j.missed(1, at(2).ip()), "not again within a minute");
-		j.missed(1, at(3).ip());
+		assert!(j.missed(1, at(1).ip(), Instant::now()), "it has never answered");
+		assert!(!j.missed(1, at(2).ip(), Instant::now()), "not again within a minute");
+		j.missed(1, at(3).ip(), Instant::now());
 		j.failed(Health::Silent);
 		assert_eq!(state(&j), json!({"server": "silent", "reason": null, "troubles": []}));
 		j.answered(None);
@@ -509,8 +528,8 @@ mod tests {
 
 		let j = Journal::new();
 		j.answered(None);
-		assert!(!j.missed(1, at(1).ip()) && !j.missed(1, at(2).ip()), "two may be the fault of the places");
-		assert!(j.missed(1, at(3).ip()));
+		assert!(!j.missed(1, at(1).ip(), Instant::now()) && !j.missed(1, at(2).ip(), Instant::now()), "two may be the fault of the places");
+		assert!(j.missed(1, at(3).ip(), Instant::now()));
 	}
 
 	#[test]

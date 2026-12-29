@@ -798,6 +798,65 @@ fn an_app_whose_places_do_not_answer(t: &Test) {
 	t.wait_for("trouble", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
 	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"now it does");
 	t.wait_for("no trouble", |s| s["troubles"].as_array().unwrap().is_empty());
+	quic_without_an_answer(t);
+}
+
+/// The first packet of a QUIC client, in all that can be seen from outside.
+fn initial(version: u32, size: usize) -> Vec<u8> {
+	let mut p = vec![0; size];
+	p[0] = 0xc3;
+	p[1..5].copy_from_slice(&version.to_be_bytes());
+	p
+}
+
+fn quic_without_an_answer(t: &Test) {
+	let none = |t: &Test| t.state()["troubles"].as_array().unwrap().is_empty();
+	let places = [V4, "203.0.113.3", V4];
+	let ask = |p: &[u8]| -> Vec<UdpSocket> {
+		places.iter().map(|ip| { let s = udp(PROXIED_TOO, at(ip, SILENT)); s.send(p).unwrap(); s }).collect()
+	};
+	let again = |all: &[UdpSocket], p: &[u8]| {
+		sleep(Duration::from_millis(2500));
+		for s in all {
+			s.send(p).unwrap();
+		}
+	};
+	let quic = initial(1, 1200);
+	// Nothing says that these have to be answered: too short, no version, or something else. Nor
+	// does one that the app itself gave up at once.
+	let short = initial(1, 1199);
+	let versions = initial(0, 1200);
+	let others = [ask(&short), ask(&versions), ask(&[0x80; 1200])];
+	let once = ask(&quic);
+	again(&others[0], &short);
+	for s in others[1].iter().chain(&others[2]) {
+		s.send(&versions).unwrap();
+	}
+	sleep(Duration::from_secs(8));
+	assert!(none(t), "{}", t.state());
+	// Those that were tried again are.
+	drop(once);
+	let all = ask(&quic);
+	again(&all, &quic);
+	sleep(Duration::from_secs(6));
+	assert!(none(t), "not within 10 seconds");
+	t.wait_for("trouble with QUIC", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
+	// What is no connection clears nothing.
+	let ping = udp(PROXIED_TOO, at(V4, ECHO));
+	ping.send(b"x").unwrap();
+	ping.recv(&mut [0; 9]).unwrap();
+	assert!(!none(t));
+	let works = udp(PROXIED_TOO, at(V4, ECHO));
+	works.send(&quic).unwrap();
+	works.recv(&mut [0; 1500]).unwrap();
+	t.wait_for("QUIC works", |s| s["troubles"].as_array().unwrap().is_empty());
+	// A browser asks both ways, and TCP is enough.
+	let all = ask(&quic);
+	sleep(Duration::from_millis(100));
+	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"over TCP");
+	again(&all, &quic);
+	sleep(Duration::from_secs(9));
+	assert!(none(t), "{}", t.state());
 }
 
 fn the_trial_tells_what_is_wrong(t: &Test) {
