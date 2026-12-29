@@ -131,8 +131,11 @@ void lists_set(const struct conf *c)
 		    ": no set of apps, which is: set { app NAME { file(FILE) } }");
 	read_lists(c, lists);
 	replace_alone();
-	for (i = 0; i < c->napp_sets; i++)
+	for (i = 0; i < c->napp_sets; i++) {
 		replace_write(c->app_sets[i].file, lists[i].s, lists[i].len);
+		free(lists[i].s);
+	}
+	free(lists);
 	for (i = 0; i < c->napp_sets; i++)
 		replace_done(c->app_sets[i].file);
 	if (!control_apps_changed())

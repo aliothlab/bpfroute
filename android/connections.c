@@ -183,10 +183,15 @@ static bool go_through_pinned(const char *path,
 			      void *ctx)
 {
 	int prog = bpf_obj_get(path);
-	bool ok = prog >= 0 && go_through_all(prog, each, ctx);
+	bool ok;
+	int err;
 
-	if (prog >= 0)
-		close(prog);
+	if (prog < 0)
+		return false;
+	ok = go_through_all(prog, each, ctx);
+	err = errno;
+	close(prog);
+	errno = err;
 	return ok;
 }
 

@@ -397,9 +397,11 @@ static void exchange(void)
 	blame = FAILED;
 }
 
-static void write_conf(const char *text)
+/* text is given back. */
+static void write_conf(char *text)
 {
 	replace_write(CONF_PATH, text, strlen(text));
+	free(text);
 	blame = CONFIG;
 	if (!check_good(CONF_PATH ".new"))
 		exit(EXIT_FAILURE);
@@ -476,6 +478,7 @@ static void show_options(void)
 static void set_lan(bool lan)
 {
 	struct common c = common_now();
+	char *text;
 
 	if (c.lan == lan)
 		return;
@@ -487,7 +490,9 @@ static void set_lan(bool lan)
 	}
 	if (!managed(&now))
 		fail_with(CUSTOM);
-	write_conf(managed_with_lan(text_now(), lan));
+	text = text_now();
+	write_conf(managed_with_lan(text, lan));
+	free(text);
 	replace_done(CONF_PATH);
 	exchange();
 }
@@ -729,13 +734,20 @@ static void test_server(void)
 void app_renew(void)
 {
 	struct entries all = {};
+	char *text;
 
 	if (!there(CONF_PATH) || !check_good(CONF_PATH))
 		return;
 	replace_alone();
-	if (!read_now() || !managed_before(&now, text_now()))
+	if (!read_now())
 		return;
-	write_conf(managed_renewed(text_now()));
+	text = text_now();
+	if (!managed_before(&now, text)) {
+		free(text);
+		return;
+	}
+	write_conf(managed_renewed(text));
+	free(text);
 	managed_import(&now, add_entry, &all);
 	write_lists(&all);
 	keep_old();
