@@ -173,6 +173,7 @@
 	<string name="role_phone">处理通话和短信</string>
 	<string name="role_network">管理移动网络和 WLAN 通话</string>
 	<string name="role_portal">登录公共 WLAN</string>
+	<string name="wifi_calling_note">部分运营商会根据 IP 归属地限制 WLAN 通话。无法使用时，请尝试其他出站。</string>
 	<string name="server_address">服务器地址</string>
 	<string name="server_port">端口</string>
 	<string name="server_password">密码</string>

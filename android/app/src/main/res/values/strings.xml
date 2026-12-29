@@ -183,6 +183,7 @@
 	<string name="role_phone">Handles calls and messages</string>
 	<string name="role_network">Manages mobile networks and Wi‑Fi calling</string>
 	<string name="role_portal">Signs you in to public Wi‑Fi</string>
+	<string name="wifi_calling_note">Some carriers restrict Wi‑Fi calling based on IP location. If it doesn’t work, try another outbound.</string>
 	<string name="server_address">Server address</string>
 	<string name="server_port">Port</string>
 	<string name="server_password">Password</string>

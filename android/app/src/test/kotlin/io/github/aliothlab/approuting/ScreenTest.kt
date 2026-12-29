@@ -1042,6 +1042,25 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `what a route may do to Wi-Fi calling`() {
+		apps()
+		button("更多选项").performClick()
+		tap("显示系统应用")
+		val note = "部分运营商会根据 IP 归属地限制 WLAN 通话。无法使用时，请尝试其他出站。"
+		for (next in listOf("代理", "拒绝", "仅局域网", "默认")) {
+			find(10_143)
+			tap("移动网络服务")
+			if (next == "仅局域网" || next == "默认") gone(note) else text(note).assertIsDisplayed()
+			tap(next)
+			if (screen.onAllNodesWithText("继续").fetchSemanticsNodes().isNotEmpty()) tap("继续")
+		}
+		find(10_143)
+		tap("移动网络服务")
+		text(note).assertIsDisplayed()
+		screen.shoot("wifi-calling")
+	}
+
+	@Test
 	fun `an open sheet survives rotation`() {
 		apps()
 		tap("微博")

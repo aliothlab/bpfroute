@@ -108,6 +108,11 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 	one?.let { ui.store.troubles[it.uid] }?.let { TroubleCard(it) }
 	val own = apps.map(routes::own).distinct()
 	val vpn = ui.store.mode == Mode.VPN
+	// In a VPN, these calls are not up to this app.
+	if (!vpn && one?.role == Role.NETWORK && routes.effective(one).let { it == Route.PROXY || it == Route.DIRECT }) Text(
+		stringResource(R.string.wifi_calling_note), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp),
+		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+	)
 	// The local network is outside of a VPN, which leaves nothing for this one to do.
 	val options = listOf(null) + Route.entries.filter { it != Route.LAN || !vpn || it in own }
 	options.forEachIndexed { i, route ->
