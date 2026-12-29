@@ -1,29 +1,6 @@
 # 设计
 
-## 一条连接经过的地方
-
-```
-本机进程                                       LAN 主机
-  │ socket()   cgroup/sock_create               │
-  │            记下是谁：uid gid 程序 cgroup     │ tcx/ingress  lan_ingress
-  │ connect()  cgroup/connect4,6                │   判定，记进 lan_flows
-  │            TCP 在这里判定；走代理的           │   打标记、改写成回包，或丢弃
-  │            把目的地换成代理的监听地址         │
-  │ sendto()   cgroup/sendmsg4,6                ▼
-  │            DNS 查询换到转发器            路由：标记 tproxy → lo
-  ▼                                             │
-cgroup_skb/egress  host_egress                  │
-  UDP 在这里判定，记进 host_flows                 │
-  走代理的打标记                                 │
-  │                                             │
-tcx/egress  uplink_egress ── 标记 tproxy ──► lo │
-  │ 直连的照常出去                             │ │
-  ▼                                           ▼ ▼
- 网卡                              sk_lookup  proxy_sk_lookup
-                                   按记下的出站交给代理登记过的套接字
-```
-
-代理接到 TCP 连接后问 `getsockname()`，得到的是客户端原来要去的地方（`cgroup/getsockname4,6`）；UDP 的目的地址本来就没动过。
+流量经过哪些挂载点、在哪里匹配规则，见[工作原理](how-it-works.md)。这里说明为什么这样设计，以及实现的细节。
 
 ## 为什么这样分
 

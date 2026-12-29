@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 860" role="img" aria-labelledby="t d">
+<title id="t">bpfroute 在内核网络栈中的位置</title>
+<desc id="d">左侧是本机程序的发送路径：cgroup/sock_create、cgroup/connect 和 sendmsg、TCP/UDP 和路由、netfilter output 和 postrouting、cgroup_skb/egress、tcx/egress、外网接口。右侧是局域网设备的接收路径：局域网接口、tcx/ingress、netfilter prerouting、路由。直连流量经 netfilter forward 从外网接口发出。代理流量经 lo 或策略路由送往本机，由 sk_lookup 交给代理。DNS 查询由守护进程转发，得到的域名映射写入 BPF map。</desc>
+<style>
+text { font-family: system-ui, -apple-system, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; fill: #1f2328; text-anchor: middle }
+.hook-title { font-weight: 600; fill: #0550ae }
+.small { font-size: 13px; fill: #59636e }
+.layer { font-size: 13px; fill: #59636e; text-anchor: start }
+.band { fill: #f6f8fa } .kernel { fill: #eaeef2 }
+.box { fill: #fff; stroke: #818b98 } .kbox { fill: #fff; stroke: #818b98 }
+.nf { fill: #dafbe1; stroke: #1a7f37 } .hook { fill: #ddf4ff; stroke: #0969da; stroke-width: 1.6 }
+.map { fill: #fbefff; stroke: #8250df }
+.line { fill: none; stroke: #59636e; stroke-width: 1.6; marker-end: url(#a) }
+.proxy { stroke: #bc4c00; marker-end: url(#p) } .direct { stroke: #1a7f37; marker-end: url(#g) }
+.dns { stroke: #8250df; stroke-dasharray: 5 4; marker-end: url(#n) }
+.proxy-text, .direct-text, .dns-text { font-size: 13px }
+.proxy-text { fill: #bc4c00 } .direct-text { fill: #1a7f37 } .dns-text { fill: #8250df }
+.page { fill: #fff } .line-arrow { fill: #59636e } .proxy-arrow { fill: #bc4c00 } .direct-arrow { fill: #1a7f37 } .dns-arrow { fill: #8250df }
+@media (prefers-color-scheme: dark) {
+.page { fill: #0d1117 } .band { fill: #151b23 } .kernel { fill: #212830 }
+text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c0ff }
+.box, .kbox { fill: #0d1117; stroke: #9198a1 } .nf { fill: #12261e; stroke: #3fb950 } .hook { fill: #0c2d6b; stroke: #58a6ff } .map { fill: #271052; stroke: #bc8cff }
+.line { stroke: #b7bdc8 } .proxy { stroke: #f0883e } .direct { stroke: #3fb950 } .dns { stroke: #bc8cff }
+.proxy-text, .proxy-arrow { fill: #f0883e } .direct-text, .direct-arrow { fill: #3fb950 } .dns-text, .dns-arrow { fill: #bc8cff } .line-arrow { fill: #b7bdc8 }
+}
+[text-anchor=start] { text-anchor: start } [text-anchor=end] { text-anchor: end }
+</style>
+<rect class="page" width="1080" height="860" rx="8"/>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="line-arrow"/></marker><marker id="p" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="proxy-arrow"/></marker><marker id="g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="direct-arrow"/></marker><marker id="n" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z" class="dns-arrow"/></marker></defs>
+<rect class="band" x="16" y="16" width="1048" height="104" rx="8"/>
+<text class="layer" x="30" y="38" text-anchor="start">用户态</text>
+<rect class="band kernel" x="16" y="136" width="1048" height="612" rx="8"/>
+<text class="layer" x="30" y="158" text-anchor="start">内核</text>
+<rect class="band" x="16" y="764" width="1048" height="80" rx="8"/>
+<text class="layer" x="30" y="786" text-anchor="start">网络接口</text>
+<rect class="box" x="110" y="46" width="290" height="54" rx="6"/>
+<text class="title" x="255" y="78">本机程序</text>
+<rect class="box" x="440" y="46" width="210" height="54" rx="6"/>
+<text class="title" x="545" y="68">bpfroute 守护进程</text>
+<text class="small" x="545" y="88">转发 DNS 查询</text>
+<rect class="box" x="690" y="46" width="290" height="54" rx="6"/>
+<text class="title" x="835" y="68">代理</text>
+<text class="small" x="835" y="88">Shadowsocks 客户端</text>
+<rect class="hook" x="110" y="152" width="290" height="58" rx="6"/>
+<text class="hook-title" x="255" y="176">cgroup/sock_create</text>
+<text class="small" x="255" y="196">记录套接字所属的程序、用户和单元</text>
+<rect class="hook" x="110" y="238" width="290" height="58" rx="6"/>
+<text class="hook-title" x="255" y="262">cgroup/connect、sendmsg</text>
+<text class="small" x="255" y="282">TCP 匹配规则；改写代理和 DNS 的目的地址</text>
+<rect class="kbox" x="110" y="324" width="290" height="40" rx="6"/>
+<text class="title" x="255" y="349">TCP / UDP、路由</text>
+<rect class="nf" x="110" y="392" width="290" height="36" rx="6"/>
+<text class="title" x="255" y="415">netfilter output</text>
+<rect class="nf" x="110" y="456" width="290" height="36" rx="6"/>
+<text class="title" x="255" y="479">netfilter postrouting</text>
+<rect class="hook" x="110" y="526" width="290" height="58" rx="6"/>
+<text class="hook-title" x="255" y="550">cgroup_skb/egress</text>
+<text class="small" x="255" y="570">UDP 匹配规则；走代理时设置标记</text>
+<rect class="hook" x="110" y="668" width="290" height="58" rx="6"/>
+<text class="hook-title" x="255" y="692">tcx/egress</text>
+<text class="small" x="255" y="712">带代理标记的包重定向到 lo</text>
+<rect class="box" x="110" y="790" width="290" height="40" rx="6"/>
+<text class="title" x="255" y="815">外网接口</text>
+<rect class="box" x="690" y="790" width="290" height="40" rx="6"/>
+<text class="title" x="835" y="815">局域网接口</text>
+<rect class="hook" x="690" y="668" width="290" height="58" rx="6"/>
+<text class="hook-title" x="835" y="692">tcx/ingress</text>
+<text class="small" x="835" y="712">匹配规则，按出站设置标记或拒绝</text>
+<rect class="nf" x="690" y="537" width="290" height="36" rx="6"/>
+<text class="title" x="835" y="560">netfilter prerouting</text>
+<rect class="kbox" x="690" y="445" width="290" height="58" rx="6"/>
+<text class="title" x="835" y="469">路由</text>
+<text class="small" x="835" y="489">有代理标记的包送往本机</text>
+<rect class="nf" x="690" y="350" width="290" height="36" rx="6"/>
+<text class="title" x="835" y="373">netfilter input</text>
+<rect class="hook" x="690" y="238" width="290" height="58" rx="6"/>
+<text class="hook-title" x="835" y="262">sk_lookup</text>
+<text class="small" x="835" y="282">按出站选择代理的套接字</text>
+<rect class="nf" x="470" y="456" width="150" height="36" rx="6"/>
+<text class="title" x="545" y="479">netfilter forward</text>
+<rect class="kbox" x="500" y="677" width="90" height="40" rx="6"/>
+<text class="title" x="545" y="702">lo</text>
+<rect class="map" x="470" y="238" width="150" height="58" rx="6"/>
+<text class="title" x="545" y="262">BPF map</text>
+<text class="small" x="545" y="282">规则、域名映射</text>
+<path class="line " d="M255 100V150"/>
+<path class="line " d="M255 210V236"/>
+<path class="line " d="M255 296V322"/>
+<path class="line " d="M255 364V390"/>
+<path class="line " d="M255 428V454"/>
+<path class="line " d="M255 492V524"/>
+<path class="line " d="M255 584V666"/>
+<path class="line direct" d="M255 726V788"/>
+<path class="line " d="M835 790V728"/>
+<path class="line " d="M835 668V575"/>
+<path class="line " d="M835 537V505"/>
+<path class="line proxy" d="M835 445V388"/>
+<path class="line proxy" d="M835 350V298"/>
+<path class="line proxy" d="M835 238V102"/>
+<path class="line direct" d="M690 474H622"/>
+<path class="line direct" d="M470 474H402"/>
+<path class="line proxy" d="M400 697H498"/>
+<path class="line proxy" d="M400 555H545V675"/>
+<path class="line proxy" d="M590 697H650V555H688"/>
+<text class="proxy-text" x="449" y="688" text-anchor="middle">UDP</text>
+<text class="proxy-text" x="535" y="546" text-anchor="end">TCP</text>
+<text class="direct-text" x="656" y="465" text-anchor="middle">直连</text>
+<text class="direct-text" x="265.0" y="760" text-anchor="start">直连</text>
+<path class="line dns" d="M400 267H420V73H438"/>
+<path class="line dns" d="M690 267H670V73H652"/>
+<path class="line dns" d="M545 100V236"/>
+<text class="dns-text" x="428" y="180" text-anchor="start">DNS 查询</text>
+<text class="dns-text" x="662" y="180" text-anchor="end">DNS 查询</text>
+<text class="dns-text" x="553" y="180" text-anchor="start">写入</text>
+</svg>
