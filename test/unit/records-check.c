@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <bpf/bpf.h>
+#include "../../src/bpf/abi.h"
 #include "../../src/entry.h"
 #include "../../src/publish.h"
 

@@ -8,8 +8,6 @@
 #include "table.h"
 #include "lib/log.h"
 
-#define MAPPED htonl(0xffff)
-
 static void *alloc(size_t n, size_t size)
 {
 	void *p = calloc(n ? n : 1, size);

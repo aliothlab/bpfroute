@@ -35,6 +35,8 @@
 #include "entry.h"
 #include "records.h"
 #include "stats.h"
+#include "bpf/stats.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 

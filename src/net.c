@@ -24,6 +24,7 @@
 #include "map.h"
 #include "net.h"
 #include "nl.h"
+#include "publish.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 

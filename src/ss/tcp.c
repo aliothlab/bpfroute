@@ -21,6 +21,7 @@
 #include "conf.h"
 #include "dns.h"
 #include "history.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 #include "net.h"

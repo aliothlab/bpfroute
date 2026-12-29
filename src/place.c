@@ -8,7 +8,6 @@
 #include "exits.h"
 #include "pin.h"
 #include "place.h"
-#include "lib/log.h"
 
 struct exit_routing exit_routing(const struct conf_out *o)
 {

@@ -6,7 +6,6 @@
 #include <string.h>
 #include <unistd.h>
 #include "../../src/address.h"
-#include "../../src/conf.h"
 #include "../../src/hosts.h"
 
 static char path[] = "/tmp/hosts-check.XXXXXX";

@@ -5,7 +5,8 @@
 
 #include <limits.h>
 #include <net/if.h>
-#include "conf.h"
+#include <linux/types.h>
+#include "bpf/abi.h"
 
 enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
 

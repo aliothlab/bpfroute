@@ -12,10 +12,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include "dns.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 #include "net.h"
-#include "proto.h"
+#include "origin.h"
 
 /* as resolv.conf(5) has it */
 #define SYSTEM_MAX 3

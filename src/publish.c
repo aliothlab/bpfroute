@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <bpf/bpf.h>
 #include "publish.h"
+#include "bpf/abi.h"
 
 #define DATA_MAX 256
 #define TRIES 5

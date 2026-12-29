@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <netinet/in.h>
-#include "origin.h"
+#include "bpf/origin.h"
 
 #define DNS_ADDRS 8
 #define RESOLVERS_MAX 4

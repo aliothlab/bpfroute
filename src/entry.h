@@ -5,7 +5,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "bpf/abi.h"
 
 /* A value that begins with struct noted; false if there is none for the key. */
 bool noted_read(int fd, const void *key, void *value);

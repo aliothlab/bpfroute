@@ -104,6 +104,12 @@
 /* Detect peers that vanished without FIN or RST. */           好
 ```
 
+## 头文件
+
+- 用到什么就包含声明它的那个头文件，不靠别的头文件顺带包含进来；不用的不包含（内核 `Documentation/process/submit-checklist.rst` 的第一条）。
+- 每个头文件单独拿出来也编译得过。
+- 例外写成 `IWYU pragma` 并说明理由：`src/bpf/kernel.h` 替所有内核程序带来的那几个，只有宏或生成的代码用到的。
+
 ## 内核里的程序
 
 - 只用稳定的接口，不用 kfunc。

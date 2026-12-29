@@ -5,7 +5,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include "bpf/abi.h"
+#include <linux/types.h>
 
 /* bpf_map_update_elem(), again when the kernel could not just now */
 bool update(int fd, const void *key, const void *value, __u64 flags);

@@ -8,6 +8,7 @@
 #include <net/if.h>
 #include <linux/types.h>
 #include "bpf/config.h"
+#include "lib/log.h" /* IWYU pragma: keep: for outbound_log() */
 
 #define CONF_DIR "/etc/bpfroute"
 #define CONF_PATH CONF_DIR "/bpfroute.conf"

@@ -51,6 +51,7 @@
 #include "units.h"
 #include "vcalloc.h"
 #include "bpf/event.h"
+#include "bpf/stats.h"
 #include "lib/log.h"
 
 #define VERSION_OF_EVENTS 1

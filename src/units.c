@@ -14,6 +14,7 @@
 #include "conf.h"
 #include "link.h"
 #include "map.h"
+#include "publish.h"
 #include "units.h"
 #include "lib/log.h"
 

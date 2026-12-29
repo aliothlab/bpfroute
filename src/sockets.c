@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include <bpf/bpf.h>
 #include "map.h"
 #include "sockets.h"
 #include "sweep.h"

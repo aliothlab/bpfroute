@@ -21,7 +21,6 @@
 #include <string.h>
 #include <sys/random.h>
 #include <bpf/bpf.h>
-#include "address.h"
 #include "conf.h"
 #include "domain.h"
 #include "entry.h"

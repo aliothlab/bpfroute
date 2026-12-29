@@ -3,10 +3,11 @@
 #ifndef MAP_H
 #define MAP_H
 
-#include <bpf/bpf.h>
-#include "bpf/config.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <bpf/libbpf.h>
+#include "bpf/config.h" /* IWYU pragma: keep: for the skeleton */
 #include "bpfroute.skel.h"
-#include "publish.h"
 
 /* those of the configuration in use */
 extern struct bpfroute_bpf *skel;

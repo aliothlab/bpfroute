@@ -4,7 +4,7 @@
 #define DNS_H
 
 #include <stdbool.h>
-#include "conf.h"
+#include "bpf/abi.h"
 
 #define DNS_NOTE_IPS 6
 

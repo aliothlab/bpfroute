@@ -26,6 +26,7 @@
 #include "state.h"
 #include "show.h"
 #include "stats.h"
+#include "bpf/stats.h"
 #include "lib/log.h"
 
 /* From here on nothing counts that was recorded or that the relay kept. */

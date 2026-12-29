@@ -3,13 +3,11 @@
  * way when there is no room, against a table of this program's own in place of
  * the kernel's. It runs without privileges.
  */
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <bpf/bpf.h>
 #define pr_fmt(fmt) "sweep: " fmt
-#include "../../src/address.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
 #include "../../src/entry.h"

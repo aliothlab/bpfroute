@@ -22,7 +22,6 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <bpf/bpf.h>
-#include "address.h"
 #include "entry.h"
 #include "nl.h"
 #include "pin.h"

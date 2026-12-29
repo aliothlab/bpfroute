@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <bpf/bpf.h>
 #include "entry.h"
+#include "bpf/abi.h"
 
 #define BATCH 256
 #define KEY_MAX 128

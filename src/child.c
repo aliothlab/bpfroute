@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include "child.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 
 static struct child *children;

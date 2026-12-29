@@ -29,6 +29,7 @@
 #include "hosts.h"
 #include "pin.h"
 #include "shadowsocks.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 

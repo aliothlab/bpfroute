@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <string.h>
 #include "map.h"
+#include "publish.h"
 #include "lib/log.h"
 
 struct bpfroute_bpf *skel;

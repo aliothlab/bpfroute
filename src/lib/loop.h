@@ -6,7 +6,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/epoll.h>
-#include "container_of.h"
 
 /* A descriptor that is waited for as long as events is not 0. Level-triggered.
  */

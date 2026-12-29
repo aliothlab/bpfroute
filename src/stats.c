@@ -10,6 +10,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "stats.h"
+#include "bpf/stats.h"
 #include "lib/log.h"
 
 static __u64 *relay;
