@@ -56,6 +56,26 @@ pub fn query(id: u16, name: &str, kind: u16) -> Option<Vec<u8>> {
 	(m.len() <= HEADER + 255 + 4).then_some(m)
 }
 
+/// RFC 8467 4.1: how long an encrypted query is says nothing of the name in it.
+const BLOCK: usize = 128;
+/// RFC 7830
+const PADDING: u16 = 12;
+/// What is taken over UDP. It is of no meaning elsewhere, but has to be there: RFC 6891 6.2.3.
+const PAYLOAD: u16 = 1232;
+
+/// Adds an OPT record to a query that has none, so that its length is a multiple of `BLOCK`.
+pub fn pad(q: &mut Vec<u8>) {
+	// the root, type, class, TTL, length, and the head of the option
+	let with = q.len() + 1 + 2 + 2 + 4 + 2 + 4;
+	let padding = with.next_multiple_of(BLOCK) - with;
+	q[11] = 1;
+	q.push(0);
+	for n in [OPT, PAYLOAD, 0, 0, padding as u16 + 4, PADDING, padding as u16] {
+		q.extend(n.to_be_bytes());
+	}
+	q.resize(q.len() + padding, 0);
+}
+
 /// As it goes over TCP: RFC 1035 4.2.2.
 pub fn framed(m: &[u8]) -> Vec<u8> {
 	[&(m.len() as u16).to_be_bytes(), m].concat()
@@ -202,6 +222,25 @@ mod tests {
 		m[2] = 0;
 		m[5] = 2;
 		assert_eq!(question(&m), None);
+	}
+
+	#[test]
+	fn a_padded_query_is_the_same_question() {
+		for n in 1..60 {
+			let q = query(&format!("{}.example.com", "x".repeat(n)), A);
+			let mut p = q.clone();
+			pad(&mut p);
+			assert_eq!((p.len() % BLOCK, p[11]), (0, 1));
+			assert_eq!((question(&p), &p[HEADER..q.len()]), (question(&q), &q[HEADER..]));
+			// one option, which fills the record to its end
+			let opt = &p[q.len()..];
+			assert_eq!(opt[..3], [0, 0, 41]);
+			assert_eq!(u16_at(opt, 9).unwrap() as usize, opt.len() - 11);
+			assert_eq!((u16_at(opt, 11), u16_at(opt, 13).unwrap() as usize), (Some(PADDING), opt.len() - 15));
+			let mut m = p.clone();
+			m[2] |= 0x80;
+			assert!(answers(&m, &p) && read(&m).is_some());
+		}
 	}
 
 	#[test]

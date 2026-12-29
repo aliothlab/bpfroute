@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! DNS over HTTPS: RFC 8484, over HTTP/2, which is the least that its section 5.2 recommends and
+//! all that some resolvers take.
+
+use super::{tls, until};
+use crate::endpoint::Endpoint;
+use crate::fault::{Cause, Fault};
+use crate::message;
+use crate::query::{Queries, Query};
+use bytes::Bytes;
+use h2::client::SendRequest;
+use http::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
+use http::{Method, Request, StatusCode};
+use std::future::pending;
+use std::net::SocketAddr;
+use std::path::Path;
+use tokio::time::Instant;
+
+const MESSAGE: &str = "application/dns-message";
+/// RFC 1035 4.2.2: nothing in DNS is longer.
+const LONGEST: usize = 65535;
+
+pub async fn exchange(resolver: &Endpoint, path: &str, at: &[SocketAddr], roots: &Path, end: Instant, queries: &mut Queries) -> Result<(), Fault> {
+	let stream = tls::connect(&resolver.host, at, roots, &[b"h2"], end).await?;
+	if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
+		return Err(Fault::new(Cause::Http, "no HTTP/2"));
+	}
+	let port = if resolver.port == 443 { String::new() } else { format!(":{}", resolver.port) };
+	let to = format!("https://{}{port}{path}", resolver.host);
+	let ask = async {
+		let (requests, connection) = h2::client::handshake(stream).await.map_err(broken)?;
+		let [six, four] = &mut queries.0;
+		let both = async { tokio::join!(ask(requests.clone(), &to, six), ask(requests.clone(), &to, four)) };
+		tokio::select! {
+			(six, four) = both => six.and(four),
+			// moves the data of the two, which learn themselves when it ends
+			() = async { _ = connection.await; pending().await } => unreachable!(),
+		}
+	};
+	until(end, Cause::Silent, ask).await
+}
+
+/// The connection has ended before the answer did, or what came is not HTTP/2.
+fn broken(e: h2::Error) -> Fault {
+	Fault::new(if e.is_io() || e.is_go_away() { Cause::Silent } else { Cause::Http }, e)
+}
+
+async fn ask(requests: SendRequest<Bytes>, to: &str, q: &mut Query) -> Result<(), Fault> {
+	// RFC 8484 4.1: the same question is then the same request
+	q.message[..2].fill(0);
+	message::pad(&mut q.message);
+	let request = Request::builder()
+		.method(Method::POST)
+		.uri(to)
+		.header(ACCEPT, MESSAGE)
+		.header(CONTENT_TYPE, MESSAGE)
+		.header(CONTENT_LENGTH, q.message.len())
+		.body(())
+		.map_err(|e| Fault::new(Cause::Http, e))?;
+	let (response, mut body) = requests.ready().await.map_err(broken)?.send_request(request, false).map_err(broken)?;
+	body.send_data(Bytes::copy_from_slice(&q.message), true).map_err(broken)?;
+	let (head, mut body) = response.await.map_err(broken)?.into_parts();
+	if head.status != StatusCode::OK {
+		return Err(Fault::new(Cause::Http, format!("status {}", head.status.as_u16())));
+	}
+	// RFC 9110 8.3.1: in either case, and there may be parameters
+	let kind = head.headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).unwrap_or("").trim();
+	if !kind.eq_ignore_ascii_case(MESSAGE) {
+		return Err(Fault::new(Cause::Http, "content that is not a DNS message"));
+	}
+	let mut m = Vec::new();
+	while let Some(part) = body.data().await {
+		let part = part.map_err(broken)?;
+		if m.len() + part.len() > LONGEST {
+			return Err(Fault::new(Cause::Malformed, "answer too long"));
+		}
+		_ = body.flow_control().release_capacity(part.len());
+		m.extend(part);
+	}
+	if !q.is_answered_by(&m) {
+		return Err(Fault::new(Cause::Malformed, "answer to another query"));
+	}
+	q.take(&m)
+}
