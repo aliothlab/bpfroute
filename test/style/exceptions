@@ -1,0 +1,102 @@
+# What test/style/check.py says and is left as it is: TOOL PATH CHECK, and a regular
+# expression for the line of the source where one place is meant. The comment above
+# says why; a blank line ends it. An entry that nothing needs any more is a failure.
+
+# u32 and u8 are for kernel code. Programs have the C99 types, and __u32 where a
+# value crosses to the kernel, as in tools/lib/bpf and tools/bpf/bpftool.
+checkpatch * PREFER_KERNEL_TYPES
+
+# .clang-format is the kernel's, but for the macros it lists, and clang-format
+# breaks a long call like this. The kernel does not ask for more:
+# Documentation/dev-tools/clang-format.rst
+checkpatch * OPEN_ENDED_LINE
+checkpatch * PARENTHESIS_ALIGNMENT
+
+# coding-style.rst, 2): a message that the user sees is never broken, so that it
+# can be found with grep.
+checkpatch * LONG_LINE_STRING
+
+# The macros of the kernel itself are defined with the attributes there:
+# include/linux/compiler_attributes.h
+checkpatch src/lib/compiler.h PREFER_DEFINED_ATTRIBUTE_MACRO
+checkpatch src/bpf/kernel.h PREFER_DEFINED_ATTRIBUTE_MACRO ^#define
+
+# The definition of READ_ONCE(), as in tools/include/linux/compiler.h.
+checkpatch src/bpf/kernel.h VOLATILE READ_ONCE
+
+# A kfunc is declared with extern, as in tools/testing/selftests/bpf/bpf_kfuncs.h.
+checkpatch src/bpf/kernel.h AVOID_EXTERNS __ksym
+
+# A system call that is not on the list is answered as if the kernel did not have it.
+checkpatch src/ss/confine.h ENOSYS
+
+# The name is libFuzzer's.
+checkpatch test/ss/fuzz.c CAMELCASE LLVMFuzzerTestOneInput
+
+# The argument is a type, an array for sizeof or typeof, or the variable of a loop,
+# none of which has side effects; min(), container_of() and list_for_each_entry()
+# are the same. bpf_core_read() takes only an expression that names the field.
+checkpatch src/bpf/address.h MACRO_ARG_REUSE
+checkpatch src/bpf/kernel.h MACRO_ARG_REUSE
+checkpatch src/bpf/publish.h MACRO_ARG_REUSE
+checkpatch src/bpf/query.bpf.c MACRO_ARG_REUSE
+checkpatch src/lex.h MACRO_ARG_REUSE
+checkpatch src/map.h MACRO_ARG_REUSE
+checkpatch src/publish.h MACRO_ARG_REUSE
+checkpatch src/records.c MACRO_ARG_REUSE
+checkpatch test/bpf/prog.c MACRO_ARG_REUSE
+checkpatch test/bpf/prog.c MACRO_ARG_PRECEDENCE for_each_side
+
+# A test is a sequence of steps with what is expected of each, and is read from the
+# top to the bottom: a long one with little in each step, as coding-style.rst, 6)
+# allows. tools/testing/selftests/net has functions of several hundred lines.
+clang-tidy test/* readability-function-size
+
+# The kernel turns it off but for W=2: what is left out of an initializer is 0.
+clang test/bpf/prog.c missing-field-initializers
+gcc test/bpf/prog.c missing-field-initializers
+
+# The kernel and libbpf call these programs, no other file does. Those of
+# tools/testing/selftests/bpf are built without the warning.
+clang *.bpf.c missing-prototypes
+clang src/bpf/*.h missing-prototypes
+
+# The type of the function is libbpf's, which has no attribute.
+gcc src/main.c suggest-attribute=format libbpf_set_print
+
+# Annex K of C, memcpy_s() and so on. glibc does not have it, nor the kernel, which
+# leaves the check out of `make clang-analyzer`: scripts/clang-tools/run-clang-tools.py
+clang-tidy * clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+
+# There is one of each; the order is that of the file or of the thought.
+clang-tidy src/conf.h clang-analyzer-optin.performance.Padding
+clang-tidy src/exits.c clang-analyzer-optin.performance.Padding
+clang-tidy test/bpf/prog.c clang-analyzer-optin.performance.Padding
+clang-tidy test/unit/sweep-check.c clang-analyzer-optin.performance.Padding
+
+# False: container_of() goes back to the beginning of what holds the member.
+clang-tidy src/child.c clang-analyzer-security.ArrayBound since = loop_now
+
+# False: OUT_REJECT is no less than nouts, so that && has ended before.
+clang-tidy src/dns.c clang-analyzer-security.ArrayBound answered_here|nouts
+
+# False: the directory is open, dirfd() cannot fail.
+clang-tidy src/pin.c clang-analyzer-unix.StdCLibraryFunctions unlinkat
+
+# False: an entry has no program only if a LAN host has asked, and side is &lan then.
+clang-tidy src/records.c clang-analyzer-core.NullDereference program->number
+
+# False: strspn(), strsep() and strchrnul() stay within the string.
+clang-tidy src/rule.c clang-analyzer-security.ArrayBound !\*item
+clang-tidy src/ss/conf.c clang-analyzer-security.ArrayBound !\*s\)
+
+# False: the same two loops have counted what there is room for.
+clang-tidy src/rule.c clang-analyzer-security.ArrayBound all\[i(\+\+)?\]
+
+# False: a queue has at most QUEUE_MAX packets, see to_name().
+clang-tidy src/ss/udp.c clang-analyzer-security.ArrayBound queue
+
+# False: every net of more than 16 bits has got its detail in the loop before, and
+# lpm4 has room for all the nets twice, one of 24 bits for each.
+clang-tidy src/table.c clang-analyzer-security.ArrayBound
+clang-tidy src/table.c clang-analyzer-core.NullDereference detail

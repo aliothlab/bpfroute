@@ -179,6 +179,11 @@ compile_commands.json: src/bpfroute.skel.h src/not_ready.skel.h \
 check-clangd: compile_commands.json
 	test/clangd.py
 
+# needs python3, clang, sparse, and linux-headers for the kernel's checkpatch.pl;
+# make check-style KERNEL=the build directory of another kernel
+check-style: compile_commands.json
+	test/style/check.py $(KERNEL)
+
 # needs python3 and chromium
 check-page:
 	test/page/check.py $(CHROMIUM)
@@ -242,4 +247,4 @@ clean:
 	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)
 
-.PHONY: all check compile_commands.json check-clangd check-shadowsocks check-shadowsocks-san fuzz-shadowsocks check-plan check-page check-completion check-bpf install uninstall clean
+.PHONY: all check compile_commands.json check-clangd check-style check-shadowsocks check-shadowsocks-san fuzz-shadowsocks check-plan check-page check-completion check-bpf install uninstall clean

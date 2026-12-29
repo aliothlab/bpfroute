@@ -58,8 +58,8 @@
 
 ## 函数
 
-- 只做一件事。一般不超过 50 行，局部变量不超过 10 个。一长串同样结构的 `case` 可以长，但先想它是不是该写成表。
-- 先处理错误并返回，正常的路径不缩进。缩进不超过三层。
+- 只做一件事。不超过 50 行，局部变量不超过 10 个，`make check-style` 会查。一长串同样结构的 `case` 先想它是不是该写成表。测试可以长：从上到下一步一步，每一步写明预期。
+- 先处理错误并返回，正常的路径不缩进。缩进不超过三层，`make check-style` 会查。
 - 参数超过五个，或者连着两个同类型的参数容易写反，用结构体。
 - 需要清理的用 `goto`，标签写要做什么：`close_fd:`、`free_buffer:`。不需要清理的直接返回。
 - 文件里从低到高：先被调用的，后调用者；对外的在最后。不为此写前置声明。
@@ -92,7 +92,7 @@ enum refusal_reason {
 | 运行时，可以重试 | 写一次 `warning`，按定时器重试，恢复时写一次 `info` |
 | 运行时，一条连接、一个查询的事 | 只让它失败，计数或限速写日志 |
 | 来自网络的数据不对 | 返回原因，不 `die()`，不 `assert()` |
-| 绝不该发生的 | 能在编译时查的用 `_Static_assert()`；不能的 `die()` |
+| 绝不该发生的 | 能在编译时查的用 `static_assert()`；不能的 `die()` |
 
 - 函数要么写日志，要么把原因交给调用者，不两样都做，否则一件事写两遍（systemd 的 `CODING_STYLE.md` 有同样的规定）。
 - 每个返回值都看。确实不用看的写成 `(void)`，注释说明为什么。
@@ -154,7 +154,10 @@ enum refusal_reason {
 | 格式 | `git clang-format`，用仓库里的 `.clang-format` |
 | 编译没有警告 | `make` |
 | 编辑器里没有报错和警告，没有多余的 `#include` | `make check-clangd` |
+| 合内核的规矩：`checkpatch.pl --strict`、sparse、`W=1`、静态分析、函数长度、排版、提交说明 | `make check-style` |
 | 内存和未定义行为 | `make clean check SANITIZE=address,undefined` |
 | 分层、配置项、日志、计数、测试编号 | `make check-plan` |
 | 内核里的程序装得上 | `make check-bpf` |
-| 说明里没有不该有的署名 | `git log -1 --format='%an <%ae>%n%B'` |
+| 说明里没有不该有的署名 | `git log -1 --format='%an <%ae>%n%B'`；`make check-style` 只查没有推送的 |
+
+`make check-style` 报出来的，先改代码。检查本身错了，或者内核自己在 `tools/`、`samples/` 里也不这样做，才写进 `test/style/exceptions`，上面写明原因和依据。

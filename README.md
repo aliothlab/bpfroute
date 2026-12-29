@@ -623,6 +623,7 @@ make compile_commands.json
 | --- | --- | --- |
 | `make check` | 配置语言、地址表、缓存、DNS 报文的解析、日志的格式，包括随机改坏的输入 | 任何机器，不需要 root |
 | `make check-clangd` | 用 clangd 打开 `src/` 和 `test/` 里的每一个 C 文件和头文件，和编辑器一样；有一条报错或警告就不过 | 有 python3 的机器，不需要 root |
+| `make check-style` | 内核自己的检查：`checkpatch.pl --strict`、sparse、内核用 `W=1` 和 `W=2` 编译时的告警、clang-tidy 的 `linuxkernel-*` 和 clang 静态分析器，还有函数长度、排版、没有推送的提交的说明。例外都在 `test/style/exceptions` 里，每条写着原因；多出一条就不过，用不到的例外也不过 | 有 clang、sparse、linux-headers 的机器，不需要 root |
 | `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
 | `make check-completion` | 装到一个空目录，在终端里对着每个 shell 按 Tab，看最后运行的是什么 | 装了 bash 和 bash-completion、zsh、fish 的机器，缺哪个跳过哪个；不需要 root |
 | `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |
