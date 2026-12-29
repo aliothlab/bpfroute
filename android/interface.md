@@ -170,7 +170,7 @@ dns-resolver 223.5.5.5
 {"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
 ```
 
-`dns` 的 `text`是 `private-dns(automatic) && dport(853, 443) -> reject`：“专用 DNS”没有填主机名时，拒绝系统试探的加密查询。填了主机名时这一条不成立，这些查询走默认出站，看不出是哪个应用的，禁止联网的应用仍能解析域名；App 用 `LinkProperties.getPrivateDnsServerName()` 判断并提示。以前的模块写的是 `uid(1051) && dport(853, 443) -> reject`，更新时自动改写。
+`dns` 的 `text`是 `private-dns(automatic) && dport(853, 443) -> reject`：“私人 DNS”没有填主机名时，拒绝系统试探的加密查询。填了主机名时这一条不成立，这些查询走默认出站，看不出是哪个应用的，禁止联网的应用仍能解析域名；App 用 `LinkProperties.getPrivateDnsServerName()` 判断并提示。以前的模块写的是 `uid(1051) && dport(853, 443) -> reject`，更新时自动改写。
 
 `kind`：`app` 由出站生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
 

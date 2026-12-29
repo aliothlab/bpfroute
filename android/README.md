@@ -122,13 +122,13 @@ route {
 | `app(包名)` | 这个应用，每个用户的都算；`app(包名@0)` 只算主用户的，`app(包名@10)` 只算 10 号用户的。应用的广告沙盒算应用自己 |
 | `uid(号)` `uid(从-到)` | UID。系统自己的都在 10000 以下 |
 | `system(essential)` | 系统的流量里技术上不能走代理的，见下面 |
-| `private-dns(automatic)` | “专用 DNS”没有填主机名时，系统的 DNS（UID 1051）自己发出的加密查询 |
+| `private-dns(automatic)` | “私人 DNS”（Private DNS，有的系统叫“专用 DNS”）没有填主机名时，系统的 DNS（UID 1051）自己发出的加密查询 |
 
 手机上没有 `inbound` 段，也没有 `lan`、`monitor`、`skuid`、`skgid`、`proc`、`unit`、`smac`、`saddr`、`iifname`、`tproxy` 这些：它们说的是电脑或路由器上才有的东西。
 
 例子里有几行不要去掉：
 
-- `private-dns(automatic) && dport(853, 443) -> reject`：“专用 DNS”是“自动”时，系统会试着加密查询，这时看不出是哪个应用问的哪个域名。拒绝后系统继续用普通查询。
+- `private-dns(automatic) && dport(853, 443) -> reject`：“私人 DNS”是“自动”时，系统会试着加密查询，这时看不出是哪个应用问的哪个域名。拒绝后系统继续用普通查询。
 - `system(essential) -> direct`：没有它，电话、短信和 Wi‑Fi 登录会出问题。
 - `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
 
@@ -187,8 +187,8 @@ route {
 - 服务器的域名查到以后每 5 分钟再查一次，没查到之前继续用原来的地址。
 - 答案记在本程序里，到期为止；系统不再另外记。`bpfroute flush`、改了 `dns` 都会清空。
 - 应用自带的 DoH、DoT 不是 53 端口的查询，和它的其他连接一样按出站走。
-- “专用 DNS”是“自动”时，系统试的加密查询被拒绝，用的是上面的普通查询。
-- “专用 DNS”填了主机名时，系统只用加密查询，问你填的那个 DNS，由 UID 1051 统一发出，看不出是哪个应用的。这些查询按规则走，默认走代理。这时 `domain(…)` 对所有应用都不成立，禁止联网的应用仍能解析域名。需要按域名分流，就选“自动”或“关闭”。改了设置立即生效，日志里会说。
+- “私人 DNS”是“自动”时，系统试的加密查询被拒绝，用的是上面的普通查询。
+- “私人 DNS”填了主机名时，系统只用加密查询，问你填的那个 DNS，由 UID 1051 统一发出，看不出是哪个应用的。这些查询按规则走，默认走代理。这时 `domain(…)` 对所有应用都不成立，禁止联网的应用仍能解析域名。需要按域名分流，就选“自动”或“关闭”。改了设置立即生效，日志里会说。
 - v0.1.0-197 和更早的版本里这一条写的是 `uid(1051) && dport(853, 443) -> reject`，填了主机名时所有应用都解析不了域名。App 管的配置更新时自动改写；手写的配置请自己改。
 
 ### 按应用
@@ -253,7 +253,7 @@ route {
 
 `proto(stun)` 是 WebRTC，去国内的拒绝，去国外的照后面的规则走，见主 README 的“WebRTC”。
 
-“专用 DNS”里填了主机名时 `domain(…)` 对所有应用都不成立，见上面的“DNS”。
+“私人 DNS”里填了主机名时 `domain(…)` 对所有应用都不成立，见上面的“DNS”。
 
 ## KernelSU 模块列表
 
@@ -316,7 +316,7 @@ App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是
 | `names: failed to resolve server …` | 解析不到代理服务器的域名，后面是原因，过几秒再问 |
 | `apps: app(…): not installed` | 配置里写的应用没有装，装上后自动生效 |
 | `apps: app(…): has the same number as …` | 后面这几个和它共用一个 UID，规则里没有写，但对它们也成立 |
-| `settings: Private DNS has a host name: …` | 见上面的“专用 DNS” |
+| `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
 | `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
 | `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
@@ -325,9 +325,9 @@ App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是
 | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
 | `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
 | `service: KernelSU does not show the state: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
-| `settings: Private DNS has no host name any more` | “专用 DNS”改回“自动”或“关闭”，加密查询重新被拒绝 |
-| `settings: Private DNS is not known, …` | 读不到系统的“专用 DNS”设置，当作没有填主机名 |
-| `settings: inotify: /data/system/users/0: …` | 看不到设置改变，换网时才重新读“专用 DNS” |
+| `settings: Private DNS has no host name any more` | “私人 DNS”改回“自动”或“关闭”，加密查询重新被拒绝 |
+| `settings: Private DNS is not known, …` | 读不到系统的“私人 DNS”设置，当作没有填主机名 |
+| `settings: inotify: /data/system/users/0: …` | 看不到设置改变，换网时才重新读“私人 DNS” |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
 | `load: counts of the version before: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
