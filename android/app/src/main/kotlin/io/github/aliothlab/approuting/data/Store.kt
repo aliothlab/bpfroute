@@ -3,6 +3,7 @@ package io.github.aliothlab.approuting.data
 
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,10 +40,14 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -136,6 +141,9 @@ class Store(
 	private var privateDns by mutableStateOf(false)
 	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing, configured?.dns, privateDns)
 
+	/** Whether the system keeps the VPN on, so that this app cannot end it. */
+	val guarded get() = mode == Mode.VPN && status?.guard.let { it != null && it != Guard.NONE }
+
 	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
 	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
@@ -162,11 +170,12 @@ class Store(
 	/** Asks for everything once. */
 	suspend fun sync(): Boolean {
 		problem = attempt {
+			if (!changing) prefs.getString(NEXT, null)?.let { halt(backends.getValue(Mode.valueOf(it))) }
 			show(prepare(backend))
+			routes = backend.routes().also(::keep)
+			options = backend.options()
 			configured = backend.server()
 			known = true
-			routes = backend.routes()
-			options = backend.options()
 			if (preset) unset()
 		}
 		asks = false
@@ -176,31 +185,36 @@ class Store(
 	/**
 	 * Takes over what the first mode already has, or else brings the server and the routes along. What
 	 * runs goes on: the new mode starts before the old one stops. Null on success.
+	 *
+	 * Only the user can end a VPN that is always on. [visit] shows the system's settings for that, and
+	 * returns when the user is back.
 	 */
-	suspend fun choose(new: Mode): Problem? {
+	suspend fun choose(new: Mode, visit: suspend () -> Unit = {}): Problem? {
 		val old = mode?.takeIf { it != new }?.let(backends::getValue)
 		val next = backends.getValue(new)
-		if (old != null && status?.guard != Guard.NONE && new != Mode.VPN) return Problem.ALWAYS_ON
 		changing = old != null
-		val failure = attempt {
-			val now = prepare(next, install = true)
-			if (old != null && now.kept == Kept.RESTART) throw BackendException(Problem.RESTART)
-			val has = next.server()
-			if (old != null) bring(old, next) else if (has != null) {
-				next.adopt()
-				fresh = false
+		val failure = try {
+			attempt {
+				val now = prepare(next, install = true)
+				if (old != null && now.kept == Kept.RESTART) throw BackendException(Problem.RESTART)
+				val has = next.server()
+				if (old != null) bring(old, next, visit) else if (has != null) {
+					next.adopt()
+					fresh = false
+				}
+				show(if (old == null) now else next.state())
+				routes = next.routes().also(::keep)
+				options = next.options()
+				configured = next.server()
+				known = true
 			}
-			show(if (old == null) now else next.state())
-			configured = next.server()
-			known = true
-			routes = next.routes()
-			options = next.options()
+		} finally {
+			changing = false
 		}
-		changing = false
 		if (failure != null) return failure
 		problem = null
 		mode = new
-		prefs.edit { putString(MODE, new.name).putBoolean(USED, !fresh) }
+		prefs.edit { putString(MODE, new.name).remove(NEXT).putBoolean(USED, !fresh) }
 		loadApps()
 		return null
 	}
@@ -224,22 +238,62 @@ class Store(
 
 	suspend fun restart() = attempt { backend.restart() }
 
-	private suspend fun bring(old: Backend, next: Backend) {
+	private suspend fun bring(old: Backend, next: Backend, visit: suspend () -> Unit) {
 		val server = server()
 		if (server.complete) next.setServer(server)
-		next.learn(old.packages())
-		next.setRoutes(routes)
+		// Whoever leaves the module behind may no longer have root. What is known already stays then.
+		val all = try {
+			old.packages()
+		} catch (_: BackendException) {
+			null
+		}
+		all?.let { next.learn(it) }
+		val wanted = if (known) routes else kept
+		// Until the user has been to the settings, what the VPN connects directly leaves as from this app.
+		val both = if (running && guarded) wanted?.let { it.copy(apps = it.apps + ("${context.packageName}@${Process.myUid() / PER_USER}" to Route.DIRECT)) } else null
+		(both ?: wanted)?.let { next.setRoutes(it) }
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
 		options.switches[Setting.LAN]?.let { if (it != next.options().switches[Setting.LAN]) next.set(Setting.LAN, it) }
-		if (!running) return
+		val runs = running
+		if (!runs && !guarded) return
 		try {
-			next.start()
+			if (runs) {
+				prefs.edit { putString(NEXT, backends.entries.first { it.value == next }.key.name) }
+				next.start()
+			}
+			if (guarded) leave(old, visit)
+			if (both != null) next.setRoutes(wanted!!)
 			old.stop()
-		} catch (e: BackendException) {
+		} catch (e: Throwable) {
 			// It may still come up later, and never are there two.
-			next.stop()
+			withContext(NonCancellable) { halt(next) }
 			throw e
 		}
+	}
+
+	/** The routes as they were last read, for when the module cannot be asked any more. */
+	private val kept get() = prefs.getString(ROUTES, null)?.let(Routes::read)
+
+	private fun keep(routes: Routes) = prefs.edit { putString(ROUTES, routes.text()) }
+
+	/** Also when this app ended before it could finish the change. */
+	private suspend fun halt(next: Backend) {
+		next.stop()
+		prefs.edit { remove(NEXT) }
+	}
+
+	/** Until the user no longer has the VPN always on. The system then ends it by itself. */
+	private suspend fun leave(old: Backend, visit: suspend () -> Unit) {
+		coroutineScope {
+			val ended = launch { old.states(status).first { it?.guard == Guard.NONE } }
+			val back = launch { visit() }
+			select {
+				ended.onJoin {}
+				back.onJoin {}
+			}
+			coroutineContext.cancelChildren()
+		}
+		if (old.state().guard != Guard.NONE) throw BackendException(Problem.ALWAYS_ON)
 	}
 
 	/** What the user has to answer before [switch] can turn it on, or before the change to [to]. */
@@ -282,7 +336,7 @@ class Store(
 	suspend fun setRoutes(new: Routes): Problem? = writing.withLock {
 		val old = routes
 		routes = new
-		attempt { backend.setRoutes(new) }.also { if (it != null) routes = old }
+		attempt { backend.setRoutes(new) }.also { if (it != null) routes = old else keep(new) }
 	}
 
 	/** As [setRoutes]. */
@@ -405,7 +459,10 @@ class Store(
 
 	private companion object {
 		const val MODE = "mode"
+		/** The mode that was started and is not used yet. */
+		const val NEXT = "next"
 		const val BPF = "bpf"
+		const val ROUTES = "routes"
 		const val TILE = "tile"
 		const val USED = "used"
 		const val SORT = "sort"

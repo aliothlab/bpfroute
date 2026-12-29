@@ -170,9 +170,10 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 	}
 
-	/** The user, or another VPN, has ended this one. */
+	/** The user, or another VPN, has ended this one, which is not always on any more either. */
 	fun revoked() {
 		wanted = false
+		now.update { it.copy(guard = Guard.NONE) }
 		end(Run.REVOKED)
 	}
 

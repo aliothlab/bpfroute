@@ -139,6 +139,9 @@
 	<string name="mode_err_restart">模块已安装，重启设备后可切换到 BPF 模式</string>
 	<string name="mode_err_kernel">内核不支持 BPF 模式</string>
 	<string name="mode_err_always_on">请先在系统设置中关闭“始终开启的 VPN”</string>
+	<string name="open_settings">打开设置</string>
+	<string name="leave_vpn_title">切换到 BPF 模式</string>
+	<string name="leave_vpn_body">请在系统设置中关闭“始终开启的 VPN”，关闭后自动完成切换</string>
 	<string name="always_on_vpn">始终开启的 VPN</string>
 	<string name="always_on_off">未开启</string>
 	<string name="always_on_open">已开启，允许未使用 VPN 的连接</string>

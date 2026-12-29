@@ -72,11 +72,13 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import io.github.aliothlab.approuting.core.Cause
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Module
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
@@ -1349,8 +1351,6 @@ class ScreenTest {
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
 		text("已开启，允许未使用 VPN 的连接").assertIsDisplayed()
 		tap("运行模式")
-		tap("BPF")
-		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
 		screen.waitForIdle()
 		module.asked.clear()
@@ -1360,6 +1360,67 @@ class ScreenTest {
 		assertEquals("stop", app.tunnel.asked.last())
 		assertEquals("lan off\nend\n", module.asked.last { it.first == "app options set" }.second)
 		gone("始终开启的 VPN")
+	}
+
+	@Test
+	fun `a phone without root any more can still change to the VPN`() {
+		ready("off")
+		val routes = app.store.routes
+		app.tunnel.learned = module.packages.take(1)
+		module.exit = 127
+		button("设置").performClick()
+		tap("运行模式")
+		tap("VPN")
+		screen.waitForIdle()
+		assertEquals(Mode.VPN, app.store.mode)
+		assertEquals(routes, app.tunnel.routes)
+		// What the VPN knew of apps that it does not see is not forgotten.
+		assertEquals(module.packages.take(1), app.tunnel.learned)
+	}
+
+	@Test
+	fun `a VPN that is always on goes on until the user turns that off`() {
+		vpn()
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
+		button("设置").performClick()
+		tap("运行模式")
+		fun last() = module.asked.last { it.first == "app start" || it.first == "app stop" }.first
+		fun opened() = generateSequence { shadowOf(app).nextStartedActivity }.map { it.action }.filter { it == Settings.ACTION_VPN_SETTINGS }.count()
+		opened()
+		tap("BPF")
+		text("请在系统设置中关闭“始终开启的 VPN”，关闭后自动完成切换").assertIsDisplayed()
+		screen.shoot("leave-vpn")
+		tap("取消")
+		gone("切换到 BPF 模式")
+		assertEquals(0, asked("app start"))
+		assertEquals(0, opened())
+		// Back without having done it.
+		tap("BPF")
+		tap("打开设置")
+		assertEquals(1, opened())
+		assertEquals("app start", last())
+		text("正在切换…").assertIsDisplayed()
+		// What the VPN connects directly comes from this app until then.
+		assertEquals("direct", module.routes["io.github.aliothlab.approuting@0"])
+		screen.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+		screen.waitForIdle()
+		screen.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+		screen.waitForIdle()
+		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
+		assertEquals("app stop", last())
+		assertEquals(listOf("start"), app.tunnel.asked)
+		// The system ends the VPN as soon as it is not always on, before the user is back.
+		tap("BPF")
+		tap("打开设置")
+		assertEquals("app start", last())
+		app.tunnel.status.value = Status(null, Run.REVOKED)
+		screen.waitForIdle()
+		gone("始终开启的 VPN")
+		assertEquals("app start", last())
+		assertEquals(Mode.BPF, app.store.mode)
+		assertNull(module.routes["io.github.aliothlab.approuting@0"])
+		back()
+		text("运行中").assertIsDisplayed()
 	}
 
 	@Test

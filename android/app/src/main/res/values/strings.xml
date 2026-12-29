@@ -147,6 +147,9 @@
 	<string name="mode_err_restart">The module is installed. Restart your device to switch to BPF mode.</string>
 	<string name="mode_err_kernel">The kernel doesn’t support BPF mode</string>
 	<string name="mode_err_always_on">Turn off Always-on VPN in system settings first</string>
+	<string name="open_settings">Open settings</string>
+	<string name="leave_vpn_title">Switch to BPF mode</string>
+	<string name="leave_vpn_body">Turn off Always-on VPN in system settings. The switch then completes automatically.</string>
 	<string name="always_on_vpn">Always-on VPN</string>
 	<string name="always_on_off">Off</string>
 	<string name="always_on_open">On. Connections without VPN are allowed.</string>

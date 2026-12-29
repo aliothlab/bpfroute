@@ -57,6 +57,8 @@ class Ui(
 	private val ask: suspend (Intent) -> Boolean,
 	/** As [ask], for a permission. */
 	private val request: suspend (String) -> Boolean,
+	/** Shows a page of the system, until the user is back. */
+	val visit: suspend (Intent) -> Unit,
 ) {
 	var stack by stack
 		private set

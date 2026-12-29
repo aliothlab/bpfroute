@@ -14,6 +14,7 @@ import android.net.IpPrefix
 import android.net.Uri
 import android.os.Looper
 import io.github.aliothlab.approuting.core.BackendException
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Look
@@ -42,8 +43,11 @@ import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -379,7 +383,47 @@ class DataTest {
 		assertEquals(old, store.routes)
 	}
 
+	@Test
+	fun `the routes come along even when the module cannot be asked any more`() = runBlocking {
+		val fake = FakeModule().apply { server("a.example") }
+		val tunnel = FakeVpn()
+		val app = RuntimeEnvironment.getApplication()
+		fun store() = Store(app, mapOf(Mode.BPF to Module(fake, KEY_FILE), Mode.VPN to tunnel), this, Packages(app)) { Kind.WRONG }
+		val first = store()
+		assertNull(first.choose(Mode.BPF))
+		val routes = Routes(Route.DIRECT, mapOf("a.b@0" to Route.BLOCK, "c.d@10" to Route.PROXY))
+		assertNull(first.setRoutes(routes))
+		// The phone has no root after an update of the system.
+		fake.exit = 127
+		val second = store()
+		assertFalse(second.sync())
+		assertNull(second.choose(Mode.VPN))
+		assertEquals(listOf(routes, routes), listOf(tunnel.routes, second.routes))
+	}
 
+	@Test
+	fun `a change of the mode that was cut short does not leave both running`() = runBlocking {
+		val fake = FakeModule().apply { server("a.example") }
+		val tunnel = FakeVpn().apply { server = Server("a.example", "1", FakeModule.KEY) }
+		val app = RuntimeEnvironment.getApplication()
+		fun store(scope: CoroutineScope) = Store(app, mapOf(Mode.BPF to Module(fake, KEY_FILE), Mode.VPN to tunnel), scope, Packages(app)) { Kind.WRONG }
+		val first = store(this)
+		assertNull(first.choose(Mode.VPN))
+		tunnel.start()
+		tunnel.status.value = tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
+		assertTrue(first.sync())
+		val change = launch { first.choose(Mode.BPF) { awaitCancellation() } }
+		repeat(20) { yield() }
+		assertEquals("on", fake.state.value.getString("run"))
+		// The process is gone, and another one begins.
+		assertTrue(store(this).sync())
+		assertEquals("off", fake.state.value.getString("run"))
+		assertEquals(Run.ON, tunnel.status.value.run)
+		fake.run("app start", "")
+		change.cancelAndJoin()
+		assertEquals("off", fake.state.value.getString("run"))
+		assertEquals(Mode.VPN, first.mode)
+	}
 
 	private companion object {
 		val NO_SU = Su({ throw IOException() }, File("/nowhere"), listOf("/nonexistent/su", "-c"))

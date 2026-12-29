@@ -2,7 +2,9 @@
 package io.github.aliothlab.approuting.ui
 
 import android.app.LocaleManager
+import android.content.Intent
 import android.os.LocaleList
+import android.provider.Settings
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -200,14 +202,20 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 fun ModeRows(ui: Ui, onDone: () -> Unit) {
 	var checking by remember { mutableStateOf<Mode?>(null) }
 	var failed by remember { mutableStateOf<Pair<Mode, Problem>?>(null) }
-	fun choose(mode: Mode) {
+	var asking by rememberSaveable { mutableStateOf(false) }
+	fun choose(mode: Mode, sure: Boolean = false) {
+		asking = false
 		if (checking != null) return
 		if (mode == ui.store.mode) return onDone()
+		if (ui.store.guarded && !sure) {
+			asking = true
+			return
+		}
 		ui.scope.launch {
 			checking = mode
 			failed = null
 			// Without a VPN to go on there is no need to ask yet.
-			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) else Problem.CONSENT
+			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) { ui.visit(Intent(Settings.ACTION_VPN_SETTINGS)) } else Problem.CONSENT
 			checking = null
 			if (problem == null) {
 				ui.confirm()
@@ -218,6 +226,14 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 			if (problem != Problem.CONSENT) failed = mode to problem
 		}
 	}
+	// No other mode is chosen while the VPN is always on.
+	if (asking) AlertDialog(
+		{ asking = false },
+		confirmButton = { TextButton({ choose(Mode.BPF, sure = true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) } },
+		dismissButton = { TextButton({ asking = false }, ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) } },
+		title = { Text(stringResource(R.string.leave_vpn_title)) },
+		text = { Text(stringResource(R.string.leave_vpn_body)) },
+	)
 	Mode.entries.forEachIndexed { i, mode ->
 		val selected = mode == ui.store.mode
 		SegmentedListItem(
