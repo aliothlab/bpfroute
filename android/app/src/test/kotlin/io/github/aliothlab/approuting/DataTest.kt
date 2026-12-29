@@ -3,6 +3,7 @@ package io.github.aliothlab.approuting
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
@@ -21,6 +22,8 @@ import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.data.Packages
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.data.Su
+import io.github.aliothlab.approuting.vpn.Known
+import io.github.aliothlab.approuting.vpn.Place
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -248,6 +251,40 @@ class DataTest {
 		assertEquals(listOf("com.tencent.mm", "hidden.member"), all.getValue(10_100).members.map { it.packageName })
 		assertEquals(5L, all.getValue(10_100).installed)
 		packages.icon(hidden)
+	}
+
+	@Test
+	fun `an app is remembered when the system no longer shows it`() {
+		val context = RuntimeEnvironment.getApplication()
+		val prefs = context.getSharedPreferences("known", Context.MODE_PRIVATE)
+		fun known() = Known(context.packageManager, prefs, 0)
+		val code = folder.newFile("base.apk").path
+		install("seen", 10_100, "微信", icon = true)
+		// The module sees all of them, those of other users too.
+		known().learn(listOf(Installed("seen", 10_100, "/x"), Installed("telegram", 10_338, code), Installed("moved", 10_339, "/data/app/gone/base.apk"), Installed("telegram2", 1_010_338, code)))
+		assertEquals(Place(10_100), known().find("seen"))
+		assertEquals(Place(10_338, seen = false), known().find("telegram"))
+		assertEquals(Place(10_339, seen = false), known().find("moved"))
+		assertNull(known().find("telegram2"))
+		assertNull(known().find("never.there"))
+		// Listed is what can be named.
+		assertEquals(mapOf("seen" to 10_100, "telegram" to 10_338), known().all().filter { it.packageName != context.packageName }.associate { it.packageName to it.uid })
+		// One that could be seen has been remembered by itself.
+		shadowOf(context.packageManager).removePackage("seen")
+		assertEquals(Place(10_100, seen = false), known().find("seen"))
+		// Its uid is another app's now.
+		install("other", 10_100, "淘宝", icon = true)
+		assertNull(known().find("seen"))
+		assertEquals(Place(10_100), known().find("other"))
+		// Installed again it has another uid, uninstalled it has none.
+		known().moved("telegram", 10_400)
+		assertEquals(Place(10_400, seen = false), known().find("telegram"))
+		known().moved("telegram", null)
+		assertNull(known().find("telegram"))
+		// What the module says next counts alone.
+		known().learn(emptyList())
+		assertNull(known().find("moved"))
+		assertEquals(Place(10_100), known().find("other"))
 	}
 
 	private fun store(scope: CoroutineScope, fake: FakeModule) =

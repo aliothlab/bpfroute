@@ -75,7 +75,14 @@ class FakeVpn : Backend {
 		status.value = status.value.copy(run = Run.OFF)
 	}
 
-	override suspend fun packages() = emptyList<Installed>()
+	/** What the other mode knew. */
+	var learned = emptyList<Installed>()
+
+	override suspend fun learn(apps: List<Installed>) {
+		learned = apps
+	}
+
+	override suspend fun packages() = learned
 
 	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0) { null }.lines)
 

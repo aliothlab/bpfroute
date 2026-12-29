@@ -179,6 +179,9 @@
 	</plurals>
 	<string name="app_preinstalled">Preinstalled</string>
 	<string name="no_match">No apps match “%1$s”</string>
+	<string name="list_denied">Can’t read the app list</string>
+	<string name="list_denied_body">Permission to get the list of installed apps isn’t granted. Apps not shown here can’t be given an outbound.</string>
+	<string name="list_allow">Grant permission</string>
 	<string name="no_apps">No apps</string>
 	<string name="role_phone">Handles calls and messages</string>
 	<string name="role_network">Manages mobile networks and Wi‑Fi calling</string>
@@ -245,6 +248,7 @@
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
 	<string name="uid_removed">Uninstalled app (UID %1$d)</string>
+	<string name="uid_unseen">Unknown app (UID %1$d)</string>
 	<string name="uid_none">Unknown app</string>
 	<string name="err_start_title">Couldn’t start</string>
 	<string name="err_config_title">Invalid configuration file</string>

@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -70,7 +69,7 @@ import org.json.JSONObject
 class Vpn(private val context: Context, native: Lazy<Engine>, private val vault: Vault, private val scope: CoroutineScope) : Backend {
 	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
 	private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-	private val packages = context.packageManager
+	private val known = Known(context.packageManager, prefs, Plan.user(Process.myUid()))
 	private val now = MutableStateFlow(Status(null, Run.OFF))
 	private val applying = Mutex()
 
@@ -119,7 +118,14 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	/** An app that was not there may have a route already. */
 	private val installs = object : BroadcastReceiver() {
 		override fun onReceive(context: Context, intent: Intent) {
-			scope.launch { apply() }
+			val name = intent.data!!.schemeSpecificPart
+			val uid = intent.getIntExtra(Intent.EXTRA_UID, Process.INVALID_UID)
+			val added = intent.action == Intent.ACTION_PACKAGE_ADDED
+			if (!added && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+			scope.launch {
+				if ("$name@${Plan.user(uid)}" in routes().apps) known.moved(name, uid.takeIf { added })
+				apply()
+			}
 		}
 	}
 
@@ -228,13 +234,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		val routes = routes()
 		val generation = prefs.getLong(GENERATION, 0)
 		return withContext(Dispatchers.Default) {
-			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid())) { name ->
-				try {
-					packages.getPackageUid(name, 0)
-				} catch (_: PackageManager.NameNotFoundException) {
-					null
-				}
-			}
+			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid()), known::find)
 		}
 	}
 
@@ -291,8 +291,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		now.update { it.copy(run = Run.OFF) }
 	}
 
-	override suspend fun packages(): List<Installed> = withContext(Dispatchers.Default) {
-		packages.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0)).map { Installed(it.packageName, it.uid, it.sourceDir) }
+	override suspend fun learn(apps: List<Installed>) = withContext(Dispatchers.Default) { known.learn(apps) }
+
+	/** The user may have allowed this app to see others since. Nothing tells of that. */
+	override suspend fun packages(): List<Installed> {
+		if (!apply()) end(Run.REVOKED)
+		return withContext(Dispatchers.Default) { known.all() }
 	}
 
 	override suspend fun rules() = Rules(prefs.getLong(GENERATION, 0), plan(guard).lines)

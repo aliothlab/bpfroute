@@ -43,6 +43,7 @@ import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
 import io.github.aliothlab.approuting.core.Connection
 import io.github.aliothlab.approuting.core.FIRST_APP
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.PER_USER
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.hosts
@@ -97,7 +98,8 @@ private fun source(ui: Ui, uid: Int, c: Connection): Source {
 private fun name(ui: Ui, uid: Int) = ui.store.app(uid)?.label ?: when {
 	uid == SYSTEM -> stringResource(R.string.rule_system)
 	uid == NOBODY -> stringResource(R.string.uid_none)
-	ui.store.removed(uid) -> stringResource(R.string.uid_removed, uid)
+	// Only the module sees all of them, and can tell that one is gone.
+	ui.store.missing(uid) -> stringResource(if (ui.store.mode == Mode.BPF) R.string.uid_removed else R.string.uid_unseen, uid)
 	else -> stringResource(R.string.uid_unknown, uid)
 }
 

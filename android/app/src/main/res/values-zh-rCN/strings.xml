@@ -169,6 +169,9 @@
 	</plurals>
 	<string name="app_preinstalled">预装应用</string>
 	<string name="no_match">没有与“%1$s”匹配的应用</string>
+	<string name="list_denied">无法读取应用列表</string>
+	<string name="list_denied_body">系统未授予“获取应用列表”权限。未显示的应用无法设置出站。</string>
+	<string name="list_allow">授权</string>
 	<string name="no_apps">没有应用</string>
 	<string name="role_phone">处理通话和短信</string>
 	<string name="role_network">管理移动网络和 WLAN 通话</string>
@@ -234,6 +237,7 @@
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
 	<string name="uid_removed">已卸载的应用（UID %1$d）</string>
+	<string name="uid_unseen">未知应用（UID %1$d）</string>
 	<string name="uid_none">未知应用</string>
 	<string name="err_start_title">启动失败</string>
 	<string name="err_config_title">配置文件有误</string>

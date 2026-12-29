@@ -62,7 +62,10 @@ interface Backend {
 
 	suspend fun stop()
 
-	/** Also what the system does not show to this app. */
+	/** Takes over which [apps] there are from the other mode, before the routes. */
+	suspend fun learn(apps: List<Installed>) {}
+
+	/** Also what the system does not show to this app, as far as it is known. */
 	suspend fun packages(): List<Installed>
 
 	suspend fun rules(): Rules

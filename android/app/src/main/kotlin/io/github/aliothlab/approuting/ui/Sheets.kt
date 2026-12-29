@@ -211,7 +211,8 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 			checking = null
 			if (problem == null) {
 				ui.confirm()
-				return@launch onDone()
+				onDone()
+				return@launch ui.list()
 			}
 			ui.reject()
 			if (problem != Problem.CONSENT) failed = mode to problem

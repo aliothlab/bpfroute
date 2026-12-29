@@ -9,6 +9,7 @@ import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Server
+import io.github.aliothlab.approuting.vpn.Place
 import io.github.aliothlab.approuting.vpn.Plan
 import io.github.aliothlab.approuting.vpn.Shape
 import java.util.Locale
@@ -425,7 +426,10 @@ class CoreTest {
 
 	private val uids = mapOf("a" to 10_100, "b" to 10_101, "c" to 10_102, "c2" to 10_102, "self" to 10_999)
 
-	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0, uids::get)
+	/** What the system does not show to this app. */
+	private var hidden = emptySet<String>()
+
+	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
 
 	private fun shape(routes: Routes, blocking: Boolean = false) = plan(routes, blocking).shape("self" to 10_999)
 
@@ -457,6 +461,22 @@ class CoreTest {
 		// none at all would mean everyone, so everyone it is, and the engine connects for them
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT)))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
+	}
+
+	@Test
+	fun `a route holds for an app that the system does not show`() {
+		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT, "c2@0" to Route.DIRECT))
+		val all = Shape(except = mapOf("self" to 10_999))
+		hidden = setOf("a", "b", "c")
+		// The engine knows them by their uids.
+		assertEquals("""{"10100":["direct",3],"10101":["reject",2],"10102":["direct",4]}""", JSONObject(plan(some).policy).getJSONObject("apps").run { keys().asSequence().sorted().joinToString(",", "{", "}") { "\"$it\":${get(it)}" } })
+		// The one stays inside, where the engine connects for it. The other has a member to name it by.
+		assertEquals(Shape(except = mapOf("c2" to 10_102, "self" to 10_999)), shape(some))
+		// The VPN cannot take in b alone. Left outside, it would get online.
+		assertEquals(all, shape(some.copy(default = Route.DIRECT)))
+		hidden = setOf("a")
+		assertEquals(Shape(only = mapOf("b" to 10_101)), shape(some.copy(default = Route.DIRECT)))
+		assertEquals(all, shape(some, true))
 	}
 
 	@Test

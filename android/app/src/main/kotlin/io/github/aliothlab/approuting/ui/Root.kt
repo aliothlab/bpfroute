@@ -45,11 +45,19 @@ fun rememberUi(store: Store): Ui {
 	val overlay = rememberSaveable { mutableStateOf<Overlay?>(null) }
 	val answers = remember { Channel<Boolean>(Channel.CONFLATED) }
 	val question = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answers.trySend(it.resultCode == Activity.RESULT_OK) }
+	val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answers.trySend(it) }
 	return remember(resources) {
-		Ui(store, scope, SnackbarHostState(), view, resources, stack, overlay) {
-			question.launch(it)
-			answers.receive()
-		}
+		Ui(
+			store, scope, SnackbarHostState(), view, resources, stack, overlay,
+			ask = {
+				question.launch(it)
+				answers.receive()
+			},
+			request = {
+				permission.launch(it)
+				answers.receive()
+			},
+		)
 	}
 }
 

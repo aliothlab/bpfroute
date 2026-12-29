@@ -15,17 +15,17 @@ data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String
  * The routes as rules: what the user reads, what the engine follows, and which apps the system
  * hands over. A rule for a package counts for all that share its uid.
  */
-class Plan(routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int, uid: (String) -> Int?) {
-	private class Rule(val key: String, val route: Route, val uid: Int?)
+class Plan(routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int, find: (String) -> Place?) {
+	private class Rule(val key: String, val route: Route, val place: Place?)
 
 	private val other = routes.default
 	private val rules = routes.apps.entries.sortedWith(compareBy({ -Routes.ORDER.indexOf(it.value) }, { it.key })).map { (key, route) ->
-		Rule(key, route, key.substringBefore('@').takeIf { key.substringAfter('@') == "$user" }?.let(uid))
+		Rule(key, route, key.substringBefore('@').takeIf { key.substringAfter('@') == "$user" }?.let(find))
 	}
 
 	/** The first rule that names the uid, and its number. */
 	private val first = buildMap {
-		rules.forEachIndexed { i, rule -> if (rule.uid != null) putIfAbsent(rule.uid, i) }
+		rules.forEachIndexed { i, rule -> if (rule.place != null) putIfAbsent(rule.place.uid, i) }
 	}
 
 	val lines = buildList {
@@ -44,19 +44,23 @@ class Plan(routes: Routes, private val generation: Long, private val blocking: B
 
 	/**
 	 * An app that connects directly is best left outside of the VPN. While the system blocks all
-	 * that is outside, that would cut it off, so the engine connects for it.
+	 * that is outside, that would cut it off, so the engine connects for it. The system neither
+	 * keeps out nor takes in alone what it does not show to this app.
 	 */
 	fun shape(self: Pair<String, Int>): Shape {
-		val inside = packages { it != Route.DIRECT }.filterValues { it != self.second }
+		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
+		val seen = seen(inside)
 		return when {
-			blocking || other == Route.DIRECT && inside.isEmpty() -> Shape(except = mapOf(self))
-			other == Route.DIRECT -> Shape(only = inside)
-			else -> Shape(except = packages { it == Route.DIRECT } + self)
+			blocking || other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
+			other == Route.DIRECT -> Shape(only = seen)
+			else -> Shape(except = seen(first.filterValues { rules[it].route == Route.DIRECT }.keys) + self)
 		}
 	}
 
-	private fun packages(of: (Route) -> Boolean) =
-		first.filterValues { of(rules[it].route) }.map { (uid, i) -> rules[i].key.substringBefore('@') to uid }.toMap()
+	/** One package for each of [uids], as far as there is one that the system shows. */
+	private fun seen(uids: Set<Int>) = uids.mapNotNull { uid ->
+		rules.find { it.place == Place(uid) }?.let { it.key.substringBefore('@') to uid }
+	}.toMap()
 
 	private fun verdict(route: Route, n: Int) = JSONArray().put(route.out).put(n)
 

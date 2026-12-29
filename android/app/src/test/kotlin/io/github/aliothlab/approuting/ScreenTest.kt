@@ -2,17 +2,21 @@
 package io.github.aliothlab.approuting
 
 import android.app.LocaleManager
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.LinkProperties
 import android.os.LocaleList
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -76,6 +80,7 @@ import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Status
+import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.ui.AppIcon
 import io.github.aliothlab.approuting.ui.LocalIcons
@@ -97,6 +102,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -1276,10 +1282,11 @@ class ScreenTest {
 		module.asked.clear()
 		tap("VPN")
 		assertEquals(listOf("start"), app.tunnel.asked)
-		assertEquals("app stop", module.asked.first().first)
+		assertEquals(listOf("app packages", "app stop"), module.asked.map { it.first }.take(2))
 		assertEquals("sg.example.net", app.tunnel.server!!.host)
 		assertEquals(FakeModule.KEY, app.tunnel.server!!.key)
 		assertEquals(module.routes.size, app.tunnel.routes.apps.size)
+		assertEquals(module.packages, app.tunnel.learned)
 		text("未开启").assertIsDisplayed()
 		gone("绕过局域网")
 		screen.shoot("settings-vpn")
@@ -1341,5 +1348,56 @@ class ScreenTest {
 		screen.shoot("connections-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		gone("直连的应用不经过 VPN，这里没有记录")
+	}
+
+	/** A phone whose system asks who may see the list of apps. */
+	@Suppress("DEPRECATION")
+	private fun hyperos() = shadowOf(app.packageManager).addPermissionInfo(PermissionInfo().apply {
+		name = AppList.PERMISSION
+		packageName = "com.lbe.security.miui"
+		protectionLevel = PermissionInfo.PROTECTION_DANGEROUS
+	})
+
+	@Test
+	fun `a VPN needs the list of apps, where the user decides who may see it`() {
+		hyperos()
+		fun answer(yes: Boolean) = screen.activityRule.scenario.onActivity {
+			val asked = shadowOf(it).lastRequestedPermission
+			assertEquals(listOf(AppList.PERMISSION), asked.requestedPermissions.toList())
+			if (yes) shadowOf(app).grantPermissions(AppList.PERMISSION)
+			ReflectionHelpers.setField(Activity::class.java, it, "mHasCurrentPermissionsRequest", false)
+			it.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(if (yes) 0 else -1), 0)
+		}.also { screen.waitForIdle() }
+		// Choosing the mode asks for it.
+		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
+		tap("VPN")
+		SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 2_000)
+		answer(false)
+		fun opened() = generateSequence { shadowOf(app).nextStartedActivity }.map { it.action }.filter { it != "android.content.pm.action.REQUEST_PERMISSIONS" }.toList()
+		assertEquals(emptyList<String>(), opened())
+		text("无法读取应用列表").assertIsDisplayed()
+		screen.shoot("list-denied-home")
+		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"begin","id":1,"ts":1798460000,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":10338,"for_uid":null,"process":null,"out":1,"rule":2,"gen":1,"name":null}""", FakeModule.NOW)
+		tap("连接")
+		screen.waitUntil { screen.onAllNodesWithText("未知应用（UID 10338）").fetchSemanticsNodes().isNotEmpty() }
+		back()
+		tap("应用")
+		text("系统未授予“获取应用列表”权限。未显示的应用无法设置出站。").assertIsDisplayed()
+		screen.shoot("list-denied")
+		// Refused for good, the system answers at once.
+		tap("授权")
+		answer(false)
+		assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), opened())
+		tap("授权")
+		answer(true)
+		screen.waitUntil { screen.onAllNodesWithText("无法读取应用列表").fetchSemanticsNodes().isEmpty() }
+	}
+
+	@Test
+	fun `the module needs nobody's permission to list the apps`() {
+		hyperos()
+		apps()
+		gone("无法读取应用列表")
+		screen.activityRule.scenario.onActivity { assertNull(shadowOf(it).lastRequestedPermission) }
 	}
 }

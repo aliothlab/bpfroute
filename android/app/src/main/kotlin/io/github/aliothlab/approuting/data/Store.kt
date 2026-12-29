@@ -224,6 +224,7 @@ class Store(
 	private suspend fun bring(old: Backend, next: Backend) {
 		val server = server()
 		if (server.complete) next.setServer(server)
+		next.learn(old.packages())
 		next.setRoutes(routes)
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
 		if (!running) return
@@ -310,8 +311,13 @@ class Store(
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
 
+	/** The user does not let this app see the others, and there is no module to ask. */
+	var blind by mutableStateOf(false)
+		private set
+
 	/** Reads the installed apps again when they, or the language of their names, have changed. */
 	suspend fun loadApps() {
+		blind = mode == Mode.VPN && AppList.denied(context)
 		val now = Locale.getDefault()
 		if (withContext(Dispatchers.IO) { catalog.changed() } || apps == null || locale != now) {
 			locale = now
@@ -328,8 +334,8 @@ class Store(
 		load()
 	}
 
-	/** A uid of this user that the system no longer has. */
-	fun removed(uid: Int) = uid in FIRST_APP..<PER_USER && installed?.none { it.uid == uid } == true
+	/** A uid of this user that no app is known to have. */
+	fun missing(uid: Int) = uid in FIRST_APP..<PER_USER && installed?.none { it.uid == uid } == true
 
 	private suspend fun load(): List<App> {
 		val all = installed.orEmpty()

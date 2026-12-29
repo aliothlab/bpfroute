@@ -3,7 +3,9 @@ package io.github.aliothlab.approuting.ui
 
 import android.content.Intent
 import android.content.res.Resources
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.annotation.StringRes
@@ -25,6 +27,7 @@ import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.critical
 import io.github.aliothlab.approuting.core.text
+import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +54,8 @@ class Ui(
 	overlay: MutableState<Overlay?>,
 	/** Puts a question of the system to the user. True for yes. */
 	private val ask: suspend (Intent) -> Boolean,
+	/** As [ask], for a permission. */
+	private val request: suspend (String) -> Boolean,
 ) {
 	var stack by stack
 		private set
@@ -104,6 +109,14 @@ class Ui(
 			say(R.string.err_always_on)
 		}
 		return false
+	}
+
+	/** Asks for the list of apps where the user decides who may see it. Once refused, only the system's settings can change it. */
+	suspend fun list(settings: Boolean = false) {
+		if (!store.blind) return
+		val began = SystemClock.uptimeMillis()
+		if (request(AppList.PERMISSION)) return store.loadApps()
+		if (settings && SystemClock.uptimeMillis() - began < READING) view.context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", view.context.packageName, null)))
 	}
 
 	fun turn(on: Boolean) = scope.launch { if (!on || allowed()) store.switch(on) }.let {}
