@@ -878,6 +878,66 @@ void conf_note_text(struct conf *c, const char *s, size_t n)
 		c->digest = (c->digest ^ (__u8)s[i]) * 0x100000001b3ull;
 }
 
+/* The words of a line, at most n, with every brace and equals sign as one; the
+ * comment is cut off. room has three times the length of text.
+ */
+static int split_line(char *text, char *room, char **w, int n)
+{
+	char *s, *d = room, *save;
+	int i = 0;
+
+	*strchrnul(text, '#') = '\0';
+	for (s = text; *s; s++) {
+		if (strchr("={}", *s)) {
+			*d++ = ' ';
+			*d++ = *s;
+			*d++ = ' ';
+		} else {
+			*d++ = *s;
+		}
+	}
+	*d = '\0';
+	for (s = strtok_r(room, " \t\r\n", &save); s && i < n;
+	     s = strtok_r(NULL, " \t\r\n", &save))
+		w[i++] = s;
+	return i;
+}
+
+/* Reads a line without its end as if it had one, and a long one only once: its
+ * end, a comment, is no line of its own.
+ */
+static bool next_line(FILE *f, char *text, size_t size)
+{
+	int c;
+
+	if (!fgets(text, size, f))
+		return false;
+	if (!strchr(text, '\n'))
+		while ((c = getc(f)) != EOF && c != '\n')
+			;
+	return true;
+}
+
+/* How many more blocks are open after a line than before it. */
+static int blocks_opened(const char *text)
+{
+	int n = 0;
+
+	for (; *text; text++)
+		n += (*text == '{') - (*text == '}');
+	return n;
+}
+
+static int find_value(const char *const *values, const char *word)
+{
+	int i;
+
+	for (i = 0; values[i]; i++)
+		if (!strcmp(word, values[i]))
+			return i;
+	return -1;
+}
+
 /* Which of these values the file gives a key of global, or -1, read without
  * judging the rest of it: a file with a mistake further down still says what to
  * do while nothing can be loaded, and how much of that to log.
@@ -886,45 +946,22 @@ static int value_ahead(const char *file, const char *key,
 		       const char *const *values)
 {
 	FILE *f = fopen(file, "r");
-	char text[512], spaced[3 * sizeof(text)], *w[4], *s, *d, *save;
-	bool inside = false, cut = false, tail;
-	int depth = 0, found = -1, n, i;
+	char text[512], room[3 * sizeof(text)], *w[4];
+	int depth = 0, found = -1, n;
 
 	if (!f)
 		return -1;
-	while (found < 0 && fgets(text, sizeof(text), f)) {
-		/* the end of a long line, a comment, is no line of its own */
-		tail = cut;
-		cut = !strchr(text, '\n');
-		if (tail)
-			continue;
-		*strchrnul(text, '#') = '\0';
-		for (s = text, d = spaced; *s; s++) {
-			if (strchr("={}", *s)) {
-				*d++ = ' ';
-				*d++ = *s;
-				*d++ = ' ';
-			} else {
-				*d++ = *s;
-			}
-		}
-		*d = '\0';
-		for (n = 0, s = strtok_r(spaced, " \t\r\n", &save); s && n < 4;
-		     s = strtok_r(NULL, " \t\r\n", &save))
-			w[n++] = s;
-		if (!inside) {
-			inside = n == 2 && !strcmp(w[0], "global") &&
-				 !strcmp(w[1], "{");
-			depth = inside;
+	while (found < 0 && next_line(f, text, sizeof(text))) {
+		n = split_line(text, room, w, ARRAY_SIZE(w));
+		if (!depth) {
+			depth = n == 2 && !strcmp(w[0], "global") &&
+				!strcmp(w[1], "{");
 			continue;
 		}
 		if (depth == 1 && n == 3 && !strcmp(w[0], key) &&
 		    !strcmp(w[1], "="))
-			for (i = 0; values[i]; i++)
-				if (!strcmp(w[2], values[i]))
-					found = i;
-		for (s = text; *s; s++)
-			depth += (*s == '{') - (*s == '}');
+			found = find_value(values, w[2]);
+		depth += blocks_opened(text);
 		if (depth <= 0)
 			break;
 	}

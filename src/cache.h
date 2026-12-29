@@ -9,6 +9,15 @@
 #define CACHE_KEY 264
 #define CACHE_ANSWER 4096
 
+/* What an answer is kept under. room: the largest answer its sender takes. */
+struct cache_key {
+	__u8 question[CACHE_KEY];
+	size_t len; /* 0: this answer is not kept */
+	size_t room;
+	__u8 out;
+	__u8 flags;
+};
+
 /* What the relay keeps of answers: one per outbound, question and the flags
  * of the query that change an answer, for as long as its records say and no
  * longer. Truncated answers and failures are not kept; that a name or a type
@@ -16,11 +25,10 @@
  */
 void cache_init(unsigned int answers);
 void cache_clear(void);
-size_t cache_key(const __u8 *q, size_t n, size_t end, __u8 *key, __u8 *flags,
-		 size_t *room);
-size_t cache_get(__u8 out, const __u8 *key, size_t key_len, __u8 flags,
-		 size_t room, const __u8 *q, time_t now, __u8 *answer);
-void cache_put(__u8 out, const __u8 *key, size_t key_len, __u8 flags,
-	       const __u8 *answer, size_t n, time_t now);
+void cache_key(struct cache_key *key, const __u8 *q, size_t n, size_t end);
+size_t cache_get(const struct cache_key *key, const __u8 *q, time_t now,
+		 __u8 *answer);
+void cache_put(const struct cache_key *key, const __u8 *answer, size_t n,
+	       time_t now);
 
 #endif
