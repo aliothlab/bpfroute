@@ -35,7 +35,7 @@ static __always_inline __u32 exit_ifindex(__u8 out)
 	__u32 i = out;
 	typeof(exits.value) now = bpf_map_lookup_elem(&exits, &i);
 
-	return now ? *(volatile __u32 *)&now->data.ifindex : 0;
+	return now ? READ_ONCE(now->data.ifindex) : 0;
 }
 
 static __noinline __maybe_unused bool leaves_by_exit(__u8 out, __u32 ifindex)

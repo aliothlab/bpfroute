@@ -70,7 +70,7 @@ int tcp_sockets(struct bpf_iter__tcp *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
 
-	if (skc && skc->skc_state == TCP_LISTEN &&
+	if (skc && READ_ONCE(skc->skc_state) == TCP_LISTEN &&
 	    (skc->skc_family == AF_INET || skc->skc_family == AF_INET6))
 		register_proxy(skc, ctx->uid, false);
 	return 0;

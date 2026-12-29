@@ -33,7 +33,7 @@ static __always_inline __u32 seconds(void)
 
 static __always_inline __u64 noted_state(const struct noted *n)
 {
-	return *(const volatile __u64 *)&n->state;
+	return READ_ONCE(n->state);
 }
 
 static __always_inline bool noted_idle(const struct noted *n, __u32 now,

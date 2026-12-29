@@ -16,6 +16,9 @@
 
 #define __maybe_unused __attribute__((unused))
 
+/* A word that another CPU may be writing is read once and whole. */
+#define READ_ONCE(x) (*(const volatile typeof(x) *)&(x))
+
 /* without knowing how both are aligned the compiler copies single bytes */
 #define copy_aligned(to, from, size, align)                   \
 	__builtin_memcpy(__builtin_assume_aligned(to, align), \
@@ -124,7 +127,7 @@ struct sock_common {
 	__be32 skc_rcv_saddr;
 	__u16 skc_num;
 	unsigned short skc_family;
-	volatile unsigned char skc_state;
+	unsigned char skc_state;
 	possible_net_t skc_net;
 	struct in6_addr skc_v6_rcv_saddr;
 };

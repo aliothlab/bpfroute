@@ -47,7 +47,7 @@ static __always_inline bool is_whole(const struct flow *f, __u32 n)
 
 	differ = (__u32)f->noted.source ^ version;
 	for (i = 0; i < 4; i++)
-		differ |= ((const volatile __u32 *)f->to.ip.a)[i] ^ version;
+		differ |= READ_ONCE(f->to.ip.a[i]) ^ version;
 	return !differ && f->to.port == (__be16)n;
 }
 

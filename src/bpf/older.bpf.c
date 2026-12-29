@@ -101,7 +101,7 @@ int listeners(struct bpf_iter__bpf_sk_storage_map *ctx)
 	struct sock *sk = ctx->sk;
 
 	if (!sk || !info || info->kind != SOCK_NETNS_SELF ||
-	    sk->__sk_common.skc_state != TCP_LISTEN)
+	    READ_ONCE(sk->__sk_common.skc_state) != TCP_LISTEN)
 		return 0;
 	event = event_reserve(EVENT_LISTEN);
 	if (!event)
