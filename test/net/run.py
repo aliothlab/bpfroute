@@ -32,6 +32,7 @@ SECTIONS = {
     "cache": t_dns.tests_cache,
     "hostile": t_dns.tests_hostile,
     "socket": t_socket.tests_socket,
+    "uring": t_socket.tests_uring,
     "paths": t_socket.tests_paths,
     "mptcp": t_socket.tests_mptcp,
     "ports": t_socket.tests_ports,

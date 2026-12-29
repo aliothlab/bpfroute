@@ -384,6 +384,8 @@
 | SOCK-08 | 非阻塞的 `connect()` | 先 `EINPROGRESS`，可写后 `SO_ERROR` 为 0 | `connect(2)` |
 | SOCK-09 | 一次调用交给内核切成五个数据报（`UDP_SEGMENT`） | 五个都到，都从对的出站，每个 1000 字节 | `net/ipv4/udp.c:udp_sendmsg`；`Documentation/networking/segmentation-offloads.rst` |
 | SOCK-10 | 套接字在一个组里创建，在另一个组里使用 | 按创建时的身份 | R3；与 `file->f_cred` 的规则相同 |
+| SOCK-11 | 套接字由 io_uring 建立、连接、收发（`SOCKET`、`CONNECT`、`SEND`、`RECV`；没有连接的用 `SENDMSG`、`SEND`、`SEND_ZC` 带地址发），请求由调用者自己做、交给工作线程（`IOSQE_ASYNC`）、由轮询线程做（`IORING_SETUP_SQPOLL`）；去代理、直连、按组；DNS 查询；代理不在 | 和系统调用一样判定，答复来自要去的地址，查询照样被接管；代理不在时失败，没有一个包直接出去 | R1 R2 R5；`io_uring/net.c:io_connect` 走 `net/socket.c:__sys_connect_file`，`io_uring/net.c:io_sendmsg` 走 `net/socket.c:__sys_sendmsg_sock`；线程用提交者的身份：`io_uring/sqpoll.c:io_sq_thread` |
+| SOCK-12 | 同上，规则写着 `proc()` | 按程序的可执行文件名，不是内核给线程起的 `iou-wrk-…`、`iou-sqp-…` | R3；`io_uring/io-wq.c:create_io_worker` 用 `kernel/fork.c:create_io_thread`，线程和提交者同一个线程组 |
 | MPTCP-01 | MPTCP 套接字：代理、直连、按组、来自容器、被拒绝的端口 | 子流是内核建的套接字，照样判定；`getpeername()` 是要去的地址；被拒绝的失败且不外出 | `net/mptcp/subflow.c:mptcp_subflow_create_socket`、`net/mptcp/subflow.c:__mptcp_subflow_connect` |
 | MPTCP-02 | 监测看 MPTCP 连接 | 开着时在，关闭后消失 | `net/ipv4/tcp.c:tcp_set_state` 触发 `BPF_SOCK_OPS_STATE_CB` |
 | MPTCP-03 | 用 MPTCP 监听的服务，客户端用 TCP、用 MPTCP | 真正在听的是内核建的套接字，算作调用 `listen()` 的进程的：监测知道服务是谁；客户端关闭后有 `end` | `net/mptcp/protocol.c:mptcp_listen`；`net/ipv4/af_inet.c:__inet_listen_sk` 在调用者的进程里触发 `BPF_SOCK_OPS_TCP_LISTEN_CB` |
@@ -697,7 +699,6 @@
 | NAT64、464XLAT | 没有测 | 转换在运营商那边，或者由本机上另一个程序做；对本程序来说是一个普通的 IPv6 地址，或者一个没有二层头的上联，这两种都测了 |
 | 一次 `connect()` 之后，程序再换上段路由头或 IPv4 源路由选项 | 已经建立的连接之后的包按它走 | 只有自己写这样的程序才会；第一个包已经查过，之后每个包都查代价太大 |
 | 真实的无线网卡、真实的运营商网络 | 没有测 | 虚拟机里没有；`test/net/wifi.sh` 用模拟网卡跑同一套测试 |
-| io_uring 发起的连接 | 没有单独测 | 和系统调用走同一个函数：`net/socket.c:__sys_connect_file` |
 | `no_storage`、`bind_lost` 两个计数 | 没有单独测 | 要让内核的内存分配失败、让守护进程停着时绑定几千个套接字才会发生 |
 | 睡眠后醒来 | 没有测 | UDP 流的计时不含睡眠时间，醒来后至多多保持一会 |
 | x86_64 以外的机器 | 没有测 | 发行版只有 x86_64 |

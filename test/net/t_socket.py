@@ -1,6 +1,7 @@
 """What a program sees of its sockets, and packets that are not as usual."""
 import threading
 
+import uring
 from lib import *
 from t_monitor import Stream, over
 
@@ -132,6 +133,46 @@ def tests_socket():
         case("SOCK-08")
         got = at(HOST_DEFAULT, without_waiting, FOREIGN[v])
         check(f"v{v} connect() that does not wait", got.startswith("EINPROGRESS 0") and via(got, "main", FOREIGN[v], 80), got)
+
+
+def tests_uring():
+    section("uring: sockets that io_uring makes, connects and writes to")
+    by = {uring.SENDMSG: "SENDMSG", uring.SEND: "SEND", uring.SEND_ZC: "SEND_ZC"}
+    for mode in uring.MODES:
+        for v in (4, 6):
+            case("SOCK-11")
+            for src, dst, out in ((HOST_DEFAULT, FOREIGN[v], "main"), (HOST_DEFAULT, CN[v], "direct"), (HOST_HK, FOREIGN[v], "hk")):
+                for fn in (uring.tcp, uring.udp):
+                    got = at(src, fn, mode, dst, 80)
+                    check(f"{mode} {fn.__name__} {dst} -> {out}", via(got, out, dst, 80), got)
+            for op, what in by.items():
+                got = at(HOST_DEFAULT, uring.udp_to, mode, FOREIGN[v], 80, op)
+                check(f"{mode} {what} to {FOREIGN[v]} -> main, and the answer is from it", via(got, "main", FOREIGN[v], 80) and got.startswith(f"from={FOREIGN[v]} "), got)
+                rig.dnslog.mark(); name = unique("example.com")
+                got = at(HOST_DEFAULT, uring.udp_to, mode, FOREIGN[v], 53, op, query(name))
+                seen = {e["resolver"] for e in rig.dnslog.new() if e["name"] == name}
+                check(f"{mode} {what} of a query to {FOREIGN[v]}: a resolver of main is asked", got.startswith(f"from={FOREIGN[v]} ") and seen and seen <= set(PUBLIC_DNS), (got, seen))
+            case("SOCK-12")
+            for port, out in ((443, "hk"), (80, "main")):
+                got = sh(f"{RUN}/probe-proc {os.path.abspath(uring.__file__)} {mode} {FOREIGN[v]} {port}")
+                check(f"{mode} probe-proc tcp {FOREIGN[v]}:{port} -> {out}", via(got, out, FOREIGN[v], port), got)
+    case("SOCK-11")
+    with unplugged_exit():
+        rig.world.mark()
+        for mode in uring.MODES:
+            for fn in (uring.tcp, uring.udp):
+                got = at(HOST_DEFAULT, fn, mode, FOREIGN[4], 80); check(f"{mode} {fn.__name__} and no proxy: it fails", got.startswith("ERR"), got)
+        leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
+        check("nothing of it came straight from this host", not leaked, leaked[:2])
+
+
+@contextlib.contextmanager
+def unplugged_exit():
+    away(client_of("main"))
+    try:
+        yield
+    finally:
+        again(client_of("main"))
 
 
 def in_segments(dst, sizes=5):
