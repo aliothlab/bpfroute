@@ -96,7 +96,7 @@ App 和模块分开更新，靠 [interface.md](interface.md) 对得上。加字�
 
 ## 给人看的文字
 
-模块有三处给人看的文字，都有简体中文和英文：界面（`module/webroot/page.js`）、模块列表的说明（`shown.c`）、安装程序的提示（`module/customize.sh`）。用词和写法以 App 设计文档的“文案”为准，例如“使用代理”“直接连接”“已开启”，不用口语。日志和命令行只有英文，和 `main` 一样。
+模块有三处给人看的文字，都有简体中文和英文：界面（`module/webroot/page.js`）、模块列表的说明（`shown.c`）、安装程序的提示（`module/customize.sh`）。用词和写法以 App 的术语表为准：代理、直连、仅局域网、拒绝，出站，已开启，和 sing-box、v2rayNG、Clash Meta、Android 设置的官方译法一致，不用口语。日志和命令行只有英文，和 `main` 一样。
 
 `node test/page.mjs` 在浏览器里检查界面，也检查三处的两种语言是否齐全、有没有不该用的词。加一句文字时，两种语言一起加。
 

@@ -182,7 +182,7 @@ route {
 
 在 KernelSU 的模块列表中轻点“打开”，可以查看状态，以及开启或关闭分流。网络中断时同样可用，不需要电脑。界面还显示网络和服务器的状态、开启时间和版本；配置有误时显示具体的错误。
 
-模块列表的说明中显示当前状态：“正在开启…”“已开启”“使用代理的应用已暂停联网”“已关闭”。旁边的开关只表示模块已启用，关闭分流后它仍然是打开的。
+模块列表的说明中显示当前状态：“正在开启…”“已开启”“代理流量已中断”“已关闭”。旁边的开关只表示模块已启用，关闭分流后它仍然是打开的。
 
 界面、列表说明和安装程序的提示有简体中文和英文。在 App 中单独设置过语言时使用该语言，否则使用系统语言，两者都不是简体中文时使用英文。系统语言更改后列表说明随之更改，这一项在安装后首次重启起生效。
 
@@ -242,7 +242,7 @@ App 只管固定样子的配置：一个服务器，规则是上面例子里的�
 | `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直接连接的照常 |
 | `service: the phone is unlocked, reading the key` | 手机解锁了，使用代理的恢复 |
 | `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、用户号。上级里有应用时，用户号在 10000 以上的那个就是它，名字是包名 |
-| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用均为直接连接 |
+| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用均为直连 |
 | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
 | `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
 | `service: KernelSU does not show the state: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |

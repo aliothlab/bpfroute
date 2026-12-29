@@ -3,4 +3,4 @@ name=bpfroute
 version=@VERSION@
 versionCode=@CODE@
 author=aliothlab
-description=Routes connections by app, domain, and address in the kernel
+description=Routes by app, domain, and address in the kernel

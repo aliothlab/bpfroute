@@ -29,7 +29,7 @@ text() {
 
 # until it runs there is no state to show
 [ "$chinese" ] &&
-	sed -i 's/^description=.*/description=在系统内核中按应用、域名和地址分流/' "$MODPATH/module.prop"
+	sed -i 's/^description=.*/description=在内核中按应用、域名和地址分流/' "$MODPATH/module.prop"
 ln -sf /data/adb/modules/bpfroute/bin/bpfroute /data/adb/ksu/bin/bpfroute
 
 if [ ! -f /data/adb/bpfroute/bpfroute.conf ]; then
@@ -38,8 +38,8 @@ if [ ! -f /data/adb/bpfroute/bpfroute.conf ]; then
 		"首次使用前，请在“分流”应用中添加服务器")"
 elif ! "$MODPATH/bin/bpfroute" check >&2; then
 	ui_print "$(text \
-		"The configuration has errors. Fix them before you restart your device." \
-		"配置有误。请在重启设备前修正。")"
+		"Invalid configuration file. Correct it before you restart your device." \
+		"配置文件有误，请在重启设备前修改。")"
 fi
 
 # An update is used at once. But init reads what a module tells it when the phone

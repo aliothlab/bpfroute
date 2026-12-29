@@ -109,14 +109,14 @@ const picture = (page, name) => pictures && page.screenshot({ path: join(picture
 
 const looks = [
 	["on", ON, "已开启", "", "on", ["关闭"], "On", ["Turn off"]],
-	["off", OFF, "已关闭", "所有应用均为直接连接", "", ["开启"], "Off", ["Turn on"]],
+	["off", OFF, "已关闭", "所有应用均为直连", "", ["开启"], "Off", ["Turn on"]],
 	["starting", { ...ON, run: "starting" }, "正在开启…", "", "", ["关闭"], "Turning on…", ["Turn off"]],
-	["hold", { ...ON, run: "hold", server: null }, "已暂停", "使用代理的应用已暂停联网", "", ["开启", "关闭"], "Paused", ["Turn on", "Turn off"]],
-	["bad", { ...ON, run: "bad" }, "无法应用配置", "请修正配置文件。修正后会自动开启。", "wrong", ["关闭"], "Can’t apply the configuration", ["Turn off"]],
+	["hold", { ...ON, run: "hold", server: null }, "已暂停", "代理流量已中断", "", ["开启", "关闭"], "Paused", ["Turn on", "Turn off"]],
+	["bad", { ...ON, run: "bad" }, "无法应用配置", "请修改配置文件，修改后自动开启。", "wrong", ["关闭"], "Can’t apply the configuration", ["Turn off"]],
 	["down", { ...OFF, run: "down" }, "请重启设备", "模块将在重启后生效", "", [], "Restart your device", []],
-	["no-network", { ...ON, net: false }, "已开启", "无法访问互联网。网络恢复后会自动重新连接。", "wrong", ["关闭"], "On", ["Turn off"]],
-	["no-server", { ...ON, server: "unreachable" }, "已开启", "无法连接到服务器。使用代理的应用暂时无法访问互联网。", "wrong", ["关闭"], "On", ["Turn off"]],
-	["silent", { ...ON, server: "silent" }, "已开启", "服务器没有响应。请检查密码和设备时间。", "wrong", ["关闭"], "On", ["Turn off"]],
+	["no-network", { ...ON, net: false }, "已开启", "无网络连接，网络恢复后自动重新连接。", "wrong", ["关闭"], "On", ["Turn off"]],
+	["no-server", { ...ON, server: "unreachable" }, "已开启", "无法连接服务器，代理流量已中断。", "wrong", ["关闭"], "On", ["Turn off"]],
+	["silent", { ...ON, server: "silent" }, "已开启", "服务器无响应。请检查密码和设备时间。", "wrong", ["关闭"], "On", ["Turn off"]],
 	["no-key", { ...ON, key: "missing" }, "已开启", "无法读取服务器密码。请在“分流”应用中重新设置服务器。", "wrong", ["关闭"], "On", ["Turn off"]],
 ];
 for (const [name, state, title, more, color, buttons, english, englishButtons] of looks) {
@@ -160,7 +160,7 @@ s = await see(page);
 ok("U5", "and nothing is said of the start that has been stopped", s.title === "已关闭" && s.failed === null, s);
 await page.close();
 
-for (const [code, zh] of [["no-server", "尚未设置服务器。请在“分流”应用中添加服务器。"], ["config", "无法开启。请修正配置文件，然后重试。"], ["kernel", "此设备的内核不支持 BPF 模式"], ["down", "无法开启。请重启设备，然后重试。"], ["timeout", "所需时间比预期更长"], ["unheard-of", "出现问题，请重试。"]]) {
+for (const [code, zh] of [["no-server", "尚未设置服务器。请在“分流”应用中添加服务器。"], ["config", "配置文件有误，请修改后重试。"], ["kernel", "内核不支持 BPF 模式"], ["down", "启动失败。请重启设备，然后重试。"], ["timeout", "所需时间比预期更长"], ["unheard-of", "出现问题，请重试。"]]) {
 	page = await open({ state: OFF, error: code });
 	await page.click("#on");
 	[good, s] = await until(page, s => s.failed === zh && (code !== "config" || s.check?.includes("<b>unknown</b>")));
@@ -183,11 +183,11 @@ const flat = (o, at = "") => Object.entries(o).flatMap(([k, v]) => typeof v === 
 const en = flat(texts.en), zh = flat(texts["zh-CN"]);
 ok("U7", "the page has the same texts in both", `${en.map(t => t[0])}` === `${zh.map(t => t[0])}`, [en, zh]);
 const chinese = s => /[\u4e00-\u9fff]/.test(s);
-const shown = [...read("shown.c").matchAll(/"([^"]*(?:…|·|apps|应用)[^"]*)"/g)].map(m => m[1]);
+const shown = [...read("shown.c").matchAll(/"([^"]*(?:…|·|traffic|流量)[^"]*)"/g)].map(m => m[1]);
 const said = [...read("module/customize.sh").matchAll(/\$\(text \\\n\s*"(.*)" \\\n\s*"(.*)"\)/g)].map(m => [m[1], m[2]]);
 ok("U7", "so do the list of modules and the installer", shown.length === 10 && shown.filter(chinese).length === 5 && said.length === 8 && said.every(([a, b]) => !chinese(a) && chinese(b)) && read("module/customize.sh").split("$(text ").length === 9, [shown, said]);
 const all = [...zh.map(t => t[1]), ...shown.filter(chinese), ...said.map(t => t[1])];
-const not = /走代理|直连|内网|外网|拉黑|拦截|失败|连不上|不能|没法|开着|关掉|停着|你|您|！|~|出站|策略/;
+const not = /使用代理|直接连接|仅限局域网|禁止联网|去向|用户 ID|毫秒|走代理|内网|外网|拉黑|拦截|连不上|没法|开着|关掉|停着|你|您|！|~|策略/;
 ok("U7", "none has a word that the design rules out", !all.some(t => not.test(t)), all.filter(t => not.test(t)));
 ok("U7", "several sentences end with a full stop, one alone does not", all.every(t => t.includes("。") ? t.endsWith("。") : true), all.filter(t => t.includes("。") && !t.endsWith("。")));
 ok("U7", "nowhere else is anything in Chinese", !chinese(read("module/module.prop.in") + read("app.c") + read("main.c") + read("module/webroot/index.html")), null);

@@ -813,8 +813,8 @@ def installed_by():
     choose("zh-CN")
     said = install(svc=""), install(late="1"), install(ksud=32766)
     ok("K8", "all of that in Chinese, if that is the language", said[0].endswith("重启设备后生效\nhot=\n") and "不支持延迟加载模式" in said[1] and "需要 KernelSU 3.3.2 或更高版本" in said[2], said)
-    ok("K8", "and what stands with it until it runs", "description=在系统内核中按应用、域名和地址分流\n" in open(new + "/module.prop").read())
-    ok("K8", "with a mistake in the file it says so", "配置有误" not in said[0] and "配置有误" in broken(install))
+    ok("K8", "and what stands with it until it runs", "description=在内核中按应用、域名和地址分流\n" in open(new + "/module.prop").read())
+    ok("K8", "with a mistake in the file it says so", "配置文件有误" not in said[0] and "配置文件有误" in broken(install))
     choose(None)
 
 
@@ -941,8 +941,8 @@ def shown():
     def says():
         with open(said) as f:
             return f.read().splitlines()
-    english = ["Turning on…", "On · Routes connections by app, domain, and address in the kernel", "Off · All apps are connecting directly", "Internet access is paused for proxied apps"]
-    chinese = ["正在开启…", "已开启 · 在系统内核中按应用、域名和地址分流", "已关闭 · 所有应用均为直接连接", "使用代理的应用已暂停联网"]
+    english = ["Turning on…", "On · Routes by app, domain, and address in the kernel", "Off · All apps are direct", "Proxied traffic is interrupted"]
+    chinese = ["正在开启…", "已开启 · 在内核中按应用、域名和地址分流", "已关闭 · 所有应用均为直连", "代理流量已中断"]
     start_mark, on, off, held = english
     bpfroute("stop")
     ok("K13", "stopped", says()[-1] == off, says())
