@@ -36,6 +36,7 @@ import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.core.troubles
 import io.github.aliothlab.approuting.core.word
+import io.github.aliothlab.approuting.data.NetworkDns
 import java.io.FileInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -199,7 +200,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		val tun = service.establish(new) ?: return false
 		check(engine.start(tun.detachFd())) { "interface" }
 		if (shape == null) {
-			connectivity.registerBestMatchingNetworkCallback(BELOW, network, Handler(Looper.getMainLooper()))
+			connectivity.registerBestMatchingNetworkCallback(NetworkDns.BELOW, network, Handler(Looper.getMainLooper()))
 			connectivity.registerNetworkCallback(OWN, own, Handler(Looper.getMainLooper()))
 			context.registerReceiver(installs, INSTALLS, Context.RECEIVER_NOT_EXPORTED)
 			context.startService(Intent(context, Keeper::class.java))
@@ -256,14 +257,13 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun setServer(server: Server) {
 		withContext(Dispatchers.IO) { vault.write(server.key) }
-		val dns = server.dns.ifEmpty { null }
-		prefs.edit { putString(HOST, server.host).putInt(PORT, server.port.toInt()).putString(DNS, dns) }
+		prefs.edit { putString(HOST, server.host).putInt(PORT, server.port.toInt()).putString(DNS, server.dns) }
 		now.update { it.copy(key = true) }
-		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, dns)
+		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, server.dns)
 	}
 
 	override suspend fun test(server: Server): Int {
-		val ms = runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns.ifEmpty { null }) }
+		val ms = runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns) }
 		if (ms >= 0) return ms
 		throw BackendException(
 			when (ms) {
@@ -315,8 +315,6 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	override suspend fun clearFlows() = engine.clear()
 
 	private companion object {
-		val BELOW: NetworkRequest = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
-
 		/** Also when this app itself is outside, as it always is. */
 		val OWN: NetworkRequest = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
 			.addTransportType(NetworkCapabilities.TRANSPORT_VPN).setIncludeOtherUidNetworks(true).build()

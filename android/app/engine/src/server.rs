@@ -22,7 +22,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const METHOD: CipherKind = CipherKind::AEAD2022_BLAKE3_AES_256_GCM;
-const RESOLVE: Duration = Duration::from_secs(5);
+/// The system gives the first resolver of a network five seconds before it asks the next.
+const RESOLVE: Duration = Duration::from_secs(10);
 /// Seconds for which an address is used without asking again.
 const SHORTEST: u32 = 60;
 /// For each address but the last one.

@@ -9,22 +9,22 @@ import org.json.JSONObject
 
 const val METHOD = "2022-blake3-aes-256-gcm"
 
-/** A server as the user types it. */
-data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: String = "") : Serializable {
-	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank()
+/** A server as the user types it. [dns] is the address of who is asked for that of a [domain], or null for the DNS of the network. */
+data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: String? = null) : Serializable {
+	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank() && !(domain && dns?.isBlank() == true)
 	val validKey get() = KEY.matches(key.trim())
 
-	/** Looked up without the proxy: by [dns], or else by the DNS of the current network. */
+	/** Looked up without the proxy, which cannot be there before. */
 	val domain get() = host.trim().let { h -> ':' !in h && h.any(Char::isLetter) }
 
 	/** The input of `app server set` and `app server test`. */
 	fun text() = buildString {
 		append("host $host\nport $port\n")
-		if (dns.isNotEmpty()) append("dns $dns\n")
+		if (dns != null) append("dns $dns\n")
 		append("key $key\nend\n")
 	}
 
-	fun trimmed() = Server(host.trim(), port.trim(), key.trim(), if (domain) dns.trim() else "")
+	fun trimmed() = Server(host.trim(), port.trim(), key.trim(), if (domain) dns?.trim() else null)
 
 	private companion object {
 		val KEY = Regex("[A-Za-z0-9+/]{43}=")

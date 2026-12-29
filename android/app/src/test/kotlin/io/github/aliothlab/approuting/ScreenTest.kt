@@ -5,6 +5,9 @@ import android.app.LocaleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.InetAddresses
+import android.net.LinkProperties
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -66,6 +69,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -138,7 +142,7 @@ class ScreenTest {
 		text("保存").assertIsNotEnabled()
 		val fields = screen.onAllNodes(hasSetTextAction())
 		fields[0].performTextInput("vps.example.com")
-		text("通过直连 DNS 解析此域名。使用 IP 地址则无需解析。").assertIsDisplayed()
+		text("直连查询，不经过代理。查询失败时不会改用其他 DNS 服务器。").assertIsDisplayed()
 		fields[1].performTextInput("84x43")
 		fields[1].performTextReplacement("8443")
 		fields[2].performTextInput("short")
@@ -941,6 +945,17 @@ class ScreenTest {
 		assertEquals(emptyList<String>(), app.tunnel.asked)
 	}
 
+	/** What the network tells the phone. */
+	private fun resolvers(vararg addresses: String, private: String? = null) {
+		val connectivity = app.getSystemService(ConnectivityManager::class.java)
+		val properties = LinkProperties().apply {
+			setDnsServers(addresses.map(InetAddresses::parseNumericAddress))
+			LinkProperties::class.java.getMethod("setPrivateDnsServerName", String::class.java).invoke(this, private)
+		}
+		screen.runOnUiThread { shadowOf(connectivity).networkCallbacks.forEach { it.onLinkPropertiesChanged(connectivity.activeNetwork!!, properties) } }
+		screen.waitForIdle()
+	}
+
 	@Test
 	fun `the user chooses who knows the server`() {
 		tap("VPN")
@@ -948,13 +963,26 @@ class ScreenTest {
 		val fields = screen.onAllNodes(hasSetTextAction())
 		fields.assertCountEquals(3)
 		fields[0].performTextInput("vps.example.com")
+		fields.assertCountEquals(3)
+		resolvers("192.0.2.53", "2001:db8:1:2:3:4:5:6")
+		screen.shoot("server-domain")
+		text("192.0.2.53\n2001:db8:1:2:3:4:5:6").assertIsDisplayed()
+		resolvers()
+		text("当前网络未提供 DNS 服务器").assertIsDisplayed()
+		resolvers("192.0.2.53", private = "dns.example")
+		text("专用 DNS：dns.example").assertIsDisplayed()
+		tap("自定义 DNS")
 		fields.assertCountEquals(4)
 		screen.shoot("server-dns")
 		fields[1].performTextInput("8443")
 		fields[2].performTextInput(FakeModule.KEY)
+		text("保存").assertIsNotEnabled()
 		fields[3].performTextInput("dns.example")
-		tap("保存")
-		text("DNS 服务器应为 IPv4 或 IPv6 地址").assertIsDisplayed()
+		for (bad in listOf("dns.example", "127.0.0.1", "0.0.0.0", "fe80::1", "224.0.0.1", "192.0.2.53:53")) {
+			fields[3].performTextReplacement(bad)
+			tap("保存")
+			text("请输入 DNS 服务器的 IP 地址").assertIsDisplayed()
+		}
 		fields[3].performTextReplacement("2606:4700:4700::1111")
 		tap("保存")
 		assertEquals(listOf("test 2606:4700:4700::1111"), app.tunnel.asked)
@@ -964,7 +992,7 @@ class ScreenTest {
 		fields[0].performTextReplacement("203.0.113.7")
 		fields.assertCountEquals(3)
 		tap("保存")
-		assertEquals("", app.tunnel.server!!.dns)
+		assertNull(app.tunnel.server!!.dns)
 	}
 
 	@Test

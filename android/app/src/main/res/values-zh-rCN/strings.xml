@@ -120,7 +120,8 @@
 	<string name="conn_closed">已关闭</string>
 	<string name="err_reply_title">服务器无响应</string>
 	<string name="err_reply_body">请检查密码和设备时间</string>
-	<string name="server_domain_note">通过直连 DNS 解析此域名。使用 IP 地址则无需解析。</string>
+	<string name="server_domain">解析服务器域名</string>
+	<string name="server_domain_note">直连查询，不经过代理。查询失败时不会改用其他 DNS 服务器。</string>
 	<string name="server_err_resolve">无法解析服务器域名</string>
 	<string name="server_title">服务器</string>
 	<string name="settings_title">设置</string>
@@ -173,7 +174,11 @@
 	<string name="server_address">服务器地址</string>
 	<string name="server_port">端口</string>
 	<string name="server_password">密码</string>
-	<string name="server_dns">DNS 服务器（可选）</string>
+	<string name="dns_network">网络默认 DNS</string>
+	<string name="dns_custom">自定义 DNS</string>
+	<string name="dns_server">DNS 服务器</string>
+	<string name="dns_private">专用 DNS：%1$s</string>
+	<string name="dns_none">当前网络未提供 DNS 服务器</string>
 	<string name="show_password">显示密码</string>
 	<string name="hide_password">隐藏密码</string>
 	<string name="server_latency">延迟 %1$s ms</string>
@@ -181,7 +186,7 @@
 	<string name="server_err_connect">无法连接服务器。请检查地址和端口。</string>
 	<string name="server_err_reply">服务器无响应。请检查密码和设备时间。</string>
 	<string name="server_err_password">密码无效。应为 Base64 编码的 32 字节密钥。</string>
-	<string name="server_err_dns">DNS 服务器应为 IPv4 或 IPv6 地址</string>
+	<string name="server_err_dns">请输入 DNS 服务器的 IP 地址</string>
 	<string name="import_none">剪贴板中没有 ss:// 链接</string>
 	<string name="import_method">仅支持 2022-blake3-aes-256-gcm</string>
 	<string name="import_plugin">不支持 SIP003 插件</string>

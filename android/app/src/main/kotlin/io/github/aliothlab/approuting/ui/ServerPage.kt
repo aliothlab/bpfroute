@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -43,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,6 +74,7 @@ import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Step
 import io.github.aliothlab.approuting.core.importServer
 import io.github.aliothlab.approuting.core.text
+import io.github.aliothlab.approuting.data.NetworkDns
 import kotlinx.coroutines.launch
 
 /** Reads the clipboard only when it is called, and only goes on to [then] with a usable server. */
@@ -113,8 +118,9 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val port = rememberTextFieldState()
 	val key = remember { TextFieldState() }
 	val dns = rememberTextFieldState()
-	val typed = Server("${host.text}", "${port.text}", "${key.text}", "${dns.text}")
-	val count = if (typed.domain) 4 else 3
+	/** Whether the user names who is asked for the server's address. */
+	var custom by rememberSaveable { mutableStateOf(false) }
+	val typed = Server("${host.text}", "${port.text}", "${key.text}").let { if (custom && it.domain) it.copy(dns = "${dns.text}") else it }
 	var saved by remember { mutableStateOf<Server?>(null) }
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
@@ -130,7 +136,8 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		host.setTextAndPlaceCursorAtEnd(server.host)
 		port.setTextAndPlaceCursorAtEnd(server.port)
 		key.setTextAndPlaceCursorAtEnd(server.key)
-		dns.setTextAndPlaceCursorAtEnd(server.dns)
+		custom = server.dns != null
+		dns.setTextAndPlaceCursorAtEnd(server.dns.orEmpty())
 	}
 
 	fun save(server: Server) {
@@ -140,7 +147,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			error = R.string.server_err_password
 			return ui.reject()
 		}
-		if (server.domain && server.dns.isNotBlank() && !InetAddresses.isNumericAddress(server.dns.trim())) {
+		if (server.dns != null && !resolver(server.dns.trim())) {
 			error = R.string.server_err_dns
 			return ui.reject()
 		}
@@ -185,10 +192,10 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	ListPage(stringResource(if (adding) R.string.setup_server_title else R.string.server_title), ui::back, action = { TopAction(stringResource(R.string.server_import), import) }) {
 		if (testable && typed == saved) item(key = "latency") { Latency(latency) { ping++ } }
 		item(key = "host") {
-			Field(host, R.string.server_address, 0, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
+			Field(host, R.string.server_address, 0, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
 		}
 		item(key = "port") {
-			Field(port, R.string.server_port, 1, count, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), DIGITS)
+			Field(port, R.string.server_port, 1, 3, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), DIGITS)
 		}
 		item(key = "key") {
 			SecureTextField(
@@ -204,13 +211,20 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 					}
 				},
 				textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
-				shape = ListItemDefaults.segmentedShapes(2, count).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
+				shape = ListItemDefaults.segmentedShapes(2, 3).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 			)
 		}
-		if (typed.domain) item(key = "dns") {
-			Field(dns, R.string.server_dns, 3, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
+		if (typed.domain) {
+			val count = if (custom) 3 else 2
+			item(key = "domain gap") { Spacer(Modifier.height(12.dp)) }
+			item(key = "domain") { GroupLabel(stringResource(R.string.server_domain)) }
+			item(key = "network dns") { Choice(R.string.dns_network, networkDns(), !custom, 0, count) { custom = false } }
+			item(key = "custom dns") { Choice(R.string.dns_custom, null, custom, 1, count) { custom = true } }
+			if (custom) item(key = "dns") {
+				Field(dns, R.string.dns_server, 2, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
+			}
+			item(key = "domain note") { Note(R.string.server_domain_note, MaterialTheme.colorScheme.onSurfaceVariant) }
 		}
-		if (typed.domain) item(key = "domain") { Note(R.string.server_domain_note, MaterialTheme.colorScheme.onSurfaceVariant) }
 		error?.let { item(key = "error") { Note(it, MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
 		if (adding || typed != saved) item(key = "save") { Save(typed.complete && !saving, saving, refused == typed) { save(typed) } }
 	}
@@ -219,6 +233,10 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 private val FIELD_PADDING = PaddingValues(16.dp, 14.dp)
 private val DIGITS = InputTransformation.maxLengthTrim(5).then(InputTransformation.byValue { old, new -> if (new.all(Char::isDigit)) new else old })
 
+/** Whether it can be asked: not the phone itself, and not one that is only known together with a network. */
+private fun resolver(text: String) = InetAddresses.isNumericAddress(text) &&
+	InetAddresses.parseNumericAddress(text).run { !isAnyLocalAddress && !isLoopbackAddress && !isLinkLocalAddress && !isMulticastAddress }
+
 private val Problem.reason
 	get() = when (this) {
 		Problem.UNRESOLVED -> R.string.server_err_resolve
@@ -226,6 +244,25 @@ private val Problem.reason
 		Problem.SILENT -> R.string.server_err_reply
 		else -> text ?: R.string.server_err_connect
 	}
+
+/** The one that the system asks now. */
+@Composable
+private fun networkDns(): String {
+	val context = LocalContext.current
+	val now by produceState<NetworkDns?>(NetworkDns(null, emptyList()), context) { NetworkDns.watch(context).collect { value = it } }
+	val dns = now ?: return stringResource(R.string.err_network_title)
+	return when {
+		dns.name != null -> stringResource(R.string.dns_private, dns.name)
+		dns.addresses.isEmpty() -> stringResource(R.string.dns_none)
+		else -> dns.addresses.joinToString("\n")
+	}
+}
+
+@Composable
+private fun Choice(title: Int, summary: String?, selected: Boolean, index: Int, count: Int, onClick: () -> Unit) = SegmentedListItem(
+	selected, onClick, ListItemDefaults.segmentedShapes(index, count), colors = rowColors(),
+	supportingContent = summary?.let { { Text(it) } }, trailingContent = if (selected) ({ Check() }) else null,
+) { Text(stringResource(title)) }
 
 @Composable
 private fun Field(state: TextFieldState, label: Int, index: Int, count: Int, keyboard: KeyboardOptions, filter: InputTransformation? = null) = TextField(

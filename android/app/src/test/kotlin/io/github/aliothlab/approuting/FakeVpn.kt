@@ -36,7 +36,7 @@ class FakeVpn : Backend {
 		this.routes = routes
 	}
 
-	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns.ifEmpty { null }) }
+	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns) }
 
 	override suspend fun key() = server?.key.orEmpty()
 
@@ -44,7 +44,7 @@ class FakeVpn : Backend {
 		this.server = server
 	}
 
-	override suspend fun test(server: Server) = 42.also { asked += "test ${server.dns}".trim() }
+	override suspend fun test(server: Server) = 42.also { asked += listOfNotNull("test", server.dns).joinToString(" ") }
 
 	override fun consent() = question
 

@@ -276,7 +276,7 @@ class Store(
 		Result.failure(e)
 	}
 
-	suspend fun server(): Server = configured?.let { Server(it.host, "${it.port}", backend.key(), it.dns.orEmpty()) } ?: Server()
+	suspend fun server(): Server = configured?.let { Server(it.host, "${it.port}", backend.key(), it.dns) } ?: Server()
 
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
