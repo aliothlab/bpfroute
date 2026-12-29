@@ -47,6 +47,7 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
@@ -159,10 +160,10 @@ fun AppsPage(ui: Ui) {
 	val sections = remember(sorted, text, system, failing, store.troubles) {
 		val all = sorted.orEmpty()
 		all.filter { routes.own(it) != null }.mapTo(kept, App::uid)
-		if (text.isNotEmpty()) all.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
+		val listed = all.filter { !it.preinstalled || system || it.uid in kept || it.uid in store.troubles }
+		if (text.isNotEmpty()) listed.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
 		else {
-			val (bad, rest) = all.filter { !it.preinstalled || system || it.uid in kept || it.uid in store.troubles }
-				.partition { it.uid in failing && it.uid in store.troubles && routes.effective(it) == Route.PROXY }
+			val (bad, rest) = listed.partition { it.uid in failing && it.uid in store.troubles && routes.effective(it) == Route.PROXY }
 			buildList {
 				if (bad.isNotEmpty()) add(Section(FAILING, bad))
 				if (order.by == Sort.ROUTE) rest.groupBy(routes::own).forEach { (own, apps) -> add(Section(own ?: DEFAULT, apps)) }
@@ -273,7 +274,10 @@ fun AppsPage(ui: Ui) {
 			}
 			if (sorted != null && shown.isEmpty()) item(key = "none") {
 				if (text.isEmpty()) Nothing(R.drawable.apps_f, Shapes.cookie6, stringResource(R.string.no_apps))
-				else Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
+				else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+					Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
+					if (sorted.any { it.match(text) != null }) FilledTonalButton({ system = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_system)) }
+				}
 			}
 		}
 

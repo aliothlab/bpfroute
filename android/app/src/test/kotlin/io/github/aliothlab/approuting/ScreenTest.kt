@@ -700,9 +700,18 @@ class ScreenTest {
 		field.performTextReplacement("abc")
 		text("没有与“abc”匹配的应用").assertIsDisplayed()
 		screen.shoot("search-none")
+		gone("显示系统应用")
+		// What is hidden is not found, but that it is there is said.
+		field.performTextReplacement("soundpicker")
+		text("没有与“soundpicker”匹配的应用").assertIsDisplayed()
+		gone("下载管理器")
+		screen.shoot("search-hidden")
+		tap("显示系统应用")
+		text("下载管理器").assertIsDisplayed()
+		gone("没有与“soundpicker”匹配的应用")
 		back()
 		text("应用").assertIsDisplayed()
-		gone("没有与“abc”匹配的应用")
+		gone("没有与“soundpicker”匹配的应用")
 	}
 
 	@Test
