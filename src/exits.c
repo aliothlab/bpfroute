@@ -521,34 +521,38 @@ static bool is_by_source(const struct selector *s, const struct exit_routing *e)
 /* To a LAN first: these rules have one priority, and the kernel takes the one
  * that was added before.
  */
+static void rules_from(struct selectors *want, const struct ip *ip,
+		       const struct exit_routing *e)
+{
+	struct selector s = {
+		.family = family_of(ip),
+		.priority = e->priority + 1,
+		.table = RT_TABLE_MAIN,
+		.from.ip = *ip,
+	};
+	size_t n;
+
+	s.from.family = s.family;
+	s.from.len = bits_of(s.family);
+	for (n = 0; n < nlans; n++) {
+		s.to = lans[n];
+		if (s.to.family == s.family && s.to.len && !find_rule(want, &s))
+			add_rule(want, &s);
+	}
+	s.to = (struct prefix){};
+	s.table = e->table;
+	add_rule(want, &s);
+}
+
 static void rules_by_source(struct selectors *want)
 {
-	struct selector s;
-	struct link *l;
+	const struct link *l;
 	__u32 i, k;
-	size_t n;
 
 	for (i = 0; i < OUT_MAX; i++) {
 		l = &links[i];
-		for (k = 0; exits[i].mark && l->index && k < l->naddrs; k++) {
-			s = (struct selector){
-				.family = family_of(&l->addrs[k]),
-				.priority = exits[i].priority + 1,
-				.table = RT_TABLE_MAIN,
-				.from.ip = l->addrs[k],
-			};
-			s.from.family = s.family;
-			s.from.len = bits_of(s.family);
-			for (n = 0; n < nlans; n++) {
-				s.to = lans[n];
-				if (s.to.family == s.family && s.to.len &&
-				    !find_rule(want, &s))
-					add_rule(want, &s);
-			}
-			s.to = (struct prefix){};
-			s.table = exits[i].table;
-			add_rule(want, &s);
-		}
+		for (k = 0; exits[i].mark && l->index && k < l->naddrs; k++)
+			rules_from(want, &l->addrs[k], &exits[i]);
 	}
 }
 
@@ -1053,6 +1057,24 @@ static bool on_another_link(const struct ip *ip, __u32 index)
 	return false;
 }
 
+static void drop_held(int fd, struct link *l, __u32 n)
+{
+	unpublish(fd, &l->held[n]);
+	l->held[n] = l->held[--l->nheld];
+}
+
+/* Forgets the first address that is gone if there is no room for another. */
+static void make_room(int fd, struct link *l)
+{
+	__u32 n;
+
+	if (l->nheld < ADDRS_OF_EXIT)
+		return;
+	for (n = 0; is_among(&l->held[n], l->addrs, l->naddrs); n++)
+		;
+	drop_held(fd, l, n);
+}
+
 /* What this host sends from an address of the interface leaves by nothing else.
  * An address that is gone stays noted, until another interface has it: when it
  * comes back, the other end may speak at once of what it knows from before, and
@@ -1063,19 +1085,17 @@ static bool publish_addrs(void)
 	int fd = bpf_map__fd(skel->maps.exit_addrs);
 	struct link *l;
 	bool ok = true;
-	__u32 n, k;
+	__u32 n;
 	__u8 i;
 
 	/* one may have moved from one of them to another */
 	for (i = 0; i < OUT_MAX; i++) {
 		l = &links[i];
 		for (n = 0; n < l->nheld;) {
-			if (!on_another_link(&l->held[n], l->index)) {
+			if (on_another_link(&l->held[n], l->index))
+				drop_held(fd, l, n);
+			else
 				n++;
-				continue;
-			}
-			unpublish(fd, &l->held[n]);
-			l->held[n] = l->held[--l->nheld];
 		}
 	}
 	for (i = 0; i < OUT_MAX; i++) {
@@ -1086,12 +1106,7 @@ static bool publish_addrs(void)
 			if (is_among(&l->addrs[n], l->held, l->nheld) ||
 			    on_another_link(&l->addrs[n], l->index))
 				continue;
-			for (k = 0; l->nheld == ADDRS_OF_EXIT; k++) {
-				if (is_among(&l->held[k], l->addrs, l->naddrs))
-					continue;
-				unpublish(fd, &l->held[k]);
-				l->held[k] = l->held[--l->nheld];
-			}
+			make_room(fd, l);
 			if (map_set(skel->maps.exit_addrs, &l->addrs[n], &i))
 				l->held[l->nheld++] = l->addrs[n];
 			else

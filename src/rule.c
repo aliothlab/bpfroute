@@ -131,9 +131,30 @@ static void add_file(struct set *set, const char *name)
 	lex.line = was_line;
 }
 
-void read_sets(void)
+/* An element of a set, or the name of a file that has some. */
+static void read_element(struct set *set)
 {
 	char item[WORD_MAX];
+
+	if (lex.tok != T_WORD)
+		lex_fail("expected an element or }");
+	strscpy(item, lex.word, sizeof(item));
+	lex_next();
+	if (strcmp(item, "file") || lex.tok != T_LPAREN) {
+		add_element(set, item);
+		return;
+	}
+	lex_next();
+	if (lex.tok != T_WORD)
+		lex_fail("expected the path of a file");
+	strscpy(item, lex.word, sizeof(item));
+	lex_next();
+	lex_expect(T_RPAREN, ")");
+	add_file(set, item);
+}
+
+void read_sets(void)
+{
 	struct set *set;
 	bool domain;
 
@@ -163,21 +184,7 @@ void read_sets(void)
 				lex_next();
 			if (lex_closed())
 				break;
-			if (lex.tok != T_WORD)
-				lex_fail("expected an element or }");
-			strscpy(item, lex.word, sizeof(item));
-			lex_next();
-			if (strcmp(item, "file") || lex.tok != T_LPAREN) {
-				add_element(set, item);
-				continue;
-			}
-			lex_next();
-			if (lex.tok != T_WORD)
-				lex_fail("expected the path of a file");
-			strscpy(item, lex.word, sizeof(item));
-			lex_next();
-			lex_expect(T_RPAREN, ")");
-			add_file(set, item);
+			read_element(set);
 		}
 		lex_close_block();
 	}

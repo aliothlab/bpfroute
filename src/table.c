@@ -42,16 +42,38 @@ static struct ip masked(const struct ip *ip, unsigned int len)
 	return m;
 }
 
+/* The longest of the n sorted prefixes that holds this one, NULL if none does.
+ * present: which lengths there are.
+ */
+static const struct net_bits *find_outer(const struct net_bits *e, size_t n,
+					 const struct net_bits *inner,
+					 const bool *present)
+{
+	unsigned int shift = inner->net.v4 ? 96 : 0;
+	const struct net_bits *outer;
+	struct net_bits key = {};
+	int len;
+
+	for (len = inner->net.len - 1; len >= 0; len--) {
+		if (!present[len])
+			continue;
+		key.net.len = len;
+		key.net.ip = masked(&inner->net.ip, shift + len);
+		outer = bsearch(&key, e, n, sizeof(*e), by_length);
+		if (outer)
+			return outer;
+	}
+	return NULL;
+}
+
 /* Sorts the prefixes, joins the equal ones, and gives each the conditions of
  * the prefixes around it.
  */
 static size_t enclose(struct net_bits *e, size_t n)
 {
-	unsigned int shift = n && e[0].net.v4 ? 96 : 0;
+	const struct net_bits *outer;
 	bool present[129] = {};
-	struct net_bits key, *outer;
 	size_t i, m = 0;
-	int len;
 
 	qsort(e, n, sizeof(*e), by_length);
 	for (i = 0; i < n; i++) {
@@ -61,17 +83,9 @@ static size_t enclose(struct net_bits *e, size_t n)
 			e[m++] = e[i];
 	}
 	for (i = 0; i < m; i++) {
-		for (len = e[i].net.len - 1; len >= 0; len--) {
-			if (!present[len])
-				continue;
-			key.net.len = len;
-			key.net.ip = masked(&e[i].net.ip, shift + len);
-			outer = bsearch(&key, e, i, sizeof(*e), by_length);
-			if (outer) {
-				e[i].bits |= outer->bits;
-				break;
-			}
-		}
+		outer = find_outer(e, i, &e[i], present);
+		if (outer)
+			e[i].bits |= outer->bits;
 		present[e[i].net.len] = true;
 	}
 	return m;
