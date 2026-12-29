@@ -57,8 +57,9 @@ static __noinline bool take_out(struct expire_query *query)
 		return EXPIRE(&frag_verdicts, struct frag_key);
 	case NOTED_QUERIES:
 		return EXPIRE(&dns_query_src, struct dns_query_key);
+	default:
+		return false;
 	}
-	return false;
 }
 
 struct expiry {

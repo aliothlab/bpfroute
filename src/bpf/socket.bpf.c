@@ -1125,6 +1125,8 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 		if (ops->args[1] == BPF_TCP_CLOSE)
 			on_closed(ops, sk);
 		break;
+	default:
+		break;
 	}
 	return 1;
 }
