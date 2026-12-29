@@ -169,9 +169,13 @@ void state_outlast(void)
 	if (sd_notify(0, "STOPPING=1") != -ECONNREFUSED)
 		return;
 	f = fopen("/proc/self/cgroup", "re");
-	if (!f || !fgets(own, sizeof(own), f) || strncmp(own, "0::/", 4))
+	if (!f)
 		return;
+	if (!fgets(own, sizeof(own), f))
+		own[0] = '\0';
 	fclose(f);
+	if (strncmp(own, "0::/", 4))
+		return;
 	own[strcspn(own, "\n")] = '\0';
 	for (;;) {
 		strcpy(cgroup, CGROUP);
