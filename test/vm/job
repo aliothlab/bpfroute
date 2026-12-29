@@ -16,7 +16,9 @@ bare\ *)
 	} ;;
 esac
 eval "$command"
-if dmesg | grep -E 'BUG:|WARNING:|Oops|RCU stall|refcount_t|KASAN|general protection|INFO: task .* blocked|scheduling while atomic'; then
+leaks=/sys/kernel/debug/kmemleak
+[ -e $leaks ] && { echo scan; sleep 6; echo scan; } | tee $leaks > /dev/null
+if { dmesg; cat $leaks 2> /dev/null; } | grep -E 'BUG:|UBSAN:|unreferenced object|WARNING:|Oops|RCU stall|refcount_t|KASAN|general protection|INFO: task .* blocked|scheduling while atomic'; then
 	echo "not ok [KERNEL-01] the kernel complained"
 else
 	echo "ok [KERNEL-01] the kernel had nothing to complain about"

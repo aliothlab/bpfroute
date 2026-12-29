@@ -684,7 +684,7 @@
 
 | 编号 | 情形 | 每一步的预期 | 依据 |
 | --- | --- | --- | --- |
-| KERNEL-01 | 每次运行结束后的内核日志 | 没有 BUG、WARNING、Oops、RCU stall、挂起的任务。每一遍在可完全抢占的内核上跑（`preempt=full`） | W7；`tools/testing/selftests/kselftest/runner.sh` |
+| KERNEL-01 | 每次运行结束后的内核日志 | 没有 BUG、WARNING、Oops、RCU stall、挂起的任务。每一遍在可完全抢占的内核上跑（`preempt=full`）；带检查的内核（`test/vm/debug.config`）上还没有 KASAN、UBSAN、lockdep 的报告，kmemleak 扫两遍没有漏掉的内存 | W7；`tools/testing/selftests/kselftest/runner.sh`；`Documentation/dev-tools/testing-overview.rst` |
 
 ## 不判定的，以及没有测的
 

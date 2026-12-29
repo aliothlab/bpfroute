@@ -659,6 +659,12 @@ sudo test/vm/mkimage.sh vm
 make && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
 ```
 
+内核自己的检查（KASAN、lockdep、kmemleak 等）要换一个内核：在 Arch 的内核源码里，把 `test/vm/debug.config` 加到现在这份配置上，编译，模块装进镜像的目录，再做一次镜像。它慢好几倍，跑的时候设 `KSFT_MACHINE_SLOW=yes`：
+
+```bash
+zcat /proc/config.gz > .config && scripts/kconfig/merge_config.sh .config ~/bpfroute/test/vm/debug.config && make -j"$(nproc)" bzImage modules
+```
+
 `run.py` 后面可以跟段名只跑几段，`-v` 打印每一次检查。`test/net/laptop.py test/net/laptop.conf` 在同一个环境上跑一份只有两个出站、没有热点的配置。`test/net/wifi.sh up` 把上联和热点换成模拟无线网卡（WPA2），之后照常跑 `run.py`。`test/net/bench.py` 量内核程序的耗时。
 
 ### 本程序在内核里花的时间
