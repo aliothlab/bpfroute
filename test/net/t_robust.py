@@ -330,7 +330,7 @@ def tests_program():
             check(f"{rig.daemon} stopped and the rule deleted: {who} udp {FOREIGN[v]} fails", got.startswith("ERR"), got)
     leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
     check(f"{rig.daemon} stopped and the rule deleted: nothing came straight from this host", not leaked, leaked[:2])
-    start()
+    back()
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
         got = wait_for(lambda: at(src, udp, FOREIGN[4], 80))
         check(f"{rig.daemon} started again: {who} udp {FOREIGN[4]} -> main", via(got, "main", FOREIGN[4], 80), got)
