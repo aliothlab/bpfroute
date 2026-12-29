@@ -13,6 +13,7 @@
 #include <sys/signalfd.h>
 #include <sys/utsname.h>
 #include <systemd/sd-daemon.h>
+#include "answers.h"
 #include "child.h"
 #include "conf.h"
 #include "dns.h"
@@ -68,7 +69,7 @@ static bool start_monitor(struct supervised *s)
 static void monitor_ended(struct supervised *s)
 {
 	(void)s;
-	dns_notes(-1);
+	answers_notes(-1);
 }
 
 /* What ends as soon as it starts will do so again, and nothing depends on it. */

@@ -65,8 +65,8 @@ src/not_ready.skel.h: src/bpf/not_ready.o
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
-UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check dns-check log-check \
-       sweep-check hosts-check ifname-check rule-check child-check
+UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check message-check upstream-check \
+       answers-check log-check sweep-check hosts-check ifname-check rule-check child-check
 
 # make clean check SANITIZE=address,undefined
 SANITIZE ?=
@@ -82,7 +82,9 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/unit/table-check 1
 	test/unit/cache-check
 	test/unit/records-check
-	test/unit/dns-check
+	test/unit/message-check
+	test/unit/upstream-check
+	test/unit/answers-check
 	test/unit/log-check
 	test/unit/sweep-check
 	test/unit/child-check
@@ -95,19 +97,24 @@ test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname
 test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check test/unit/rule-check: src/hosts.c
 test/unit/hosts-check: src/hosts.c src/address.c
 test/unit/table-check: src/table.c src/lib/log.c
-test/unit/cache-check: src/cache.c
-test/unit/dns-check: src/address.c src/cache.c src/child.c src/lib/log.c src/lib/loop.c src/entry.c src/publish.c \
-		      src/records.c src/stats.c
-test/unit/dns-check: LDLIBS = -lbpf
+test/unit/cache-check: src/cache.c src/message.c src/address.c
+test/unit/message-check: src/message.c src/address.c
+test/unit/upstream-check: src/address.c src/message.c src/stats.c \
+			  src/lib/log.c src/lib/loop.c
+test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
+			 src/records.c src/stats.c src/lib/log.c
+test/unit/upstream-check test/unit/answers-check: LDLIBS = -lbpf
 
 # these include what they check
 test/unit/records-check: INCLUDED = src/records.c
-test/unit/dns-check: INCLUDED = src/dns.c
+test/unit/upstream-check: INCLUDED = src/upstream.c
+test/unit/answers-check: INCLUDED = src/answers.c
 test/unit/log-check: INCLUDED = src/lib/log.c
 test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/child-check: INCLUDED = src/child.c
 test/unit/records-check: src/records.c
-test/unit/dns-check: src/dns.c
+test/unit/upstream-check: src/upstream.c
+test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
 test/unit/sweep-check: src/sweep.c
 test/unit/child-check: src/child.c

@@ -30,12 +30,12 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令、信号，按什么次序启动 | |
 | 6 | `load` `show` | 把下面几层装配起来；`stat`、`route`、`flush` 的输出 | |
-| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`dns` → `records`；`monitor` → `dns` `records` `units` |
+| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `child` | 表的读写、钉住的名字、挂载点、内核的钩子、netlink、计数、子进程 | `link` → `map` `pin` |
 | 3 | `table` | 把配置里的地址排成内核查的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 读配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
 | 2 | `conf` | 配置读好之后的样子，谁都从这里问 | |
-| 2 | `address` `entry` `hosts` `cache` `publish` `vcalloc` | 只算，不写日志 | `hosts` → `address`；`cache` → `vcalloc` |
+| 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 只算，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
 | 1 | `lib/` | 两个程序都要的：日志，事件循环和定时器 | 互相 |
 
 `src/ss/` 是另一个程序，只能用自己目录里的、`src/lib/` 和 `src/bpf/origin.h`。`src/lib/` 不用别的目录里的任何东西，`src/bpf/` 也是。守护进程能用 `src/bpf/` 里写定接口的那几个头文件：`abi.h`、`config.h`、`event.h`、`stats.h` 和它的 `stats_list.h`。`src/bpf/` 里面的次序见[设计](design.md#模块)。
@@ -60,6 +60,7 @@
 | 一个域名解析失败的原因 | `src/ss/dns_error_list.h` 的一行 `DNS_ERROR()` | 同上 | 同上 |
 | 一行日志 | 用 `pr_*()`、`outbound_log()`、`server_log()` 这一类写 | 同上 | 同上 |
 | 一个一直要有的子进程 | 一个 `struct supervised`：名字，怎样启动，隔多久再启动 | 无 | 启动、结束、重试、日志都由 `child.c` 做 |
+| 一种向上游询问 DNS 的方式 | `upstream.c`，接口只有 `upstream_ask()` 和给 TCP 子进程的 `upstream_connect()` | 无 | 谁问的、按哪条规则、缓存、记录、监测都在它外面，不用动 |
 | 等一个描述符，或者过一会儿再做的事 | 模块自己的 `struct watch`、`struct timer` | 无 | `main.c` 不用知道有它 |
 | 监测的一种事实 | `event.h` 的字段，`monitor.c` 写出它 | [monitor.md](monitor.md) 一行，`test/events.py` 一行 | `check-plan` 报错 |
 | 一个源文件 | `src/` | 上面的分层表里写上它 | `check-plan` 报错 |

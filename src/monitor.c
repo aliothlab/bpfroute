@@ -38,10 +38,10 @@
 #include <unistd.h>
 
 #include "address.h"
+#include "answers.h"
 #include "child.h"
 #include "conf.h"
 #include "domain.h"
-#include "dns.h"
 #include "entry.h"
 #include "monitor.h"
 #include "pin.h"
@@ -2008,6 +2008,6 @@ bool monitor_start(struct child *c, int seen, void (*release)(void))
 		close(pair[0]);
 		return false;
 	}
-	dns_notes(pair[0]);
+	answers_notes(pair[0]);
 	return true;
 }

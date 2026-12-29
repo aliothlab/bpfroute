@@ -331,12 +331,11 @@ void prog_load(struct conf *c, const char *config)
 	fill_outbounds(cfg);
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf->hijacks) {
-		dns_in_child(prog_release);
-		cfg->relay_port =
-			dns_start(attached ? state.relay_port : 0,
-				  bpf_map__fd(skel->maps.sock_info),
-				  bpf_map__fd(skel->maps.dns_query_src),
-				  bpf_map__fd(skel->maps.flushes));
+		cfg->relay_port = dns_start(
+			attached ? state.relay_port : 0,
+			bpf_map__fd(skel->maps.sock_info),
+			bpf_map__fd(skel->maps.dns_query_src),
+			bpf_map__fd(skel->maps.flushes), prog_release);
 	}
 
 	note_state(config, cfg->relay_port);

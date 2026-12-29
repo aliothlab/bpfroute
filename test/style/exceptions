@@ -77,9 +77,6 @@ clang-tidy test/unit/sweep-check.c clang-analyzer-optin.performance.Padding
 # False: container_of() goes back to the beginning of what holds the member.
 clang-tidy src/child.c clang-analyzer-security.ArrayBound since = loop_now
 
-# False: OUT_REJECT is no less than nouts, so that && has ended before.
-clang-tidy src/dns.c clang-analyzer-security.ArrayBound answered_here|nouts
-
 # False: the directory is open, dirfd() cannot fail.
 clang-tidy src/pin.c clang-analyzer-unix.StdCLibraryFunctions unlinkat
 

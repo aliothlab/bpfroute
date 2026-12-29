@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include "cache.h"
+#include "message.h"
 #include "vcalloc.h"
 
 #define TYPE_SOA 6
@@ -214,18 +215,6 @@ void cache_key(struct cache_key *key, const __u8 *q, size_t n, size_t end)
 	key->len = len;
 }
 
-static size_t skip_name(const __u8 *m, size_t n, size_t at)
-{
-	while (at < n) {
-		if (!m[at])
-			return at + 1;
-		if ((m[at] & 0xc0) == 0xc0)
-			return at + 2;
-		at += 1 + m[at];
-	}
-	return n + 1;
-}
-
 /* Every record after the question: the least time to live among them, an SOA
  * of the authority section with its minimum counted in; each time to live is
  * taken down by age. False when the records are not exactly what the message
@@ -240,7 +229,7 @@ static bool walk(__u8 *m, size_t n, size_t at, __u32 age, struct ttls *t)
 	t->least = 0x7fffffff;
 	t->soa = false;
 	for (i = 0; i < count; i++) {
-		at = skip_name(m, n, at);
+		at = message_skip_name(m, n, at);
 		if (at + 10 > n)
 			return false;
 		type = be16(m + at);

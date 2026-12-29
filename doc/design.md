@@ -156,7 +156,10 @@ src/
            rule.c 集合和规则：一种条件一行
            lex.c 记号、块、哪一行错了  value.c 一个词说的是什么  domain.c 域名符合哪些条件
   table.c  地址表  vcalloc.h 没写过就不占内存的数组
-  dns.c    转发 DNS 查询  cache.c  答案的缓存  records.c  谁问到了哪个地址
+  dns.c    转发 DNS 查询：谁问的，归哪个出站  upstream.c 问那个出站的解析器
+           worker.c 一个 TCP 连接一个子进程  message.c 报文里说了什么
+           answers.c 答案给出去之前要记下和告诉监测的  cache.c 答案的缓存
+  records.c 谁问到了哪个地址
   monitor.c 监测：把事件变成 monitor.md 写定的格式  monitor.html 网页，分类和排布都在这里
 ```
 
