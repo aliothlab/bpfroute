@@ -11,6 +11,7 @@
 #include <bpf/bpf.h>
 #include "../../src/bpf/abi.h"
 #include "../../src/entry.h"
+#include "../../src/lib/compiler.h"
 #include "../../src/publish.h"
 
 #define PLACES 512
@@ -24,8 +25,8 @@ enum { DOMAINS, RECORDS, STRINGS, PROGRAMS, NUMBERED, FLUSHES, TABLES };
 static struct {
 	size_t key, value;
 	int n;
-	_Alignas(8) char keys[ENTRIES][KEY];
-	_Alignas(8) char values[ENTRIES][VALUE];
+	char keys[ENTRIES][KEY] __aligned(8);
+	char values[ENTRIES][VALUE] __aligned(8);
 } tables[TABLES] = {
 	[DOMAINS] = { .key = sizeof(struct domain_key),
 		      .value = sizeof(struct known_domain) },
@@ -196,7 +197,6 @@ static void fake_free(void *p)
 #define reallocarray fake_reallocarray
 #define free fake_free
 #include "../../src/records.c"
-#include "../../src/lib/compiler.h"
 #include "../../src/lib/strscpy.h"
 #undef calloc
 #undef reallocarray

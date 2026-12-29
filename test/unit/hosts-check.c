@@ -10,7 +10,7 @@
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/strscpy.h"
 
-static char path[] = "/tmp/hosts-check.XXXXXX";
+static char path[32] = "/tmp/hosts-check.XXXXXX";
 static int failed;
 
 static void write_file(const char *text, size_t n)

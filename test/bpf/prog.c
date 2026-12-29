@@ -44,6 +44,7 @@
 #include "../../src/table.h"
 #include "race.h"
 #include "race.skel.h"
+#include <stdatomic.h>
 
 #define TH_FIN 0x01
 #define TH_SYN 0x02
@@ -81,7 +82,7 @@ static __u32 lan, uplink;
 static __u8 gate_mac[6], mac1[6] = { 2, 0, 0, 0, 0, 1 },
 			 mac2[6] = { 2, 0, 0, 0, 0, 2 };
 static int failures, ntests, nchecks;
-static bool case_ok;
+static bool all_good;
 static char case_id[256];
 
 void log_die(const char *fmt, ...)
@@ -98,12 +99,13 @@ void log_die(const char *fmt, ...)
 
 static void end_case(void)
 {
+	const char *ok = all_good ? "ok" : "not ok";
+
 	if (!case_id[0])
 		return;
 	ntests++;
-	failures += !case_ok;
-	printf("%s %d %s # %d checks\n", case_ok ? "ok" : "not ok", ntests,
-	       case_id, nchecks);
+	failures += !all_good;
+	printf("%s %d %s # %d checks\n", ok, ntests, case_id, nchecks);
 	fflush(stdout);
 }
 
@@ -111,7 +113,7 @@ static void begin(const char *id)
 {
 	end_case();
 	snprintf(case_id, sizeof(case_id), "%s", id);
-	case_ok = true;
+	all_good = true;
 	nchecks = 0;
 }
 
@@ -122,7 +124,7 @@ static bool __printf(2, 3) check(bool ok, const char *fmt, ...)
 	nchecks++;
 	if (ok)
 		return true;
-	case_ok = false;
+	all_good = false;
 	printf("# FAIL ");
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
@@ -373,16 +375,22 @@ static struct result run_frame(struct bpf_program *prog, const __u8 *f,
 			       size_t n, __u32 ifindex, __u32 mark,
 			       __u32 ingress, __u32 flags)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, o);
 	struct __sk_buff in = { .ifindex = ifindex,
 				.mark = mark,
 				.ingress_ifindex = ingress };
 	struct __sk_buff out = {};
 	struct result r = {};
-	LIBBPF_OPTS(bpf_test_run_opts, o, .data_in = f, .data_size_in = n,
-		    .data_out = r.f, .data_size_out = sizeof(r.f),
-		    .ctx_in = &in, .ctx_size_in = sizeof(in), .ctx_out = &out,
-		    .ctx_size_out = sizeof(out), .flags = flags);
 
+	o.data_in = f;
+	o.data_size_in = n;
+	o.data_out = r.f;
+	o.data_size_out = sizeof(r.f);
+	o.ctx_in = &in;
+	o.ctx_size_in = sizeof(in);
+	o.ctx_out = &out;
+	o.ctx_size_out = sizeof(out);
+	o.flags = flags;
 	r.err = bpf_prog_test_run_opts(bpf_program__fd(prog), &o);
 	r.verdict = (int)o.retval;
 	r.mark = out.mark;
@@ -594,10 +602,10 @@ static void process_answered(const char *dst, __u64 bits)
 	FILE *f = fopen("/proc/self/stat", "r");
 	unsigned long long ticks, at;
 
-	if (!f || fscanf(f,
-			 "%*d %*s %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u "
-			 "%*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
-			 &ticks) != 1)
+	if (!f ||
+	    fscanf(f,
+		   "%*d %*s %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+		   &ticks) != 1)
 		die("/proc/self/stat");
 	fclose(f);
 	for (at = ticks * 10000000; at < (ticks + 1) * 10000000 + (1 << 20);
@@ -1647,13 +1655,14 @@ static void test_headers(void)
 
 /* ---- the first datagram of a flow is STUN */
 
-#define COOKIE 0x21, 0x12, 0xa4, 0x42
-#define STUN(type, len) (type) >> 8, (type) & 0xff, (len) >> 8, (len) & 0xff
-#define ID 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+/* what follows the type and the length, two bytes each */
+#define COOKIE "\x21\x12\xa4\x42"
+#define ID "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c"
 
 static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 				  __u16 udp_len)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, o);
 	struct __sk_buff in = { .ifindex = lan,
 				.gso_size = gso_size,
 				.gso_segs = 2 };
@@ -1661,11 +1670,15 @@ static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 	struct result r = {};
 	__u8 f[4096];
 	size_t n = build(f, p);
-	LIBBPF_OPTS(bpf_test_run_opts, o, .data_in = f, .data_size_in = n,
-		    .data_out = r.f, .data_size_out = sizeof(r.f),
-		    .ctx_in = &in, .ctx_size_in = sizeof(in), .ctx_out = &out,
-		    .ctx_size_out = sizeof(out));
 
+	o.data_in = f;
+	o.data_size_in = n;
+	o.data_out = r.f;
+	o.data_size_out = sizeof(r.f);
+	o.ctx_in = &in;
+	o.ctx_size_in = sizeof(in);
+	o.ctx_out = &out;
+	o.ctx_size_out = sizeof(out);
 	udp_len = htons(udp_len);
 	memcpy(f + n - p->size - 4, &udp_len, sizeof(udp_len));
 	r.err = bpf_prog_test_run_opts(bpf_program__fd(skel->progs.lan_ingress),
@@ -1695,22 +1708,18 @@ struct content {
 static void test_stun_shapes(void)
 {
 	static const struct content is[] = {
-		{ "a Binding request, the header alone",
-		  20,
-		  { STUN(0x0001, 0), COOKIE, ID } },
-		{ "a Binding request with attributes",
-		  108,
-		  { STUN(0x0001, 88), COOKIE, ID } },
-		{ "a Binding indication", 28, { STUN(0x0011, 8), COOKIE, ID } },
-		{ "a Binding success", 64, { STUN(0x0101, 44), COOKIE, ID } },
-		{ "a Binding error", 40, { STUN(0x0111, 20), COOKIE, ID } },
-		{ "an Allocate request", 36, { STUN(0x0003, 16), COOKIE, ID } },
-		{ "a Send indication with 1440 bytes",
-		  1476,
-		  { STUN(0x0016, 1456), COOKIE, ID } },
-		{ "the highest type there can be",
-		  20,
-		  { STUN(0x3fff, 0), COOKIE, ID } },
+		{ "a Binding request, the header alone", 20,
+		  "\x00\x01\x00\x00" COOKIE ID },
+		{ "a Binding request with attributes", 108,
+		  "\x00\x01\x00\x58" COOKIE ID },
+		{ "a Binding indication", 28, "\x00\x11\x00\x08" COOKIE ID },
+		{ "a Binding success", 64, "\x01\x01\x00\x2c" COOKIE ID },
+		{ "a Binding error", 40, "\x01\x11\x00\x14" COOKIE ID },
+		{ "an Allocate request", 36, "\x00\x03\x00\x10" COOKIE ID },
+		{ "a Send indication with 1440 bytes", 1476,
+		  "\x00\x16\x05\xb0" COOKIE ID },
+		{ "the highest type there can be", 20,
+		  "\x3f\xff\x00\x00" COOKIE ID },
 	};
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, 0xff };
 
@@ -1752,56 +1761,43 @@ static void test_stun_shapes(void)
 static void test_stun_not(void)
 {
 	static const struct content isnt[] = {
-		{ "the highest bit of the type",
-		  20,
-		  { STUN(0x8001, 0), COOKIE, ID } },
-		{ "the second bit of the type",
-		  20,
-		  { STUN(0x4001, 0), COOKIE, ID } },
-		{ "the first bit of the cookie",
-		  20,
-		  { STUN(0x0001, 0), 0xa1, 0x12, 0xa4, 0x42, ID } },
-		{ "the last bit of the cookie",
-		  20,
-		  { STUN(0x0001, 0), 0x21, 0x12, 0xa4, 0x43, ID } },
-		{ "the cookie the other way round",
-		  20,
-		  { STUN(0x0001, 0), 0x42, 0xa4, 0x12, 0x21, ID } },
-		{ "a length that is no multiple of 4",
-		  22,
-		  { STUN(0x0001, 2), COOKIE, ID } },
-		{ "another one", 21, { STUN(0x0001, 1), COOKIE, ID } },
-		{ "a length below that of the datagram",
-		  28,
-		  { STUN(0x0001, 4), COOKIE, ID } },
-		{ "a length above that of the datagram",
-		  28,
-		  { STUN(0x0001, 12), COOKIE, ID } },
-		{ "a length that counts the header",
-		  28,
-		  { STUN(0x0001, 28), COOKIE, ID } },
-		{ "19 bytes", 19, { STUN(0x0001, 0), COOKIE, ID } },
-		{ "12 bytes", 12, { STUN(0x0001, 0), COOKIE, 1, 2, 3, 4 } },
-		{ "8 bytes, a length below 0",
-		  8,
-		  { STUN(0x0001, 0xfff4), COOKIE } },
-		{ "4 bytes", 4, { STUN(0x0001, 0) } },
-		{ "1 byte", 1, { 0 } },
-		{ "nothing", 0, { 0 } },
-		{ "a DNS query on another port",
-		  29,
-		  { 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7 } },
-		{ "TURN ChannelData",
-		  24,
-		  { STUN(0x4000, 20), COOKIE, ID, 0, 1, 2, 3 } },
-		{ "a DTLS ClientHello",
-		  160,
-		  { 22, 254, 253, 0, 0, 0, 0, 0, 0, 0, 0, 0, 147, 1 } },
-		{ "RTP", 172, { 0x80, 0x6f, 0, 1, COOKIE, ID } },
-		{ "a QUIC Initial", 1200, { 0xc0, 0, 0, 0, 1, 8, ID } },
-		{ "a QUIC long header", 20, { 0xc0, 0, 0, 0, COOKIE, ID } },
-		{ "a QUIC short header", 20, { 0x40, 0, 0, 0, COOKIE, ID } },
-		{ "a WireGuard handshake", 148, { 1, 0, 0, 0, COOKIE, ID } },
+		{ "the highest bit of the type", 20,
+		  "\x80\x01\x00\x00" COOKIE ID },
+		{ "the second bit of the type", 20,
+		  "\x40\x01\x00\x00" COOKIE ID },
+		{ "the first bit of the cookie", 20,
+		  "\x00\x01\x00\x00\xa1\x12\xa4\x42" ID },
+		{ "the last bit of the cookie", 20,
+		  "\x00\x01\x00\x00\x21\x12\xa4\x43" ID },
+		{ "the cookie the other way round", 20,
+		  "\x00\x01\x00\x00\x42\xa4\x12\x21" ID },
+		{ "a length that is no multiple of 4", 22,
+		  "\x00\x01\x00\x02" COOKIE ID },
+		{ "another one", 21, "\x00\x01\x00\x01" COOKIE ID },
+		{ "a length below that of the datagram", 28,
+		  "\x00\x01\x00\x04" COOKIE ID },
+		{ "a length above that of the datagram", 28,
+		  "\x00\x01\x00\x0c" COOKIE ID },
+		{ "a length that counts the header", 28,
+		  "\x00\x01\x00\x1c" COOKIE ID },
+		{ "19 bytes", 19, "\x00\x01\x00\x00" COOKIE ID },
+		{ "12 bytes", 12,
+		  "\x00\x01\x00\x00" COOKIE "\x01\x02\x03\x04" },
+		{ "8 bytes, a length below 0", 8, "\x00\x01\xff\xf4" COOKIE },
+		{ "4 bytes", 4, "\x00\x01\x00\x00" },
+		{ "1 byte", 1, "" },
+		{ "nothing", 0, "" },
+		{ "a DNS query on another port", 29,
+		  "\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07" },
+		{ "TURN ChannelData", 24,
+		  "\x40\x00\x00\x14" COOKIE ID "\x00\x01\x02\x03" },
+		{ "a DTLS ClientHello", 160,
+		  "\x16\xfe\xfd\x00\x00\x00\x00\x00\x00\x00\x00\x00\x93\x01" },
+		{ "RTP", 172, "\x80\x6f\x00\x01" COOKIE ID },
+		{ "a QUIC Initial", 1200, "\xc0\x00\x00\x00\x01\x08" ID },
+		{ "a QUIC long header", 20, "\xc0\x00\x00\x00" COOKIE ID },
+		{ "a QUIC short header", 20, "\x40\x00\x00\x00" COOKIE ID },
+		{ "a WireGuard handshake", 148, "\x01\x00\x00\x00" COOKIE ID },
 	};
 	__u64 dropped = 0, now = 0;
 
@@ -1825,8 +1821,8 @@ static void test_stun_not(void)
 			taken_for(false, from_lan(&p), s->name, isnt[i].what);
 		}
 		{
-			static const __u8 request[] = { STUN(0x0001, 0), COOKIE,
-							ID };
+			static const __u8 request[] =
+				"\x00\x01\x00\x00" COOKIE ID;
 			struct pkt p = { s->src, s->cn,	 6,  5700,
 					 5000,	 TH_SYN, 20, .data = request };
 
@@ -1840,9 +1836,9 @@ static void test_stun_not(void)
 
 static void test_stun_in_pieces(void)
 {
-	static const __u8 large[1480] = { STUN(0x0001, 2980), COOKIE, ID };
-	static const __u8 small[108] = { STUN(0x0001, 88), COOKIE, ID };
-	static const __u8 media[108] = { 0x80, 0x6f, 0, 1, 2, 3, 4, 5 };
+	static const __u8 large[1480] = "\x00\x01\x0b\xa4" COOKIE ID;
+	static const __u8 small[108] = "\x00\x01\x00\x58" COOKIE ID;
+	static const __u8 media[108] = "\x80\x6f\x00\x01\x02\x03\x04\x05";
 
 	SIDES(s)
 	{
@@ -1900,7 +1896,7 @@ static void test_stun_in_pieces(void)
 
 static void test_stun_once(void)
 {
-	static const __u8 request[] = { STUN(0x0001, 0), COOKIE, ID };
+	static const __u8 request[] = "\x00\x01\x00\x00" COOKIE ID;
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 };
 	__u32 now = seconds();
 
@@ -2586,7 +2582,7 @@ static void test_random_frames(void)
 	check(i == 60000, "stopped after %d", i);
 }
 
-static volatile bool stop;
+static atomic_bool stop;
 
 static void *change(void *arg)
 {
@@ -2797,10 +2793,11 @@ static int nraces;
 /* The packet says which of the threads it is. */
 static void *run_race(void *prog)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	__u32 packet[16] = { __sync_fetch_and_add(&nraces, 1) };
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = packet,
-		    .data_size_in = sizeof(packet));
 
+	opts.data_in = packet;
+	opts.data_size_in = sizeof(packet);
 	while (!stop)
 		if (bpf_prog_test_run_opts(bpf_program__fd(prog), &opts))
 			return (void *)1;
@@ -2913,7 +2910,8 @@ static long map_memlock(const struct bpf_map *map)
 	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", bpf_map__fd(map));
 	f = fopen(path, "r");
 	while (f && fgets(line, sizeof(line), f))
-		sscanf(line, "memlock: %ld", &bytes);
+		if (sscanf(line, "memlock: %ld", &bytes) == 1)
+			break;
 	if (f)
 		fclose(f);
 	return bytes;
@@ -2922,10 +2920,11 @@ static long map_memlock(const struct bpf_map *map)
 /* some of the steps, by one, once */
 static void grow_once(__u32 first, __u32 last)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	static __u32 packet[16];
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = packet,
-		    .data_size_in = sizeof(packet));
 
+	opts.data_in = packet;
+	opts.data_size_in = sizeof(packet);
 	race->bss->first = first;
 	race->data->last = last;
 	if (bpf_prog_test_run_opts(bpf_program__fd(race->progs.growing), &opts))
@@ -3024,10 +3023,11 @@ static void test_filled(void)
 
 static bool take_out(__u32 table, const void *key, size_t size, __u64 state)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	struct expire_query query = { .table = table, .state = state };
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
-		    .data_size_in = sizeof(query));
 
+	opts.data_in = &query;
+	opts.data_size_in = sizeof(query);
 	memcpy(query.key, key, size);
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.expire), &opts))
 		die("expire: %s", strerror(errno));
@@ -3037,14 +3037,15 @@ static bool take_out(__u32 table, const void *key, size_t size, __u64 state)
 /* As many as may be asked for in one go, every other of use since. */
 static void expired_at_once(void)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	static struct expire_query queries[EXPIRE_MAX];
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = queries,
-		    .data_size_in = sizeof(queries));
 	int fd = bpf_map__fd(skel->maps.lan_flows), i, wrong = 0;
 	__u64 was = NOTED_STATE(0, seconds() - 121);
 	struct flow_key key = { .proto = 17 };
 	struct flow f = {};
 
+	opts.data_in = queries;
+	opts.data_size_in = sizeof(queries);
 	for (i = 0; i < EXPIRE_MAX; i++) {
 		key.sport = i;
 		f.noted.state = i & 1 ? NOTED_STATE(0, seconds()) : was;
@@ -3120,11 +3121,13 @@ static void test_expired(void)
  */
 static struct neighbour hushed(const struct pkt *p, __u64 state)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	struct silence_query query = { .key = key_of(p, lan), .state = state };
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &query,
-		    .data_size_in = sizeof(query), .data_out = &query,
-		    .data_size_out = sizeof(query));
 
+	opts.data_in = &query;
+	opts.data_size_in = sizeof(query);
+	opts.data_out = &query;
+	opts.data_size_out = sizeof(query);
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.silence), &opts))
 		die("silence: %s", strerror(errno));
 	check(opts.retval == 1, "%u answers", opts.retval);
@@ -3140,15 +3143,17 @@ static bool is_silent(const struct pkt *p)
 
 static void hushed_at_once(void)
 {
+	LIBBPF_OPTS(bpf_test_run_opts, opts);
 	static struct silence_query queries[SILENCE_MAX];
-	LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = queries,
-		    .data_size_in = sizeof(queries), .data_out = queries,
-		    .data_size_out = sizeof(queries));
 	int fd = bpf_map__fd(skel->maps.lan_flows), i, wrong = 0;
 	struct flow_key keys[SILENCE_MAX] = {};
 	__u32 now = seconds();
 	struct flow f = {};
 
+	opts.data_in = queries;
+	opts.data_size_in = sizeof(queries);
+	opts.data_out = queries;
+	opts.data_size_out = sizeof(queries);
 	for (i = 0; i < SILENCE_MAX; i++) {
 		keys[i] = (struct flow_key){ .saddr = ip("192.168.50.12"),
 					     .sport = i,
@@ -3217,6 +3222,19 @@ static void test_silenced(void)
 		{ "fd60::1", "fd50::11", 122, 0, false },
 		{ "fd61::1", NULL, 122, 0, true },
 	};
+	static const char *const network[] = {
+		"ip neigh replace 192.168.50.10 dev lan0 nud permanent lladdr 02:00:00:00:00:50",
+		"ip neigh replace 192.168.50.11 dev lan0 nud stale lladdr 02:00:00:00:00:50",
+		"ip neigh replace 192.168.50.12 dev lan0 nud failed",
+		"ip neigh replace 192.168.50.14 dev lan0 nud permanent lladdr 02:00:00:00:00:51",
+		"ip neigh replace fd50::10 dev lan0 nud permanent lladdr 02:00:00:00:00:50",
+		"ip neigh replace fd50::11 dev lan0 nud stale lladdr 02:00:00:00:00:50",
+		"ip neigh replace fd50::12 dev lan0 nud failed",
+		"ip route add 192.168.60.0/24 via 192.168.50.11",
+		"ip route add 192.168.61.0/24 via 192.168.50.12",
+		"ip route add fd60::/64 via fd50::11",
+		"ip route add fd61::/64 via fd50::12",
+	};
 	struct pkt p = { NULL, "8.8.8.8", 6, 5700, 443, TH_ACK }, in;
 	struct flow flow = { .noted.source = mac_id(mac) }, *f;
 	struct neighbour via;
@@ -3224,16 +3242,8 @@ static void test_silenced(void)
 	size_t i;
 
 	begin("[EXP-07] a silent connection of a LAN host counts as over once the LAN host is gone, and goes on when it sends");
-	sh("n() { ip neigh replace $1 dev lan0 nud $2 ${3:+lladdr $3}; };"
-	   "for a in 192.168.50. fd50::; do"
-	   " n ${a}10 permanent 02:00:00:00:00:50;"
-	   " n ${a}11 stale 02:00:00:00:00:50;"
-	   " n ${a}12 failed; done;"
-	   "n 192.168.50.14 permanent 02:00:00:00:00:51;"
-	   "ip route add 192.168.60.0/24 via 192.168.50.11;"
-	   "ip route add 192.168.61.0/24 via 192.168.50.12;"
-	   "ip route add fd60::/64 via fd50::11;"
-	   "ip route add fd61::/64 via fd50::12");
+	for (i = 0; i < ARRAY_SIZE(network); i++)
+		sh(network[i]);
 	forget_flows();
 	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		p.src = t[i].who;

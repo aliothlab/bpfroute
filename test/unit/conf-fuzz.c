@@ -16,7 +16,7 @@
 #define TEXTS 1000
 #define KEY "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
-static char key[] = "/tmp/conf-fuzz-key.XXXXXX";
+static char key[32] = "/tmp/conf-fuzz-key.XXXXXX";
 static char *texts[TEXTS];
 static size_t ntexts;
 

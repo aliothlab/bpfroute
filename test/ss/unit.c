@@ -33,7 +33,8 @@ static void ok(const char *name, bool good, const char *what)
 static void unhex(uint8_t *out, const char *s)
 {
 	for (; *s; s += 2)
-		sscanf(s, "%2hhx", out++);
+		if (sscanf(s, "%2hhx", out++) != 1)
+			die("%s is not hexadecimal", s);
 }
 
 static struct key key_of(uint8_t first)
