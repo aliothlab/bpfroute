@@ -46,8 +46,8 @@ fetch $openssl.tar.gz \
 	https://github.com/openssl/openssl/releases/download/$openssl/$openssl.tar.gz \
 	cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
 test -e "$sources/libbpf" ||
-	git clone -q --depth 1 -b $libbpf https://github.com/libbpf/libbpf \
-		"$sources/libbpf"
+	git -c advice.detachedHead=false clone -q --depth 1 -b $libbpf \
+		https://github.com/libbpf/libbpf "$sources/libbpf"
 
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
@@ -118,13 +118,18 @@ tar xf "$sources/$openssl.tar.gz"
 	aarch64) target=android-arm64 ;;
 	*) target=android-$arch ;;
 	esac
-	./Configure $target -D__ANDROID_API__=$api --prefix="$prefix" \
+	# Configure takes the version from there. The compiler has defined it already.
+	# asn1.h marks a pointer as nonstring, which clang takes for arrays alone.
+	CPPFLAGS="-U__ANDROID_API__ -D__ANDROID_API__=$api" \
+	./Configure $target -Wno-ignored-attributes --prefix="$prefix" \
 		--libdir=lib no-shared no-apps no-docs no-tests no-dso \
-		no-engine no-module no-legacy no-tls no-dtls no-quic \
+		no-module no-legacy no-tls no-dtls no-quic \
 		no-cmp no-cms no-ct no-ts no-ocsp no-srp no-psk no-sock \
 		no-autoload-config no-ui-console \
 		-ffunction-sections -fdata-sections >/dev/null
-	make -j"$jobs" build_libs >/dev/null
+	# with c, ar does not say that it makes a new one
+	make -j"$jobs" ARFLAGS=rcs build_generated >/dev/null
+	make -j"$jobs" ARFLAGS=rcs libcrypto.a >/dev/null
 	install -Dm644 -t "$prefix/lib" libcrypto.a
 	rm -rf "$prefix/include/openssl"
 	cp -r include/openssl "$prefix/include/"
