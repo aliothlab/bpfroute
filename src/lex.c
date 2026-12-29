@@ -9,6 +9,7 @@
 #include "lex.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 struct lex lex;
 /* what follows the token at hand, and its line */
@@ -198,7 +199,7 @@ void one_value(void)
 {
 	char name[WORD_MAX];
 
-	strcpy(name, lex.word);
+	strscpy(name, lex.word, sizeof(name));
 	next();
 	expect(T_EQUALS, "=");
 	if (lex.tok != T_WORD)

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "domain.h"
 #include "lex.h"
+#include "lib/strscpy.h"
 
 /* every so many of the names stand whole, for a search by halves */
 #define DOMAIN_STEP 16
@@ -55,7 +56,7 @@ static void pack(struct conf *c, const struct domain_name *names, size_t count,
 			 size_t bytes)
 {
 	const char *before = "";
-	size_t len = 0, same, i;
+	size_t len = 0, same, i, n;
 	__u64 bits;
 
 	if (bytes > 0xffffffff)
@@ -76,8 +77,9 @@ static void pack(struct conf *c, const struct domain_name *names, size_t count,
 		}
 		c->domains[len++] = domain_class(c, bits);
 		c->domains[len++] = same;
-		strcpy(c->domains + len, names[i].name + same);
-		len += strlen(names[i].name + same) + 1;
+		n = strlen(names[i].name + same) + 1;
+		memcpy(c->domains + len, names[i].name + same, n);
+		len += n;
 		before = names[i].name;
 		c->ndomains++;
 	}
@@ -101,7 +103,8 @@ void domain_pack(struct conf *c, struct domain_name *names, size_t count)
 /* the conditions that name this domain itself, which is turned round */
 static __u64 bits_of_domain(const struct conf *c, const char *name)
 {
-	size_t low = 0, high = (c->ndomains - 1) / DOMAIN_STEP + 1, mid, i;
+	size_t low = 0, high = (c->ndomains - 1) / DOMAIN_STEP + 1, mid, i,
+	       same;
 	const char *entry;
 	char whole[WORD_MAX];
 	int order;
@@ -116,7 +119,8 @@ static __u64 bits_of_domain(const struct conf *c, const char *name)
 	entry = c->domains + c->domain_index[low];
 	for (i = low * DOMAIN_STEP;
 	     i < c->ndomains && i < (low + 1) * DOMAIN_STEP; i++) {
-		strcpy(whole + (__u8)entry[1], entry + 2);
+		same = (__u8)entry[1];
+		strscpy(whole + same, entry + 2, sizeof(whole) - same);
 		order = strcmp(whole, name);
 		if (!order)
 			return c->domain_class[(__u8)entry[0]];
@@ -135,7 +139,7 @@ __u64 domain_bits(const struct conf *c, const char *name)
 
 	if (!c->ndomains || strlen(name) >= sizeof(turned))
 		return 0;
-	strcpy(turned, name);
+	strscpy(turned, name, sizeof(turned));
 	turn_round(turned);
 	for (i = strlen(turned); i; i--) {
 		if (turned[i] && turned[i] != '.')

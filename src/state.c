@@ -27,6 +27,7 @@
 #include "state.h"
 #include "units.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 #define STATE RUN_DIR "/state"
 #define NEW RUN_DIR "/new"
@@ -147,7 +148,7 @@ static bool others_in(char *cgroup, const char *own)
 		    len + strlen(e->d_name) + 2 > PATH_MAX ||
 		    (len == strlen(CGROUP) && !strcmp(e->d_name, "init.scope")))
 			continue;
-		sprintf(cgroup + len, "/%s", e->d_name);
+		snprintf(cgroup + len, PATH_MAX - len, "/%s", e->d_name);
 		if (strlen(e->d_name) == first &&
 		    !strncmp(e->d_name, own, first))
 			found = own[first] &&
@@ -178,7 +179,7 @@ void state_outlast(void)
 		return;
 	own[strcspn(own, "\n")] = '\0';
 	for (;;) {
-		strcpy(cgroup, CGROUP);
+		strscpy(cgroup, CGROUP, sizeof(cgroup));
 		if (!others_in(cgroup, own + 4))
 			return;
 		usleep(20000);

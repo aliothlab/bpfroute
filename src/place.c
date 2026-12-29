@@ -8,6 +8,7 @@
 #include "exits.h"
 #include "pin.h"
 #include "place.h"
+#include "lib/strscpy.h"
 
 struct exit_routing exit_routing(const struct conf_out *o)
 {
@@ -16,7 +17,7 @@ struct exit_routing exit_routing(const struct conf_out *o)
 	if (!o->mark)
 		return e;
 	memcpy(e.name, o->name, sizeof(e.name));
-	strcpy(e.oifname, o->oifname);
+	strscpy(e.oifname, o->oifname, sizeof(e.oifname));
 	e.priority = conf->rule_priority;
 	e.mark = o->mark;
 	e.table = o->table;

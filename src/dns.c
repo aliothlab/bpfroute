@@ -40,6 +40,7 @@
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
+#include "lib/strscpy.h"
 
 /* Half of what the relay can have open at once is this host's alone, however
  * many queries come from others.
@@ -366,12 +367,12 @@ static void tell_conflict(const struct dns_query_src *query, const char *asked,
 	const char *who = "an unknown program";
 
 	stats_count(STAT_DOMAIN_CONFLICT);
-	strcpy(name, asked);
-	strcpy(at, ip_str(ip));
+	strscpy(name, asked, sizeof(name));
+	strscpy(at, ip_str(ip), sizeof(at));
 	if (from_device(query)) {
 		who = device_str(query->noted.source);
 	} else if (query->program.proc[0]) {
-		strcpy(proc, query->program.proc);
+		strscpy(proc, query->program.proc, sizeof(proc));
 		who = printable(proc);
 	}
 	pr_ratelimited(LOG_NOTICE,

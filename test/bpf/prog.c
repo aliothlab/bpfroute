@@ -35,6 +35,7 @@
 #include "../../src/bpf/stats.h"
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
+#include "../../src/lib/strscpy.h"
 #include "../../src/entry.h"
 #include "../../src/publish.h"
 #include "../../src/bpfroute.skel.h"
@@ -573,7 +574,7 @@ static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 	struct domain_key key = { .ip = ip(dst), .kind = ASKED_BY_PROGRAM };
 	__u64 n;
 
-	strcpy(who.proc, proc);
+	strscpy(who.proc, proc, sizeof(who.proc));
 	for (n = 0; list[n].cgroup && memcmp(&list[n], &who, sizeof(who)); n++)
 		;
 	if (n == ARRAY_SIZE(list) - 1)

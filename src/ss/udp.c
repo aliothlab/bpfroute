@@ -16,6 +16,7 @@
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
+#include "lib/strscpy.h"
 #include "net.h"
 #include "origin.h"
 #include "proto.h"
@@ -422,7 +423,7 @@ static struct name *name_get(struct session *s, const char *name)
 		if (!n)
 			return NULL;
 		n->session = s;
-		strcpy(n->name, name);
+		strscpy(n->name, name, sizeof(n->name));
 	}
 	n->next = s->names;
 	s->names = n;

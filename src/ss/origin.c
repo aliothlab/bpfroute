@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include "conf.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 #include "neigh.h"
 #include "origin.h"
 
@@ -15,7 +16,7 @@ struct origin origin_of(const struct sockaddr_in6 *peer, const char *inbound)
 	if (!conf.origin)
 		return o;
 	neigh_get(peer, o.mac);
-	strcpy(o.inbound, inbound);
+	strscpy(o.inbound, inbound, sizeof(o.inbound));
 	return o;
 }
 

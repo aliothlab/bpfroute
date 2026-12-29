@@ -16,6 +16,7 @@ static int clock_now(clockid_t clock, struct timespec *ts)
 #define pr_fmt(...) "part: " __VA_ARGS__
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.c"
+#include "../../src/lib/strscpy.h"
 #include <sys/wait.h>
 
 static int failed;
@@ -92,6 +93,7 @@ static void levels(void)
 		{ "debug", "<7>part: e\n" },
 	};
 	char want[128] = "";
+	size_t len = 0;
 	int i;
 
 	to_pipe(THIS, "daemon", true, LOG_INFO);
@@ -99,7 +101,8 @@ static void levels(void)
 	expect("in the journal, which has the name",
 	       "<3>part: a 1\n<4>part: b\n<5>part: c\n<6>part: d\n");
 	for (i = 0; i < 5; i++) {
-		strcat(want, levels[i].line);
+		strscpy(want + len, levels[i].line, sizeof(want) - len);
+		len = strlen(want);
 		log_set_level(LOG_ERR + i);
 		every_level();
 		expect(levels[i].name, want);

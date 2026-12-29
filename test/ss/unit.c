@@ -19,6 +19,7 @@
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
+#include "../../src/lib/strscpy.h"
 #include "../../src/ss/proto.h"
 
 static int count, failed;
@@ -212,7 +213,7 @@ static void test_header(void)
 	size_t len, n, i;
 
 	k = key_of(7);
-	strcpy(t.name, "example.com");
+	strscpy(t.name, "example.com", sizeof(t.name));
 	t.addr.sin6_port = htons(443);
 	for (i = 0; i <= 1000; i++) {
 		struct aead a;

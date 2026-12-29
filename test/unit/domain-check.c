@@ -10,6 +10,7 @@
 #include "../../src/conf.h"
 #include "../../src/domain.h"
 #include "../../src/lib/compiler.h"
+#include "../../src/lib/strscpy.h"
 
 #define SETS 3
 
@@ -77,9 +78,11 @@ static int compare(const char *path)
 		if (k % 2)
 			random_name(name);
 		else
-			strcpy(name, lists[s][random() % sizes[s]]);
+			strscpy(name, lists[s][random() % sizes[s]],
+				sizeof(name));
 		if (k % 5 == 0)
-			strcat(name, ".b");
+			strscpy(name + strlen(name), ".b",
+				sizeof(name) - strlen(name));
 		bits = domain_bits(&c, name);
 		for (s = 0, want = 0; s < SETS; s++)
 			for (i = 0; i < sizes[s]; i++)

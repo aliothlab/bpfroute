@@ -197,6 +197,7 @@ static void fake_free(void *p)
 #define free fake_free
 #include "../../src/records.c"
 #include "../../src/lib/compiler.h"
+#include "../../src/lib/strscpy.h"
 #undef calloc
 #undef reallocarray
 #undef free
@@ -284,7 +285,7 @@ static struct dns_query_src process(__u64 pid, __u64 cgroup, const char *proc)
 	struct dns_query_src q = { .noted.source = pid,
 				   .program.cgroup = cgroup };
 
-	strcpy(q.program.proc, proc);
+	strscpy(q.program.proc, proc, sizeof(q.program.proc));
 	return q;
 }
 
@@ -311,7 +312,7 @@ static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 static bool conflicts(const struct dns_query_src *q, __u32 addr,
 		      const char *name, const char *with)
 {
-	strcpy(other, "nothing was said");
+	strscpy(other, "nothing was said", sizeof(other));
 	return answer(q, addr, name) && !strcmp(other, with);
 }
 

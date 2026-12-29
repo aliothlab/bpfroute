@@ -29,6 +29,7 @@
 #include "vcalloc.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 struct link {
 	struct link *prev, *next;
@@ -625,7 +626,7 @@ static bool put(const struct domain_key *key, struct text *name,
 
 	/* now: it may be what makes room */
 	if (conflict)
-		strcpy(other, other_name(d, bits)->s);
+		strscpy(other, other_name(d, bits)->s, DNS_NAME);
 	if (e) {
 		link_move(&e->in_names, &d->names);
 	} else {

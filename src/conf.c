@@ -23,6 +23,7 @@
 #include "value.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 /* where the kernel has its rule for the table main */
 #define RULE_MAIN 32766
@@ -194,7 +195,7 @@ static void read_monitor_address(void *to)
 	char text[WORD_MAX];
 
 	one_value();
-	strcpy(text, lex.word);
+	strscpy(text, lex.word, sizeof(text));
 	*ip = address_value();
 	if (!is_loopback(ip))
 		fail("%s: the monitor listens on a loopback address", text);
@@ -291,7 +292,7 @@ static void read_lan(void *to)
 		check_lan(lex.word);
 		if (into->nlans == LAN_MAX)
 			fail("more than %d interfaces in lan", LAN_MAX);
-		strcpy(*push(into->lans, into->nlans), lex.word);
+		strscpy(*push(into->lans, into->nlans), lex.word, IF_NAMESIZE);
 		next();
 		if (lex.tok != T_COMMA)
 			break;
@@ -485,7 +486,7 @@ static void read_inbounds(void)
 			fail("duplicate inbound %s", lex.word);
 		in = push(into->ins, into->nins);
 		memset(in, 0, sizeof(*in));
-		strcpy(in->name.s, lex.word);
+		strscpy(in->name.s, lex.word, sizeof(in->name.s));
 		next();
 		read_inbound(in);
 	}
@@ -600,7 +601,7 @@ static void read_resolver(void *to)
 {
 	one_value();
 	check_name("outbound", OUT_NAME);
-	strcpy(to, lex.word);
+	strscpy(to, lex.word, OUT_NAME);
 	next();
 	end_line();
 }
@@ -612,7 +613,7 @@ static void read_oifname(void *to)
 	if (!strcmp(lex.word, "lo") || conf_in_lan(into, lex.word))
 		fail("%s cannot be specified in oifname%s", lex.word,
 		     strcmp(lex.word, "lo") ? ", it is in lan" : "");
-	strcpy(to, lex.word);
+	strscpy(to, lex.word, IF_NAMESIZE);
 	next();
 	end_line();
 }
@@ -767,7 +768,7 @@ static void read_outbounds(void)
 			fail("more than %d outbounds", OUT_MAX);
 		o = &into->outs[into->nouts];
 		out_lines[into->nouts] = lex.line;
-		strcpy(o->name, lex.word);
+		strscpy(o->name, lex.word, sizeof(o->name));
 		next();
 		read_outbound(o);
 		into->nouts++;

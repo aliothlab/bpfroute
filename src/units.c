@@ -80,7 +80,8 @@ static void find_cgroups(char *path, __u64 bits)
 		    len - strlen(CGROUP) + 1 + strlen(e->d_name) >=
 			    CGROUP_PATH - 1)
 			continue;
-		sprintf(path + len, "/%s", e->d_name);
+		snprintf(path + len, sizeof(CGROUP) + CGROUP_PATH - len, "/%s",
+			 e->d_name);
 		below = bits | unit_bits(e->d_name);
 		if (below)
 			note_cgroup(path, below);

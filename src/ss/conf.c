@@ -25,6 +25,7 @@
 #include "conf.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 struct conf conf;
 
@@ -62,7 +63,7 @@ static void name_set(char out[NAME], const char *s)
 	for (i = 0; i < n; i++)
 		if ((unsigned char)s[i] <= ' ' || s[i] == 0x7f)
 			bad("a name is one word");
-	strcpy(out, s);
+	strscpy(out, s, NAME);
 }
 
 static in_port_t port_get(const char *s)
@@ -144,13 +145,14 @@ static void client_line(struct client *c, const char *key, char *value)
 			bad("'name' is there twice");
 		if (!name_good(value))
 			bad("not a name");
-		strcpy(c->host, value);
+		strscpy(c->host, value, sizeof(c->host));
 	} else if (!strcmp(key, "outbound")) {
 		if (*c->resolvers.outbound)
 			bad("'outbound' is there twice");
 		if (strlen(value) >= OUT_NAME)
 			bad("the name is too long");
-		strcpy(c->resolvers.outbound, value);
+		strscpy(c->resolvers.outbound, value,
+			sizeof(c->resolvers.outbound));
 	} else if (!strcmp(key, "resolver")) {
 		if (c->resolvers.n == RESOLVERS_MAX)
 			bad("more than %d resolvers", RESOLVERS_MAX);

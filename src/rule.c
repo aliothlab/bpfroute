@@ -17,6 +17,7 @@
 #include "value.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/strscpy.h"
 
 #define RULE_TEXT 120
 #define VALUES_MAX 1024
@@ -150,7 +151,7 @@ void read_sets(void)
 			     lex.word);
 		set = push(sets, nsets);
 		memset(set, 0, sizeof(*set));
-		strcpy(set->name, lex.word);
+		strscpy(set->name, lex.word, sizeof(set->name));
 		set->domain = domain;
 		set->line = lex.line;
 		next();
@@ -162,7 +163,7 @@ void read_sets(void)
 				break;
 			if (lex.tok != T_WORD)
 				fail("expected an element or }");
-			strcpy(item, lex.word);
+			strscpy(item, lex.word, sizeof(item));
 			next();
 			if (strcmp(item, "file") || lex.tok != T_LPAREN) {
 				add_element(set, item);
@@ -171,7 +172,7 @@ void read_sets(void)
 			next();
 			if (lex.tok != T_WORD)
 				fail("expected the path of a file");
-			strcpy(item, lex.word);
+			strscpy(item, lex.word, sizeof(item));
 			next();
 			expect(T_RPAREN, ")");
 			add_file(set, item);
@@ -227,7 +228,7 @@ static void add_proc(const char *v, __u64 bit)
 	}
 	proc = push(into->procs, into->nprocs);
 	memset(proc, 0, sizeof(*proc));
-	strcpy(proc->name.s, v);
+	strscpy(proc->name.s, v, sizeof(proc->name.s));
 	proc->bits = bit;
 }
 
@@ -265,7 +266,7 @@ static void add_unit(const char *v, __u64 bit)
 	}
 	unit = push(into->units, into->nunits);
 	memset(unit, 0, sizeof(*unit));
-	strcpy(unit->name.s, v);
+	strscpy(unit->name.s, v, sizeof(unit->name.s));
 	unit->bits = bit;
 }
 
@@ -284,7 +285,7 @@ static void add_iifname(const char *v, __u64 bit)
 		}
 	}
 	ifc = push(into->ifs, into->nifs);
-	strcpy(ifc->name, v);
+	strscpy(ifc->name, v, sizeof(ifc->name));
 	ifc->bits = bit;
 }
 
@@ -411,7 +412,7 @@ static void add_unix(const char *v, __u64 bit)
 	}
 	sock = push(into->unixes, into->nunixes);
 	memset(sock, 0, sizeof(*sock));
-	strcpy(sock->path.s, v);
+	strscpy(sock->path.s, v, sizeof(sock->path.s));
 	sock->bits = bit;
 }
 
@@ -558,7 +559,7 @@ static struct way condition(bool dns)
 			fail("more than %d values", VALUES_MAX);
 		if (dns && kind == PROTO && is("stun"))
 			fail("proto(stun) is not known before a query is hijacked");
-		strcpy(values[n++], lex.word);
+		strscpy(values[n++], lex.word, sizeof(values[0]));
 		next();
 		if (lex.tok != T_COMMA)
 			break;
