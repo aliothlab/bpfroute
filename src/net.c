@@ -72,7 +72,7 @@ static bool routing_failed;
  * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
  * removes the rules and routes of others, but not those.
  */
-static int rule(int type, int family, const struct routing *a)
+static int change_rule(int type, int family, const struct routing *a)
 {
 	struct nl_req req = {
 		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.rule)),
@@ -91,7 +91,7 @@ static int rule(int type, int family, const struct routing *a)
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
-static int local_route(int type, int family, const struct routing *a)
+static int change_route(int type, int family, const struct routing *a)
 {
 	struct nl_req req = {
 		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
@@ -111,13 +111,13 @@ static int local_route(int type, int family, const struct routing *a)
 }
 
 /* Asks for one thing and says what became of it, in the words of ip(8). */
-static bool request(int type, int family, const struct routing *a)
+static bool change_routing(int type, int family, const struct routing *a)
 {
 	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
 	bool add = type == RTM_NEWRULE || type == RTM_NEWROUTE;
 	const char *ip = family == AF_INET ? "IPv4" : "IPv6";
-	int err = is_rule ? rule(type, family, a) :
-			    local_route(type, family, a);
+	int err = is_rule ? change_rule(type, family, a) :
+			    change_route(type, family, a);
 	char what[96];
 
 	if (is_rule)
@@ -159,8 +159,8 @@ static void ensure_routing(void)
 	if (!routing.table)
 		return;
 	for (i = 0; i < 2; i++)
-		ok &= request(RTM_NEWRULE, families[i], &routing) &&
-		      request(RTM_NEWROUTE, families[i], &routing);
+		ok &= change_routing(RTM_NEWRULE, families[i], &routing) &&
+		      change_routing(RTM_NEWROUTE, families[i], &routing);
 	if (!ok)
 		timer_set(&retries, &again);
 	routing_failed = !ok;
@@ -175,9 +175,9 @@ void net_remove_routing(const struct routing *a)
 	if (!a->table)
 		return;
 	for (i = 0; i < 2; i++) {
-		request(RTM_DELRULE, families[i], a);
+		change_routing(RTM_DELRULE, families[i], a);
 		if (a->table != routing.table)
-			request(RTM_DELROUTE, families[i], a);
+			change_routing(RTM_DELROUTE, families[i], a);
 	}
 }
 
@@ -308,73 +308,67 @@ static __u8 framing(unsigned short type)
 	}
 }
 
-static void on_link(struct nlmsghdr *h)
+/* The name that a message about a link has, or NULL. */
+static const char *link_name(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);
-	struct iface *ifc = find_iface(m->ifi_index);
 	int len = IFLA_PAYLOAD(h);
 	const char *name = NULL;
-	__u32 how = framing(m->ifi_type);
 	struct rtattr *a;
-	bool renamed, ok;
-	int err;
 
-	if (m->ifi_family != AF_UNSPEC)
-		return;
-	if (m->ifi_index == LOOPBACK_IFINDEX && !(h->nlmsg_flags & NLM_F_MULTI))
-		timer_set(&settled, &lost);
 	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
 		if (a->rta_type == IFLA_IFNAME)
 			name = RTA_DATA(a);
-	if (ifc && (h->nlmsg_type == RTM_DELLINK || !name)) {
-		iface_log(LOG_INFO, ifc->name, "removed");
-		drop_iface(ifc);
-		ifc = NULL;
-	}
-	/* It stays as it is until it is changed below: without its entries the
-	 * packets of a LAN host would pass undecided.
-	 */
-	renamed = ifc && strcmp(name, ifc->name);
-	if (renamed)
-		iface_log(LOG_INFO, name, "renamed from %s", ifc->name);
+	return name;
+}
+
+static void remove_iface(struct iface *ifc)
+{
+	iface_log(LOG_INFO, ifc->name, "removed");
+	drop_iface(ifc);
+}
+
+/* Its links go even if it was not in use: what is there is of another one that had
+ * the number.
+ */
+static void on_link_gone(const struct ifinfomsg *m, struct iface *ifc)
+{
 	if (ifc)
-		ifc->seen = true;
-	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
-		link_detach("uplink_egress_%d", m->ifi_index);
-		drop_lan_links(m->ifi_index);
-		clear_warned(m->ifi_index);
-	}
-	if (h->nlmsg_type == RTM_DELLINK || !name || (ifc && !renamed))
-		return;
+		remove_iface(ifc);
+	link_detach("uplink_egress_%d", m->ifi_index);
+	drop_lan_links(m->ifi_index);
+	clear_warned(m->ifi_index);
+}
+
+/* Whether the programs know packets as this interface has them. */
+static bool usable(const struct ifinfomsg *m, const char *name, __u32 how)
+{
 	if (how != UPLINK_ETHER && conf_in_lan(conf, name) &&
 	    warn_once(m->ifi_index, WARNED_UNFIT))
 		iface_log(
 			LOG_WARNING, name,
 			"in lan but not an Ethernet device, not routing its traffic");
-	if (!how) {
-		if (m->ifi_type != ARPHRD_LOOPBACK &&
-		    warn_once(m->ifi_index, WARNED_UNKNOWN))
-			iface_log(LOG_INFO, name,
-				  "unsupported link type %u, ignoring",
-				  m->ifi_type);
-		return;
-	}
-	if (!renamed)
-		ifc = find_iface(0);
-	if (!ifc) {
-		if (warn_once(m->ifi_index, WARNED_FULL))
-			iface_log(LOG_WARNING, name,
-				  "more than %d interfaces, ignoring",
-				  MAX_IFACES);
-		return;
-	}
-	ifc->index = m->ifi_index;
-	ifc->seen = true;
-	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
-	ifc->bits = conf_ifname_bits(conf, name);
-	ifc->lan = how == UPLINK_ETHER && conf_in_lan(conf, name);
-	nl_dump(RTM_GETADDR);
-	ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+	if (!how && m->ifi_type != ARPHRD_LOOPBACK &&
+	    warn_once(m->ifi_index, WARNED_UNKNOWN))
+		iface_log(LOG_INFO, name, "unsupported link type %u, ignoring",
+			  m->ifi_type);
+	return how;
+}
+
+static struct iface *place_iface(const struct ifinfomsg *m, const char *name)
+{
+	struct iface *ifc = find_iface(0);
+
+	if (!ifc && warn_once(m->ifi_index, WARNED_FULL))
+		iface_log(LOG_WARNING, name,
+			  "more than %d interfaces, ignoring", MAX_IFACES);
+	return ifc;
+}
+
+static bool attach_iface(struct iface *ifc, __u32 how)
+{
+	bool ok = map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+
 	if (ifc->lan)
 		ok = ok &&
 		     map_set(skel->maps.by_iif, &ifc->index, &ifc->bits) &&
@@ -384,12 +378,26 @@ static void on_link(struct nlmsghdr *h)
 				 "lan_egress_%u", ifc->index);
 	else
 		leave_lan(ifc->index);
-	ok = ok &&
-	     link_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
-			 "uplink_egress_%u", ifc->index) &&
-	     map_set(skel->maps.uplinks, &ifc->index, &how);
-	err = errno;
-	if (ok) {
+	return ok &&
+	       link_attach(skel->progs.uplink_egress, AT_TCX, ifc->index,
+			   "uplink_egress_%u", ifc->index) &&
+	       map_set(skel->maps.uplinks, &ifc->index, &how);
+}
+
+/* An interface that is new, or has another name now. */
+static void use_iface(struct iface *ifc, const struct ifinfomsg *m,
+		      const char *name)
+{
+	__u32 how = framing(m->ifi_type);
+	int err;
+
+	ifc->index = m->ifi_index;
+	ifc->seen = true;
+	snprintf(ifc->name, sizeof(ifc->name), "%s", name);
+	ifc->bits = conf_ifname_bits(conf, name);
+	ifc->lan = how == UPLINK_ETHER && conf_in_lan(conf, name);
+	nl_dump(RTM_GETADDR);
+	if (attach_iface(ifc, how)) {
 		iface_log(LOG_INFO, name, "attached as %s",
 			  ifc->lan	   ? "LAN interface" :
 			  how == UPLINK_IP ? "layer 3 uplink" :
@@ -397,12 +405,49 @@ static void on_link(struct nlmsghdr *h)
 		clear_warned(m->ifi_index);
 		return;
 	}
+	err = errno;
 	forget_iface(ifc);
 	timer_set(&retries, &again);
 	iface_log(warn_once(m->ifi_index, WARNED_FAILED) ? LOG_WARNING :
 							   LOG_DEBUG,
 		  name, "failed to attach: %s, retrying every %d s",
 		  strerror(err), NET_RETRY);
+}
+
+static void on_link(struct nlmsghdr *h)
+{
+	struct ifinfomsg *m = NLMSG_DATA(h);
+	struct iface *ifc = find_iface(m->ifi_index);
+	const char *name = link_name(h);
+
+	if (m->ifi_family != AF_UNSPEC)
+		return;
+	if (m->ifi_index == LOOPBACK_IFINDEX && !(h->nlmsg_flags & NLM_F_MULTI))
+		timer_set(&settled, &lost);
+	if (h->nlmsg_type == RTM_DELLINK) {
+		on_link_gone(m, ifc);
+		return;
+	}
+	if (!name) {
+		if (ifc)
+			remove_iface(ifc);
+		return;
+	}
+	/* It stays as it is until it is changed below: without its entries the
+	 * packets of a LAN host would pass undecided.
+	 */
+	if (ifc) {
+		ifc->seen = true;
+		if (!strcmp(name, ifc->name))
+			return;
+		iface_log(LOG_INFO, name, "renamed from %s", ifc->name);
+	}
+	if (!usable(m, name, framing(m->ifi_type)))
+		return;
+	if (!ifc)
+		ifc = place_iface(m, name);
+	if (ifc)
+		use_iface(ifc, m, name);
 }
 
 /* This host's addresses, as they are in the kernel's table as well. */
@@ -470,28 +515,23 @@ static void resync_links(void)
 		}
 }
 
-static void on_addr(struct nlmsghdr *h)
+static void on_addr_gone(struct iface *ifc)
 {
-	struct ifaddrmsg *m = NLMSG_DATA(h);
-	struct iface *ifc = find_iface(m->ifa_index);
+	if (ifc)
+		memset(&ifc->addrs, 0, sizeof(ifc->addrs));
+	resync_addrs();
+	if (ifc)
+		map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
+}
+
+/* The address that a message has, local; false if it has none. */
+static bool read_addr(struct nlmsghdr *h, struct ip *ip)
+{
 	void *address = NULL, *local = NULL, *broadcast = NULL;
+	struct ifaddrmsg *m = NLMSG_DATA(h);
 	int len = IFA_PAYLOAD(h);
-	struct ip ip = {}, *own;
 	struct rtattr *a;
 
-	if (h->nlmsg_type == RTM_DELADDR) {
-		if (ifc)
-			memset(&ifc->addrs, 0, sizeof(ifc->addrs));
-		resync_addrs();
-		if (ifc)
-			map_publish(skel->maps.dev_addrs, &ifc->index,
-				    &ifc->addrs);
-		return;
-	}
-	/* not this host's as long as another one may have it */
-	if ((m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
-	    IFA_F_TENTATIVE)
-		return;
 	for (a = IFA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 		if (a->rta_type == IFA_ADDRESS)
 			address = RTA_DATA(a);
@@ -502,32 +542,53 @@ static void on_addr(struct nlmsghdr *h)
 	}
 	local = local ?: address;
 	if (!local)
-		return;
+		return false;
 	if (m->ifa_family == AF_INET) {
-		ip.a[2] = MAPPED;
+		ip->a[2] = MAPPED;
 		if (broadcast) {
-			memcpy(&ip.a[3], broadcast, 4);
-			add_addr(&ip);
+			memcpy(&ip->a[3], broadcast, 4);
+			add_addr(ip);
 		}
-		memcpy(&ip.a[3], local, 4);
-	} else if (m->ifa_family == AF_INET6) {
-		memcpy(&ip, local, sizeof(ip));
-	} else {
+		memcpy(&ip->a[3], local, 4);
+		return true;
+	}
+	if (m->ifa_family == AF_INET6) {
+		memcpy(ip, local, sizeof(*ip));
+		return true;
+	}
+	return false;
+}
+
+/* Which of the addresses of an interface it is, NULL for one of 169.254.0.0/16. */
+static struct ip *kind_of(struct dev_addrs *addrs, const struct ip *ip)
+{
+	if (!is_v4(ip))
+		return (ntohl(ip->a[0]) >> 22) == 0x3fa ? &addrs->link :
+							  &addrs->v6;
+	return (ntohl(ip->a[3]) >> 16) == 0xa9fe ? NULL : &addrs->v4;
+}
+
+static void on_addr(struct nlmsghdr *h)
+{
+	struct ifaddrmsg *m = NLMSG_DATA(h);
+	struct iface *ifc = find_iface(m->ifa_index);
+	struct ip ip = {}, *own;
+
+	if (h->nlmsg_type == RTM_DELADDR) {
+		on_addr_gone(ifc);
 		return;
 	}
+	/* not this host's as long as another one may have it */
+	if ((m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
+	    IFA_F_TENTATIVE)
+		return;
+	if (!read_addr(h, &ip))
+		return;
 	add_addr(&ip);
-
 	if (!ifc)
 		return;
-	if (is_v4(&ip)) {
-		if ((ntohl(ip.a[3]) >> 16) == 0xa9fe)
-			return;
-		own = &ifc->addrs.v4;
-	} else {
-		own = (ntohl(ip.a[0]) >> 22) == 0x3fa ? &ifc->addrs.link :
-							&ifc->addrs.v6;
-	}
-	if (!is_zero(own))
+	own = kind_of(&ifc->addrs, &ip);
+	if (!own || !is_zero(own))
 		return;
 	*own = ip;
 	map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);

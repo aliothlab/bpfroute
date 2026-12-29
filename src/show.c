@@ -182,17 +182,24 @@ static void lines_print(const struct lines *l, const char *title, int indent)
 	}
 }
 
-static char **add_connection(struct lines *l, __u8 proto, const char *from,
-			     const struct ip *ip, __be16 port, __be16 to,
-			     const char *out)
+struct connection {
+	__u8 proto;
+	const char *from;
+	struct ip ip;
+	__be16 port;
+	__be16 to;
+	const char *out;
+};
+
+static char **add_connection(struct lines *l, const struct connection *c)
 {
 	char **at = lines_add(l);
 
-	cell(&at[0], "%s", proto == IPPROTO_TCP ? "tcp" : "udp");
-	cell(&at[1], "%s", from);
-	cell(&at[2], is_v4(ip) ? "%s:%u -> %u" : "[%s]:%u -> %u", ip_str(ip),
-	     ntohs(port), ntohs(to));
-	cell(&at[3], "%s", out);
+	cell(&at[0], "%s", c->proto == IPPROTO_TCP ? "tcp" : "udp");
+	cell(&at[1], "%s", c->from);
+	cell(&at[2], is_v4(&c->ip) ? "%s:%u -> %u" : "[%s]:%u -> %u",
+	     ip_str(&c->ip), ntohs(c->port), ntohs(c->to));
+	cell(&at[3], "%s", c->out);
 	return at;
 }
 
@@ -212,6 +219,7 @@ static void each_flow(void *ctx, const void *k, const void *value)
 	struct search *s = ctx;
 	char dev[IF_NAMESIZE];
 	int idle = (int)(s->now - NOTED_SEEN(f->noted.state));
+	char **at;
 
 	if (memcmp(&key->daddr, s->dst, sizeof(*s->dst)) ||
 	    f->kind != FLOW_DECIDED || !is_current(f->out, f->gen) ||
@@ -220,10 +228,12 @@ static void each_flow(void *ctx, const void *k, const void *value)
 	    (key->proto == IPPROTO_UDP && idle > UDP_IDLE) ||
 	    (key->ifindex && !if_indextoname(key->ifindex, dev)))
 		return;
-	cell(&add_connection(s->lines, key->proto, key->ifindex ? dev : "host",
-			     &key->saddr, key->sport, key->dport,
-			     out_name(s->names, f->out))[4],
-	     "idle %d s", idle > 0 ? idle : 0);
+	at = add_connection(
+		s->lines,
+		&(struct connection){ key->proto, key->ifindex ? dev : "host",
+				      key->saddr, key->sport, key->dport,
+				      out_name(s->names, f->out) });
+	cell(&at[4], "idle %d s", idle > 0 ? idle : 0);
 }
 
 static void
@@ -289,9 +299,10 @@ static void each_client(void *ctx, const void *k, const void *value)
 	if (c->out < OUT_MAX && is_current(c->out, c->gen) &&
 	    !memcmp(&c->to.ip, s->dst, sizeof(*s->dst)) &&
 	    connected(s->diag, key))
-		add_connection(s->lines, IPPROTO_TCP, "host", &key->ip,
-			       key->port, c->to.port,
-			       out_name(s->names, c->out));
+		add_connection(s->lines, &(struct connection){
+						 IPPROTO_TCP, "host", key->ip,
+						 key->port, c->to.port,
+						 out_name(s->names, c->out) });
 }
 
 static void find_connections(struct lines *l, int names, const struct ip *dst)
@@ -468,16 +479,49 @@ static void read_conf(void)
 		    state.config);
 }
 
+static bool address_of(const struct addrinfo *ai, struct ip *ip)
+{
+	const struct sockaddr_in6 *a6 = (const void *)ai->ai_addr;
+	const struct sockaddr_in *a4 = (const void *)ai->ai_addr;
+
+	if (ai->ai_family == AF_INET)
+		*ip = (struct ip){ .a = { 0, 0, MAPPED, a4->sin_addr.s_addr } };
+	else if (ai->ai_family == AF_INET6)
+		memcpy(ip, &a6->sin6_addr, sizeof(*ip));
+	else
+		return false;
+	return true;
+}
+
+/* Where the addresses that a name has now go, each once. */
+static void route_found(const struct addrinfo *found, __u64 bits)
+{
+	const struct addrinfo *ai;
+	struct ip ip, seen[16];
+	int i, nseen = 0;
+
+	for (ai = found; ai; ai = ai->ai_next) {
+		if (!address_of(ai, &ip))
+			continue;
+		for (i = 0; i < nseen && memcmp(&seen[i], &ip, sizeof(ip)); i++)
+			;
+		if (i < nseen || nseen == ARRAY_SIZE(seen))
+			continue;
+		seen[nseen++] = ip;
+		putchar('\n');
+		route_address(&ip, bits, 2);
+	}
+}
+
 /* Who answers a query for the name from a process that no condition names, and
  * the addresses the name has now.
  */
 static void route_name(const char *name)
 {
-	struct addrinfo hints = { .ai_socktype = SOCK_STREAM }, *found, *ai;
+	struct addrinfo hints = { .ai_socktype = SOCK_STREAM }, *found;
 	const struct conf_out *o;
-	struct ip ip, seen[16];
 	const char *why;
-	int i, error, nseen = 0;
+	int i, error;
 	__u64 bits;
 
 	if (!conf)
@@ -504,26 +548,7 @@ static void route_name(const char *name)
 		printf("  no address: %s\n", why);
 		return;
 	}
-	for (ai = found; ai; ai = ai->ai_next) {
-		if (ai->ai_family == AF_INET) {
-			ip = (struct ip){ .a[2] = MAPPED };
-			ip.a[3] = ((struct sockaddr_in *)ai->ai_addr)
-					  ->sin_addr.s_addr;
-		} else if (ai->ai_family == AF_INET6) {
-			memcpy(&ip,
-			       &((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr,
-			       sizeof(ip));
-		} else {
-			continue;
-		}
-		for (i = 0; i < nseen && memcmp(&seen[i], &ip, sizeof(ip)); i++)
-			;
-		if (i < nseen || nseen == 16)
-			continue;
-		seen[nseen++] = ip;
-		putchar('\n');
-		route_address(&ip, bits, 2);
-	}
+	route_found(found, bits);
 	freeaddrinfo(found);
 }
 

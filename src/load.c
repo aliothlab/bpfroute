@@ -230,40 +230,21 @@ void prog_release(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-void prog_load(struct conf *c, const char *config)
+static __u64 netns_cookie(void)
 {
-	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	bool attached = !access(LINK_DIR "/host_egress", F_OK) &&
-			state_holds(&state);
-	char name[OUT_NAME + 1] = {};
 	__u64 netns;
 	socklen_t len = sizeof(netns);
-	struct config *cfg;
-	__u16 port;
-	__u8 out;
-	__u32 i;
 
 	if (fd < 0 || getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &netns, &len))
 		die("netns cookie: %s", strerror(errno));
 	close(fd);
+	return netns;
+}
 
-	skel = bpfroute_bpf__open_opts(&opts);
-	if (!skel)
-		die("failed to load object: %s", strerror(errno));
-	drop_stale_pins();
-	place_outbounds(c, state.exits, outs);
-	fill_load(c);
-	records_init(&(struct record_maps){
-		.domains = bpf_map__fd(skel->maps.domains),
-		.records = bpf_map__fd(skel->maps.records),
-		.strings = bpf_map__fd(skel->maps.strings),
-		.programs = bpf_map__fd(skel->maps.programs),
-		.numbered = bpf_map__fd(skel->maps.numbered),
-		.flushes = bpf_map__fd(skel->maps.flushes) });
-
-	cfg = &skel->bss->cfg;
-	cfg->netns = netns;
+static void fill_config(struct config *cfg)
+{
+	cfg->netns = netns_cookie();
 	cfg->tcp_bits = conf->tcp_bits;
 	cfg->udp_bits = conf->udp_bits;
 	cfg->stun_bits = conf->stun_bits & ~conf->udp_bits;
@@ -280,6 +261,15 @@ void prog_load(struct conf *c, const char *config)
 	while (!cfg->id)
 		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
 			die("getrandom: %s", strerror(errno));
+}
+
+static void fill_outbounds(struct config *cfg)
+{
+	char name[OUT_NAME + 1];
+	__u16 port;
+	__u8 out;
+	__u32 i;
+
 	for (i = 0; i < OUT_MAX; i++) {
 		memset(name, 0, sizeof(name));
 		memcpy(name, conf->outs[i].name, OUT_NAME);
@@ -294,6 +284,47 @@ void prog_load(struct conf *c, const char *config)
 			cfg->exits = 1;
 		}
 	}
+}
+
+/* What the next start goes by. */
+static void note_state(const char *config, __u16 relay_port)
+{
+	if (conf->mark_tproxy)
+		state.accept_local = accept_local();
+	note_routing();
+	note_exits();
+	state.abi = ABI;
+	state.relay_port = relay_port;
+	state.digest = conf->digest;
+	if (!realpath(config, state.config))
+		die("%s: %s", config, strerror(errno));
+	state_write(&state);
+}
+
+void prog_load(struct conf *c, const char *config)
+{
+	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
+	bool attached = !access(LINK_DIR "/host_egress", F_OK) &&
+			state_holds(&state);
+	struct config *cfg;
+
+	skel = bpfroute_bpf__open_opts(&opts);
+	if (!skel)
+		die("failed to load object: %s", strerror(errno));
+	drop_stale_pins();
+	place_outbounds(c, state.exits, outs);
+	fill_load(c);
+	records_init(&(struct record_maps){
+		.domains = bpf_map__fd(skel->maps.domains),
+		.records = bpf_map__fd(skel->maps.records),
+		.strings = bpf_map__fd(skel->maps.strings),
+		.programs = bpf_map__fd(skel->maps.programs),
+		.numbered = bpf_map__fd(skel->maps.numbered),
+		.flushes = bpf_map__fd(skel->maps.flushes) });
+
+	cfg = &skel->bss->cfg;
+	fill_config(cfg);
+	fill_outbounds(cfg);
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	if (conf->hijacks) {
 		dns_in_child(prog_release);
@@ -307,16 +338,7 @@ void prog_load(struct conf *c, const char *config)
 	routing.mark = conf->mark_tproxy;
 	routing.priority = conf->rule_priority;
 	routing.table = conf->rule_table;
-	if (conf->mark_tproxy)
-		state.accept_local = accept_local();
-	note_routing();
-	note_exits();
-	state.abi = ABI;
-	state.relay_port = cfg->relay_port;
-	state.digest = conf->digest;
-	if (!realpath(config, state.config))
-		die("%s: %s", config, strerror(errno));
-	state_write(&state);
+	note_state(config, cfg->relay_port);
 	exchange_maps();
 	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs)))
 		die("map host_flows: %s", strerror(errno));

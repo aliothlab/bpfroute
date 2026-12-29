@@ -57,19 +57,19 @@ struct role {
 
 static void put_servers(int fd);
 static void put_clients(int fd);
-static bool start(struct supervised *s);
+static bool role_start(struct supervised *s);
 
 static struct role roles[] = {
 	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
 	  .option = "-r", .given = -1,
 	  .process = { .name = "shadowsocks: server",
-		       .start = start,
+		       .start = role_start,
 		       .again = 1,
 		       .early = 5 } },
 	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
 	  .option = "-s", .given = -1,
 	  .process = { .name = "shadowsocks: client",
-		       .start = start,
+		       .start = role_start,
 		       .again = 1,
 		       .early = 5 } },
 };
@@ -308,7 +308,7 @@ static void watch_hosts(void)
 /* Written once: one that is started again gets what the kernel programs of this
  * run were made from, whatever became of the files.
  */
-static void prepare(struct role *r, uid_t uid)
+static void role_prepare(struct role *r, uid_t uid)
 {
 	struct passwd *pw = getpwuid(uid);
 
@@ -350,12 +350,12 @@ void shadowsocks_init(void)
 
 	if (conf->server_uid) {
 		open_record();
-		prepare(&roles[0], conf->server_uid);
+		role_prepare(&roles[0], conf->server_uid);
 	}
 	if (conf->client_uid) {
 		note_servers();
 		watch_hosts();
-		prepare(&roles[1], conf->client_uid);
+		role_prepare(&roles[1], conf->client_uid);
 	}
 	/* the monitor has a user of its own too */
 	if (conf->monitor.port)
@@ -372,6 +372,41 @@ void shadowsocks_init(void)
 		die("capset: %s", strerror(errno));
 }
 
+/* The keys are in its memory. */
+static void set_limits(void)
+{
+	struct rlimit files, none = {};
+
+	if (getrlimit(RLIMIT_NOFILE, &files))
+		die("getrlimit: %s", strerror(errno));
+	files.rlim_cur = files.rlim_max;
+	if (setrlimit(RLIMIT_NOFILE, &files) || setrlimit(RLIMIT_CORE, &none))
+		die("setrlimit: %s", strerror(errno));
+}
+
+static void drop_privileges(const struct role *r)
+{
+	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
+						 0 };
+	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
+						    .permitted = r->caps,
+						    .inheritable = r->caps } };
+	__u32 cap;
+
+	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) || setgroups(0, NULL) ||
+	    setresgid(r->gid, r->gid, r->gid) ||
+	    setresuid(r->uid, r->uid, r->uid) ||
+	    syscall(SYS_capset, &head, caps) ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+		die("%s: cannot become %s: %s", r->name, r->title,
+		    strerror(errno));
+	for (cap = 0; cap < 32; cap++)
+		if (r->caps & CAP(cap) &&
+		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))
+			die("%s: capability %u: %s", r->name, cap,
+			    strerror(errno));
+}
+
 /* Nothing of this process goes along: no descriptor but its configuration, this
  * process to watch, news of the addresses or the record above, and where it logs
  * to; no memory, no environment. The program shuts itself in once it listens, see
@@ -379,18 +414,11 @@ void shadowsocks_init(void)
  */
 static void __noreturn exec_role(const struct role *r, int self)
 {
-	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
-						 0 };
-	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
-						    .permitted = r->caps,
-						    .inheritable = r->caps } };
 	const char *argv[8] = { r->title, "-c", "-", "-p", "3" };
 	const char *stream = getenv("JOURNAL_STREAM");
-	struct rlimit files, none = {};
-	int given = -1, last = 3;
 	char env[64], *envp[] = { env, NULL };
+	int given = -1, last = 3;
 	sigset_t unblocked;
-	__u32 cap;
 
 	snprintf(env, sizeof(env), "JOURNAL_STREAM=%s", stream ? stream : "");
 	sigemptyset(&unblocked);
@@ -407,29 +435,13 @@ static void __noreturn exec_role(const struct role *r, int self)
 	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
 	    syscall(SYS_close_range, last + 1, ~0U, 0))
 		die("%s: descriptors: %s", r->name, strerror(errno));
-	if (getrlimit(RLIMIT_NOFILE, &files))
-		die("getrlimit: %s", strerror(errno));
-	files.rlim_cur = files.rlim_max;
-	/* the keys are in its memory */
-	if (setrlimit(RLIMIT_NOFILE, &files) || setrlimit(RLIMIT_CORE, &none))
-		die("setrlimit: %s", strerror(errno));
-	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) || setgroups(0, NULL) ||
-	    setresgid(r->gid, r->gid, r->gid) ||
-	    setresuid(r->uid, r->uid, r->uid) ||
-	    syscall(SYS_capset, &head, caps) ||
-	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-		die("%s: cannot become %s: %s", r->name, r->title,
-		    strerror(errno));
-	for (cap = 0; cap < 32; cap++)
-		if (r->caps & CAP(cap) &&
-		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))
-			die("%s: capability %u: %s", r->name, cap,
-			    strerror(errno));
+	set_limits();
+	drop_privileges(r);
 	execve(SHADOWSOCKS, (char **)argv, envp);
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
 
-static bool start(struct supervised *s)
+static bool role_start(struct supervised *s)
 {
 	struct role *r = container_of(s, struct role, process);
 	int self = pidfd_open(getpid(), 0);

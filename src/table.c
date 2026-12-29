@@ -105,88 +105,140 @@ static size_t new_page(struct table *t)
 	return t->nlpm4_pages++;
 }
 
-static void build4(const struct net_bits *nets, size_t n, struct table *t)
+/* The address of a net of IPv4 as a number. */
+static __u32 host4(const struct net_bits *e)
 {
-	__u64 *top = alloc(1 << 16, sizeof(*top)), **detail, *slots;
-	int uniform[256];
-	struct net_bits *e;
-	__u32 host, i, j, count;
-	size_t k, page;
+	return ntohl(e->net.ip.a[3]);
+}
 
-	detail = alloc(1 << 16, sizeof(*detail));
-	t->lpm4 = alloc(2 * n, sizeof(*t->lpm4));
+/* What is known while the tables of IPv4 are built, by the first 16 bits of an
+ * address: the sets of nets of up to 16 bits, and where there is a longer one the
+ * sets by the next 8 bits.
+ */
+struct building {
+	__u64 *top;
+	__u64 **detail;
+};
+
+static void fill_top(struct building *b, const struct net_bits *nets, size_t n)
+{
+	__u32 i, count;
+	size_t k;
+
 	for (k = 0; k < n; k++) {
 		if (!nets[k].net.v4 || nets[k].net.len > 16)
 			continue;
-		host = ntohl(nets[k].net.ip.a[3]) >> 16;
 		count = 1u << (16 - nets[k].net.len);
 		for (i = 0; i < count; i++)
-			top[host + i] |= nets[k].bits;
+			b->top[(host4(&nets[k]) >> 16) + i] |= nets[k].bits;
+	}
+}
+
+/* The nets of more than 24 bits are left to the table of prefixes. */
+static void fill_detail(struct building *b, const struct net_bits *nets,
+			size_t n, struct table *t)
+{
+	__u32 host, i, j, count;
+	size_t k;
+
+	for (k = 0; k < n; k++) {
+		if (!nets[k].net.v4 || nets[k].net.len <= 16)
+			continue;
+		i = host4(&nets[k]) >> 16;
+		if (b->detail[i])
+			continue;
+		b->detail[i] = alloc(256, sizeof(**b->detail));
+		for (j = 0; j < 256; j++)
+			b->detail[i][j] = b->top[i];
 	}
 	for (k = 0; k < n; k++) {
 		if (!nets[k].net.v4 || nets[k].net.len <= 16)
 			continue;
-		host = ntohl(nets[k].net.ip.a[3]);
-		i = host >> 16;
-		if (!detail[i]) {
-			detail[i] = alloc(256, sizeof(**detail));
-			for (j = 0; j < 256; j++)
-				detail[i][j] = top[i];
-		}
-	}
-	for (k = 0; k < n; k++) {
-		if (!nets[k].net.v4 || nets[k].net.len <= 16)
-			continue;
-		host = ntohl(nets[k].net.ip.a[3]);
-		slots = detail[host >> 16];
 		if (nets[k].net.len > 24) {
 			t->lpm4[t->nlpm4++] = nets[k];
 			continue;
 		}
+		host = host4(&nets[k]);
 		count = 1u << (24 - nets[k].net.len);
 		for (j = 0; j < count; j++)
-			slots[((host >> 8) & 0xff) + j] |= nets[k].bits;
+			b->detail[host >> 16][((host >> 8) & 0xff) + j] |=
+				nets[k].bits;
 	}
-	count = t->nlpm4;
+}
+
+/* Each of the longest nets lies in one of 24 bits, which has the sets of all that
+ * hold it.
+ */
+static void add_enclosing(const struct building *b, struct table *t)
+{
+	size_t k, count = t->nlpm4;
+	struct net_bits *e;
+	__u32 host;
+
 	for (k = 0; k < count; k++) {
-		host = ntohl(t->lpm4[k].net.ip.a[3]);
+		host = host4(&t->lpm4[k]);
 		e = &t->lpm4[t->nlpm4++];
 		*e = t->lpm4[k];
 		e->net.len = 24;
 		e->net.ip.a[3] = htonl(host & ~0xffu);
-		e->bits = detail[host >> 16][(host >> 8) & 0xff];
+		e->bits = b->detail[host >> 16][(host >> 8) & 0xff];
 	}
 	t->nlpm4 = enclose(t->lpm4, t->nlpm4);
+}
 
-	class_of(t, 0);
+/* One page for each class where nothing longer than 16 bits is. */
+static void fill_pages(const struct building *b, struct table *t)
+{
+	int uniform[256];
+	size_t page;
+	__u32 i, j;
+
 	memset(uniform, -1, sizeof(uniform));
 	for (i = 0; i < 1 << 16; i++) {
-		if (!detail[i]) {
-			j = class_of(t, top[i]);
-			if (uniform[j] < 0) {
-				uniform[j] = new_page(t);
-				memset(&t->lpm4_pages[uniform[j]], j,
-				       sizeof(*t->lpm4_pages));
-			}
-			t->lpm4_top[i] = uniform[j];
+		if (b->detail[i]) {
+			page = new_page(t);
+			for (j = 0; j < 256; j++)
+				t->lpm4_pages[page].class[j] =
+					class_of(t, b->detail[i][j]);
+			t->lpm4_top[i] = page;
 			continue;
 		}
-		page = new_page(t);
-		for (j = 0; j < 256; j++)
-			t->lpm4_pages[page].class[j] =
-				class_of(t, detail[i][j]);
-		t->lpm4_top[i] = page;
-		free(detail[i]);
+		j = class_of(t, b->top[i]);
+		if (uniform[j] < 0) {
+			uniform[j] = new_page(t);
+			memset(&t->lpm4_pages[uniform[j]], j,
+			       sizeof(*t->lpm4_pages));
+		}
+		t->lpm4_top[i] = uniform[j];
 	}
+}
+
+static void build4(const struct net_bits *nets, size_t n, struct table *t)
+{
+	struct building b = {
+		.top = alloc(1 << 16, sizeof(*b.top)),
+		.detail = alloc(1 << 16, sizeof(*b.detail)),
+	};
+	__u32 host, i;
+	size_t k;
+
+	t->lpm4 = alloc(2 * n, sizeof(*t->lpm4));
+	fill_top(&b, nets, n);
+	fill_detail(&b, nets, n, t);
+	add_enclosing(&b, t);
+	class_of(t, 0);
+	fill_pages(&b, t);
 	for (k = 0; k < t->nlpm4; k++) {
 		if (t->lpm4[k].net.len != 24)
 			continue;
-		host = ntohl(t->lpm4[k].net.ip.a[3]);
+		host = host4(&t->lpm4[k]);
 		t->lpm4_pages[t->lpm4_top[host >> 16]]
 			.class[(host >> 8) & 0xff] = CLASS_SPLIT;
 	}
-	free(detail);
-	free(top);
+	for (i = 0; i < 1 << 16; i++)
+		free(b.detail[i]);
+	free(b.detail);
+	free(b.top);
 }
 
 void table_build(const struct net_bits *nets, size_t n, struct table *t)
@@ -202,8 +254,8 @@ void table_build(const struct net_bits *nets, size_t n, struct table *t)
 	t->nlpm6 = enclose(t->lpm6, t->nlpm6);
 }
 
-static __u64 longest(const struct net_bits *e, size_t n, const struct ip *ip,
-		     unsigned int shift)
+static __u64 longest_match(const struct net_bits *e, size_t n,
+			   const struct ip *ip, unsigned int shift)
 {
 	struct net_bits key;
 	const struct net_bits *hit;
@@ -226,9 +278,9 @@ __u64 table_lookup(const struct table *t, const struct ip *ip)
 	__u8 class;
 
 	if (ip->a[0] || ip->a[1] || ip->a[2] != MAPPED)
-		return longest(t->lpm6, t->nlpm6, ip, 0);
+		return longest_match(t->lpm6, t->nlpm6, ip, 0);
 	class = t->lpm4_pages[t->lpm4_top[host >> 16]].class[(host >> 8) & 0xff];
 	if (class != CLASS_SPLIT)
 		return t->class_bits[class];
-	return longest(t->lpm4, t->nlpm4, ip, 96);
+	return longest_match(t->lpm4, t->nlpm4, ip, 96);
 }

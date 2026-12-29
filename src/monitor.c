@@ -64,7 +64,7 @@ struct addr {
 	uint8_t fam, b[16];
 };
 
-static double stamp(void)
+static double now_s(void)
 {
 	struct timespec t;
 
@@ -289,7 +289,7 @@ static void machines_refresh(void)
 	sd_bus_message *list = NULL;
 	sd_bus *bus = NULL;
 
-	last_machines = stamp();
+	last_machines = now_s();
 	if (sd_bus_open_system(&bus) < 0)
 		return;
 	nmachines = 0;
@@ -307,7 +307,7 @@ out:
 /* A container that is not known may have been started a moment ago. */
 static const char *machine_of(const struct addr *a)
 {
-	double age = stamp() - last_machines;
+	double age = now_s() - last_machines;
 	int i;
 
 	for (i = 0; i < nmachines && !addr_eq(a, &machines[i].a); i++)
@@ -678,7 +678,7 @@ static struct client clients[NCLIENTS];
 /* How often the ring is read while a page is open; nothing wakes us for it. */
 #define WATCHED_MS 100
 
-static bool watched(void)
+static bool has_watchers(void)
 {
 	for (int i = 0; i < NCLIENTS; i++) {
 		if (clients[i].fd > 0 && clients[i].sse)
@@ -823,7 +823,7 @@ static size_t word_at(const char *s)
 	return 0;
 }
 
-static void pack(char *line)
+static void pack_line(char *line)
 {
 	const char *from = line;
 	size_t word;
@@ -858,7 +858,7 @@ static void client_send_packed(struct client *c, const char *line)
 }
 
 /* line: packed, and not the caller's any more */
-static void remember(char *line, struct row *row)
+static void remember_event(char *line, struct row *row)
 {
 	struct past *p;
 
@@ -873,7 +873,7 @@ static void remember(char *line, struct row *row)
 	p->id = row ? row->id : 0;
 }
 
-static void emit(struct js *j, struct row *row)
+static void send_event(struct js *j, struct row *row)
 {
 	char text[sizeof(j->b) + 16];
 	int n;
@@ -882,8 +882,8 @@ static void emit(struct js *j, struct row *row)
 		return;
 	n = snprintf(text, sizeof(text), "data: %s}\n\n", j->b);
 	broadcast(text, (size_t)n);
-	pack(text);
-	remember(strdup(text), row);
+	pack_line(text);
+	remember_event(strdup(text), row);
 }
 
 /* ---- the fields ---- */
@@ -913,7 +913,7 @@ static void jbool(struct js *j, const char *key, bool v)
 
 static void jnow(struct js *j)
 {
-	jraw(j, ",\"ts\":%.3f", stamp());
+	jraw(j, ",\"ts\":%.3f", now_s());
 }
 
 static void jaddr(struct js *j, const char *key, const struct addr *a)
@@ -1171,7 +1171,7 @@ static void tell_end(uint32_t id)
 	jbegin(&j, "end");
 	jnum(&j, "id", true, id);
 	jnow(&j);
-	emit(&j, NULL);
+	send_event(&j, NULL);
 }
 
 static void end_row(struct tab *t, const void *key)
@@ -1249,14 +1249,13 @@ static bool resolver(const struct flow_event *s)
 static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
 {
-	bool device = s->flags & EVENT_DEVICE;
+	bool device = s->flags & EVENT_DEVICE, in = dir == DIR_IN;
 	struct addr src = device ? addr_v6(s->origin.addr) :
-				   addr_of(&s->key.saddr),
-		    dst = addr_of(&s->key.daddr);
+				   addr_of(&s->key.saddr);
+	struct addr dst = addr_of(&s->key.daddr);
 	__be16 sport = device ? s->origin.port : s->key.sport;
-	bool ports = has_ports(s->key.proto), in = dir == DIR_IN;
-	bool refused = !in && s->out >= OUT_MAX;
-	struct row *row = refused ? NULL : begin_row(s, dir);
+	bool ports = has_ports(s->key.proto);
+	struct row *row = !in && s->out >= OUT_MAX ? NULL : begin_row(s, dir);
 	uint32_t id = row ? row->id : next_id++;
 	struct js j = { .n = 0 };
 	char proto[16];
@@ -1282,8 +1281,9 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jbool(&j, "resolver", !in && resolver(s));
 	jgeo(&j, "src_geo", &src);
 	jgeo(&j, "dst_geo", &dst);
-	emit(&j, row);
-	if (refused)
+	send_event(&j, row);
+	/* it is refused */
+	if (!row)
 		tell_end(id);
 }
 
@@ -1449,7 +1449,7 @@ static void on_note(struct dns_note *n)
 	jgeo(&j, "geo", &first);
 	jnum(&j, "out", true, n->out);
 	jbool(&j, "cached", n->cached);
-	emit(&j, NULL);
+	send_event(&j, NULL);
 }
 
 /* the line that began the row */
@@ -1493,7 +1493,7 @@ static void go_on(struct row *r)
 		if (clients[i].fd > 0 && clients[i].sse)
 			client_send_packed(&clients[i], line);
 	}
-	remember(line, r);
+	remember_event(line, r);
 }
 
 /* A flow without a socket of its own is over when the kernel says so: it is
@@ -1553,7 +1553,7 @@ static size_t lost_line(char *line, size_t size)
 {
 	return (size_t)snprintf(
 		line, size, "data: {\"t\":\"lost\",\"ts\":%.3f,\"n\":%llu}\n\n",
-		stamp(), lost);
+		now_s(), lost);
 }
 
 static void tell_lost(void)
@@ -1567,10 +1567,10 @@ static void tell_lost(void)
 	broadcast(line, lost_line(line, sizeof(line)));
 }
 
-static void tick(void)
+static void run_periodic(void)
 {
 	static double last_expire, last_geo;
-	double t = stamp();
+	double t = now_s();
 
 	if (t - last_expire > 2) {
 		last_expire = t;
@@ -1624,7 +1624,7 @@ static void send_open(struct client *c, const struct tab *t)
 	}
 }
 
-static void hello(struct client *c)
+static void send_hello(struct client *c)
 {
 	char host[64] = "";
 	struct js j = { .n = 0 };
@@ -1658,7 +1658,7 @@ static void sse_start(struct client *c)
 	char now[96];
 
 	client_send(c, head, sizeof(head) - 1);
-	hello(c);
+	send_hello(c);
 	send_open(c, &by_cookie);
 	send_open(c, &by_flow);
 	for (int i = 0; i < npast; i++)
@@ -1705,7 +1705,7 @@ static void client_accept(int ls)
 			continue;
 		memset(&clients[i], 0, sizeof(clients[i]));
 		clients[i].fd = fd;
-		clients[i].since = stamp();
+		clients[i].since = now_s();
 		return;
 	}
 	close(fd);
@@ -1755,7 +1755,7 @@ static bool client_alive(struct client *c, const struct pollfd *pf)
 
 	if (readable && !client_read(c))
 		return false;
-	if (c->closing == 2 || (!c->sse && stamp() - c->since > 10))
+	if (c->closing == 2 || (!c->sse && now_s() - c->since > 10))
 		return false;
 	if (!client_write(c))
 		return false;
@@ -1873,13 +1873,15 @@ static void confine(void)
 	close(ruleset);
 }
 
-static void serve(int seen, int parent, void (*release)(void))
+/* The descriptors of the monitor. */
+enum { RING_FD = 3, NOTES_FD, NEXT_FD };
+
+/* Keeps the ring, which is seen, and the way to the parent; what the parent had
+ * mapped and open is gone before anything is read.
+ */
+static void leave_parent(int seen, int parent, void (*release)(void))
 {
-	struct pollfd pf[3 + NCLIENTS] = {};
-	struct dns_note note;
 	sigset_t unblocked;
-	char at[64];
-	int ls;
 
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
@@ -1887,10 +1889,14 @@ static void serve(int seen, int parent, void (*release)(void))
 	parent = fcntl(parent, F_DUPFD, 5);
 	release();
 	malloc_trim(0);
-	if (dup2(seen, 3) < 0 || dup2(parent, 4) < 0 ||
-	    syscall(SYS_close_range, 5, ~0U, 0))
+	if (dup2(seen, RING_FD) < 0 || dup2(parent, NOTES_FD) < 0 ||
+	    syscall(SYS_close_range, NEXT_FD, ~0U, 0))
 		die("%s", strerror(errno));
-	notes = 4;
+	notes = NOTES_FD;
+}
+
+static void open_maps(void)
+{
 	host_flows = read_only("host_flows");
 	lan_flows = read_only("lan_flows");
 	maps.domains = read_only("config/domains");
@@ -1901,6 +1907,10 @@ static void serve(int seen, int parent, void (*release)(void))
 	stats = read_only("stats");
 	relay_stats = read_only("relay_stats");
 	lost_before = lost_ever();
+}
+
+static void init_tables(void)
+{
 	tab_init(&by_cookie, 8192, sizeof(uint64_t), sizeof(struct row));
 	tab_init(&by_flow, 8192, sizeof(struct flow_key), sizeof(struct row));
 	tab_init(&udp_socks, 8192, sizeof(uint64_t), sizeof(int));
@@ -1908,9 +1918,19 @@ static void serve(int seen, int parent, void (*release)(void))
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
 	tab_init(&services, 1024, sizeof(uint64_t), sizeof(struct service));
-	ring = ring_buffer__new(3, on_event, NULL, NULL);
-	ls = http_listen();
-	if (!ring || ls < 0)
+}
+
+/* Everything that needs more than the process may do once it is confined. The
+ * socket that listens.
+ */
+static int start_listening(void)
+{
+	char at[64];
+	int fd;
+
+	ring = ring_buffer__new(RING_FD, on_event, NULL, NULL);
+	fd = http_listen();
+	if (!ring || fd < 0)
 		die("%s", strerror(errno));
 	become_user();
 	if (conf->geoip[0]) {
@@ -1922,27 +1942,45 @@ static void serve(int seen, int parent, void (*release)(void))
 	confine();
 	listen_address(at, sizeof(at));
 	pr_info("listening on http://%s", at);
+	return fd;
+}
 
+static void take_notes(void)
+{
+	struct dns_note note;
+
+	while (recv(notes, &note, sizeof(note), MSG_DONTWAIT) == sizeof(note)) {
+		ring_buffer__consume(ring);
+		on_note(&note);
+	}
+}
+
+static void serve(int seen, int parent, void (*release)(void))
+{
+	struct pollfd pf[3 + NCLIENTS] = {};
+	int ls;
+
+	leave_parent(seen, parent, release);
+	open_maps();
+	init_tables();
+	ls = start_listening();
 	pf[0] = (struct pollfd){ ring_buffer__epoll_fd(ring), POLLIN, 0 };
 	pf[1] = (struct pollfd){ notes, POLLIN, 0 };
 	pf[2] = (struct pollfd){ ls, POLLIN, 0 };
 	for (;;) {
 		for (int i = 0; i < NCLIENTS; i++)
 			pf[3 + i] = client_pollfd(&clients[i]);
-		if (poll(pf, 3 + NCLIENTS, watched() ? WATCHED_MS : 1000) < 0 &&
+		if (poll(pf, 3 + NCLIENTS, has_watchers() ? WATCHED_MS : 1000) <
+			    0 &&
 		    errno != EINTR)
 			die("%s", strerror(errno));
 		ring_buffer__consume(ring);
-		while (recv(notes, &note, sizeof(note), MSG_DONTWAIT) ==
-		       sizeof(note)) {
-			ring_buffer__consume(ring);
-			on_note(&note);
-		}
+		take_notes();
 		if (pf[1].revents & (POLLHUP | POLLERR))
 			_exit(0);
 		if (pf[2].revents & POLLIN)
 			client_accept(ls);
-		tick();
+		run_periodic();
 		for (int i = 0; i < NCLIENTS; i++) {
 			if (clients[i].fd > 0 &&
 			    !client_alive(&clients[i], &pf[3 + i]))

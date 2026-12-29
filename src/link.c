@@ -34,11 +34,60 @@ void link_unpin(const char *path)
 	unlink(path);
 }
 
+/* The links of this start, which are the ones to keep. */
+static void want_pin(const char *path)
+{
+	if (nwanted == MAX_PINS)
+		die("%s: too many links", path);
+	wanted[nwanted] = strdup(strrchr(path, '/') + 1);
+	if (!wanted[nwanted++])
+		die("out of memory");
+}
+
+/* Puts the program in the place of the one that a pinned link has. */
+static bool exchange_program(struct bpf_program *prog, const char *path)
+{
+	struct bpf_link *link;
+	bool ok;
+
+	if (access(path, F_OK))
+		return false;
+	link = bpf_link__open(path);
+	if (!link)
+		return false;
+	ok = !bpf_link__update_program(link, prog);
+	bpf_link__destroy(link);
+	if (!ok)
+		return false;
+	nexchanged++;
+	pr_debug("%s: program replaced", path);
+	return true;
+}
+
+static struct bpf_link *attach_program(struct bpf_program *prog, int how,
+				       int target)
+{
+	switch (how) {
+	case AT_CGROUP:
+		return bpf_program__attach_cgroup(prog, target);
+	case AT_NETNS:
+		return bpf_program__attach_netns(prog, target);
+	case AT_TCX:
+		return bpf_program__attach_tcx(prog, target, NULL);
+	case AT_LSM:
+		return bpf_program__attach_lsm(prog);
+	case AT_TRACE:
+		return bpf_program__attach_trace(prog);
+	default:
+		return NULL;
+	}
+}
+
 bool link_attach(struct bpf_program *prog, int how, int target, const char *fmt,
 		 ...)
 {
-	struct bpf_link *link = NULL;
 	char path[128] = LINK_DIR "/";
+	struct bpf_link *link;
 	va_list ap;
 	bool ok;
 	int err;
@@ -46,45 +95,12 @@ bool link_attach(struct bpf_program *prog, int how, int target, const char *fmt,
 	va_start(ap, fmt);
 	vsnprintf(path + strlen(path), sizeof(path) - strlen(path), fmt, ap);
 	va_end(ap);
-	if (starting) {
-		if (nwanted == MAX_PINS)
-			die("%s: too many links", path);
-		wanted[nwanted] = strdup(strrchr(path, '/') + 1);
-		if (!wanted[nwanted++])
-			die("out of memory");
-	}
-
-	if (!access(path, F_OK))
-		link = bpf_link__open(path);
-	if (link) {
-		ok = !bpf_link__update_program(link, prog);
-		bpf_link__destroy(link);
-		if (ok) {
-			nexchanged++;
-			pr_debug("%s: program replaced", path);
-			return true;
-		}
-	}
+	if (starting)
+		want_pin(path);
+	if (exchange_program(prog, path))
+		return true;
 	unlink(LINK_DIR "/new");
-	switch (how) {
-	case AT_CGROUP:
-		link = bpf_program__attach_cgroup(prog, target);
-		break;
-	case AT_NETNS:
-		link = bpf_program__attach_netns(prog, target);
-		break;
-	case AT_TCX:
-		link = bpf_program__attach_tcx(prog, target, NULL);
-		break;
-	case AT_LSM:
-		link = bpf_program__attach_lsm(prog);
-		break;
-	case AT_TRACE:
-		link = bpf_program__attach_trace(prog);
-		break;
-	default:
-		break;
-	}
+	link = attach_program(prog, how, target);
 	ok = link && !bpf_link__pin(link, LINK_DIR "/new") &&
 	     !rename(LINK_DIR "/new", path);
 	if (!ok && how != AT_TCX)

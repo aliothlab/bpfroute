@@ -125,11 +125,12 @@ static struct owned {
 static size_t naddrs;
 static struct prefix lans[PREFIXES_MAX];
 static size_t nlans;
-static void adapt(struct timer *t);
+static void exits_changed(struct timer *t);
 static void no_router(struct timer *t);
 /* once, when all has been read that rtnetlink had to tell */
-static struct timers changed = { .ms = 0, .fire = adapt };
-static struct timers retries = { .ms = NET_RETRY * 1000, .fire = adapt };
+static struct timers changed = { .ms = 0, .fire = exits_changed };
+static struct timers retries = { .ms = NET_RETRY * 1000,
+				 .fire = exits_changed };
 /* a router may take its time to say that it is there */
 static struct timers routers = { .ms = ROUTER_DELAY * 1000, .fire = no_router };
 static struct timer change, retrying;
@@ -766,6 +767,38 @@ static void begin_wanted(void *ctx)
 	begin_ways(((struct wanted *)ctx)->ways);
 }
 
+static void read_way(struct way *w, struct rtattr *a, const struct wanted *want)
+{
+	switch (a->rta_type) {
+	case RTA_OIF:
+		if (w->type == RTN_UNICAST)
+			w->index = number(a);
+		break;
+	case RTA_PRIORITY:
+		w->metric = number(a);
+		break;
+	case RTA_DST:
+		read_ip(&w->to.ip, w->family, RTA_DATA(a));
+		w->to.family = w->family;
+		break;
+	case RTA_PREFSRC:
+		read_ip(&w->from, w->family, RTA_DATA(a));
+		break;
+	case RTA_METRICS:
+		w->nmetrics = RTA_PAYLOAD(a);
+		if (w->nmetrics > METRICS_MAX)
+			w->nmetrics = 0;
+		memcpy(w->metrics, RTA_DATA(a), w->nmetrics);
+		break;
+	case RTA_MULTIPATH:
+		if (read_nexthops(w, a, want->index))
+			w->index = want->index;
+		break;
+	default:
+		read_router(w, a);
+	}
+}
+
 static void on_route(void *ctx, struct nlmsghdr *h)
 {
 	const struct wanted *want = ctx;
@@ -784,37 +817,10 @@ static void on_route(void *ctx, struct nlmsghdr *h)
 	    (!want->own && r->rtm_type != RTN_UNICAST))
 		return;
 	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		switch (a->rta_type) {
-		case RTA_TABLE:
+		if (a->rta_type == RTA_TABLE)
 			table = number(a);
-			break;
-		case RTA_OIF:
-			if (w.type == RTN_UNICAST)
-				w.index = number(a);
-			break;
-		case RTA_PRIORITY:
-			w.metric = number(a);
-			break;
-		case RTA_DST:
-			read_ip(&w.to.ip, w.family, RTA_DATA(a));
-			w.to.family = w.family;
-			break;
-		case RTA_PREFSRC:
-			read_ip(&w.from, w.family, RTA_DATA(a));
-			break;
-		case RTA_METRICS:
-			w.nmetrics = RTA_PAYLOAD(a);
-			if (w.nmetrics > METRICS_MAX)
-				w.nmetrics = 0;
-			memcpy(w.metrics, RTA_DATA(a), w.nmetrics);
-			break;
-		case RTA_MULTIPATH:
-			if (read_nexthops(&w, a, want->index))
-				w.index = want->index;
-			break;
-		default:
-			read_router(&w, a);
-		}
+		else
+			read_way(&w, a, want);
 	}
 	if (table == want->table && (want->own || w.index == want->index))
 		add_way(want->ways, &w);
@@ -1026,7 +1032,7 @@ static bool publish_link(int i)
 	return true;
 }
 
-static bool among(const struct ip *ip, const struct ip *list, __u32 n)
+static bool is_among(const struct ip *ip, const struct ip *list, __u32 n)
 {
 	__u32 i;
 
@@ -1036,7 +1042,7 @@ static bool among(const struct ip *ip, const struct ip *list, __u32 n)
 }
 
 /* whether any other interface has it */
-static bool elsewhere(const struct ip *ip, __u32 index)
+static bool on_another_link(const struct ip *ip, __u32 index)
 {
 	size_t i;
 
@@ -1064,7 +1070,7 @@ static bool publish_addrs(void)
 	for (i = 0; i < OUT_MAX; i++) {
 		l = &links[i];
 		for (n = 0; n < l->nheld;) {
-			if (!elsewhere(&l->held[n], l->index)) {
+			if (!on_another_link(&l->held[n], l->index)) {
 				n++;
 				continue;
 			}
@@ -1077,11 +1083,11 @@ static bool publish_addrs(void)
 		if (!exits[i].mark || !stands_for_link(i))
 			continue;
 		for (n = 0; n < l->naddrs; n++) {
-			if (among(&l->addrs[n], l->held, l->nheld) ||
-			    elsewhere(&l->addrs[n], l->index))
+			if (is_among(&l->addrs[n], l->held, l->nheld) ||
+			    on_another_link(&l->addrs[n], l->index))
 				continue;
 			for (k = 0; l->nheld == ADDRS_OF_EXIT; k++) {
-				if (among(&l->held[k], l->addrs, l->naddrs))
+				if (is_among(&l->held[k], l->addrs, l->naddrs))
 					continue;
 				unpublish(fd, &l->held[k]);
 				l->held[k] = l->held[--l->nheld];
@@ -1163,7 +1169,7 @@ static void log_exit(int i)
 	}
 }
 
-static bool update_exits(void)
+static bool list_links(void)
 {
 	struct {
 		struct nlmsghdr h;
@@ -1179,15 +1185,21 @@ static bool update_exits(void)
 		.h = { .nlmsg_len = sizeof(get_addrs),
 		       .nlmsg_type = RTM_GETADDR },
 	};
+
+	return ask(NETLINK_ROUTE, &get_links.h,
+		   &(struct list){ begin_links, on_link, links }) &&
+	       ask(NETLINK_ROUTE, &get_addrs.h,
+		   &(struct list){ begin_addrs, on_addr, links });
+}
+
+static bool update_exits(void)
+{
 	struct exit is[OUT_MAX] = {};
 	struct link *l;
-	bool ok = true;
+	bool ok;
 	int i, f;
 
-	if (!ask(NETLINK_ROUTE, &get_links.h,
-		 &(struct list){ begin_links, on_link, links }) ||
-	    !ask(NETLINK_ROUTE, &get_addrs.h,
-		 &(struct list){ begin_addrs, on_addr, links }))
+	if (!list_links())
 		return false;
 	ok = publish_addrs();
 	for (i = 0; i < OUT_MAX; i++) {
@@ -1227,7 +1239,7 @@ bool exits_any(void)
 	return false;
 }
 
-static void adapt(struct timer *t)
+static void exits_changed(struct timer *t)
 {
 	(void)t;
 	timer_stop(&changed, &change);
@@ -1242,7 +1254,7 @@ void exits_start(void)
 	timers_add(&changed);
 	timers_add(&retries);
 	timers_add(&routers);
-	adapt(NULL);
+	exits_changed(NULL);
 }
 
 void exits_lost(void)
@@ -1250,47 +1262,36 @@ void exits_lost(void)
 	timer_set(&changed, &change);
 }
 
-/* Whether what an exit goes by may be different now. */
-static bool concerns_exits(struct nlmsghdr *h)
+static bool link_concerns_exits(struct nlmsghdr *h)
 {
 	struct ifinfomsg *link = NLMSG_DATA(h);
-	struct rtmsg *r = NLMSG_DATA(h);
-	bool several = false, concerns = false;
-	__u32 table, index = 0;
+	int i, len = IFLA_PAYLOAD(h);
+	bool concerns = false;
 	struct rtattr *a;
-	int i, len;
 
-	switch (h->nlmsg_type) {
-	case RTM_NEWLINK:
-	case RTM_DELLINK:
-		len = IFLA_PAYLOAD(h);
+	for (i = 0; i < OUT_MAX; i++)
+		concerns |= exits[i].mark &&
+			    links[i].index == (__u32)link->ifi_index;
+	for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		if (a->rta_type != IFLA_IFNAME)
+			continue;
+		concerns |= conf_in_lan(conf, RTA_DATA(a)) !=
+			    in_lans(link->ifi_index);
 		for (i = 0; i < OUT_MAX; i++)
 			concerns |= exits[i].mark &&
-				    links[i].index == (__u32)link->ifi_index;
-		for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-			if (a->rta_type != IFLA_IFNAME)
-				continue;
-			concerns |= conf_in_lan(conf, RTA_DATA(a)) !=
-				    in_lans(link->ifi_index);
-			for (i = 0; i < OUT_MAX; i++)
-				concerns |=
-					exits[i].mark &&
-					!strcmp(exits[i].oifname, RTA_DATA(a));
-		}
-		return concerns;
-	case RTM_NEWADDR:
-	case RTM_DELADDR:
-		/* or one that an exit has had is with another now */
-	case RTM_DELRULE:
-		return true;
-	case RTM_NEWROUTE:
-	case RTM_DELROUTE:
-		break;
-	default:
-		return false;
+				    !strcmp(exits[i].oifname, RTA_DATA(a));
 	}
-	len = RTM_PAYLOAD(h);
-	table = r->rtm_table;
+	return concerns;
+}
+
+static bool route_concerns_exits(struct nlmsghdr *h)
+{
+	struct rtmsg *r = NLMSG_DATA(h);
+	bool several = false, concerns = false;
+	__u32 table = r->rtm_table, index = 0;
+	int i, len = RTM_PAYLOAD(h);
+	struct rtattr *a;
+
 	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 		if (a->rta_type == RTA_TABLE)
 			table = number(a);
@@ -1310,6 +1311,26 @@ static bool concerns_exits(struct nlmsghdr *h)
 	return concerns;
 }
 
+/* Whether what an exit goes by may be different now. */
+static bool concerns_exits(struct nlmsghdr *h)
+{
+	switch (h->nlmsg_type) {
+	case RTM_NEWLINK:
+	case RTM_DELLINK:
+		return link_concerns_exits(h);
+	case RTM_NEWADDR:
+	case RTM_DELADDR:
+		/* or one that an exit has had is with another now */
+	case RTM_DELRULE:
+		return true;
+	case RTM_NEWROUTE:
+	case RTM_DELROUTE:
+		return route_concerns_exits(h);
+	default:
+		return false;
+	}
+}
+
 void exits_noted(struct nlmsghdr *h)
 {
 	if (concerns_exits(h))
@@ -1318,10 +1339,10 @@ void exits_noted(struct nlmsghdr *h)
 
 /* Taking away what an outbound before had. */
 
-static bool kept(const struct exit_routing *e, const struct exit_routing *a,
-		 const struct exit_routing *b,
-		 bool (*same)(const struct exit_routing *x,
-			      const struct exit_routing *y))
+static bool is_kept(const struct exit_routing *e, const struct exit_routing *a,
+		    const struct exit_routing *b,
+		    bool (*same)(const struct exit_routing *x,
+				 const struct exit_routing *y))
 {
 	int i;
 
@@ -1367,11 +1388,11 @@ static void take_away(const struct exit_routing *gone,
 	for (e = gone; e < gone + OUT_MAX; e++) {
 		if (!e->mark)
 			continue;
-		table = !kept(e, a, b, same_table);
-		priority = !kept(e, a, b, same_priority);
+		table = !is_kept(e, a, b, same_table);
+		priority = !is_kept(e, a, b, same_priority);
 		for (f = 0; f < 2; f++) {
 			s = by_mark(e, families[f]);
-			if (!kept(e, a, b, same_rule))
+			if (!is_kept(e, a, b, same_rule))
 				do_rule(RTM_DELRULE, &s, false);
 		}
 		read_rules(&there);
