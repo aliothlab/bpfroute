@@ -31,7 +31,7 @@
 
 /* A line about an interface, like netdev_info() in the kernel. */
 #define iface_log(level, name, fmt, ...) \
-	log_line(level, pr_fmt("%s: " fmt), name, ##__VA_ARGS__)
+	log_line(level, pr_fmt("%s: " fmt), name __VA_OPT__(,) __VA_ARGS__)
 
 enum {
 	WARNED_FAILED = 1,

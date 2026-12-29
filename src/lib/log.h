@@ -15,12 +15,17 @@
 #define pr_fmt(fmt) fmt
 #endif
 
-#define die(fmt, ...) log_die(pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_err(fmt, ...) log_line(LOG_ERR, pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_warn(fmt, ...) log_line(LOG_WARNING, pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_notice(fmt, ...) log_line(LOG_NOTICE, pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_info(fmt, ...) log_line(LOG_INFO, pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_debug(fmt, ...) log_line(LOG_DEBUG, pr_fmt(fmt), ##__VA_ARGS__)
+#define die(fmt, ...) log_die(pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
+#define pr_err(fmt, ...) \
+	log_line(LOG_ERR, pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
+#define pr_warn(fmt, ...) \
+	log_line(LOG_WARNING, pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
+#define pr_notice(fmt, ...) \
+	log_line(LOG_NOTICE, pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
+#define pr_info(fmt, ...) \
+	log_line(LOG_INFO, pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
+#define pr_debug(fmt, ...) \
+	log_line(LOG_DEBUG, pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__)
 
 /* A limit belongs to whatever repeats: an object and a reason. Two events that
  * must not silence each other have two limits. All zeros is a new one.
@@ -32,11 +37,12 @@ struct ratelimit {
 };
 
 /* For a place that has only one object and one reason. */
-#define pr_ratelimited(level, fmt, ...)                                     \
-	do {                                                                \
-		static struct ratelimit limit;                              \
-                                                                            \
-		log_ratelimited(&limit, level, pr_fmt(fmt), ##__VA_ARGS__); \
+#define pr_ratelimited(level, fmt, ...)                                 \
+	do {                                                            \
+		static struct ratelimit limit;                          \
+                                                                        \
+		log_ratelimited(&limit, level,                          \
+				pr_fmt(fmt) __VA_OPT__(,) __VA_ARGS__); \
 	} while (0)
 
 extern const char *const log_levels[];

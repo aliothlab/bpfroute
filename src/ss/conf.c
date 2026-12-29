@@ -30,7 +30,8 @@ struct conf conf;
 static const char *path;
 static int line;
 
-#define bad(fmt, ...) die("config: %s:%d: " fmt, path, line, ##__VA_ARGS__)
+#define bad(fmt, ...) \
+	die("config: %s:%d: " fmt, path, line __VA_OPT__(,) __VA_ARGS__)
 
 static void *grow(void *p, int n, size_t size)
 {
