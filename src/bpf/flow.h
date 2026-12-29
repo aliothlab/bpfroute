@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What is noted of a flow, and for how long it counts. */
+/* Flow entries and their lifetime. */
 #ifndef BPF_FLOW_H
 #define BPF_FLOW_H
 
@@ -11,12 +11,12 @@
 #include "packet.h"
 #include "policy.h"
 
-/* What became of a flow that was to be noted: it is not, another packet of it was
- * faster, or it begins with this one.
+/* Result of recording a flow: it failed, another packet was first, or this
+ * packet started the flow.
  */
 enum { FLOW_LOST, FLOW_THERE, FLOW_BEGUN };
 
-/* the conditions on what the first datagram of a flow holds that hold */
+/* matching conditions on the content of the first datagram */
 static __always_inline __u64 content_bits(struct __sk_buff *skb,
 					  const struct pkt *p)
 {
@@ -25,7 +25,7 @@ static __always_inline __u64 content_bits(struct __sk_buff *skb,
 		       0;
 }
 
-/* a LAN host by a number */
+/* number of a LAN host */
 static __always_inline __u64 sender(const struct mac *mac)
 {
 	__u64 id = 0;
@@ -56,9 +56,10 @@ static __always_inline bool flow_idle(const struct flow *f, __u32 now)
 	return noted_idle(&f->noted, now, UDP_IDLE);
 }
 
-/* stale: what was noted for this key and is not to count any more. What another
- * packet of the same sender has noted since counts, and f is that afterwards.
- * Whoever cannot note the flow must not let the packet go.
+/* Record a flow and return the entry in f. stale is an invalid entry to
+ * replace. If another packet of the same sender has already recorded a valid
+ * entry, that one is used. If this fails, the caller must not let the packet
+ * pass.
  */
 static __noinline __maybe_unused int flow_write(void *map,
 						const struct flow_key *key,
@@ -102,7 +103,7 @@ static __always_inline void flow_reverse(struct flow_key *to,
 	to->proto = from->proto;
 }
 
-/* info: of the socket it was sent from, NULL if that is a LAN host's */
+/* info: state of the sending socket, NULL for LAN hosts */
 struct asker {
 	__u64 bits;
 	__u64 who;
@@ -119,8 +120,9 @@ static __always_inline __u32 query_number(void)
 	return n ? n : __sync_fetch_and_add(last, 1) + 1;
 }
 
-/* to: where the query goes instead of where it was sent. Of a connection only
- * the first packet is noted. Returns whether the relay will know who asks.
+/* Record a hijacked query. to is the address of the relay. For connections,
+ * only the first packet is recorded. Returns whether the relay will be able to
+ * identify the sender.
  */
 static __noinline __maybe_unused bool note_query(struct __sk_buff *skb,
 						 const struct pkt *p,
@@ -137,7 +139,7 @@ static __noinline __maybe_unused bool note_query(struct __sk_buff *skb,
 	long err;
 
 	if (asker->info) {
-		/* or the origin: they stand in the same place */
+		/* also copies origin, which shares the union */
 		query.program = asker->info->program;
 		query.device = asker->info->device;
 	}

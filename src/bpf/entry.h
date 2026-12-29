@@ -1,16 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the programs note: of a flow, of a query, of the first fragment of a
- * packet. Any CPU may do so, and a program may be interrupted anywhere.
+/* Entries created by the programs: flows, queries and fragments. Any CPU may
+ * access them, and a program may be interrupted at any point.
  *
- * An entry that was deleted is given to another key only when no program that
- * may have found it is still running: kernel/bpf/hashtab.c, rhtab_delete_elem(),
- * and kernel/bpf/memalloc.c, bpf_mem_cache_free_rcu(). So what a lookup finds is
- * what was noted for that key for as long as the program runs, and it is read
- * where it is. That needs nothing to be written there but noted.state, a word.
+ * A deleted element is only reused for another key after all programs that may
+ * hold a pointer to it have finished, see rhtab_delete_elem() in
+ * kernel/bpf/hashtab.c and bpf_mem_cache_free_rcu() in kernel/bpf/memalloc.c.
+ * An entry can therefore be read in place, as long as only noted.state, a
+ * single word, is ever modified.
  *
- * What is to be something else goes, and another entry comes. Whoever sets
- * NOTED_GONE deletes the key, and nobody else does: until then no other entry can
- * have the key, so it is this one that is deleted.
+ * To change anything else, the entry is deleted and a new one is added. Only
+ * the program that sets NOTED_GONE may delete the key. Until then no other
+ * entry can take the key, so the deletion always affects the right entry.
  */
 #ifndef BPF_ENTRY_H
 #define BPF_ENTRY_H
@@ -21,7 +21,7 @@
 #include "count.h"
 #include "maps.h"
 
-/* how often to try again what another CPU is changing */
+/* retries when another CPU modifies the same entry */
 #define ENTRY_TRIES 3
 
 #define FULL_TOLD_NS 10000000
@@ -42,7 +42,7 @@ static __always_inline bool noted_idle(const struct noted *n, __u32 now,
 	return (__s32)(now - NOTED_SEEN(noted_state(n))) > (__s32)limit;
 }
 
-/* An entry that is being deleted is none. */
+/* Entries being deleted are treated as missing. */
 #define noted_find(map, key)                                                  \
 	({                                                                    \
 		typeof((map)->value) __e = bpf_map_lookup_elem(map, key);     \
@@ -51,9 +51,9 @@ static __always_inline bool noted_idle(const struct noted *n, __u32 now,
 			NULL;                                                 \
 	})
 
-/* The entry was of use now, so it is not silent, and bits hold as well. If another
- * CPU says so at the same time, that will do. What is returned are the bits
- * before, and NOTED_GONE if it is too late.
+/* Update the time of last use, clear FLOW_SILENT and set bits. A concurrent
+ * update by another CPU is sufficient. Returns the previous bits, including
+ * NOTED_GONE if the entry has been deleted.
  */
 static __always_inline __u32 noted_change(struct noted *n, __u32 now,
 					  __u32 bits)
@@ -73,7 +73,7 @@ static __always_inline __u32 noted_change(struct noted *n, __u32 now,
 	return bits;
 }
 
-/* Takes the entry out if it still has this state. */
+/* Delete the entry if its state is unchanged. */
 static __always_inline bool noted_remove(void *map, const void *key,
 					 struct noted *n, __u64 was)
 {
@@ -85,8 +85,9 @@ static __always_inline bool noted_remove(void *map, const void *key,
 	return true;
 }
 
-/* What is wanted is kept in the word and the ring only wakes the daemon: when it
- * has no room, the daemon has not read it yet, and looks at the word after that.
+/* The work is stored in a word and the ring buffer only wakes the daemon. If
+ * the ring buffer is full, the daemon has not read it yet and will check the
+ * word afterwards.
  */
 static __always_inline void wake(__u32 what)
 {
@@ -94,9 +95,7 @@ static __always_inline void wake(__u32 what)
 	bpf_ringbuf_output(&wakeups, &what, sizeof(what), 0);
 }
 
-/* The daemon makes room as soon as it hears of it, and it need not hear of every
- * packet that finds none.
- */
+/* Rate limited: the daemon starts evicting on the first notification. */
 static __noinline __maybe_unused int tell_full(void)
 {
 	__u64 now = bpf_ktime_get_ns();
@@ -108,7 +107,7 @@ static __noinline __maybe_unused int tell_full(void)
 	return 0;
 }
 
-/* Adds an entry; it never takes the place of one. */
+/* Add an entry. Existing entries are not replaced. */
 static __always_inline long noted_add(void *map, const void *key,
 				      const void *value)
 {

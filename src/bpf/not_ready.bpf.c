@@ -9,9 +9,9 @@
 #define DHCP6_SERVER 547
 #define IPPROTO_ICMPV6 58
 
-/* Attached alone until everything else is, for the first time or for as long
- * as that fails: this host gets its addresses and answers who calls it, and
- * starts nothing.
+/* Attached on its own until all other programs are attached. Allows this host
+ * to obtain addresses and reply to incoming connections, but not to initiate
+ * any.
  */
 SEC("cgroup_skb/egress")
 int not_ready(struct __sk_buff *skb)

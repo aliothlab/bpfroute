@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the daemon and the commands ask of the kernel. These programs are only
- * ever run by hand, with the question in place of a packet.
+/* Queries from the daemon and the commands, run with BPF_PROG_TEST_RUN. The
+ * input is passed as packet data.
  */
 #include "kernel.h"
 #include "abi.h"
@@ -11,8 +11,8 @@
 #include "maps.h"
 #include "policy.h"
 
-/* `bpfroute route`: the outbound of a connection to a destination from somebody
- * that no condition names, by the code that decides it for packets.
+/* `bpfroute route`: outbound for a destination, using the same code as for
+ * packets. The source matches no condition.
  */
 SEC("tc")
 int route(struct __sk_buff *skb)
@@ -79,9 +79,9 @@ static long expire_one(__u64 i, void *ctx)
 	return 0;
 }
 
-/* Takes entries out for the daemon, unless they were of use since the daemon
- * looked; how many went. It runs with softirqs off, so nothing on this CPU sees
- * an entry on its way out: net/bpf/test_run.c, bpf_test_run().
+/* Delete entries that have not been used since the daemon read them. Returns
+ * the number deleted. bpf_test_run() in net/bpf/test_run.c disables softirqs,
+ * so no other program on this CPU sees an entry being deleted.
  */
 SEC("tc")
 int expire(struct __sk_buff *skb)
@@ -92,10 +92,10 @@ int expire(struct __sk_buff *skb)
 	return e.taken;
 }
 
-/* Whether packets for the LAN host of a flow would still reach it, as far as the
- * kernel knows: the neighbour they go to may be there, and no other device has
- * the address now. via: that neighbour, if there is a way. The routing table does
- * not tell where a link-local address is.
+/* Whether the LAN host of a flow is still reachable: its neighbour entry may be
+ * valid, and the address has not moved to another device. via is set to the
+ * neighbour, if there is a route. Link-local addresses cannot be looked up in
+ * the routing table.
  */
 static __noinline bool reaches(struct __sk_buff *skb,
 			       const struct flow_key *key __arg_nonnull,
@@ -115,7 +115,7 @@ static __noinline bool reaches(struct __sk_buff *skb,
 		fib.family = AF_INET6;
 		__builtin_memcpy(fib.ipv6_dst, ip, sizeof(*ip));
 	}
-	/* or the length of the questions is held against the MTU */
+	/* otherwise the length of the input is checked against the MTU */
 	fib.tot_len = 1;
 	ret = bpf_fib_lookup(skb, &fib, sizeof(fib), BPF_FIB_LOOKUP_OUTPUT);
 	if ((ret != BPF_FIB_LKUP_RET_SUCCESS &&
@@ -133,7 +133,7 @@ static __noinline bool reaches(struct __sk_buff *skb,
 	return !same_ip(&via->ip, ip) || sender(&mac) == who;
 }
 
-/* A flow that is still to be asked about leaves its neighbour in via. */
+/* If the flow needs to be probed, its neighbour is returned in via. */
 static __noinline void
 end_silent_flow(struct __sk_buff *skb,
 		const struct silence_query *query __arg_nonnull,
@@ -176,11 +176,10 @@ static long hush_one(__u64 i, void *ctx)
 	return 0;
 }
 
-/* Marks the connections of LAN hosts that count as over although nobody said so:
- * silent for as long as a datagram's flow lasts, if the LAN host is not there any
- * more or one end has finished, and otherwise for as long as a connection may be.
- * They are kept, and go on as soon as the LAN host sends. Returns how many of the
- * questions have their answer.
+/* Mark TCP connections of LAN hosts that ended without FIN or RST: those idle
+ * for UDP_IDLE if the host is unreachable or one side has closed, and any idle
+ * for TCP_QUIET. The entries are kept and become active again when the LAN host
+ * sends. Returns the number of queries processed.
  */
 SEC("tc")
 int silence(struct __sk_buff *skb)

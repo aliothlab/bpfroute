@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The numbers of the counters in stats_list.h. */
+/* Indices of the counters in stats_list.h. */
 #ifndef BPF_STATS_H
 #define BPF_STATS_H
 

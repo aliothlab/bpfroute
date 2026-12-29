@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The layout of the tables that are pinned by name and outlive the daemon. A
- * change here needs another ABI: the next start then empties them.
+/* Layout of the maps that are pinned by name and outlive the daemon. Any change
+ * here requires a new ABI number, which makes the next start discard their
+ * contents.
  */
 #ifndef ABI_H
 #define ABI_H
@@ -21,19 +22,20 @@
 #define PROC_NAME 64
 #define DNS_NAME 256
 #define DOMAINS_MAX 32768
-/* the most that any table takes which the programs write */
+/* maximum entries of each map written by the programs */
 #define NOTED_MAX 65536
-/* the most addresses of this host that are known */
+/* maximum number of known local addresses */
 #define ADDRS_MAX 4096
 
 enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
-/* FLOW_ASKED: decided for what a socket sends to somewhere, before the kernel has
- * chosen the source; it is noted with none.
+/* FLOW_ASKED: decided at connect() or sendmsg(), before the kernel has chosen a
+ * source address. Recorded without a source.
  */
 enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND, FLOW_ASKED };
-/* A TCP flow of a LAN host: who has finished sending, a reset is both; whether
- * the LAN host has sent more than its SYN; whether it counts as over until the
- * LAN host sends again. Any entry: it is being deleted.
+/* Flags of a flow or fragment entry. FLOW_FIN_*: the direction is closed; an
+ * RST closes both. FLOW_ANSWERED: the LAN host has sent more than its SYN.
+ * FLOW_SILENT: the connection is considered dead until the LAN host sends
+ * again. NOTED_GONE: the entry is being deleted.
  */
 enum {
 	FLOW_FIN_ORIG = 1,
@@ -44,13 +46,13 @@ enum {
 	FLOW_SILENT = 16
 };
 
-/* seconds without a packet after which a UDP flow is decided afresh */
+/* idle time in seconds after which a UDP flow is decided again */
 #define UDP_IDLE 120
-/* after which a TCP connection need not be there any more, whatever its ends
- * know: RFC 5382 5, RFC 6146 3.5.2.2 if one of them has finished
+/* Idle time in seconds after which a TCP connection may no longer exist: RFC
+ * 5382 section 5, and RFC 6146 section 3.5.2.2 for half-closed connections.
  */
 #define TCP_QUIET 7440
-/* after which nobody waits for the rest of a packet: 30 for IPv4, 60 for IPv6 */
+/* reassembly timeout: 30 s for IPv4, 60 s for IPv6 */
 #define FRAG_IDLE 60
 
 struct ip {
@@ -63,16 +65,16 @@ struct endpoint {
 	__u16 pad;
 };
 
-/* The program a socket is of: a file by its name, as proc() has it, and the
- * unit that runs it.
+/* Program that owns a socket: the name of its executable, as matched by proc(),
+ * and the cgroup of its unit.
  */
 struct program {
 	__u64 cgroup;
 	char proc[PROC_NAME];
 };
 
-/* Whose something is: of a program of this host, or of a device that came through
- * an inbound. Which of them, a field beside it says.
+/* Owner of a socket or query: either a local program or a device connected
+ * through an inbound. A field next to it tells which.
  */
 #define DECLARE_PROGRAM_OR_DEVICE()     \
 	union {                         \
@@ -80,25 +82,25 @@ struct program {
 		struct origin origin;   \
 	}
 
-/* A device by a number: its MAC, or else where it comes from, an IPv4 address or
- * the /64 of an IPv6 one, as that is what a network gives to one place. The first
- * 16 bits tell which: 0, 1, or those of an IPv6 address, which are neither for
- * any that is routed.
+/* Device number: the MAC address or, without one, the remote address, either
+ * IPv4 or the /64 prefix of an IPv6 address, since a /64 is usually assigned to
+ * one site. The upper 16 bits distinguish them: 0 for a MAC, 1 for IPv4,
+ * anything else for IPv6. No routable IPv6 address starts with 0 or 1.
  */
 #define DEVICE_V4 _BITULL(48)
 #define DEVICE_IS_MAC(number) (!((number) >> 48))
 #define DEVICE_IS_V4(number) ((number) >> 48 == 1)
 
-/* A process by its number and when it began, in units of 2^20 ns: a number is
- * given again only after every other one has been.
+/* A process is identified by its PID and start time in units of 2^20 ns. A PID
+ * is not reused within one unit of time.
  */
 #define PROCESS_ID(pid, began) \
 	((__u64)(pid) << 42 | ((began) >> 20 & ((1ull << 42) - 1)))
 #define PROCESS_PID(id) ((__u32)((id) >> 42))
 #define PROCESS_BEGAN(id) ((id) & ((1ull << 42) - 1))
 
-/* What connect() decided, and for where: a connected socket stays with that. Of a
- * TCP socket only if it leaves by an interface of its own.
+/* Decision made by connect(), and the destination it applies to. A connected
+ * socket keeps it. For TCP, only set when the outbound has its own interface.
  */
 struct held {
 	struct endpoint to;
@@ -108,20 +110,21 @@ struct held {
 	__u8 there;
 };
 
-/* What is known of a socket. connect() and sendmsg() write it with the socket
- * locked; a packet on its way out reads it without the lock, so nothing a
- * later call may change decides over a packet of an earlier one. That goes for
- * bits too, the conditions of the configuration config: a packet works them
- * out again.
+/* State of a socket. connect() and sendmsg() write it under the socket lock,
+ * but the egress program reads it without the lock. A packet must therefore not
+ * depend on any field that a later call may change. This includes bits, the
+ * conditions matched under configuration number config; egress evaluates them
+ * again.
  *
- * peer: where connect() was asked to go, while redirected or relayed says that
- * it was sent elsewhere. asked: where the last query that was taken over was
- * going, by connect() or by sendmsg(). relay: where the queries went instead.
- * isn: with what sequence number the client of a connection to the relay began.
- * remote: it speaks from an address that is not this host's, as a proxy does.
- * device: the socket is a server's and carries the traffic of one, of origin and
- * not of the server's program; process is the number of that device.
- * marked: the mark that it got for its outbound; mark_was: what it had before.
+ * peer: destination passed to connect(), when redirected or relayed is set.
+ * asked: original destination of the last hijacked query.
+ * relay: address the queries were redirected to.
+ * isn: initial sequence number of a connection to the relay.
+ * remote: bound to a non-local address, as a proxy's reply socket is.
+ * device: owned by a Shadowsocks server and carrying the traffic of the device
+ * in origin. process then holds the device number.
+ * marked: mark set for the outbound.
+ * mark_was: mark before that.
  */
 struct sock_info {
 	__u64 bits;
@@ -153,7 +156,7 @@ struct sock_info {
 	__u32 pad2;
 };
 
-/* A value that the daemon alone writes begins with this: see publish.h. */
+/* Header of values written only by the daemon, see publish.h. */
 struct published {
 	struct bpf_spin_lock lock;
 	__u32 pad;
@@ -165,10 +168,10 @@ struct published {
 		type data;             \
 	}
 
-/* What every value begins with that the programs write: see entry.h. state is the
- * only word that is changed in place: when the entry was last of use, in seconds
- * since boot, and above that FLOW_* and NOTED_GONE. source: who it is of, the
- * cookie of a socket of this host, a process or a device: a LAN host by its MAC.
+/* Header of values written by the programs, see entry.h. Only state is modified
+ * in place: the time of last use in seconds since boot, and FLOW_* and
+ * NOTED_GONE in the upper half. source identifies the sender: a socket cookie,
+ * a process, or a device number.
  */
 struct noted {
 	__u64 state;
@@ -185,8 +188,8 @@ struct dev_addrs {
 	struct ip link;
 };
 
-/* not of eight bytes, for what is said at string_key(): those of one maker begin
- * alike
+/* Padded to more than 8 bytes, because addresses of one vendor differ only in
+ * the last bytes. See string_key().
  */
 struct mac {
 	__u8 a[6];
@@ -204,8 +207,8 @@ struct udp_local_addr {
 	struct ip ip;
 };
 
-/* An address and who was answered with it: a process, a program whichever of its
- * processes it was, by its number in programs, or a LAN host by its MAC.
+/* An address and who resolved it: a process, a program identified by its number
+ * in the programs map, or a LAN host identified by its MAC address.
  */
 enum { ASKED_BY_PROCESS, ASKED_BY_PROGRAM, ASKED_BY_LAN };
 
@@ -216,10 +219,10 @@ struct domain_key {
 	__u32 pad;
 };
 
-/* The conditions of route on the domains that count for an address: the one it
- * was last answered for, and those of a rule with must. It counts while flushed
- * is what the table flushes says. last and must are the places of their records:
- * must one more than that of the first, 0 if there is none.
+/* Domain conditions that apply to an address: those of the most recently
+ * resolved name, and those of rules with must. Valid while flushed equals the
+ * current value in the flushes map. last and must are indices into records;
+ * must is offset by one, 0 means none.
  */
 struct known_domain {
 	__u64 bits;
@@ -229,10 +232,11 @@ struct known_domain {
 	__u32 pad;
 };
 
-/* A name that an address was answered for, whether it counts now or not: under
- * another configuration it may. order: the greater the later. next: the next
- * with must, as in known_domain. name and program are numbers of what stands in
- * strings; program is 0 for a LAN host.
+/* One name that resolved to an address. Records are kept even if they do not
+ * affect the current decision, since another configuration may use them. A
+ * greater order is more recent. next is the next record with must, encoded like
+ * known_domain.must. name and program are numbers in the strings map; program
+ * is 0 for LAN hosts.
  */
 struct record {
 	__u64 order;
@@ -246,11 +250,9 @@ struct record {
 	__u32 pad;
 };
 
-/* A string, a name or a struct program, stands in as many parts as it needs.
- * No number is given twice. The kernel finds the bucket of a key of eight bytes
- * by nothing but its halves, one over the other: rhtab_hashfn_long() in
- * kernel/bpf/hashtab.c. So what differs from one key to the next is at the
- * bottom.
+/* A string (a name or a struct program) is split into parts, and numbers are
+ * never reused. For 8-byte keys, rhtab_hashfn_long() in kernel/bpf/hashtab.c
+ * only XORs the two halves, so the bits that vary most must be the lowest.
  */
 #define STRING_PART 40
 
@@ -269,12 +271,12 @@ struct string_part {
 };
 
 #define STRING_PARTS(size) (((size) + STRING_PART - 1) / STRING_PART)
-/* as if no two records had a name or a program in common */
+/* worst case: no two records share a name or program */
 #define STRINGS_MAX    \
 	(DOMAINS_MAX * \
 	 (STRING_PARTS(DNS_NAME) + STRING_PARTS(sizeof(struct program))))
 
-/* ifindex: the interface a LAN host's packets come in on, 0 for this host */
+/* ifindex: ingress interface for LAN hosts, 0 for this host */
 struct flow_key {
 	struct ip saddr;
 	struct ip daddr;
@@ -285,8 +287,8 @@ struct flow_key {
 	__u32 ifindex;
 };
 
-/* Only noted.state is ever changed. A flow whose outbound is to be another one
- * is another entry.
+/* Only noted.state is modified in place. Changing the outbound requires a new
+ * entry.
  */
 struct flow {
 	struct noted noted;
@@ -298,9 +300,7 @@ struct flow {
 	__u8 pad[4];
 };
 
-/* proto: as the IP header or the fragment header has it, before any other
- * extension header
- */
+/* proto: next header after the fragment header, before any extension header */
 struct frag_key {
 	struct ip saddr;
 	struct ip daddr;
@@ -311,7 +311,7 @@ struct frag_key {
 	__u8 pad;
 };
 
-/* what the later fragments of a packet get */
+/* result applied to the remaining fragments of a packet */
 struct verdict {
 	struct noted noted;
 	__u32 mark;
@@ -324,7 +324,7 @@ struct redirect_key {
 	__u16 proxy_port;
 };
 
-/* where a connection that was sent to a proxy was going */
+/* original destination of a connection redirected to a proxy */
 struct redirect {
 	struct endpoint to;
 	__u32 gen;
@@ -332,10 +332,10 @@ struct redirect {
 	__u8 pad[7];
 };
 
-/* A query as the relay hears of it. A port may be somebody else's by the time
- * something from it is read, so a datagram is known by a number that it was
- * given, which it carries as its priority, and a connection by its two ends
- * and the sequence number that it began with.
+/* Identifies a query to the relay. The source port may have been reused by the
+ * time the relay reads the query, so a datagram is identified by a unique
+ * number carried in skb->priority, and a connection by its addresses and
+ * initial sequence number.
  */
 struct dns_query_key {
 	struct ip from;
@@ -346,9 +346,9 @@ struct dns_query_key {
 	__u32 number;
 };
 
-/* Who sent a hijacked query: its conditions, the process as its source and the
- * program, or the MAC as its source and the interface it came in on. device: it is
- * that of origin, which came through an inbound.
+/* Sender of a hijacked query. For local programs, noted.source is the process;
+ * for LAN hosts it is the MAC address and ifindex is the ingress interface.
+ * device: the query came from the device in origin through an inbound.
  */
 struct dns_query_src {
 	struct noted noted;

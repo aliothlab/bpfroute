@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What a LAN host is told of a packet that goes nowhere. The packet itself is
- * made into the answer and leaves by the interface it came in on.
+/* Responses to rejected packets of LAN hosts. The packet is rewritten into the
+ * response and sent back through its ingress interface.
  */
 #ifndef BPF_REJECT_H
 #define BPF_REJECT_H
@@ -18,7 +18,7 @@
 #define ICMP_PORT_UNREACH 3
 #define ICMPV6_DEST_UNREACH 1
 #define ICMPV6_PORT_UNREACH 4
-/* RFC 1812 4.3.2.3 and RFC 4443 3.1: how much of a packet an error quotes */
+/* Maximum length of the quoted packet: RFC 1812 4.3.2.3, RFC 4443 3.1. */
 #define QUOTE4 (576 - sizeof(struct iphdr) - sizeof(struct icmp))
 #define QUOTE6 (1280 - sizeof(struct ipv6hdr) - sizeof(struct icmp))
 
@@ -29,7 +29,7 @@ struct icmp {
 	__be32 unused;
 };
 
-/* taken: whether an answer is being written here */
+/* taken: in use by another packet on this CPU */
 struct answer {
 	__u32 taken;
 	__u8 b[sizeof(struct ipv6hdr) + sizeof(struct icmp) + QUOTE6 + 4];
@@ -55,7 +55,9 @@ static __always_inline __u16 fold(__u64 sum)
 	return (sum & 0xffff) + (sum >> 16);
 }
 
-/* An IPv4 address is kept behind ::ffff, which adds nothing to a sum. */
+/* IPv4 addresses are stored with the prefix ::ffff, which does not change a
+ * ones' complement sum.
+ */
 static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 					const struct ip *daddr, __u8 proto,
 					__u32 len)
@@ -70,7 +72,9 @@ static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 	return bpf_csum_diff(NULL, 0, (void *)&ph, sizeof(ph), 0);
 }
 
-/* Writes the IP header of an answer to p with len bytes behind it; its length. */
+/* Write the IP header of a response to p with a payload of len bytes. Returns
+ * the length of the header.
+ */
 static __always_inline int ip_header(void *h, const struct pkt *p,
 				     const struct ip *saddr, __u8 proto,
 				     __u16 len)
@@ -119,7 +123,7 @@ static __always_inline int send_back(struct __sk_buff *skb,
 	return bpf_redirect(skb->ifindex, 0);
 }
 
-/* The header that answers a segment with so many bytes of data. */
+/* Write the RST for a segment with data bytes of payload. */
 static __always_inline void reset_header(struct tcphdr *rst,
 					 const struct tcphdr *th, __u32 data)
 {
@@ -136,8 +140,7 @@ static __always_inline void reset_header(struct tcphdr *rst,
 	}
 }
 
-/* RFC 9293 3.10.7.1: the reset a segment gets that belongs to no connection.
- * The segment itself becomes the answer.
+/* Turn a segment that belongs to no connection into an RST, RFC 9293 3.10.7.1.
  */
 static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 				 const struct mac *mac)
@@ -170,10 +173,10 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 		return TCX_DROP;
 	rst.check = (__force __sum16)fold(ph);
 
-	/* A sum the device made of the bytes that came goes when the length
-	 * changes. A checksum the sender left to the device stays left to it:
-	 * the field then holds the sum of the pseudo-header, and the last
-	 * call, which turns that into the whole checksum, changes nothing.
+	/* Changing the length discards CHECKSUM_COMPLETE. CHECKSUM_PARTIAL is
+	 * kept: the field then holds the sum of the pseudo header, and the
+	 * final bpf_l4_csum_replace(), which computes the full checksum, does
+	 * not modify it.
 	 */
 	if (bpf_skb_change_tail(skb, p->l4 + sizeof(rst) + 4, 0) ||
 	    bpf_skb_change_tail(skb, p->l4 + sizeof(rst), 0) ||
@@ -184,7 +187,7 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 	return send_back(skb, mac);
 }
 
-/* The ICMP header in front of a quote of so many bytes, and its checksum. */
+/* Write the ICMP header for a quote of the given length, with checksum. */
 static __always_inline bool unreachable_header(struct icmp *icmp,
 					       const struct pkt *p,
 					       const struct ip *own,
@@ -209,9 +212,9 @@ static __always_inline bool unreachable_header(struct icmp *icmp,
 	return true;
 }
 
-/* Port unreachable, from this host's address on the interface. The packet is
- * first cut down to its IP header: that drops a checksum left to the device,
- * which would otherwise be written into the quote later.
+/* Send port unreachable from the address of this host on the interface. The
+ * packet is first trimmed to its IP header. This drops CHECKSUM_PARTIAL, which
+ * would otherwise modify the quoted packet later.
  */
 static __always_inline int write_unreachable(struct __sk_buff *skb,
 					     const struct pkt *p,
@@ -255,9 +258,9 @@ static __always_inline int write_unreachable(struct __sk_buff *skb,
 	return send_back(skb, mac);
 }
 
-/* With PREEMPT_RT the packet of another host may come in between on the same
- * CPU. It must not get into this answer; it goes unanswered, like those that
- * come faster than they are answered.
+/* With PREEMPT_RT, a packet of another host may preempt this one on the same
+ * CPU. It must not use the same buffer, and is dropped without a response, as
+ * if rate limited.
  */
 static __always_inline int port_unreachable(struct __sk_buff *skb,
 					    const struct pkt *p,
@@ -287,9 +290,9 @@ static __always_inline bool one_host(const struct ip *ip)
 	return bpf_ntohl(ip->a[0]) >> 24 != 0xff;
 }
 
-/* The sender is told that its packet goes nowhere: a reset for a TCP segment,
- * port unreachable for anything else. RFC 1122 3.2.2 and RFC 4443 2.4: no
- * answer to what was not sent by one host to one host.
+/* Reject a packet with an RST for TCP, or port unreachable for anything else.
+ * No response is sent for broadcast and multicast: RFC 1122 3.2.2, RFC 4443
+ * 2.4.
  */
 __noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 		      int kind, const struct mac *mac __arg_nonnull)

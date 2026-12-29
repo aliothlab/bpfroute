@@ -6,7 +6,7 @@
 #include "config.h"
 #include "maps.h"
 
-/* What the dns section says of a flow: whether the relay answers it. */
+/* Whether the first matching rule of the dns section is hijack. */
 __weak __noinline bool hijacks(__u64 matched)
 {
 	__u32 i;

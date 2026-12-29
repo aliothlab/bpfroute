@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Who a socket belongs to: user, group, program, cgroup. */
+/* Identity of a socket: user, group, program and cgroup. */
 #ifndef BPF_IDENTITY_H
 #define BPF_IDENTITY_H
 
@@ -11,7 +11,7 @@
 #include "maps.h"
 #include "policy.h"
 
-/* The name of the file the process runs, if it fits. */
+/* name of the executable, if it fits */
 static __always_inline void read_proc(struct task_struct *task, char *name)
 {
 	struct mm_struct *mm = task->mm;
@@ -47,7 +47,7 @@ static __always_inline void set_program(struct sock_info *info,
 	info->pid = task->tgid;
 }
 
-/* Of a socket of this network namespace, by the file that it has. */
+/* Set the owner of a socket in this network namespace from its file. */
 static __always_inline void set_owner(struct sock_info *info,
 				      const struct cred *cred)
 {
@@ -57,7 +57,9 @@ static __always_inline void set_owner(struct sock_info *info,
 	info->config = cfg.id;
 }
 
-/* The identity a socket's file gets: the creating thread's fsuid and fsgid. */
+/* Set the identity from the current thread. The kernel assigns its fsuid and
+ * fsgid to the socket's file.
+ */
 static __noinline __maybe_unused int set_identity(struct sock_info *info,
 						  __u64 netns)
 {
@@ -79,9 +81,9 @@ static __noinline __maybe_unused int set_identity(struct sock_info *info,
 	return 0;
 }
 
-/* A socket made under an earlier configuration gets today's conditions. Only
- * for who has the socket locked: while programs are exchanged, those of the
- * other configuration do the same.
+/* Re-evaluate the conditions if the socket was created under another
+ * configuration. The caller must hold the socket lock, since both
+ * configurations are active while programs are being replaced.
  */
 static __always_inline void refresh(struct sock_info *info)
 {
@@ -91,9 +93,7 @@ static __always_inline void refresh(struct sock_info *info)
 	info->config = cfg.id;
 }
 
-/* The program that addresses were answered to besides the process, none for a
- * device.
- */
+/* Program to look up in addition to the process. NULL for devices. */
 static __always_inline const struct program *
 asking_program(const struct sock_info *info)
 {
@@ -109,8 +109,8 @@ static __always_inline void local_address(struct ip *ip,
 		__builtin_memcpy(ip, &skc->skc_v6_rcv_saddr, sizeof(*ip));
 }
 
-/* The proxy's own sockets are the ones bound to any address or to one of this
- * host's; those it answers from are bound to the remote's.
+/* A proxy listens on the unspecified or a local address. Sockets bound to a
+ * remote address are its reply sockets.
  */
 static __always_inline bool bound_here(const struct ip *ip)
 {
@@ -132,8 +132,8 @@ static __always_inline bool sock_bound_here(struct bpf_sock *sk)
 	return bound_here(&ip);
 }
 
-/* Who listens on an outbound's port is its proxy; with an owner named, only
- * the owner's sockets are.
+/* Outbound whose proxy listens on this port. If owner is set, only sockets of
+ * that user match.
  */
 static __always_inline struct outbound *proxy_on(__u16 port, __u32 uid,
 						 __u8 *out)

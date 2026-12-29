@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sockets that were made before these programs were there: whose they are.
- * User space runs the first two programs one after the other when it loads.
+/* Owners of sockets created before the programs were loaded. The first two
+ * programs are run in order at startup.
  *
- * What a socket is of is its maker, and the kernel does not keep who that was.
- * Whoever has it open got it from its maker, most often by fork(): so of all
- * that have it, it is of the process that began first. Numbers of processes
- * come round, times do not.
+ * The kernel does not record which process created a socket. All processes that
+ * hold it obtained it from the creator, usually through fork(), so the one that
+ * started first is taken as the owner. PIDs cannot be compared because they
+ * wrap around.
  *
- * That is known only when every process has been looked at, while others may be
- * using the socket. So it is worked out aside, and put in place in one step.
+ * The owner is only known after all tasks have been visited, while the sockets
+ * may already be in use. The result is therefore collected in a separate map
+ * and applied in a second step.
  */
 #include "kernel.h"
 #include "abi.h"
@@ -36,9 +37,7 @@ static __always_inline bool older(struct sock *sk)
 	       !bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 }
 
-/* Every open file of every process. A process that is on its way out has no
- * program any more.
- */
+/* Visit all open files. Exiting processes no longer have an executable. */
 SEC("iter/task_file")
 int socket_files(struct bpf_iter__task_file *ctx)
 {
@@ -73,7 +72,7 @@ int socket_files(struct bpf_iter__task_file *ctx)
 	return 0;
 }
 
-/* A socket that somebody has used meanwhile is known by now, and stays so. */
+/* Sockets used in the meantime already have an owner, which is kept. */
 SEC("iter/bpf_sk_storage_map")
 int socket_owners(struct bpf_iter__bpf_sk_storage_map *ctx)
 {
@@ -90,8 +89,9 @@ int socket_owners(struct bpf_iter__bpf_sk_storage_map *ctx)
 	return 0;
 }
 
-/* The monitor hears of every service. One that listens by MPTCP is known by the
- * socket of its process: that has the address of the kernel's own behind it.
+/* Report all listening sockets to the monitor. An MPTCP listener is found
+ * through the socket of the process, which has the same address as the kernel's
+ * listening subflow.
  */
 SEC("iter/bpf_sk_storage_map")
 int listeners(struct bpf_iter__bpf_sk_storage_map *ctx)

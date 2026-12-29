@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Reading what the daemon alone writes, and changes in place: the lock makes the
- * copy one piece. What it never changes is read where it stands.
+/* Read values that the daemon updates in place. The lock makes the copy
+ * consistent. Values that never change are read directly.
  */
 #ifndef BPF_PUBLISH_H
 #define BPF_PUBLISH_H
@@ -21,7 +21,7 @@ static __always_inline bool published_copy(void *map, const void *key,
 	return true;
 }
 
-/* copy: the type of what was published, or of what that begins with */
+/* copy: a pointer to the published type or to a prefix of it */
 #define published(map, key, copy) \
 	published_copy(map, key, copy, sizeof(*(copy)))
 

@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What can go wrong and is counted. `bpfroute stat` shows the name and what it
- * counts, doc/stat.md says it in full. KERNEL_STAT() is counted by the programs,
- * RELAY_STAT() by the daemon and the children of the relay.
+/* Error counters. The name and a short description are printed by `bpfroute
+ * stat`; doc/stat.md describes them in detail. KERNEL_STAT() counters are
+ * updated by the programs, RELAY_STAT() counters by the daemon and the relay
+ * processes.
  *
- * The tables that they are counted in outlive the daemon and have a fixed size.
- * A place in them keeps its meaning: a new one goes to the end of its list.
+ * The counters are kept in fixed-size maps that outlive the daemon, so existing
+ * entries must not move. Add new ones at the end of each list.
  *
- * No include guard: whoever includes this file defines what a line becomes, as
- * with include/linux/cgroup_subsys.h of the kernel, and it is undefined again at
- * the end.
+ * There is no include guard: like include/linux/cgroup_subsys.h in the kernel,
+ * the including file defines the macros, and they are undefined at the end.
  */
 #ifndef KERNEL_STAT
 #define KERNEL_STAT(id, name, what)
