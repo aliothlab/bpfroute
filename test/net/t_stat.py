@@ -39,11 +39,15 @@ def tests_stat():
         for proto, fn in (("tcp", tcp), ("udp", udp)):
             was = stat(); at(src, fn, FOREIGN[4], 80); got = raised(was)
             check(f"no proxy, {who} {proto}: no_proxy, nothing else", list(got) == ["no_proxy"], got)
+    got = sh(f"bpfroute route {FOREIGN[4]}").splitlines()
+    check("and bpfroute route says that nobody is there", got[:2] == [f"{FOREIGN[4]} -> main", "  unreachable: no proxy is listening on TCP and UDP port 34684"], got[:3])
     was = stat(); at(HOST_DEFAULT, dns, FOREIGN[4], unique("example.com"), 1, "tcp"); got = raised(was)
     check("no proxy, a query over tcp: the resolver was not reached", got.get("relay_failed") == 1 and set(got) == {"relay_failed", "no_proxy"}, got)
     again(client_of("main"))
     was = stat(); at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
     check("the proxy is back: nothing goes up", not raised(was), raised(was))
+    got = sh(f"bpfroute route {FOREIGN[4]}").splitlines()
+    check("nor is anything wrong with the way there", "unreachable" not in " ".join(got[:2]), got[:3])
 
     case("STAT-05")
     was = stat(); asked = time.time(); at(HOST_DEFAULT, dns, FOREIGN[4], "silent." + unique("example.com"))

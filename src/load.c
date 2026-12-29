@@ -62,11 +62,12 @@ static void drop_stale_pins(void)
  */
 static void exchange_maps(void)
 {
-	struct bpf_map *const maps[] = { skel->maps.outbound_names,
-					 skel->maps.outbounds,
-					 skel->maps.domains,
-					 skel->maps.dns_query_src,
-					 skel->maps.frag_verdicts };
+	struct bpf_map *const maps[] = {
+		skel->maps.outbound_names, skel->maps.outbounds,
+		skel->maps.domains,	   skel->maps.dns_query_src,
+		skel->maps.frag_verdicts,  skel->maps.proxy_socks,
+		skel->maps.exits
+	};
 	struct bpf_program *const progs[] = { skel->progs.route,
 					      skel->progs.expire,
 					      skel->progs.silence };

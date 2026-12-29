@@ -341,6 +341,11 @@ def server_asked_by(vpn):
         os.unlink(zone); reconfigured(vpn.config)
 
 
+def faults(dst):
+    """What bpfroute route has to say of the way to the address."""
+    return [l.strip() for l in sh(f"bpfroute route {dst}").splitlines() if "unreachable" in l]
+
+
 def unlearned():
     """No address has a name any more."""
     table = "/run/bpfroute/bpf/config/domains"
@@ -465,6 +470,10 @@ def tests_oif_link():
         sh("ip link set wg0 down")
         check("down: that is said, as a warning", log.until(lambda l: ("warning", "net: outbound proton: wg0 is down, rejecting connections") in l), log.new())
         fails_everywhere("down", vpn, t)
+        case("SHOW-08")
+        for v in (4, 6):
+            got = faults(OUT[v]); check(f"down: bpfroute route {OUT[v]} says so", got == ["unreachable: wg0 is down"], got)
+        case("OIF-11")
         sh(f"ip link set wg0 up; ip addr replace {WG[6]}/128 dev wg0 nodad"); since = time.time()
         for v in (4, 6):
             back_on("up again: host", HOST_DEFAULT, v, since); back_on("c1", C1, v, since)
@@ -500,11 +509,17 @@ def tests_oif_link():
         for fn in (tcp, udp):
             at_once(f"{fn.__name__} {OUT[6]}", HOST_DEFAULT, fn, OUT[6], 80)
         at_once("unconnected udp", HOST_DEFAULT, udp_unconnected, [(OUT[6], 80)])
+        case("SHOW-08")
+        got = faults(OUT[6]); check(f"no IPv6 address: bpfroute route {OUT[6]} says so", got == ["unreachable: wg0 has no IPv6 address"], got)
+        got = faults(OUT[4]); check(f"bpfroute route {OUT[4]} says nothing", not got, got)
+        case("OIF-14")
         got = at(C1, tcp, OUT[6], 80); check(f"c1 {OUT[6]}", got.startswith("ERR"), got)
         works("IPv4 is as it was: host", HOST_DEFAULT, 4); works("c1", C1, 4)
         was = vpn.passed("xv")["to6"]; vpn.kept_in("IPv6"); got = vpn.passed("xv")["to6"]; check("nor by wg0, with an address of eth0", got == was, got)
         sh(f"ip addr add {WG[6]}/128 dev wg0 nodad"); since = time.time()
         back_on("it has one again: host", HOST_DEFAULT, 6, since)
+        case("SHOW-08")
+        got = faults(OUT[6]); check("and neither does it now", not got, got)
 
         case("OIF-15")
         flow = Flow(HOST_DEFAULT, "tcp", OUT[4]); flow.read()

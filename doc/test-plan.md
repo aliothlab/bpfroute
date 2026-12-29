@@ -582,8 +582,9 @@
 | SHOW-05 | 清空后查一个地址；`bpfroute route 名字`，名字解析到它；同一个终端里再查这个地址 | 两次一样：按没有问过名字的程序算，问的人里没有这条命令自己。它问的什么都不记，轮流问共用地址的两个名字，`domain_conflict` 也不涨 | W5 |
 | SHOW-06 | 配置文件改了，还没有重启：`bpfroute route 地址`、`bpfroute route 名字`、`bpfroute stat`；改回去 | 地址问的是内核里正在用的那一份，照常；名字要按配置文本里的条件算，两份已经不同，所以说配置变了、要先重启，退出码 1，不去猜；`stat` 照常；改回去之后都照常 | W9 |
 | SHOW-07 | 服务在运行，不是 root 的用户运行 `bpfroute stat`、`flush`、`route 地址`、`route 名字` | 说没有权限、要 root，退出码 1；不说没在运行 | W9；`proc_pid_fd(5)`：跟着 `/run/bpfroute/bpf` 走到守护进程的描述符要有 ptrace 的权限，没有时是 `EACCES` |
+| SHOW-08 | `oifname` 的接口停着、没有 IPv6 地址、恢复：`bpfroute route` 问归它的两族地址 | 写明 `unreachable`、是哪个接口、停着还是缺哪一族的地址；恢复之后不写 | W5 W9 |
 | STAT-03 | `bpfroute stat`；本机、容器、热点的正常连接和查询，被规则拒绝的 | 每个计数一行，名字和顺序同[计数](stat.md)；什么都不涨 | W9 |
-| STAT-04 | 代理停着：本机和容器的 TCP、UDP，经 TCP 的查询；代理回来 | 只有 `no_proxy` 涨，查询另加 `relay_failed`；回来之后不涨 | W9 |
+| STAT-04 | 代理停着：本机和容器的 TCP、UDP，经 TCP 的查询；代理回来 | 只有 `no_proxy` 涨，查询另加 `relay_failed`；回来之后不涨。`bpfroute route 地址` 停着时写明没有代理在听、是哪个端口，回来之后不写 | W5 W9；`net/core/sock_map.c:sock_map_lookup_sys` |
 | STAT-05 | 上游不回答；容器一次问 400 个；重启服务 | 每问一次 `relay_timeout` 加一；128 个等到超时，都在 7 秒内，272 个 `relay_busy`；重启后接着数 | W9 |
 | STAT-06 | 监测停住不动，同时有 4000 条连接、1000 个答案 | 丢的都计了数；`lost` 说的正好是两个计数的和，只说一次，后来打开的页面也知道；没丢的照常显示 | W5 W9；[监测](monitor.md) |
 | MON-01 | 页面；Host 是别的名字；别的路径；事件流的第一条 | 200 带 CSP；403；404；`hello`，接口版本 1，本程序的版本和日志第一行里的一样，配置里的全部出站和种类 | W5；DNS 重绑定；[监测](monitor.md) |

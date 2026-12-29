@@ -20,6 +20,7 @@
 #include "conf.h"
 #include "domain.h"
 #include "entry.h"
+#include "fault.h"
 #include "parse.h"
 #include "pin.h"
 #include "publish.h"
@@ -432,6 +433,17 @@ static __u32 ask_route(int prog, const struct ip *dst, __u64 bits, bool stun)
 	return run.retval;
 }
 
+/* why connections of this outbound fail now, if they do */
+static void show_fault(__u32 out, bool v4, int indent)
+{
+	const struct state state = state_read();
+	char text[FAULT_TEXT];
+
+	if (out < OUT_MAX &&
+	    fault_find(text, out, v4, state.exits[out].oifname))
+		printf("%*sunreachable: %s\n", indent, "", text);
+}
+
 /* The outbound of a connection to the address from somebody that no condition
  * names and to whom it stands for a domain with these conditions, that of one that
  * begins with STUN if it is another, and what is known of the address now.
@@ -445,9 +457,13 @@ static void route_address(const struct ip *dst, __u64 bits, int indent)
 	if (prog < 0) {
 		prog = pin_open("config/route");
 		names = pin_open("config/outbound_names");
+		fault_maps(pin_open("config/outbounds"),
+			   pin_open("config/proxy_socks"),
+			   pin_open("config/exits"));
 	}
 	out = ask_route(prog, dst, bits, false);
 	printf("%*s%s -> %s\n", indent, "", ip_str(dst), out_name(names, out));
+	show_fault(out, is_v4(dst), indent + 2);
 	stun = ask_route(prog, dst, bits, true);
 	if (stun != out)
 		printf("%*sstun -> %s\n", indent + 2, "",

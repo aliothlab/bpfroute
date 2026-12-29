@@ -499,6 +499,18 @@ sudo bpfroute stat
 
 每行是一种失败和它的次数，各是什么意思、常见的原因，在 [doc/stat.md](doc/stat.md)。
 
+一个网站打不开，要知道断在哪一步，照一条连接经过的次序看：
+
+| 哪一步断了 | 在哪里看得出来 |
+| --- | --- |
+| 名字归错了出站，或者被规则拒绝 | `bpfroute route 名字` 的第一行；监测里那一条连接写着命中的是哪条规则 |
+| 解析器不回答、送不到 | 日志：`dns: outbound main: resolver 1.1.1.1:53 not responding`，或者 `failed to reach …: 原因`；次数在 `relay_timeout`、`relay_failed` |
+| 本机这一头去不了：代理不在、接口停了或者没有那一族的地址 | `bpfroute route 地址` 的第二行：`unreachable: …`；次数在 `no_proxy`、`oif_down` |
+| 自带的客户端连不上它的服务器 | 日志：`shadowsocks: client main: failed to connect to …: 原因`，或者 `failed to resolve server …` |
+| 服务器收到了，不认 | 服务器那一头的日志：`shadowsocks: server phone: refused connection from …: 原因` |
+| 服务器去不了目的地 | 服务器那一头的日志同样写着地址和原因 |
+| 以上都没有 | 包已经从选好的出站离开了本机，问题在外面 |
+
 ## 日志
 
 ```bash
