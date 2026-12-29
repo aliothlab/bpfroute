@@ -644,7 +644,7 @@ sudo test/vm/mkimage.sh vm
 ```
 
 ```bash
-make bpfroute && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
+make && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
 ```
 
 `run.py` 后面可以跟段名只跑几段，`-v` 打印每一次检查。`test/net/laptop.py test/net/laptop.conf` 在同一个环境上跑一份只有两个出站、没有热点的配置。`test/net/wifi.sh up` 把上联和热点换成模拟无线网卡（WPA2），之后照常跑 `run.py`。`test/net/bench.py` 量内核程序的耗时。
