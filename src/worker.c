@@ -242,10 +242,12 @@ static void serve(int client, int parent, const struct asker *asker)
 		end = message_question(msg + 2, n, name);
 		if (!end)
 			break;
-		out = conf_route(conf, asker->query.bits | domain_bits(conf, name));
+		out = conf_route(conf,
+				 asker->query.bits | domain_bits(conf, name));
 		if (!upstream_any(out))
 			out = OUT_REJECT;
-		if (first == OUT_LOCAL ? !settle(out, asker, &up, &o) : out != first)
+		if (first == OUT_LOCAL ? !settle(out, asker, &up, &o) :
+					 out != first)
 			break;
 		n = out == OUT_REJECT ? message_refuse(msg + 2, end) :
 					ask_resolver(up, n, &o);

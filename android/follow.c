@@ -3,7 +3,6 @@
  * what is new, by looking once in a while. Nothing is noted for this that is
  * not there anyway.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "flows: " __VA_ARGS__
 #include <fcntl.h>
 #include <stdio.h>
@@ -33,7 +32,7 @@ struct told {
 	struct flow_choice choice;
 	__u32 id;
 	__u32 began; /* the choice stays while a silent one goes on */
-	bool ended;
+	bool ended, again;
 };
 
 /* What was refused, as it was told. */
@@ -288,13 +287,68 @@ static void tell_new(struct told **news, size_t n, const struct cookies *open)
 	}
 }
 
+/* Sorted by the flow. The same may be there twice: see entry.h. */
+static void sort_told(struct told *told, size_t n)
+{
+	struct told *t;
+
+	if (!n)
+		return;
+	qsort(told, n, sizeof(*told), by_flow);
+	for (t = told + 1; t < told + n; t++)
+		t->again = !by_flow(t, t - 1);
+}
+
+/* One that was there the last time. True if it is to be told as a new one: a
+ * datagram may come long after the last one.
+ */
+static bool goes_on(struct told *t, const struct told *was,
+		    const struct cookies *open)
+{
+	t->id = was->id;
+	t->began = was->began;
+	t->ended = was->ended;
+	if (t->ended && t->key.proto == IPPROTO_UDP && !is_over(t, open)) {
+		t->began = t->choice.seen;
+		return true;
+	}
+	if (!t->ended && is_over(t, open)) {
+		t->ended = true;
+		tell_end(t);
+	}
+	return false;
+}
+
+/* Tells which ones have ended, and returns how many are new. */
+static size_t compare(const struct tolds *all, const struct cookies *open,
+		      struct told **news)
+{
+	struct told *was = now.told.t, *end = was + now.told.n, *t;
+	size_t n = 0;
+
+	for (t = all->t; t < all->t + all->n; t++) {
+		if (t->again) {
+			t->id = t[-1].id;
+			t->ended = true;
+			continue;
+		}
+		for (; was < end && by_flow(was, t) < 0; was++)
+			if (!was->ended)
+				tell_end(was);
+		if (was == end || by_flow(was, t) || goes_on(t, was++, open))
+			news[n++] = t;
+	}
+	for (; was < end; was++)
+		if (!was->ended)
+			tell_end(was);
+	return n;
+}
+
 static void look(void)
 {
 	struct collected found = { .cleared = prog_cleared() };
 	struct cookies open = {};
-	struct told *was = now.told.t, *end = was + now.told.n, *t, **news;
-	size_t n = 0;
-	int order;
+	struct told **news;
 
 	if (!entries_each(now.flows, sizeof(struct flow_key),
 			  sizeof(struct flow_choice), collect, &found)) {
@@ -305,45 +359,11 @@ static void look(void)
 	connections_each_open(add_cookie, &open);
 	if (open.n)
 		qsort(open.c, open.n, sizeof(*open.c), by_number);
-	if (found.all.n)
-		qsort(found.all.t, found.all.n, sizeof(*t), by_flow);
+	sort_told(found.all.t, found.all.n);
 	news = calloc(found.all.n + 1, sizeof(*news));
 	if (!news)
 		die("out of memory");
-	for (t = found.all.t; t < found.all.t + found.all.n; t++) {
-		/* the same twice: see entry.h */
-		if (t > found.all.t && !by_flow(t, t - 1)) {
-			t->id = t[-1].id;
-			t->ended = true;
-			continue;
-		}
-		order = -1;
-		while (was < end && (order = by_flow(was, t)) < 0) {
-			if (!was->ended)
-				tell_end(was);
-			was++;
-		}
-		if (was < end && !order) {
-			t->id = was->id;
-			t->began = was->began;
-			t->ended = was->ended;
-			was++;
-			if (t->ended && t->key.proto == IPPROTO_UDP &&
-			    !is_over(t, &open)) {
-				t->began = t->choice.seen;
-				news[n++] = t;
-			} else if (!t->ended && is_over(t, &open)) {
-				t->ended = true;
-				tell_end(t);
-			}
-		} else {
-			news[n++] = t;
-		}
-	}
-	for (; was < end; was++)
-		if (!was->ended)
-			tell_end(was);
-	tell_new(news, n, &open);
+	tell_new(news, compare(&found.all, &open, news), &open);
 	free(news);
 	free(open.c);
 	free(now.told.t);

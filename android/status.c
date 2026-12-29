@@ -4,7 +4,6 @@
  * connections that the apps have made anyway, and tried only if they leave a
  * doubt: doubt.c.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "state: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -211,9 +210,9 @@ static const struct facts *facts_now(void)
 
 static void tell(const struct state *now)
 {
-	static const char *const known[] = {
-		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
-	};
+	static const char *const known[] = { [UNKNOWN] = "null",
+					     [NO] = "false",
+					     [YES] = "true" };
 
 	static const char *const modules[] = {
 		[MODULE_OK] = "ok",

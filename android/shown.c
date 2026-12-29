@@ -3,7 +3,6 @@
  * starts again: module-config.md of its guide. The words are those of the app's
  * design, see develop.md.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>

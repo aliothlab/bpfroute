@@ -157,7 +157,7 @@ static bool ask(struct question *q, char letter)
 
 	m[13] = letter;
 	*q = (struct question){ .done = on_done };
-	return upstream_ask(q, 0, &asker, m, n, n);
+	return upstream_ask(q, &asker, m, n, n);
 }
 
 /* what this resolver was asked, sent back as an answer */
@@ -322,12 +322,12 @@ static void test_original(void)
 	check("which has a cache here", upstream_caches(0, &who));
 	ndone = 0;
 	nanswers = 0;
-	check("asked", upstream_ask(&q, 0, &who, m, n, n));
+	check("asked", upstream_ask(&q, &who, m, n, n));
 	check("where the query was sent to", answer_all(fd) == 1);
 	wait_for(1);
 	check("it has answered", nanswers == 1);
 	close(fd);
-	check("asked", upstream_ask(&q, 0, &who, m, n, n));
+	check("asked", upstream_ask(&q, &who, m, n, n));
 	wait_for(2);
 	check("one that is gone is not kept in mind",
 	      nanswers == 1 && !next[0] && !health[0][0].lost);
@@ -363,6 +363,7 @@ int main(void)
 	test_tcp();
 	ok &= report("[DNS-27] over TCP the next resolver is asked at once");
 	test_original();
-	ok &= report("[DNS-26] a query goes to where it was sent if that is said");
+	ok &= report(
+		"[DNS-26] a query goes to where it was sent if that is said");
 	return !ok;
 }

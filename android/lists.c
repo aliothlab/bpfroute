@@ -5,7 +5,6 @@
  * PACKAGE[@USER], and "end": half a list, of a program that has ended, must not
  * be taken for a whole one.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
 #include <stdio.h>

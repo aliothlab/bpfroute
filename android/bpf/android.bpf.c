@@ -312,7 +312,7 @@ static __always_inline __u32 since_start(void)
  */
 static __always_inline void note_process(struct flow_choice *f)
 {
-	struct task_struct *task = (void *)bpf_get_current_task();
+	struct task_struct *task = bpf_get_current_task_btf();
 
 	if (app_of(BPF_CORE_READ(task, cred, fsuid.val)) != f->uid)
 		return;
@@ -758,8 +758,9 @@ static __always_inline bool of_kernel(struct __sk_buff *skb,
 			return !uid;
 		return bpf_skb_load_bytes(skb, p->l4, &type, sizeof(type)) ||
 		       type != (p->v6 ? ICMPV6_ECHO_REQUEST : ICMP_ECHO);
+	default:
+		return false;
 	}
-	return false;
 }
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
@@ -850,21 +851,49 @@ static __noinline void sender_of(struct __sk_buff *skb, const struct pkt *p,
 	bpf_sk_release(sk);
 }
 
+/* Where the first datagram of a flow leads, and why. False if that is not to be
+ * known yet.
+ */
+static __always_inline bool choose(struct __sk_buff *skb, const struct pkt *p,
+				   const struct sender *who,
+				   struct flow_choice *made)
+{
+	struct bpf_sock *sk = who->is == OWN ? skb->sk : NULL;
+	struct choice *c = NULL;
+	__u64 more = 0;
+	int is;
+
+	if (sk)
+		sk = bpf_sk_fullsock(sk);
+	made->for_uid = for_whom(made->cookie, made->uid);
+	if (sk)
+		c = bpf_sk_storage_get(&choices, sk, NULL, 0);
+	if (c && c->forced) {
+		made->out = c->forced - 1;
+		return true;
+	}
+	is = is_essential(skb, made->uid);
+	if (is < 0)
+		return false;
+	if (is) {
+		made->is = CHOICE_IS_ESSENTIAL;
+		more = essential;
+	}
+	made->rule = judge(&p->key, made->uid, made->for_uid,
+			   content_bits(skb, p) | more, &made->out);
+	return true;
+}
+
 static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 			  const struct sender *who)
 {
 	__u32 uid = who->uid;
 	struct flow_choice *f,
 		made = { .cookie = who->cookie, .uid = uid, .rule = RULE_MAX };
-	struct bpf_sock *sk = who->is == OWN ? skb->sk : NULL;
 	__u32 now = since_start();
-	struct choice *c;
 	__u64 more = 0;
 	__u8 out;
-	int is;
 
-	if (sk)
-		sk = bpf_sk_fullsock(sk);
 	f = bpf_map_lookup_elem(&flows, &p->key);
 	if (f && f->cookie == made.cookie && f->config == cfg.id &&
 	    f->uid == uid && now - f->seen <= UDP_IDLE) {
@@ -874,24 +903,11 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 		if (f->seen != now)
 			f->seen = now;
 	} else {
-		made.for_uid = for_whom(made.cookie, uid);
-		c = sk ? bpf_sk_storage_get(&choices, sk, NULL, 0) : NULL;
-		if (c && c->forced) {
-			out = c->forced - 1;
-		} else {
-			is = is_essential(skb, uid);
-			if (is < 0)
-				return TCX_DROP; /* the next one */
-			if (is) {
-				made.is = CHOICE_IS_ESSENTIAL;
-				more = essential;
-			}
-			made.rule = judge(&p->key, uid, made.for_uid,
-					  content_bits(skb, p) | more, &out);
-		}
-		made.out = out;
-		if (!note(&p->key, &made))
-			return TCX_DROP;
+		if (!choose(skb, p, who, &made) || !note(&p->key, &made))
+			return TCX_DROP; /* the next one */
+		out = made.out;
+		if (made.is)
+			more = essential;
 	}
 	if (out == OUT_RELAY && !note_asker(skb, p, uid, more)) {
 		count(STAT_QUERY_DROPPED);
@@ -1157,6 +1173,45 @@ static __always_inline __u64 essential_sock(struct tcp_sock *sk, __u32 uid,
 		       0;
 }
 
+static __always_inline bool is_open(__u8 state)
+{
+	return state != TCP_TIME_WAIT && state != TCP_CLOSE &&
+	       state != TCP_NEW_SYN_RECV;
+}
+
+/* skc is the same as sk, but as the iterator has it: only that can be ended.
+ * was: what was chosen by the configuration before, or NULL.
+ */
+static __always_inline void choose_again(struct sock_common *skc,
+					 struct tcp_sock *sk,
+					 const struct flow_key *key, __u32 uid,
+					 struct choice *was)
+{
+	struct choice now = { .config = cfg.id };
+	__u16 port = skc->skc_num;
+	__u64 more;
+	__u8 out;
+
+	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
+		now.way = CHOICE_INBOUND;
+		end_closed(skc, key, uid);
+	} else {
+		more = essential_sock(sk, uid, was);
+		if (more)
+			now.is = CHOICE_IS_ESSENTIAL;
+		judge(key, uid, for_whom_sock(skc, uid), more, &out);
+		now.way = way_of(out);
+		now.out = out;
+	}
+	if (now.way == CHOICE_TURNS || (was && was->way == CHOICE_TURNS))
+		bpf_sock_destroy(skc);
+	else if (was)
+		*was = now;
+	else
+		bpf_sk_storage_get(&choices, sk, &now,
+				   BPF_SK_STORAGE_GET_F_CREATE);
+}
+
 /* Those that listen come first. A connection to a port of theirs was begun by
  * the other end. One of this device's that is not to leave as it is, or that
  * did not by the configuration before, ends here: its app connects again.
@@ -1164,14 +1219,12 @@ static __always_inline __u64 essential_sock(struct tcp_sock *sk, __u32 uid,
 SEC("iter/tcp")
 int settle(struct bpf_iter__tcp *ctx)
 {
-	struct choice now = { .config = cfg.id }, *was;
 	struct sock_common *skc = ctx->sk_common;
 	__u32 uid = app_of(ctx->uid);
 	struct tcp_sock *sk;
 	struct flow_key key;
-	__u64 more;
+	struct choice *was;
 	__u16 port;
-	__u8 out;
 
 	if (!skc || (skc->skc_family != AF_INET && skc->skc_family != AF_INET6))
 		return 0;
@@ -1180,8 +1233,7 @@ int settle(struct bpf_iter__tcp *ctx)
 		__sync_fetch_and_or(&listening[port >> 6], 1ull << (port & 63));
 		return 0;
 	}
-	if (skc->skc_state == TCP_TIME_WAIT || skc->skc_state == TCP_CLOSE ||
-	    skc->skc_state == TCP_NEW_SYN_RECV || by_client(uid))
+	if (!is_open(skc->skc_state) || by_client(uid))
 		return 0;
 	sk = bpf_skc_to_tcp_sock(skc);
 	if (!sk)
@@ -1198,26 +1250,8 @@ int settle(struct bpf_iter__tcp *ctx)
 	if (!was && skc->skc_state != TCP_SYN_SENT && !on_uplink(sk))
 		return 0;
 	other_end(&key, skc);
-	if (own(&key.daddr))
-		return 0;
-	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
-		now.way = CHOICE_INBOUND;
-		end_closed(skc, &key, uid);
-	} else {
-		more = essential_sock(sk, uid, was);
-		if (more)
-			now.is = CHOICE_IS_ESSENTIAL;
-		judge(&key, uid, for_whom_sock(skc, uid), more, &out);
-		now.way = way_of(out);
-		now.out = out;
-	}
-	if (now.way == CHOICE_TURNS || (was && was->way == CHOICE_TURNS))
-		bpf_sock_destroy(skc);
-	else if (was)
-		*was = now;
-	else
-		bpf_sk_storage_get(&choices, sk, &now,
-				   BPF_SK_STORAGE_GET_F_CREATE);
+	if (!own(&key.daddr))
+		choose_again(skc, sk, &key, uid, was);
 	return 0;
 }
 
@@ -1425,61 +1459,75 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	}
 }
 
+/* One more of an app's that has no answer. was: what is known of it, or NULL.
+ * answered: whether the server has answered somebody since this one asked.
+ */
+static __always_inline void count_trouble(__u32 uid, const struct trouble *was,
+					  const struct ip *to, bool counts,
+					  bool answered)
+{
+	__u32 now = ticks_now();
+	struct trouble new = { .began = now, .last = now, .to = *to };
+
+	if (was) {
+		new.count = was->count;
+		if (was->count)
+			new.began = was->began;
+		else if (counts)
+			new.began = was->last;
+		new.count += counts;
+		new.several = was->several || !same_ip(&was->to, to);
+	}
+	if (answered)
+		new.count++;
+	else
+		new.open = 1;
+	bpf_map_update_elem(&troubles, &uid, &new, BPF_ANY);
+}
+
+/* The one that has an answer may have asked before those that have none. */
+static __always_inline void
+end_trouble(const struct inet_connection_sock___waits *icsk, __u32 uid,
+	    const struct trouble *t)
+{
+	const __u32 at = ticks_now() - ticks_from(icsk->icsk_ack.lrcvtime);
+
+	if (t && (__s32)(at - t->last) >= 0)
+		bpf_map_delete_elem(&troubles, &uid);
+}
+
 /* One of an app's by a proxy, as look_at_server(). */
 static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 {
 	struct sock_common *skc = &sk->inet_conn.icsk_inet.sk.__sk_common;
-	struct inet_connection_sock___waits *icsk = (void *)sk;
 	struct tcp_sock___counts *tp = (void *)sk;
-	struct sock___owned *owned = (void *)sk;
-	struct trouble *t, new = {};
-	__u32 uid = app_of(owned->sk_uid.val), whom, now = ticks_now();
-	__u32 zero = 0;
+	__u32 uid = app_of(((struct sock___owned *)sk)->sk_uid.val), zero = 0;
+	__u32 since;
 	struct flow_key key;
+	struct trouble *t;
 	struct choice *c;
 	struct server_health *h;
 
 	c = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (!c || c->way != CHOICE_TURNS || c->forced || !proxy(c->out))
 		return;
-	whom = for_whom_sock(skc, uid);
-	if (whom)
-		uid = whom;
+	uid = for_whom_sock(skc, uid) ?: uid;
 	t = bpf_map_lookup_elem(&troubles, &uid);
 	if (answered(sk)) {
-		if (t && (__s32)(now - ticks_from(icsk->icsk_ack.lrcvtime) -
-				 t->last) >= 0)
-			bpf_map_delete_elem(&troubles, &uid);
+		end_trouble((void *)sk, uid, t);
 		return;
 	}
+	since = ticks_from(tp->lsndtime);
 	if (c->is & CHOICE_IS_COUNTED || tp->bytes_acked <= 1 ||
-	    (!gone && ticks_from(tp->lsndtime) < TROUBLE_WITHIN))
+	    (!gone && since < TROUBLE_WITHIN))
 		return;
 	h = bpf_map_lookup_elem(&health, &zero);
 	if (!h)
 		return;
 	c->is |= CHOICE_IS_COUNTED;
 	other_end(&key, skc);
-	new.began = now;
-	new.last = now;
-	if (t) {
-		new.count = t->count;
-		if (t->count)
-			new.began = t->began;
-		if (trouble_counts(t, h)) {
-			if (!t->count)
-				new.began = t->last;
-			new.count++;
-		}
-	}
-	/* it has answered somebody since this one asked */
-	if (h->answered > now - ticks_from(tp->lsndtime))
-		new.count++;
-	else
-		new.open = 1;
-	new.several = t && (t->several || !same_ip(&t->to, &key.daddr));
-	new.to = key.daddr;
-	bpf_map_update_elem(&troubles, &uid, &new, BPF_ANY);
+	count_trouble(uid, t, &key.daddr, t && trouble_counts(t, h),
+		      h->answered > ticks_now() - since);
 }
 
 #define TCP_ESTABLISHED 1
@@ -1605,7 +1653,7 @@ int ended_by(__u64 *ctx)
 {
 	int sig = ctx[0];
 	struct task_struct___ending *task = (void *)ctx[2];
-	struct task_struct___ending *by = (void *)bpf_get_current_task();
+	struct task_struct___ending *by = (void *)bpf_get_current_task_btf();
 	__s32 pid, by_pid = bpf_get_current_pid_tgid() >> 32;
 	const __s32 *service, *daemon;
 	struct ending *e;

@@ -4,7 +4,6 @@
  * one connection. What comes from outside is not read here but for an address
  * and a number.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "trial: " __VA_ARGS__
 #include <errno.h>
 #include <grp.h>
@@ -32,8 +31,8 @@
 /* The first line of its answer. Returns its status,
  * or -1.
  */
-static int run(char *const argv[], const char *input, unsigned int seconds,
-	       char *answer, size_t size)
+static int run(const char *const argv[], const char *input,
+	       unsigned int seconds, char *answer, size_t size)
 {
 	const __u32 uid = user_id(CLIENT_USER);
 	const gid_t inet = AID_INET;
@@ -52,7 +51,7 @@ static int run(char *const argv[], const char *input, unsigned int seconds,
 		    setresgid(uid, uid, uid) || setresuid(uid, uid, uid) ||
 		    prctl(PR_SET_PDEATHSIG, SIGKILL))
 			_exit(127);
-		execv(argv[0], argv);
+		execv(argv[0], (char *const *)argv);
 		_exit(127);
 	}
 	close(in[0]);
@@ -77,11 +76,11 @@ enum trial trial(const struct server *server, const char *key, int *ms,
 {
 	/* a line for each address, as long as a name can be */
 	char address[INET6_ADDRSTRLEN], input[512], answer[8192];
-	char *resolve[] = {
-		(char *)"./resolve", (char *)server->host,	   (char *)"",
-		(char *)server->dns, (char *)server->dns_resolver, NULL
+	const char *const resolve[] = {
+		"./resolve", server->host,	   "",
+		server->dns, server->dns_resolver, NULL
 	};
-	char *probe[] = { (char *)"./shadowsocks", (char *)"probe", NULL };
+	const char *const probe[] = { "./shadowsocks", "probe", NULL };
 	struct ip ip;
 	int status;
 

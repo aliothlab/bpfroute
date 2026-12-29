@@ -7,7 +7,6 @@
  * of /data/adb: then nothing is answered at all. So it has a pipe and
  * /dev/null.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "settings: " __VA_ARGS__
 #include <fcntl.h>
 #include <signal.h>
@@ -25,7 +24,7 @@ static void answered(struct child *c, int status)
 {
 	static bool said;
 	char mode[64] = "", how[CHILD_STATUS];
-	bool strict;
+	bool named;
 
 	(void)c;
 	if (read(answer, mode, sizeof(mode) - 1) <= 0)
@@ -34,16 +33,16 @@ static void answered(struct child *c, int status)
 	if (status || !mode[0])
 		pr_warn("Private DNS is not known, cmd settings %s",
 			child_status_str(status, how));
-	strict = !strncmp(mode, "hostname", 8);
-	if (strict && !said)
+	named = !strncmp(mode, "hostname", 8);
+	if (named && !said)
 		pr_warn("Private DNS has a host name: its queries are encrypted, no domain() holds for any app; set it to Automatic or Off");
-	said = strict;
+	said = named;
 }
 
 void settings_check(void)
 {
-	char *const argv[] = { "cmd",	 "settings",	     "get",
-			       "global", "private_dns_mode", NULL };
+	const char *const argv[] = { "cmd",    "settings",	   "get",
+				     "global", "private_dns_mode", NULL };
 	sigset_t unblocked;
 	int fds[2], none;
 	pid_t pid;
@@ -62,7 +61,7 @@ void settings_check(void)
 		    dup2(none, STDERR_FILENO) < 0)
 			_exit(1);
 		alarm(30);
-		execv(CMD, argv);
+		execv(CMD, (char *const *)argv);
 		_exit(1);
 	}
 	answer = fds[0];

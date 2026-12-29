@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* See replace.h. */
-#define _GNU_SOURCE
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>

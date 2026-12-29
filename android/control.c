@@ -2,7 +2,6 @@
 /* A socket in a directory that only root can enter. One message is what is
  * asked, one is the answer: "ok", or what is wrong.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "control: " __VA_ARGS__
 #include <errno.h>
 #include <stdio.h>

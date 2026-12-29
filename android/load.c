@@ -366,27 +366,24 @@ static void pin_program(struct bpf_program *prog)
 		die("%s: %s", path, strerror(errno));
 }
 
-void prog_load(struct conf *c, bool held)
+static void make_dirs(void)
 {
-	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
-	struct before before = before_read();
-	struct bpf_program *prog;
-	struct dest_maps dest;
-	struct config *cfg;
-
-	if (before.abi && before.abi != ANDROID_ABI) {
-		pr_notice(
-			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
-		pin_clear(PIN_DIR);
-	}
 	if ((mkdir(PIN_DIR, 0700) && errno != EEXIST) ||
 	    (mkdir(LINK_DIR, 0700) && errno != EEXIST) ||
 	    (mkdir(CONFIG_DIR, 0700) && errno != EEXIST))
 		die(PIN_DIR ": %s", strerror(errno));
+}
+
+/* The programs, and tables that are large enough. */
+static void load_skel(struct conf *c)
+{
+	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
+	struct bpf_program *prog;
+	struct dest_maps dest;
+
 	skel = bpfroute_bpf__open_opts(&opts);
 	if (!skel)
 		die("failed to load object: %s", strerror(errno));
-
 	dest = (struct dest_maps){
 		.by_port = skel->maps.by_port,
 		.lpm4_pages = skel->maps.lpm4_pages,
@@ -405,6 +402,35 @@ void prog_load(struct conf *c, bool held)
 	dest.lpm4_top = skel->bss->lpm4_top;
 	dest.class_bits = skel->bss->class_bits;
 	dest_fill(&dest);
+}
+
+static void fill_config(void)
+{
+	struct config *cfg = &skel->bss->cfg;
+
+	cfg->tcp_bits = conf->tcp_bits;
+	cfg->udp_bits = conf->udp_bits;
+	cfg->stun_bits = conf->stun_bits & ~conf->udp_bits;
+	cfg->daddr_mask = conf->daddr_mask;
+	cfg->client_uid = conf->client_uid;
+	cfg->nroutes = conf->nroutes;
+	cfg->ndns = conf->ndns;
+	while (!cfg->id)
+		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
+			die("getrandom: %s", strerror(errno));
+}
+
+void prog_load(struct conf *c, bool held)
+{
+	struct before before = before_read();
+
+	if (before.abi && before.abi != ANDROID_ABI) {
+		pr_notice(
+			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
+		pin_clear(PIN_DIR);
+	}
+	make_dirs();
+	load_skel(c);
 	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
 	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
 	fill_ranges();
@@ -419,18 +445,7 @@ void prog_load(struct conf *c, bool held)
 		.programs = bpf_map__fd(skel->maps.programs),
 		.numbered = bpf_map__fd(skel->maps.numbered),
 		.flushes = bpf_map__fd(skel->maps.flushes) });
-
-	cfg = &skel->bss->cfg;
-	cfg->tcp_bits = conf->tcp_bits;
-	cfg->udp_bits = conf->udp_bits;
-	cfg->stun_bits = conf->stun_bits & ~conf->udp_bits;
-	cfg->daddr_mask = conf->daddr_mask;
-	cfg->client_uid = conf->client_uid;
-	cfg->nroutes = conf->nroutes;
-	cfg->ndns = conf->ndns;
-	while (!cfg->id)
-		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
-			die("getrandom: %s", strerror(errno));
+	fill_config();
 	rules_put(held);
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
 	fault_maps(bpf_map__fd(skel->maps.outbounds),
@@ -446,14 +461,14 @@ void prog_load(struct conf *c, bool held)
 
 void prog_attach(void (*changed)(void))
 {
+	const struct routing routing = { .mark = conf->mark_tproxy,
+					 .priority = conf->rule_priority,
+					 .table = conf->rule_table };
 	int ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
 
 	if (ns < 0)
 		die("/proc/self/ns/net: %s", strerror(errno));
-	routing_set(&(struct routing){ .mark = conf->mark_tproxy,
-				       .priority = conf->rule_priority,
-				       .table = conf->rule_table },
-		    MARK);
+	routing_set(&routing, MARK);
 	/* what an interface sends back needs the rule and the sockets */
 	net_watch(changed);
 	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");

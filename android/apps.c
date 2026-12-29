@@ -4,7 +4,6 @@
  * another file in the place of the old one whenever something is installed or
  * removed, before the app can run.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
 #include <pwd.h>

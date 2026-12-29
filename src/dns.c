@@ -163,7 +163,8 @@ static void on_query(struct watch *src, uint32_t events)
 	p->asker = asker;
 	p->key = key;
 	p->question.done = on_answer;
-	p->waits = upstream_ask(&p->question, out, &asker, msg, n, end);
+	p->question.out = out;
+	p->waits = upstream_ask(&p->question, &asker, msg, n, end);
 	nlan_pending += lan && p->waits;
 }
 
@@ -201,15 +202,16 @@ static bool set_option(int fd, int level, int name, int value)
 
 static void open_sockets(void)
 {
-	udp.fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	tcp.fd =
-		socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (udp.fd < 0 || tcp.fd < 0 ||
-	    !set_option(udp.fd, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
-	    !set_option(tcp.fd, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
-	    !relay_options(udp.fd, tcp.fd) ||
-	    !set_option(tcp.fd, SOL_SOCKET, SO_REUSEADDR, 1))
+	const int flags = SOCK_CLOEXEC | SOCK_NONBLOCK;
+	int u = socket(AF_INET6, SOCK_DGRAM | flags, 0);
+	int t = socket(AF_INET6, SOCK_STREAM | flags, 0);
+
+	if (u < 0 || t < 0 || !set_option(u, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
+	    !set_option(t, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
+	    !relay_options(u, t) || !set_option(t, SOL_SOCKET, SO_REUSEADDR, 1))
 		die("relay: %s", strerror(errno));
+	udp.fd = u;
+	tcp.fd = t;
 }
 
 /* Both sockets on this port, or on one that the kernel picks for 0; the port, or

@@ -5,7 +5,6 @@
  * judged. It ends with the answer: nothing that came from outside is read here
  * but the addresses.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "names: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -147,7 +146,7 @@ static void keep_reason(const char *said)
 	char reason[REASON_MAX];
 	int fd;
 
-	if (!names_reason(said, reason)) {
+	if (!said || !names_reason(said, reason)) {
 		unlink(REASON_PATH);
 		return;
 	}
@@ -183,7 +182,7 @@ static void answered(struct child *c, int status)
 	(void)c;
 	text[n < 0 ? 0 : n] = '\0';
 	/* one that was killed has said nothing of why */
-	keep_reason(status ? text : "");
+	keep_reason(status ? text : NULL);
 	if (!status && n > 0 && n < (ssize_t)sizeof(text) - 1 &&
 	    write_hosts(text, n)) {
 		retry = RETRY_MIN;

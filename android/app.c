@@ -3,7 +3,6 @@
  * and write each file beside the one that is there: only then do they take
  * their places.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "app: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -62,6 +61,7 @@ enum failure {
 	UNREACHABLE,
 	SILENT,
 	TIMEOUT,
+	NOTHING,
 };
 
 static const struct {
@@ -103,7 +103,7 @@ static void say_failure(void)
 		return;
 	if (wanted.open && service_wanted() == wanted.want)
 		service_want(wanted.was);
-	if (blame >= ARRAY_SIZE(failures))
+	if (blame == NOTHING)
 		return;
 	printf("{\"t\":\"error\",\"code\":\"%s\",\"message\":\"%s\"",
 	       failures[blame].word, failures[blame].text);
@@ -120,7 +120,7 @@ static void __noreturn fail_with(enum failure why)
 
 static void done(void)
 {
-	blame = ARRAY_SIZE(failures);
+	blame = NOTHING;
 }
 
 void app_string(const char *s)
@@ -464,7 +464,7 @@ static void set_routes(void)
 /* 1, 0, or -1 if the system does not answer. */
 static int network_check(void)
 {
-	char *const argv[] = { "cmd", "settings", "get", CHECK, NULL };
+	const char *const argv[] = { "cmd", "settings", "get", CHECK, NULL };
 	char *said = cmd_says(argv, CMD_WITHIN);
 	int on = said && *said ? strcmp(said, "0\n") != 0 : -1;
 
@@ -474,8 +474,9 @@ static int network_check(void)
 
 static void set_network_check(bool on)
 {
-	char *const put[] = { "cmd", "settings", "put", CHECK, "0", NULL };
-	char *const delete[] = { "cmd", "settings", "delete", CHECK, NULL };
+	const char *const put[] = { "cmd", "settings", "put", CHECK, "0", NULL };
+	const char *const delete[] = { "cmd", "settings", "delete", CHECK,
+				       NULL };
 
 	free(cmd_says(on ? delete : put, CMD_WITHIN));
 	if (network_check() != on)

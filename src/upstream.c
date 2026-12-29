@@ -149,8 +149,7 @@ static void take_note(const struct outcome *o)
 
 bool upstream_told(const struct outcome *o)
 {
-	if (!upstream_any(o->out) || o->at >= count_of(o->out) ||
-	    o->error < 0)
+	if (!upstream_any(o->out) || o->at >= count_of(o->out) || o->error < 0)
 		return false;
 	take_note(o);
 	return true;
@@ -264,13 +263,12 @@ static bool too_many(const struct question *q)
 	return same >= SAME_QUESTION;
 }
 
-bool upstream_ask(struct question *q, __u8 out, const struct asker *asker,
-		  __u8 *m, size_t n, size_t end)
+bool upstream_ask(struct question *q, const struct asker *asker, __u8 *m,
+		  size_t n, size_t end)
 {
-	struct outcome o = { .out = out };
+	struct outcome o = { .out = q->out };
 	int fd;
 
-	q->out = out;
 	message_question(m, n, q->name);
 	memcpy(q->type, m + end - sizeof(q->type), sizeof(q->type));
 	if (too_many(q)) {

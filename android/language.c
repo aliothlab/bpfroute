@@ -22,9 +22,9 @@
  */
 static void of_app(char *tags, size_t size)
 {
-	char *const argv[] = { "cmd",	 "locale", "get-app-locales",
-			       APP_NAME, "--user", "0",
-			       NULL };
+	const char *const argv[] = { "cmd",    "locale", "get-app-locales",
+				     APP_NAME, "--user", "0",
+				     NULL };
 	char *text = cmd_says(argv, WITHIN), *from, *to;
 
 	*tags = '\0';

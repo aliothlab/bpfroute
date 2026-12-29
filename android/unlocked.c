@@ -36,7 +36,7 @@ static void ended(struct child *c, int status)
 void unlocked_wait(void)
 {
 	static struct child child = { .exited = ended };
-	char *const argv[] = { (char *)"bpfroute", (char *)"unlocked", NULL };
+	const char *const argv[] = { "bpfroute", "unlocked", NULL };
 	sigset_t none;
 
 	if (unlocked())
@@ -49,8 +49,10 @@ void unlocked_wait(void)
 		sigemptyset(&none);
 		sigprocmask(SIG_SETMASK, &none, NULL);
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
-		execv("/proc/self/exe", argv);
+		execv("/proc/self/exe", (char *const *)argv);
 		die("/proc/self/exe: %s", strerror(errno));
+	default:
+		break;
 	}
 }
 

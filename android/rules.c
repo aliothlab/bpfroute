@@ -2,7 +2,6 @@
 /* See rules.h. A list can change while its rule stays, so what is in it is read
  * from its file.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "rules: " __VA_ARGS__
 #include <limits.h>
 #include <stdio.h>
@@ -127,7 +126,7 @@ static void add_number(void *ctx, const char *name, __u32 uid)
 
 static void find_numbers(struct rule_lines *l)
 {
-	struct numbers numbers = { l, calloc(l->n + 1, sizeof(bool)) };
+	struct numbers numbers = { l, calloc(l->n + 1, 1) };
 	size_t i;
 
 	if (!numbers.found)

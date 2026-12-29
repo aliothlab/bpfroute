@@ -48,11 +48,11 @@ bool upstream_any(__u8 out);
  * and knows better when to empty it: the network may have changed.
  */
 bool upstream_caches(__u8 out, const struct asker *asker);
-/* Sends this message, whose question ends there; its ID becomes another one.
- * False if that could not be done, which is counted then.
+/* Sends this message, whose question ends there, through q->out; its ID becomes
+ * another one. False if that could not be done, which is counted then.
  */
-bool upstream_ask(struct question *q, __u8 out, const struct asker *asker,
-		  __u8 *m, size_t n, size_t end);
+bool upstream_ask(struct question *q, const struct asker *asker, __u8 *m,
+		  size_t n, size_t end);
 /* For the child that serves one connection, which knows only what was so when it
  * began: over TCP to the resolver that o says then, or -1. Each that could not be
  * reached is told of.

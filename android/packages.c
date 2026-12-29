@@ -4,7 +4,6 @@
  * with less then. The name and the icon it reads from the file of the package,
  * as anybody can.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "packages: " __VA_ARGS__
 #include <errno.h>
 #include <stdbool.h>
@@ -72,8 +71,8 @@ static void tell(void *ctx, const char *name, __u32 uid, const char *groups)
 
 void show_packages(void)
 {
-	char *const argv[] = { "cmd", "package", "list", "packages",
-			       "-f",  "-U",	 NULL };
+	const char *const argv[] = { "cmd", "package", "list", "packages",
+				     "-f",  "-U",      NULL };
 	char *listed = cmd_says(argv, WITHIN);
 	struct telling t = { .listed = listed };
 

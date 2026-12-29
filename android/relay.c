@@ -3,7 +3,6 @@
  * the relay: so it still says where it was going, and with its two ends and its
  * ID the programs have noted who asks. See relay.h.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
@@ -115,7 +114,8 @@ size_t relay_receive(int fd, struct asker *asker, __u8 *msg, size_t size)
 
 	*asker = (struct asker){};
 	n = recvmsg(fd, &mh, MSG_DONTWAIT);
-	if (n < MESSAGE_HEAD || mh.msg_namelen != sizeof(asker->client) || msg[2] & 0x80)
+	if (n < MESSAGE_HEAD || mh.msg_namelen != sizeof(asker->client) ||
+	    msg[2] & 0x80)
 		return 0;
 	for (cm = CMSG_FIRSTHDR(&mh); cm; cm = CMSG_NXTHDR(&mh, cm)) {
 		if (cm->cmsg_level == IPPROTO_IP &&

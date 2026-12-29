@@ -3,7 +3,6 @@
  * stop, so it takes more than one look: packages.list is written anew at every
  * change, and an update takes the old package out before the new one is in.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "remove: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -105,9 +104,8 @@ static bool has_line(const char *text, const char *name)
  */
 static bool is_gone(void)
 {
-	char *const argv[] = {
-		"cmd", "package", "list", "packages", "-u", NULL
-	};
+	const char *const argv[] = { "cmd",	 "package", "list",
+				     "packages", "-u",	    NULL };
 	char *text;
 	bool gone;
 
@@ -142,7 +140,8 @@ void remove_files(void)
 
 static void unlist(void)
 {
-	char *const argv[] = { "ksud", "module", "uninstall", MODULE_ID, NULL };
+	const char *const argv[] = { "ksud", "module", "uninstall", MODULE_ID,
+				     NULL };
 	int status = 0, none;
 	pid_t pid = fork();
 
@@ -151,7 +150,7 @@ static void unlist(void)
 		if (none >= 0 && dup2(none, STDIN_FILENO) >= 0 &&
 		    dup2(none, STDOUT_FILENO) >= 0 &&
 		    dup2(none, STDERR_FILENO) >= 0)
-			execv(KSUD, argv);
+			execv(KSUD, (char *const *)argv);
 		_exit(1);
 	}
 	while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -190,7 +189,7 @@ static void looked(struct child *c, int status)
 void remove_look(void)
 {
 	static struct child child = { .exited = looked };
-	char *const argv[] = { (char *)"bpfroute", (char *)"orphan", NULL };
+	const char *const argv[] = { "bpfroute", "orphan", NULL };
 	sigset_t none;
 
 	look_again = child.pid;
@@ -205,7 +204,9 @@ void remove_look(void)
 		sigprocmask(SIG_SETMASK, &none, NULL);
 		/* it outlives this process, which it may end */
 		setsid();
-		execv("/proc/self/exe", argv);
+		execv("/proc/self/exe", (char *const *)argv);
 		die("/proc/self/exe: %s", strerror(errno));
+	default:
+		break;
 	}
 }

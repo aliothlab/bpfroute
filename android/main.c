@@ -2,8 +2,8 @@
 /* bpfroute on Android: its commands, and the daemon from start to end. The
  * process that starts it is in service.c.
  */
-#define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
@@ -108,16 +108,50 @@ static void network_changed(void)
 	settings_check();
 }
 
-/* background: it goes on if the service is ended by something else */
-static void __noreturn run(const char *config, pid_t guard, bool background)
+static void say_start(const char *config)
 {
 	struct utsname os;
-	bool held;
 
-	log_set_level(conf_log_level(config));
 	uname(&os);
 	pr_info("bpfroute " VERSION " running on Linux %s (%s)", os.release,
 		config);
+}
+
+/* What goes to the server, or why nothing does. */
+static void start_client(bool held)
+{
+	if (held) {
+		pr_notice("rejecting what is for a proxy: %s",
+			  conf->key_missing ?
+				  "the key of a server cannot be read" :
+				  "told to hold");
+		return;
+	}
+	if (conf->client_uid)
+		shadowsocks_run(client_started);
+	names_start();
+}
+
+static void say_ready(bool held, bool background)
+{
+	starting = false;
+	service_is_ready();
+	pr_info("ready");
+	if (!background)
+		return;
+	service_look_after();
+	shown_set(conf->key_missing ? SHOWN_NO_KEY :
+		  held		    ? SHOWN_HOLD :
+				      SHOWN_ON);
+}
+
+/* background: it goes on if the service is ended by something else */
+static void __noreturn run(const char *config, pid_t guard, bool background)
+{
+	bool held;
+
+	log_set_level(conf_log_level(config));
+	say_start(config);
 	begin();
 	if (!background)
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -143,28 +177,12 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	connections_start();
 	dns_share_port();
 	loop_tick();
-	if (conf->client_uid && !held)
-		shadowsocks_run(client_started);
-	if (held)
-		pr_notice("rejecting what is for a proxy: %s",
-			  conf->key_missing ?
-				  "the key of a server cannot be read" :
-				  "told to hold");
-	else
-		names_start();
+	start_client(held);
 	if (conf->key_missing)
 		unlocked_wait();
 	settings_check();
 	mallopt(M_PURGE, 0);
-	starting = false;
-	service_is_ready();
-	pr_info("ready");
-	if (background) {
-		service_look_after();
-		shown_set(conf->key_missing ? SHOWN_NO_KEY :
-			  held		    ? SHOWN_HOLD :
-					      SHOWN_ON);
-	}
+	say_ready(held, background);
 	loop_run();
 }
 
@@ -223,6 +241,9 @@ static void start(void)
 /* The files are root's alone, the keys are among them. */
 static void directories(void)
 {
+	static char path[4096];
+	ssize_t n;
+
 	if (geteuid())
 		die("you must be root");
 	umask(077);
@@ -232,8 +253,7 @@ static void directories(void)
 	/* the program for the clients is beside this one, where only root can
 	 * go: its user can start it from here
 	 */
-	static char path[4096];
-	ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
+	n = readlink("/proc/self/exe", path, sizeof(path) - 1);
 
 	if (n > 0 && strrchr(path, '/'))
 		*strrchr(path, '/') = '\0';
@@ -241,101 +261,222 @@ static void directories(void)
 		die("%s: %s", path, strerror(errno));
 }
 
-int main(int argc, char **argv)
+/* Each has the arguments behind its own name. */
+
+static void run_daemon(char **args)
 {
-	const char *command = argc > 1 ? argv[1] : "";
-	const char *config = argc > 2 ? argv[2] : CONF_PATH;
-	bool part = !strncmp(command, "daemon", 6) ||
-		    !strncmp(command, "guard", 5) ||
-		    !strcmp(command, "service");
+	run(args[0], atoi(args[1]), true);
+}
 
-	/* else it is "exe": run_self() of service.c */
-	if (part)
-		prctl(PR_SET_NAME, "bpfroute");
-	log_init("bpfroute", false, part ? LOG_INFO : LOG_WARNING);
-	libbpf_set_print(libbpf_print);
-	if (argc > 3 && !part && strcmp(command, "app"))
-		die(USAGE);
-	directories();
-	if (!strcmp(command, "daemon") && argc == 4) {
-		run(config, atoi(argv[3]), true);
-	} else if (!strcmp(command, "daemon-run") && argc == 4) {
-		run(config, atoi(argv[3]), false);
-	} else if (!strcmp(command, "service") && argc == 2) {
-		service_run(CONF_PATH, true);
-	} else if (!strcmp(command, "guard") && argc == 3) {
-		hold(atoi(argv[2]), true);
-	} else if (!strcmp(command, "guard-run") && argc == 3) {
-		hold(atoi(argv[2]), false);
-	} else if (!strcmp(command, "unlocked") && argc == 2) {
-		unlocked_wait_here();
-	} else if (!strcmp(command, "run")) {
-		prog_check_kernel();
-		if (!check_good(config))
-			pr_warn("starting nevertheless, correct it and run: bpfroute reload");
-		service_run(config, false);
-	} else if (!strcmp(command, "boot") && argc == 2) {
-		note_command(command);
-		app_renew();
-		if (service_wanted() != WANT_OFF)
-			start();
-		else
-			shown_set(SHOWN_OFF);
-	} else if (!strcmp(command, "start") && argc == 2) {
-		bool held = service_wanted() == WANT_HOLD;
+static void run_daemon_here(char **args)
+{
+	run(args[0], atoi(args[1]), false);
+}
 
-		note_command(command);
-		service_want(WANT_ON);
-		if (held && service_pid())
-			service_reload();
-		else
-			start();
-	} else if (!strcmp(command, "app")) {
-		app_command(argv + 2);
-	} else if (!strcmp(command, "check")) {
-		check(config);
-	} else if (!strcmp(command, "reload")) {
-		note_command(command);
-		reload(config);
-	} else if (!strcmp(command, "stop") && argc == 2) {
-		note_command(command);
-		service_want(WANT_OFF);
-		if (!service_stop())
-			die("bpfroute is not running");
-	} else if (!strcmp(command, "renew") && argc == 2) {
-		/* of hotinstall.sh */
-		note_command(command);
-		app_renew();
-		if (!service_renew())
-			not_yet();
-	} else if (!strcmp(command, "try") && argc == 2) {
-		/* of customize.sh */
-		prog_try();
-	} else if (!strcmp(command, "orphan") && argc == 2) {
-		/* of boot-completed.sh, and of the daemon */
-		remove_orphan();
-	} else if (!strcmp(command, "forget") && argc == 2) {
-		/* of uninstall.sh */
-		remove_files();
-	} else if (!strcmp(command, "stat") && argc == 2) {
-		show_stat();
-	} else if (!strcmp(command, "flows") && argc == 2) {
-		show_flows();
-	} else if (!strcmp(command, "apps") && argc == 2) {
+static void run_service(char **args)
+{
+	(void)args;
+	service_run(CONF_PATH, true);
+}
+
+static void run_guard(char **args)
+{
+	hold(atoi(args[0]), true);
+}
+
+static void run_guard_here(char **args)
+{
+	hold(atoi(args[0]), false);
+}
+
+static void run_unlocked(char **args)
+{
+	(void)args;
+	unlocked_wait_here();
+}
+
+static void run_here(char **args)
+{
+	const char *config = args[0] ?: CONF_PATH;
+
+	prog_check_kernel();
+	if (!check_good(config))
+		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
+	service_run(config, false);
+}
+
+/* of service.sh */
+static void run_boot(char **args)
+{
+	(void)args;
+	note_command("boot");
+	app_renew();
+	if (service_wanted() != WANT_OFF)
+		start();
+	else
+		shown_set(SHOWN_OFF);
+}
+
+static void run_start(char **args)
+{
+	const bool held = service_wanted() == WANT_HOLD;
+
+	(void)args;
+	note_command("start");
+	service_want(WANT_ON);
+	if (held && service_pid())
+		service_reload();
+	else
+		start();
+}
+
+static void run_stop(char **args)
+{
+	(void)args;
+	note_command("stop");
+	service_want(WANT_OFF);
+	if (!service_stop())
+		die("bpfroute is not running");
+}
+
+static void run_check(char **args)
+{
+	check(args[0] ?: CONF_PATH);
+}
+
+static void run_reload(char **args)
+{
+	note_command("reload");
+	reload(args[0] ?: CONF_PATH);
+}
+
+/* of hotinstall.sh */
+static void run_renew(char **args)
+{
+	(void)args;
+	note_command("renew");
+	app_renew();
+	if (!service_renew())
+		not_yet();
+}
+
+/* of customize.sh */
+static void run_try(char **args)
+{
+	(void)args;
+	prog_try();
+}
+
+/* of boot-completed.sh, and of the daemon */
+static void run_orphan(char **args)
+{
+	(void)args;
+	remove_orphan();
+}
+
+/* of uninstall.sh */
+static void run_forget(char **args)
+{
+	(void)args;
+	remove_files();
+}
+
+static void run_stat(char **args)
+{
+	(void)args;
+	show_stat();
+}
+
+static void run_flows(char **args)
+{
+	(void)args;
+	show_flows();
+}
+
+static void run_apps(char **args)
+{
+	if (!args[0]) {
 		check_read(CONF_PATH, &in_use);
 		lists_show(&in_use);
-	} else if (!strcmp(command, "apps") && !strcmp(config, "set")) {
-		/* that a list is not there yet is why this is run */
-		log_set_level(LOG_ERR);
-		check_read(CONF_PATH, &in_use);
-		log_set_level(LOG_WARNING);
-		lists_set(&in_use);
-	} else if (!strcmp(command, "log") && argc == 2) {
-		journal_show();
-	} else if (!strcmp(command, "flush") && argc == 2) {
-		show_flush();
-	} else {
-		die(USAGE);
+		return;
 	}
+	if (strcmp(args[0], "set"))
+		die(USAGE);
+	/* that a list is not there yet is why this is run */
+	log_set_level(LOG_ERR);
+	check_read(CONF_PATH, &in_use);
+	log_set_level(LOG_WARNING);
+	lists_set(&in_use);
+}
+
+static void run_log(char **args)
+{
+	(void)args;
+	journal_show();
+}
+
+static void run_flush(char **args)
+{
+	(void)args;
+	show_flush();
+}
+
+/* least, most: how many arguments it takes. part: it is one of the processes
+ * that go on, not what a user has typed.
+ */
+static const struct command {
+	const char *name;
+	int least, most;
+	bool part;
+	void (*run)(char **args);
+} commands[] = {
+	{ "daemon", 2, 2, true, run_daemon },
+	{ "daemon-run", 2, 2, true, run_daemon_here },
+	{ "service", 0, 0, true, run_service },
+	{ "guard", 1, 1, true, run_guard },
+	{ "guard-run", 1, 1, true, run_guard_here },
+	{ "unlocked", 0, 0, false, run_unlocked },
+	{ "run", 0, 1, false, run_here },
+	{ "boot", 0, 0, false, run_boot },
+	{ "start", 0, 0, false, run_start },
+	{ "stop", 0, 0, false, run_stop },
+	{ "app", 0, INT_MAX, false, app_command },
+	{ "check", 0, 1, false, run_check },
+	{ "reload", 0, 1, false, run_reload },
+	{ "renew", 0, 0, false, run_renew },
+	{ "try", 0, 0, false, run_try },
+	{ "orphan", 0, 0, false, run_orphan },
+	{ "forget", 0, 0, false, run_forget },
+	{ "stat", 0, 0, false, run_stat },
+	{ "flows", 0, 0, false, run_flows },
+	{ "apps", 0, 1, false, run_apps },
+	{ "log", 0, 0, false, run_log },
+	{ "flush", 0, 0, false, run_flush },
+};
+
+static const struct command *find_command(int argc, char **argv)
+{
+	const struct command *c;
+
+	for (c = commands; argc > 1 && c < commands + ARRAY_SIZE(commands); c++)
+		if (!strcmp(argv[1], c->name) && argc - 2 >= c->least &&
+		    argc - 2 <= c->most)
+			return c;
+	return NULL;
+}
+
+int main(int argc, char **argv)
+{
+	const struct command *c = find_command(argc, argv);
+
+	/* else it is "exe": run_self() of service.c */
+	if (c && c->part)
+		prctl(PR_SET_NAME, "bpfroute");
+	log_init("bpfroute", false, c && c->part ? LOG_INFO : LOG_WARNING);
+	libbpf_set_print(libbpf_print);
+	if (!c)
+		die(USAGE);
+	directories();
+	c->run(argv + 2);
 	return 0;
 }

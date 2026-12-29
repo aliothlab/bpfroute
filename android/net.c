@@ -153,14 +153,47 @@ static void attach_uplink(struct iface *i, __u32 how)
 	timer_set(&retries, &again);
 }
 
+/* The name that a message about a link has, or NULL. */
+static const char *link_name(struct nlmsghdr *h)
+{
+	struct ifinfomsg *m = NLMSG_DATA(h);
+	int len = IFLA_PAYLOAD(h);
+	const char *name = NULL;
+	struct rtattr *a;
+
+	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == IFLA_IFNAME)
+			name = RTA_DATA(a);
+	return name;
+}
+
+/* It has not been attached, or not by this name. */
+static void use(struct iface *i, const struct ifinfomsg *m)
+{
+	const __u8 how = nl_framing(m->ifi_type);
+
+	if (!is_uplink(i->name)) {
+		if (m->ifi_flags & IFF_UP && tell(i, TOLD_OTHER))
+			iface_log(LOG_INFO, i->name,
+				  "not in uplink, not routing its traffic");
+	} else if (!how) {
+		if (tell(i, TOLD_TYPE))
+			iface_log(
+				LOG_WARNING, i->name,
+				"unsupported link type %u, not routing its traffic",
+				m->ifi_type);
+	} else {
+		attach_uplink(i, how);
+		if (i->attached && on_change)
+			on_change();
+	}
+}
+
 static void on_link(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);
-	const char *name = NULL;
-	int len = IFLA_PAYLOAD(h);
+	const char *name = link_name(h);
 	struct iface *i;
-	struct rtattr *a;
-	__u8 how;
 
 	/* an address of a bridge's port comes as a link too */
 	if (m->ifi_family != AF_UNSPEC || m->ifi_type == ARPHRD_LOOPBACK) {
@@ -169,9 +202,6 @@ static void on_link(struct nlmsghdr *h)
 			routing_lost();
 		return;
 	}
-	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len))
-		if (a->rta_type == IFLA_IFNAME)
-			name = RTA_DATA(a);
 	i = place(m->ifi_index);
 	if (h->nlmsg_type == RTM_DELLINK) {
 		if (i && i->index) {
@@ -197,24 +227,8 @@ static void on_link(struct nlmsghdr *h)
 	i->index = m->ifi_index;
 	i->seen = true;
 	strscpy(i->name, name, sizeof(i->name));
-	if (i->attached)
-		return;
-	how = nl_framing(m->ifi_type);
-	if (!is_uplink(name)) {
-		if (m->ifi_flags & IFF_UP && tell(i, TOLD_OTHER))
-			iface_log(LOG_INFO, name,
-				  "not in uplink, not routing its traffic");
-	} else if (!how) {
-		if (tell(i, TOLD_TYPE))
-			iface_log(
-				LOG_WARNING, name,
-				"unsupported link type %u, not routing its traffic",
-				m->ifi_type);
-	} else {
-		attach_uplink(i, how);
-		if (i->attached && on_change)
-			on_change();
-	}
+	if (!i->attached)
+		use(i, m);
 }
 
 static void on_netlink(struct nlmsghdr *h)
@@ -246,6 +260,8 @@ static void on_netlink(struct nlmsghdr *h)
 		break;
 	case RTM_DELRULE:
 		nets_read();
+		break;
+	default:
 		break;
 	}
 }

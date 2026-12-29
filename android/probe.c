@@ -59,6 +59,23 @@ static int reach(const struct sockaddr_in6 *to)
 	return fd;
 }
 
+/* All of it, or false. */
+static bool read_all(int fd, __u8 *in, size_t size, long long until)
+{
+	size_t got = 0;
+	ssize_t n;
+
+	while (got < size) {
+		if (!wait_for(fd, POLLIN, until))
+			return false;
+		n = recv(fd, in + got, size - got, 0);
+		if (n <= 0)
+			return false;
+		got += n;
+	}
+	return true;
+}
+
 /* Only who has the key can make the head of the answer. */
 static bool answered(int fd, const struct key *key)
 {
@@ -67,23 +84,15 @@ static bool answered(int fd, const struct key *key)
 	const long long until = now_ms() + ANSWER_MS;
 	struct iovec request = { (void *)REQUEST, strlen(REQUEST) };
 	struct aead there, back;
-	size_t len, got = 0, next;
-	ssize_t n;
+	size_t len, next;
 
 	len = request_make(key, &there, &target, request, out);
 	/* the first of a connection has room */
 	if (!len || send(fd, out, len, MSG_NOSIGNAL) != (ssize_t)len)
 		return false;
-	while (got < sizeof(in)) {
-		if (!wait_for(fd, POLLIN, until))
-			return false;
-		n = recv(fd, in + got, sizeof(in) - got, 0);
-		if (n <= 0)
-			return false;
-		got += n;
-	}
-	return response_first(key, out, &back, in, &next).reason ==
-	       REFUSAL_NONE;
+	return read_all(fd, in, sizeof(in), until) &&
+	       response_first(key, out, &back, in, &next).reason ==
+		       REFUSAL_NONE;
 }
 
 static int probe_server(void)

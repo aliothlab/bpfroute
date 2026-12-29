@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* See managed.h. */
-#define _GNU_SOURCE
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <ctype.h>
 #include <dirent.h>
@@ -284,25 +283,29 @@ static int direct_of(const struct conf *c)
 	return found;
 }
 
+static const struct conf_out *out_at(const struct conf *c, int i)
+{
+	return i < 0 ? NULL : &c->outs[i];
+}
+
 void managed_says(const struct conf *c, struct server *server)
 {
-	const struct conf_out *o = &c->outs[managed_server(c)];
-	const int i = o->host ? resolver_of(c, managed_server(c)) : -1,
-		  j = resolver_of(c, i);
+	const struct conf_out *o = &c->outs[managed_server(c)], *asks, *knows;
+	const int resolver = o->host ? resolver_of(c, managed_server(c)) : -1;
 
 	*server = (struct server){ .key = o->key };
 	snprintf(server->host, sizeof(server->host), "%s",
 		 o->host ?: ip_str(&o->server.ip));
 	snprintf(server->port, sizeof(server->port), "%u",
 		 ntohs(o->server.port));
-	if (i >= 0 && c->outs[i].url)
-		strscpy(server->dns, c->outs[i].url, sizeof(server->dns));
-	if (j >= 0 && c->outs[j].ndns)
-		strscpy(server->dns_resolver, ip_str(&c->outs[j].dns[0].ip),
-			sizeof(server->dns_resolver));
-	if (i >= 0 && c->outs[i].ndns)
-		strscpy(server->dns, ip_str(&c->outs[i].dns[0].ip),
+	asks = out_at(c, resolver);
+	knows = out_at(c, resolver_of(c, resolver));
+	if (asks && (asks->url || asks->ndns))
+		strscpy(server->dns, asks->url ?: ip_str(&asks->dns[0].ip),
 			sizeof(server->dns));
+	if (knows && knows->ndns)
+		strscpy(server->dns_resolver, ip_str(&knows->dns[0].ip),
+			sizeof(server->dns_resolver));
 }
 
 /* The apps of a rule that asks for nothing else. */
@@ -435,6 +438,35 @@ static void put_resolver(FILE *f, const struct server *server,
 						"original");
 }
 
+static void put_global(FILE *f, const struct conf *was)
+{
+	size_t i;
+
+	fputs("global {\n\tnot-ready = reject\n\tuplink = ", f);
+	for (i = 0; was && i < was->nuplinks; i++)
+		fprintf(f, "%s%s", i ? ", " : "", was->uplinks[i]);
+	fprintf(f, "%s\n\tdns-cache = %u\n", was ? "" : UPLINKS,
+		was && was->dns_cache ? was->dns_cache : CACHE);
+	if (was && was->log_level != LOG_INFO)
+		fprintf(f, "\tlog-level = %s\n",
+			log_levels[was->log_level - LOG_ERR]);
+	fputs("}\n", f);
+}
+
+static void put_routes(FILE *f, const struct common *common)
+{
+	size_t i;
+
+	fputs("route {\n", f);
+	for (i = 0; shape[i]; i++)
+		fprintf(f, "\t%s\n%s", shape[i],
+			common->lan && !strcmp(shape[i], EXEMPT_TEXT) ?
+				"\t" LAN_TEXT "\n" :
+				"");
+	fprintf(f, "\tfinal -> %s\n}\n",
+		common->proxy ? OUT_PROXY : OUT_DIRECT);
+}
+
 char *managed_new(const struct conf *was, const struct server *server,
 		  const struct common *common)
 {
@@ -446,20 +478,12 @@ char *managed_new(const struct conf *was, const struct server *server,
 	if (!f)
 		die("out of memory");
 	if (was) {
-		p = &was->outs[managed_server(was)];
-		d = &was->outs[direct_of(was)];
+		p = out_at(was, managed_server(was));
+		d = out_at(was, direct_of(was));
 	}
-	fputs(FORMAT "\n" FORMAT_REST "\n"
-		     "global {\n\tnot-ready = reject\n\tuplink = ",
-	      f);
-	for (i = 0; was && i < was->nuplinks; i++)
-		fprintf(f, "%s%s", i ? ", " : "", was->uplinks[i]);
-	fprintf(f, "%s\n\tdns-cache = %u\n", was ? "" : UPLINKS,
-		was && was->dns_cache ? was->dns_cache : CACHE);
-	if (was && was->log_level != LOG_INFO)
-		fprintf(f, "\tlog-level = %s\n",
-			log_levels[was->log_level - LOG_ERR]);
-	fputs("}\n\noutbound {\n\t" OUT_DIRECT " {\n\t\ttype = direct\n", f);
+	fputs(FORMAT "\n" FORMAT_REST "\n", f);
+	put_global(f, was);
+	fputs("\noutbound {\n\t" OUT_DIRECT " {\n\t\ttype = direct\n", f);
 	put_resolvers(f, d, "original");
 	fprintf(f,
 		"\t}\n\t" OUT_PROXY " {\n\t\ttype = shadowsocks\n"
@@ -481,14 +505,8 @@ char *managed_new(const struct conf *was, const struct server *server,
 	for (i = 0; i < LISTS; i++)
 		fprintf(f, "\tapp %s { file(%s.list) }\n", list_words[i],
 			list_words[i]);
-	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\nroute {\n", f);
-	for (i = 0; shape[i]; i++)
-		fprintf(f, "\t%s\n%s", shape[i],
-			common->lan && !strcmp(shape[i], EXEMPT_TEXT) ?
-				"\t" LAN_TEXT "\n" :
-				"");
-	fprintf(f, "\tfinal -> %s\n}\n",
-		common->proxy ? OUT_PROXY : OUT_DIRECT);
+	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\n", f);
+	put_routes(f, common);
 	if (fclose(f))
 		die("out of memory");
 	return text;

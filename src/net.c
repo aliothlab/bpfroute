@@ -369,8 +369,8 @@ void net_watch(void)
 					 RTNLGRP_IPV6_IFADDR, 0 };
 
 	timers_add(&retries);
-	nl_watch(routing_wanted() || exits_any() ? groups : no_routes, on_netlink,
-		 on_lost);
+	nl_watch(routing_wanted() || exits_any() ? groups : no_routes,
+		 on_netlink, on_lost);
 	routing_start();
 	exits_start();
 }

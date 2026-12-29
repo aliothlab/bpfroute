@@ -11,7 +11,6 @@
  * which it does for good when it does not find the program or something else
  * has told it to stop, the daemon asks for it. Only bpfroute stop ends both.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +27,6 @@
 #include <sys/system_properties.h>
 #include <sys/wait.h>
 #include "child.h"
-#include "conf.h"
 #include "endings.h"
 #include "load.h"
 #include "note.h"
@@ -89,7 +87,7 @@ static struct watch adopted = { .fd = -1, .ready = on_daemon_ended };
 static pid_t adopt;
 
 /* This program once more, as another part of the service. */
-static pid_t run_self(struct child *c, char *const argv[])
+static pid_t run_self(struct child *c, const char *const argv[])
 {
 	pid_t pid = child_fork(c);
 	sigset_t unblocked;
@@ -101,15 +99,16 @@ static pid_t run_self(struct child *c, char *const argv[])
 	/* init ends the group of processes of what it starts, with it */
 	if (!foreground)
 		setsid();
-	execv("/proc/self/exe", argv);
+	execv("/proc/self/exe", (char *const *)argv);
 	die("/proc/self/exe: %s", strerror(errno));
 }
 
 static bool start(struct supervised *s)
 {
 	char pid[16];
-	char *const argv[] = { "bpfroute", foreground ? "daemon-run" : "daemon",
-			       (char *)config, pid, NULL };
+	const char *const argv[] = { "bpfroute",
+				     foreground ? "daemon-run" : "daemon",
+				     config, pid, NULL };
 
 	if (adopt) {
 		s->child.pid = adopt;
@@ -152,8 +151,9 @@ static void guard_exited(struct child *c, int status)
 static void guard_start(void)
 {
 	char fd[16], done;
-	char *const argv[] = { "bpfroute", foreground ? "guard-run" : "guard",
-			       fd, NULL };
+	const char *const argv[] = { "bpfroute",
+				     foreground ? "guard-run" : "guard", fd,
+				     NULL };
 	int fds[2];
 
 	if (prog_attached() || !conf_not_ready_reject(config))

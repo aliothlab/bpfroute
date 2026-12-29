@@ -4,7 +4,6 @@
  * other end then may never close it, so it is the end of cmd that is waited
  * for.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "cmd: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
@@ -53,17 +52,17 @@ static long long now_ms(void)
 	return t.tv_sec * 1000ll + t.tv_nsec / 1000000;
 }
 
-static void __noreturn child(int to, char *const argv[])
+static void __noreturn child(int to, const char *const argv[])
 {
 	int none = open("/dev/null", O_RDWR | O_CLOEXEC);
 
 	if (none >= 0 && dup2(none, STDIN_FILENO) >= 0 &&
 	    dup2(to, STDOUT_FILENO) >= 0 && dup2(none, STDERR_FILENO) >= 0)
-		execv(CMD, argv);
+		execv(CMD, (char *const *)argv);
 	_exit(1);
 }
 
-char *cmd_says(char *const argv[], int within)
+char *cmd_says(const char *const argv[], int within)
 {
 	const long long end = now_ms() + within;
 	struct said said = {};

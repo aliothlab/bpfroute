@@ -7,6 +7,6 @@
  * done, or within so many milliseconds; NULL if there is none. The caller frees
  * it.
  */
-char *cmd_says(char *const argv[], int within);
+char *cmd_says(const char *const argv[], int within);
 
 #endif

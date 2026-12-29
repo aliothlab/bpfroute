@@ -9,7 +9,6 @@
  * server test" does. Nothing is sent as long as there is none, or nobody wants
  * to know.
  */
-#define _GNU_SOURCE
 #define pr_fmt(...) "server: " __VA_ARGS__
 #include <errno.h>
 #include <signal.h>
