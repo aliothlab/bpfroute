@@ -127,7 +127,7 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 }
 
 private val App.about
-	@StringRes get() = when (role) {
+	@StringRes get() = if (disabled) R.string.app_disabled else when (role) {
 		Role.PHONE -> R.string.role_phone
 		Role.NETWORK -> R.string.role_network
 		Role.PORTAL -> R.string.role_portal

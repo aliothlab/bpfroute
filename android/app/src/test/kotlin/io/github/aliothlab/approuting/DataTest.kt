@@ -173,7 +173,7 @@ class DataTest {
 		assertEquals(listOf("module undo-uninstall bpfroute", "module enable bpfroute"), File(adb, "asked").readLines())
 	}
 
-	private fun install(name: String, uid: Int, label: String, online: Boolean = true, system: Boolean = false, updated: Boolean = false, icon: Boolean = false, permissions: Int = 0) {
+	private fun install(name: String, uid: Int, label: String, online: Boolean = true, system: Boolean = false, updated: Boolean = false, icon: Boolean = false, permissions: Int = 0, enabled: Boolean = true) {
 		val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
 		pm.installPackage(PackageInfo().apply {
 			packageName = name
@@ -184,6 +184,7 @@ class DataTest {
 				packageName = name
 				this.uid = uid
 				nonLocalizedLabel = label
+				this.enabled = enabled
 				flags = (if (system) ApplicationInfo.FLAG_SYSTEM else 0) or if (updated) ApplicationInfo.FLAG_UPDATED_SYSTEM_APP else 0
 			}
 		})
@@ -214,6 +215,9 @@ class DataTest {
 		install("com.qualcomm.qti.cne", 10_143, "cne", system = true)
 		service("vendor.qti.iwlan", "android.telephony.data.DataService")
 		install("com.android.phone", 1_001, "电话", system = true)
+		install("off", 10_120, "已关", system = true, enabled = false)
+		install("half.off", 10_121, "关了一半", permissions = 9, enabled = false)
+		install("half.on", 10_121, "还开着")
 		install("com.android.settings", 1_000, "设置", system = true, icon = true)
 		install("com.android.keychain", 1_000, "密钥链", system = true)
 		val all = Packages(RuntimeEnvironment.getApplication()).load(emptyList()).associateBy { it.uid }
@@ -229,6 +233,8 @@ class DataTest {
 		assertEquals("通话服务" to Role.PHONE, all.getValue(10_207).let { it.label to it.role })
 		assertEquals("移动网络服务" to Role.NETWORK, all.getValue(10_143).let { it.label to it.role })
 		assertEquals("电话" to Role.PHONE, all.getValue(1_001).let { it.label to it.role })
+		assertEquals(setOf(10_120), all.values.filter { it.disabled }.mapTo(HashSet()) { it.uid })
+		assertEquals("还开着", all.getValue(10_121).label)
 		assertEquals("Android 系统", all.getValue(1_000).label)
 		assertEquals("com.android.settings", all.getValue(1_000).members.first().packageName)
 		assertTrue(all.getValue(1_000).preinstalled && all.getValue(1_000).core)

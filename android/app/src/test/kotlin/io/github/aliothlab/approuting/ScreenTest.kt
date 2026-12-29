@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.core.Cause
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
+import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
@@ -1064,6 +1065,47 @@ class ScreenTest {
 		tap("移动网络服务")
 		text(note).assertIsDisplayed()
 		screen.shoot("wifi-calling")
+	}
+
+	@Test
+	fun `an app that is turned off is hidden, and marked when it is not`() {
+		app.apps = app.apps.map { if (it.uid == 10_103 || it.uid == 10_130) it.copy(disabled = true) else it }
+		app.module.packages += Installed("com.example.new", 10_500, null)
+		apps()
+		fun listed(uid: Int) = runCatching { find(uid) }.isSuccess
+		fun menu(item: String) {
+			button("更多选项").performClick()
+			tap(item)
+		}
+		assertFalse(listed(10_103) || listed(10_130))
+		// It was not chosen as a system app either.
+		menu("显示系统应用")
+		assertTrue(listed(1_000))
+		assertFalse(listed(10_130))
+		menu("隐藏系统应用")
+		button("更多选项").performClick()
+		screen.waitForIdle()
+		screen.shoot("menu-disabled")
+		tap("显示已停用的应用")
+		assertFalse(listed(1_000))
+		assertTrue(listed(10_130))
+		screen.onAllNodes(hasText("已停用 · 包含", substring = true)).onFirst().assertIsDisplayed()
+		find(10_103)
+		screen.shoot("disabled")
+		text("已停用").assertIsDisplayed()
+		tap("淘宝")
+		text("已停用").assertIsDisplayed()
+		screen.shoot("disabled-sheet")
+		tap("直连")
+		menu("隐藏已停用的应用")
+		assertFalse(listed(10_103))
+		// A search says that there is one.
+		val field = screen.onNode(hasSetTextAction())
+		field.performTextReplacement("淘宝")
+		text("没有与“淘宝”匹配的应用").assertIsDisplayed()
+		gone("显示系统应用")
+		tap("显示已停用的应用")
+		text("已停用").assertIsDisplayed()
 	}
 
 	@Test

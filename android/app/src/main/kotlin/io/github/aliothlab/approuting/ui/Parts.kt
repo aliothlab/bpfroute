@@ -213,7 +213,7 @@ fun AppIcon(app: App, modifier: Modifier = Modifier, size: Dp = 40.dp, stack: Bo
 	val pixels = with(LocalDensity.current) { size.roundToPx() }
 	// Where another app is shown now, nothing of the one before may stay.
 	val icon by key(app.uid, pixels) { produceState(icons.cached(app, pixels)) { if (value == null) value = icons.load(app, pixels) } }
-	Box(modifier.size(size)) {
+	Box(modifier.size(size).alpha(if (app.disabled) .38f else 1f)) {
 		icon?.let {
 			val rise = if (stack) size / 10 else 0.dp
 			if (stack) {

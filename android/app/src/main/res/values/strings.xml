@@ -161,6 +161,8 @@
 	<string name="a11y_descending">Descending</string>
 	<string name="show_system">Show system apps</string>
 	<string name="hide_system">Hide system apps</string>
+	<string name="show_disabled">Show disabled apps</string>
+	<string name="hide_disabled">Hide disabled apps</string>
 	<string name="select_multiple">Select multiple apps</string>
 	<plurals name="app_count">
 		<item quantity="one">%1$d app</item>
@@ -170,6 +172,7 @@
 	<string name="select_invert">Invert</string>
 	<string name="undo">Undo</string>
 	<string name="app_cloned">Cloned app</string>
+	<string name="app_disabled">Disabled</string>
 	<string name="app_components">Includes %1$s</string>
 	<string name="app_match">Includes “%1$s”</string>
 	<string name="app_installed_today">Installed today</string>

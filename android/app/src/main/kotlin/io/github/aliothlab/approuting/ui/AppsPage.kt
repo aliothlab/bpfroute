@@ -146,6 +146,7 @@ fun AppsPage(ui: Ui) {
 	val locale = LocalLocale.current.platformLocale
 	val query = rememberTextFieldState()
 	var system by rememberSaveable { mutableStateOf(false) }
+	var disabled by rememberSaveable { mutableStateOf(false) }
 	var picked by rememberSaveable { mutableStateOf<Set<Int>?>(null) }
 
 	val text = query.text.toString().trim()
@@ -157,10 +158,10 @@ fun AppsPage(ui: Ui) {
 	val kept = remember(store.apps, store.ready) { HashSet<Int>() }
 	// An app that begins to fail is marked where it stands, so that nothing moves by itself under the finger.
 	val failing = remember(store.apps, store.ready, order) { store.troubles.keys }
-	val sections = remember(sorted, text, system, failing, store.troubles) {
+	val sections = remember(sorted, text, system, disabled, failing, store.troubles) {
 		val all = sorted.orEmpty()
 		all.filter { routes.own(it) != null }.mapTo(kept, App::uid)
-		val listed = all.filter { !it.preinstalled || system || it.uid in kept || it.uid in store.troubles }
+		val listed = all.filter { it.uid in store.troubles || if (it.disabled) disabled else !it.preinstalled || system || it.uid in kept }
 		if (text.isNotEmpty()) listed.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
 		else {
 			val (bad, rest) = listed.partition { it.uid in failing && it.uid in store.troubles && routes.effective(it) == Route.PROXY }
@@ -277,7 +278,9 @@ fun AppsPage(ui: Ui) {
 				if (text.isEmpty()) Nothing(R.drawable.apps_f, Shapes.cookie6, stringResource(R.string.no_apps))
 				else Column(horizontalAlignment = Alignment.CenterHorizontally) {
 					Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
-					if (sorted.any { it.match(text) != null }) FilledTonalButton({ system = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_system)) }
+					val hidden = sorted.filter { it.match(text) != null }
+					if (hidden.any { !it.disabled }) FilledTonalButton({ system = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_system)) }
+					if (hidden.any(App::disabled)) FilledTonalButton({ disabled = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_disabled)) }
 				}
 			}
 		}
@@ -322,7 +325,7 @@ fun AppsPage(ui: Ui) {
 			if (picked == null) {
 				Box(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 8.dp)) { BackButton(ui::back) }
 				Box(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 8.dp)) {
-					Menu(system, { system = it }, { picked = emptySet() }, { ui.open(Page.CurrentRules()) })
+					Menu(system, { system = it }, disabled.takeIf { sorted.orEmpty().any(App::disabled) }, { disabled = it }, { picked = emptySet() }, { ui.open(Page.CurrentRules()) })
 				}
 			} else {
 				PickBar(count.orEmpty(), { (y() / travelPixels * 2 - 1).coerceIn(0f, 1f) }, { picked = null }, {
@@ -463,7 +466,7 @@ private fun AppRow(
 		app.clone -> stringResource(R.string.app_cloned)
 		dated -> installed(app)
 		else -> null
-	}
+	}.let { if (app.disabled) listOfNotNull(stringResource(R.string.app_disabled), it).joinToString(" · ") else it }
 	val leading = @Composable { AppMark(app, check) }
 	val supporting: @Composable (() -> Unit)? = when {
 		trouble != null -> { { Warning(pluralStringResource(R.plurals.trouble_count, trouble.count, trouble.count)) } }
@@ -586,7 +589,7 @@ private fun PickBar(count: String, shown: () -> Float, onClose: () -> Unit, onAl
 }
 
 @Composable
-private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, onPick: () -> Unit, onRules: () -> Unit) {
+private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, disabled: Boolean?, onDisabled: (Boolean) -> Unit, onPick: () -> Unit, onRules: () -> Unit) {
 	var open by remember { mutableStateOf(false) }
 	Box {
 		RoundButton(R.drawable.more_vert, stringResource(R.string.a11y_more)) { open = true }
@@ -596,9 +599,11 @@ private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, onPick: () -> Uni
 				action()
 			}
 			DropdownMenuGroup(MenuDefaults.groupShape(0, 1)) {
-				MenuItem(if (system) R.string.hide_system else R.string.show_system, 0, 3) { choose { onSystem(!system) } }
-				MenuItem(R.string.select_multiple, 1, 3) { choose(onPick) }
-				MenuItem(R.string.rules_view, 2, 3) { choose(onRules) }
+				val items = if (disabled == null) 3 else 4
+				MenuItem(if (system) R.string.hide_system else R.string.show_system, 0, items) { choose { onSystem(!system) } }
+				if (disabled != null) MenuItem(if (disabled) R.string.hide_disabled else R.string.show_disabled, 1, items) { choose { onDisabled(!disabled) } }
+				MenuItem(R.string.select_multiple, items - 2, items) { choose(onPick) }
+				MenuItem(R.string.rules_view, items - 1, items) { choose(onRules) }
 			}
 		}
 	}

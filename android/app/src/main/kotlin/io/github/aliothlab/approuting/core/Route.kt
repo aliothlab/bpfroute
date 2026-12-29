@@ -75,6 +75,8 @@ data class App(
 	val installed: Long? = 0,
 	val role: Role? = null,
 	val sound: Sound = Sound.NONE,
+	/** Turned off by the user or the system: it does not run, and is hidden until the user asks for it. */
+	val disabled: Boolean = false,
 ) {
 	val appId get() = uid % PER_USER
 	/** The core of the system also sets the clock, without which the proxy cannot connect. */

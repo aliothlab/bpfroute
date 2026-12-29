@@ -75,7 +75,7 @@ class Packages(private val context: Context) : Catalog {
 
 	private fun app(uid: Int, all: List<ApplicationInfo>, launchable: Set<String>, role: Role?): App {
 		val named = if (uid % PER_USER == SYSTEM_UID || all.size == 1) all else all.sortedByDescending(::weight)
-		val members = named.sortedBy { it.packageName !in launchable }.map { Member(it.packageName, it.loadLabel(pm).toString(), it.processName ?: it.packageName) }
+		val members = named.sortedBy { it.packageName !in launchable }.sortedBy { !it.enabled }.map { Member(it.packageName, it.loadLabel(pm).toString(), it.processName ?: it.packageName) }
 		val label = when {
 			uid % PER_USER == SYSTEM_UID -> context.getString(R.string.uid_system)
 			role == Role.PORTAL -> context.getString(R.string.uid_portal)
@@ -89,6 +89,7 @@ class Packages(private val context: Context) : Catalog {
 			label = label,
 			members = members,
 			preinstalled = uid % PER_USER < FIRST_APP || all.all { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.packageName !in launchable },
+			disabled = all.none { it.enabled },
 			// An app of the system image keeps the date of its file there, however new its update is.
 			installed = all.filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }.let { added ->
 				if (added.isEmpty()) 0 else added.filter { it.packageName !in hidden }.minOfOrNull { pm.getPackageInfo(it.packageName, NO_FLAGS).firstInstallTime }

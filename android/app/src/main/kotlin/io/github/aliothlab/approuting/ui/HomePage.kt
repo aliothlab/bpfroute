@@ -229,7 +229,7 @@ private fun Cards(ui: Ui, modifier: Modifier = Modifier) = Column(modifier.fillM
 	val routes = store.routes
 	val locale = LocalLocale.current.platformLocale
 	val groups = remember(store.apps, routes, locale) {
-		store.apps.orEmpty().sorted(Order(Sort.NAME), routes, locale).groupBy(routes::own)
+		store.apps.orEmpty().filterNot(App::disabled).sorted(Order(Sort.NAME), routes, locale).groupBy(routes::own)
 	}
 	val special = listOf(Route.DIRECT, Route.PROXY, Route.LAN, Route.BLOCK).filter { it != routes.default && it in groups }
 	val server = store.configured
