@@ -1,257 +1,288 @@
-# 日志
-
-程序说自己做了什么：读了什么配置、装入了什么、改了系统的哪些地方、挂上了哪些接口、拒绝了谁、什么时候停。一条连接、一个查询走了哪个出站不写在这里，那是[监控页面](operation.md#监控页面)和 `bpfroute route` 的事。
+# 日志参考
 
 ```bash
-journalctl -t bpfroute                       # 全部
-journalctl -t bpfroute -p warning            # 只看出了问题的
-journalctl -t bpfroute -g '^net:'            # 只看接口和路由
-journalctl -t bpfroute -g 'server main:'     # 只看一个服务端
-journalctl -t bpfroute -g 'timestamp'        # 只看一种原因
-journalctl -t bpfroute -g ': authenticated'  # 谁用过服务端的密钥
+journalctl -t bpfroute                       # 全部日志
+journalctl -t bpfroute -p warning            # 警告和错误
+journalctl -t bpfroute -g '^net:'            # 单个模块
+journalctl -t bpfroute -g 'server phone:'    # 单个 Shadowsocks 服务端
 ```
 
-`-u bpfroute` 还带上 systemd 自己关于这个服务的话。
+日志记录 bpfroute 自身的运行情况，不记录单条连接。连接使用的出站可在[监控页面](operation.md#监控页面)或通过 `bpfroute route` 查看。
+
+## 格式
+
+```
+[模块: ][对象: ]事件[: 原因][, 处理方式]
+```
+
+例如：
+
+```
+net: eth9: failed to attach: Numerical result out of range, retrying every 5 s
+```
+
+| 模块 | 内容 |
+| --- | --- |
+| `config` | 配置 |
+| `load` | 内核程序和表 |
+| `net` | 接口、策略路由规则和路由 |
+| `units` | systemd 单元 |
+| `dns` | DNS 转发 |
+| `sweep` | 过期记录清理 |
+| `monitor` | 监控 |
+| `shadowsocks` | 内置 Shadowsocks 服务端和客户端 |
+
+没有模块名的日志来自守护进程。
 
 ## 级别
 
-| 级别 | 意思 | 要不要去管 |
+| 级别 | 含义 |
+| --- | --- |
+| `err` | 功能已停止，不会自动恢复 |
+| `warning` | 功能暂时不可用，正在重试或需要修改配置 |
+| `notice` | 异常情况，已自动处理 |
+| `info` | 启动、停止、状态变化，以及被拒绝的外部请求 |
+| `debug` | 详细过程 |
+
+默认记录 `info` 及以上级别，可通过 [`log-level`](configuration.md#global) 修改。
+
+由外部流量触发的日志最高为 `notice`，并限制频率：同一对象的同一原因每 30 秒最多 3 条。省略的条数附在下一条日志末尾，如 `5 similar messages suppressed`。
+
+## 启动
+
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `err` | 有东西停了，不会自己好。守护进程的最后一行如果是它，就是退出的原因 | 要 |
-| `warning` | 有东西现在不工作，要么在重试，要么要改配置 | 要 |
-| `notice` | 不该常有，但已经处理好了 | 常有时看一看 |
-| `info` | 正常的启动、停止和改动；预料之中的拒绝 | 不用 |
-| `debug` | 每一步的细节。平时不写 | |
-
-**来自网络的内容最高只能是 `notice`。** 否则谁都能让这台机器的日志里出现 `warning`，把真正的问题埋掉。其中不知道密钥也能造成的是 `info`，要知道密钥、或者重放录下的数据才能造成的是 `notice`。本机自己去连、没有连成的不算在内。
-
-写到哪一级为止，在配置文件的 `global` 里指定，重启服务后生效。不写是 `info`：
-
-```
-global {
-	log-level = debug
-}
-```
-
-自带的服务端和客户端用同一个级别。写 `warning` 时，正常的启动和停止一行都没有；`err` 是最少的一级：服务为什么停了总会写出来。守护进程写第一行之前就先看了这一项，所以配置的别处写错时照样算数；这一项自己写错时按 `info`。
-
-单元里没有写 `LogLevelMax=`（`systemd.exec(5)`）：它会在 journald 那里把配置文件要的 `debug` 再滤掉。
-
-## 限速
-
-别人发来什么就写什么的，都限速。限速按**对象和原因**算：同一个服务端因为同一个原因，30 秒内至多三行，下一行的末尾带上中间略去了多少。一个原因刷屏时，别的原因、别的服务端照样写得出来。
-
-## 每一种情况
-
-`make check-plan` 拿这几张表和源码比对：源码里每一处日志、表里每一个原因在这里都有例子，级别一样；这里的每个例子在源码里都有出处。
-
-### 启动
-
-| 级别 | 日志 | 什么时候 |
-| --- | --- | --- |
-| `info` | `bpfroute v0.1.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)` | 每次启动的第一行 |
-| `info` | `load: recovered links from previous run, programs still attached` | 内核里有上一次留下的程序 |
-| `info` | `load: rejecting outgoing connections until startup is finished` | 内核里什么都没有，配置写了 `not-ready = reject` |
-| `info` | `load: still rejecting outgoing connections until startup is finished` | 上一次没能启动完，本机还关着 |
-| `info` | `load: not-ready not configured, outgoing connections not routed until startup is finished` | 内核里什么都没有，配置没写 `not-ready` |
-| `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 读完一个 `file()` |
-| `info` | `config: inbound phone: shadowsocks, port 10000` | 每个入站，没有写 `address` |
-| `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 写了 `address`，每个地址都列出 |
-| `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 每个代理出站；自带客户端的写 `shadowsocks` |
+| `info` | `bpfroute v0.1.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)` | 启动时的第一条日志，包含版本和配置文件 |
+| `info` | `load: recovered links from previous run, programs still attached` | 检测到上次运行时加载的内核程序，继续使用 |
+| `info` | `load: rejecting outgoing connections until startup is finished` | `not-ready = reject` 生效，启动完成前阻止本机发起连接 |
+| `info` | `load: still rejecting outgoing connections until startup is finished` | 上次启动未完成，继续阻止本机发起连接 |
+| `info` | `load: not-ready not configured, outgoing connections not routed until startup is finished` | 未设置 `not-ready`，启动完成前本机直连 |
+| `info` | `config: ipset cn: 7459 lines from /var/lib/bpfroute/cn.ip` | 已读取 `file()` 引用的文件 |
+| `info` | `config: inbound phone: shadowsocks, port 10000` | 入站监听所有地址 |
+| `info` | `config: inbound phone: shadowsocks, 192.0.2.1:10000, [2001:db8::1]:10000` | 入站监听指定地址 |
+| `info` | `config: outbound main: tproxy, port 34684, resolvers: 1.1.1.1:53, 1.0.0.1:53` | 代理出站。内置客户端显示为 `shadowsocks` |
 | `info` | `config: outbound direct: direct, resolvers: 127.0.0.53:53` | 直连出站 |
-| `info` | `config: outbound proton: direct, oifname wg0, mark 0x8, table 101, resolvers: 10.2.0.1:53` | 写了 `oifname` 的 |
-| `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 route rules, 4 dns rules, 7482 prefixes, 7 domains` | 配置读完，没有错 |
-| `notice` | `load: failed to reuse pinned maps: layout changed, flushing flows and addresses` | 升级后表的结构变了 |
-| `info` | `load: outbound hk: changed, resetting forwarded connections` | 新配置里没有它，或者它的端口、所有者、接口、标记、表变了 |
-| `info` | `load: loaded 28 programs` | 全部通过校验器 |
-| `info` | `dns: listening on port 42306, UDP and TCP, cache size 4096` | 配置接管 DNS 查询 |
-| `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 原来不是 1 |
-| `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 原来没有这条规则。路由同样；换了编号时旧的写 `removed` |
-| `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 原来就有，没有动它 |
-| `debug` | `net: IPv4 route any/0 router none metric 0 table 101: added` | `oifname` 的表里的每条路由，和按来源地址的规则 |
-| `info` | `units: found 2 cgroups of 3 units` | 配置用了 `unit()` |
-| `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 其中的每一个 |
-| `debug` | `load: /run/bpfroute/bpf/links/connect4: attached` | 每个挂载点，第一次挂上 |
-| `debug` | `load: /run/bpfroute/bpf/links/connect4: program replaced` | 每个挂载点，换掉上一次的程序 |
-| `info` | `load: startup finished, accepting outgoing connections` | 撤掉 `not-ready` 的那一个程序 |
-| `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 新配置用不到的挂载点 |
-| `info` | `load: attached 28 links, 27 reused` | 全部挂好 |
-| `info` | `shadowsocks: server ready: main, proton` | 列出的服务端都在监听。在 `ready` 前后 |
-| `info` | `shadowsocks: client ready: main, hk` | 客户端同上。它和服务端是两个独立的进程，各写一行 |
-| `info` | `shadowsocks: outbound hk: server vps-hk resolved to 203.0.113.1 by /etc/hosts` | `server` 写的是名字，`/etc/hosts` 里有 |
-| `info` | `shadowsocks: outbound hk: server vps.example.com not in /etc/hosts, client resolves it through direct` | 那里没有，由客户端去问 `server_resolver` 那个出站的 `dns` |
-| `info` | `shadowsocks: client hk: server vps.example.com resolved to 2001:db8::1, 203.0.113.1` | 启动后第一次问到、地址变了、警告过之后又问到时写 |
-| `warning` | `shadowsocks: server phone: failed to listen on 192.0.2.7:10000: Cannot assign requested address, retrying every 1 s` | `inbound` 写的地址还没有 |
-| `info` | `ready` | 从这里开始按新配置分流，systemd 也在这时认为它启动完成 |
-| `info` | `monitor: listening on http://127.0.0.1:7799` | 监测开始监听 |
-| `warning` | `monitor: failed to open /var/lib/bpfroute/ipinfo_lite.mmdb: No such file or directory, GeoIP data unavailable` | `geoip` 写了，文件没有或者不对 |
+| `info` | `config: outbound proton: direct, oifname wg0, mark 0x8, table 101, resolvers: 10.2.0.1:53` | 指定网卡的出站 |
+| `info` | `config: /etc/bpfroute/bpfroute.conf: 4 outbounds, 15 route rules, 4 dns rules, 7482 prefixes, 7 domains` | 配置读取完成 |
+| `notice` | `load: failed to reuse pinned maps: layout changed, flushing flows and addresses` | 升级后内核表的结构改变，已清空连接记录和域名映射 |
+| `info` | `load: outbound hk: changed, resetting forwarded connections` | 出站被删除，或其端口、所有者、网卡、标记、路由表改变，局域网设备的相关连接将断开 |
+| `info` | `load: loaded 28 programs` | 内核程序加载完成 |
+| `info` | `dns: listening on port 42306, UDP and TCP, cache size 4096` | DNS 转发已启动 |
+| `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 已修改系统设置，停止时还原 |
+| `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 已添加策略路由规则或路由。删除时为 `removed` |
+| `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 规则或路由已存在 |
+| `debug` | `net: IPv4 route any/0 router none metric 0 table 101: added` | 已添加指定网卡出站的路由 |
+| `info` | `units: found 2 cgroups of 3 units` | `unit()` 已匹配到运行中的单元 |
+| `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 匹配的每个 cgroup |
+| `debug` | `load: /run/bpfroute/bpf/links/connect4: attached` | 内核程序已挂载 |
+| `debug` | `load: /run/bpfroute/bpf/links/connect4: program replaced` | 内核程序已更新 |
+| `info` | `load: startup finished, accepting outgoing connections` | 已解除 `not-ready` 限制 |
+| `info` | `load: /run/bpfroute/bpf/links/unix_connect: detached` | 已卸载新配置不需要的程序 |
+| `info` | `load: attached 28 links, 27 reused` | 所有内核程序挂载完成 |
+| `info` | `shadowsocks: server ready: main, proton` | 服务端已开始监听 |
+| `info` | `shadowsocks: client ready: main, hk` | 客户端已开始监听 |
+| `info` | `shadowsocks: outbound hk: server vps-hk resolved to 203.0.113.1 by /etc/hosts` | 从 `/etc/hosts` 获得服务器地址 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com not in /etc/hosts, client resolves it through direct` | 服务器域名不在 `/etc/hosts` 中，通过 `server_resolver` 指定的出站解析 |
+| `info` | `shadowsocks: client hk: server vps.example.com resolved to 2001:db8::1, 203.0.113.1` | 服务器域名首次解析成功、地址改变，或解析失败后恢复 |
+| `warning` | `shadowsocks: server phone: failed to listen on 192.0.2.7:10000: Cannot assign requested address, retrying every 1 s` | 入站的监听地址尚不可用 |
+| `info` | `ready` | 启动完成，新配置已生效 |
+| `info` | `monitor: listening on http://127.0.0.1:7799` | 监控页面已启动 |
+| `warning` | `monitor: failed to open /var/lib/bpfroute/ipinfo_lite.mmdb: No such file or directory, GeoIP data unavailable` | 无法读取 GeoIP 数据库，不显示 AS 和国家/地区 |
 
-启动中任何一步失败，最后一行是 `err`，写着是哪一步、内核怎么说，然后退出。配置的错误带着文件和行号：`config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tproxy, shadowsocks`。
+启动失败时，最后一条日志为 `err`，包含失败的步骤和原因。配置错误包含文件名和行号，例如：
 
-### 接口
+```
+config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tproxy, shadowsocks
+```
 
-| 级别 | 日志 | 什么时候 |
+## 网络接口
+
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `info` | `net: eth0: attached as uplink` | 启动时已经有的，或者新出现的 |
-| `info` | `net: wlan0: attached as LAN interface` | 它在 `lan` 里 |
-| `info` | `net: wg0: attached as layer 3 uplink` | WireGuard、ipip 这一类，没有链路层首部 |
-| `info` | `net: wlan0: not present, waiting for it` | 启动时 `lan` 或 `oifname` 里的接口还没有；写的是 `ve-*` 这样的，一个相符的都没有 |
-| `info` | `net: eth77: renamed from eth7` | 改名。程序一直留在上面，下一行起按新名字管 |
-| `info` | `net: eth7: removed` | 接口没了 |
-| `info` | `net: vcan0: unsupported link type 280, ignoring` | 不认识的链路类型，每个接口一次 |
-| `warning` | `net: wg0: in lan but not an Ethernet device, not routing its traffic` | 每个接口一次 |
-| `warning` | `net: eth9: more than 256 interfaces, ignoring` | 每个接口一次 |
-| `warning` | `net: eth9: failed to attach: Numerical result out of range, retrying every 5 s` | 内核不让挂。第一次是 `warning`，之后的重试是 `debug` |
-| `info` | `net: outbound proton: using wg0, 10.2.0.2, 2a07:b944::2:2` | `oifname` 的接口可以用了，或者地址变了。没有的那一族写 `no IPv6 address` |
-| `warning` | `net: outbound proton: wg0 is down, rejecting connections` | 用着的接口停了、没了、改名了，或者启动时就停着。只写一次，直到恢复 |
-| `warning` | `net: outbound proton: no IPv4 default route through eth1` | 以太网接口，`main` 表里过了 2 秒还没有经它的默认路由。只写一次，直到有了 |
-| `warning` | `net: outbound proton: rp_filter of wg0 is 1, replies to LAN hosts will be dropped` | 有 `lan`，而那个接口的反向路径检查是严格的 |
-| `info` | `net: outbound proton: closed 2 connections` | 换配置或者停止时，断开了经它走的套接字 |
-| `warning` | `net: outbound proton: failed to list sockets: Cannot allocate memory` | 经它走的套接字没有断开；它们的包仍然出不去 |
+| `info` | `net: eth0: attached as uplink` | 开始处理外网接口 |
+| `info` | `net: wlan0: attached as LAN interface` | 开始处理 `lan` 中的接口 |
+| `info` | `net: wg0: attached as layer 3 uplink` | 开始处理没有链路层首部的接口，如 WireGuard |
+| `info` | `net: wlan0: not present, waiting for it` | `lan` 或 `oifname` 中的接口尚不存在 |
+| `info` | `net: eth77: renamed from eth7` | 接口已重命名 |
+| `info` | `net: eth7: removed` | 接口已删除 |
+| `info` | `net: vcan0: unsupported link type 280, ignoring` | 不支持的接口类型 |
+| `warning` | `net: wg0: in lan but not an Ethernet device, not routing its traffic` | `lan` 中的接口不是以太网类型，不处理其流量 |
+| `warning` | `net: eth9: more than 256 interfaces, ignoring` | 接口数量超过上限 |
+| `warning` | `net: eth9: failed to attach: Numerical result out of range, retrying every 5 s` | 无法在接口上挂载内核程序 |
+| `info` | `net: outbound proton: using wg0, 10.2.0.2, 2a07:b944::2:2` | 指定的网卡可用，或其地址改变。缺少地址时显示 `no IPv6 address` |
+| `warning` | `net: outbound proton: wg0 is down, rejecting connections` | 指定的网卡不可用，恢复前相关连接失败 |
+| `warning` | `net: outbound proton: no IPv4 default route through eth1` | `main` 表中没有经该网卡的默认路由 |
+| `warning` | `net: outbound proton: rp_filter of wg0 is 1, replies to LAN hosts will be dropped` | 网卡启用了严格的反向路径过滤，局域网设备收不到响应，见[指定网卡](configuration.md#指定网卡) |
+| `info` | `net: outbound proton: closed 2 connections` | 已断开使用旧配置的连接 |
+| `warning` | `net: outbound proton: failed to list sockets: Cannot allocate memory` | 无法断开使用旧配置的连接，这些连接不能再发送数据 |
 
-### 运行中
+## 运行
 
-| 级别 | 日志 | 什么时候 |
+### 路由和内核表
+
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由没了，已经补回 |
-| `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down, retrying every 5 s` | 补不回去；重试时是 `debug` |
-| `notice` | `net: netlink receive buffer overrun, reading everything again` | 短时间里接口和地址变化太多 |
-| `warning` | `net: IPv4 route any/0 router none metric 0 table 101: failed to remove: Device or resource busy` | 撤不掉 |
-| `warning` | `net: more than 4096 local addresses, ignoring the rest` | 后面的不认作本机的 |
-| `warning` | `net: more than 64 networks in lan, ignoring the rest` | 从后面这些网段访问 `oifname` 接口的地址，得不到答复 |
-| `warning` | `net: more than 512 routing rules, ignoring the rest` | 路由规则太多，或者 `oifname` 接口的地址太多 |
-| `warning` | `net: more than 256 routes of an outbound, ignoring the rest` | `main` 表里经那个以太网接口的路由太多 |
-| `notice` | `sweep: map lan_flows: full, evicted 32768 oldest entries` | 一张表到了 65536 条，占得最多的让出了最旧的 |
-| `warning` | `sweep: map lan_flows: failed to read: Operation not permitted, retrying in 60 s` | 内核不让看这张表 |
-| `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 不让删里面的记录 |
-| `warning` | `sweep: map lan_flows: failed to look for silent connections: Operation not permitted, retrying in 60 s` | 没能找出哪些连接沉默了 |
-| `warning` | `load: map uplinks: failed to update: Cannot allocate memory` | 内核没有内存 |
-| `warning` | `load: failed to iterate over sockets: Cannot allocate memory` | 没能登记新起来的代理的 UDP 套接字 |
-| `warning` | `dns: failed to record address: Cannot allocate memory` | `domain()` 对这个地址不成立 |
-| `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, queried by firefox` | 两个域名共用一个地址，`domain()` 条件不同，同一个来源都问过。前一个是刚问的；后一个是这个地址原来算作的：写了 `must` 的，或者上一次问的。一个答案一行，和 `domain_conflict` 一起涨。LAN 主机问的写它的 MAC 或地址 |
-| `warning` | `dns: outbound main: resolver 1.1.1.1:53 not responding` | 问了它，5 秒没有回答，这段时间里它也没有回答过别的。下一个查询改问下一个。每个解析器只写一次，直到它又回答了 |
-| `warning` | `dns: outbound main: failed to reach resolver 1.1.1.1:53: no proxy is listening on TCP and UDP port 1080` | 查询到不了那里：代理没在听，`oifname` 的接口停了（`wg0 is down`）或者没有那一族的地址（`wg0 has no IPv6 address`），或者对面说那里没有人（`Connection refused`）。只写一次，同上 |
-| `info` | `dns: outbound main: resolver 1.1.1.1:53 responding again` | 写过上面两行之一的，又回答了 |
-| `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 这个 TCP 查询没有回答 |
-| `warning` | `failed to watch descriptor: No space left on device` | `epoll` 的上限。这个 DNS 查询没有回答 |
-| `warning` | `dns: TCP worker terminated by signal SIGSYS` | 同上 |
-| `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 分流不受影响 |
-| `err` | `monitor: exited with status 1, not restarting` | 启动不到 10 秒就停了 |
-| `warning` | `shadowsocks: server: terminated by signal SIGKILL, restarting in 1 s` | 分流不受影响；没有客户端时，判为走它的连接被拒绝 |
-| `warning` | `shadowsocks: client: exited with status 1, restarting in 5 s` | 启动不到 10 秒就停了，原因在它自己的上一行。会一直试 |
-| `warning` | `shadowsocks: client: failed to start: Resource temporarily unavailable, retrying in 5 s` | 没有内存或者描述符。服务端、监测进程同样 |
-| `info` | `shadowsocks: outbound hk: server vps-hk changed to 2001:db8::1 by /etc/hosts` | `/etc/hosts` 改了，从现在起用这个地址 |
-| `info` | `shadowsocks: outbound hk: server vps.example.com no longer in /etc/hosts, client resolves it through direct` | 问到之前留在原来的地址 |
-| `warning` | `shadowsocks: outbound hk: server vps-hk no longer in /etc/hosts, keeping 203.0.113.1` | 名字没有了，或者整个文件没有了。只写一次，直到它又有了 |
-| `warning` | `shadowsocks: failed to pass server addresses to client: Resource temporarily unavailable` | 客户端还用原来的 |
-| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no answer` | 问了 30 秒也没有问到，走它的连接都失败。只写一次，直到问到。会一直试 |
-| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no such name, keeping 203.0.113.1` | 同上，原来的地址接着用 |
+| `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由被其他程序删除，已恢复 |
+| `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down, retrying every 5 s` | 无法添加规则或路由 |
+| `notice` | `net: netlink receive buffer overrun, reading everything again` | 网络变化过于频繁，已重新读取全部状态 |
+| `warning` | `net: IPv4 route any/0 router none metric 0 table 101: failed to remove: Device or resource busy` | 无法删除规则或路由 |
+| `warning` | `net: more than 4096 local addresses, ignoring the rest` | 本机 IP 地址数量超过上限 |
+| `warning` | `net: more than 64 networks in lan, ignoring the rest` | `lan` 接口的网段数量超过上限，超出的网段无法访问指定网卡的地址 |
+| `warning` | `net: more than 512 routing rules, ignoring the rest` | 策略路由规则数量超过上限 |
+| `warning` | `net: more than 256 routes of an outbound, ignoring the rest` | 经指定网卡的路由数量超过上限 |
+| `notice` | `sweep: map lan_flows: full, evicted 32768 oldest entries` | 表已满，已淘汰占用最多的程序或设备的最旧记录 |
+| `warning` | `sweep: map lan_flows: failed to read: Operation not permitted, retrying in 60 s` | 无法读取表 |
+| `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 无法删除表中的记录 |
+| `warning` | `sweep: map lan_flows: failed to look for silent connections: Operation not permitted, retrying in 60 s` | 无法检查空闲连接 |
+| `warning` | `load: map uplinks: failed to update: Cannot allocate memory` | 无法更新表 |
+| `warning` | `load: failed to iterate over sockets: Cannot allocate memory` | 无法识别代理的 UDP 套接字，发往该代理的 UDP 流量可能失败 |
 
-解析失败的原因：
+### DNS
 
-| 级别 | 原因 | 什么时候 |
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `warning` | `no answer` | 每个解析器都没有回答 |
-| `warning` | `no such name` | 名字不存在（NXDOMAIN） |
-| `warning` | `no address record` | 名字存在，没有 A 和 AAAA |
-| `warning` | `resolver reported an error` | SERVFAIL、REFUSED 等 |
-| `warning` | `no usable address` | 只有回环这样的地址 |
-| `warning` | `no resolver reachable` | 没有网络 |
+| `warning` | `dns: failed to record address: Cannot allocate memory` | 无法记录域名映射，`domain()` 不匹配该 IP 地址 |
+| `notice` | `dns: domain conflict: www.example.com and reddit.com share 151.101.1.140, queried by firefox` | 两个域名解析到同一个 IP 地址，且匹配不同的规则。第一个是刚查询的域名，见 [`must`](configuration.md#must) |
+| `warning` | `dns: outbound main: resolver 1.1.1.1:53 not responding` | DNS 服务器 5 秒内未响应，后续查询使用下一个服务器 |
+| `warning` | `dns: outbound main: failed to reach resolver 1.1.1.1:53: no proxy is listening on TCP and UDP port 1080` | 无法连接 DNS 服务器，原因可能是代理未运行、指定的网卡不可用或连接被拒绝 |
+| `info` | `dns: outbound main: resolver 1.1.1.1:53 responding again` | DNS 服务器已恢复 |
+| `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 无法处理 TCP 查询 |
+| `warning` | `failed to watch descriptor: No space left on device` | 无法处理 DNS 查询，epoll 监视数量达到上限 |
+| `warning` | `dns: TCP worker terminated by signal SIGSYS` | TCP 查询的处理进程异常退出 |
 
-### 服务端拒绝了谁
+### 子进程
 
-| 级别 | 日志 | 什么时候 |
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `info` | `shadowsocks: server phone: refused connection from 198.51.100.7:51234: authentication failed` | TCP，已经复位 |
-| `info` | `shadowsocks: server phone: dropped packet from 198.51.100.7:51234: authentication failed` | UDP，没有回应 |
+| `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 监控进程异常退出，不影响分流 |
+| `err` | `monitor: exited with status 1, not restarting` | 监控进程启动后 10 秒内退出，不再重启 |
+| `warning` | `shadowsocks: server: terminated by signal SIGKILL, restarting in 1 s` | Shadowsocks 进程异常退出。客户端退出期间，使用该出站的连接失败 |
+| `warning` | `shadowsocks: client: exited with status 1, restarting in 5 s` | Shadowsocks 进程启动后 10 秒内退出，原因见上一条日志 |
+| `warning` | `shadowsocks: client: failed to start: Resource temporarily unavailable, retrying in 5 s` | 无法启动子进程 |
 
-两种都带下表里的一个原因，级别由原因决定。不知道密钥也能造成的是 `info`，要知道密钥、或者重放录下的数据才能造成的是 `notice`；预料之中的也是 `info`。来自网络的内容没有比 `notice` 更高的，否则谁都能让这台机器的日志里出现 `warning`，把真正的问题埋掉。
+### Shadowsocks 服务器地址
 
-| 级别 | 原因 | 什么时候 |
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `info` | `truncated header` | 第一次收到的数据比一个头还短 |
-| `info` | `authentication failed` | 解不开：密钥不同，或者根本不是 Shadowsocks |
-| `info` | `timestamp predates replay history by 2 s` | 时间戳和本机相差不到 30 秒，但是不比服务端启动以前收过的都新，分不出是不是重放。重启时正在路上或正在重发的请求会这样，设备自己会再连，不用管，见下 |
-| `notice` | `timestamp is behind local clock by 45 s` | 时间戳比本机慢了 30 秒以上，见下 |
-| `notice` | `timestamp is ahead of local clock by 45 s` | 快了 30 秒以上 |
-| `notice` | `salt already used` | 同一个 TCP 请求来了第二次，不管过期没有：有人复制了它，见下 |
-| `info` | `packet ID already used or too old` | 同一个 UDP 包来了第二次，网络本来就可能重复送达；或者比最新的晚了 2048 个以上 |
-| `notice` | `unexpected header type` | 应该是请求，写的是应答，或者反过来 |
-| `notice` | `invalid header length` | 头里的长度对不上 |
-| `notice` | `variable-length header authentication failed` | 头的前一半对，后一半解不开 |
-| `notice` | `neither payload nor padding` | SIP022 3.1.3 不允许 |
-| `notice` | `invalid address` | 目的地的格式不对 |
-| `info` | `destination is an address of this host` | 设备要去这台机器自己的地址，不代为连接 |
-| `warning` | `out of memory` | 本机的问题，不是对方的 |
+| `info` | `shadowsocks: outbound hk: server vps-hk changed to 2001:db8::1 by /etc/hosts` | `/etc/hosts` 中的服务器地址已改变 |
+| `info` | `shadowsocks: outbound hk: server vps.example.com no longer in /etc/hosts, client resolves it through direct` | 服务器域名已从 `/etc/hosts` 中删除，改为通过 DNS 解析 |
+| `warning` | `shadowsocks: outbound hk: server vps-hk no longer in /etc/hosts, keeping 203.0.113.1` | 服务器域名已从 `/etc/hosts` 中删除，且未设置 `server_resolver`，继续使用原地址 |
+| `warning` | `shadowsocks: failed to pass server addresses to client: Resource temporarily unavailable` | 客户端未收到新的服务器地址，继续使用原地址 |
+| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no answer` | 服务器域名连续 30 秒无法解析，使用该出站的连接失败 |
+| `warning` | `shadowsocks: client hk: failed to resolve server vps.example.com: no such name, keeping 203.0.113.1` | 服务器域名连续 30 秒无法解析，继续使用原地址 |
 
-**过期的请求是重放，还是晚到。** TCP 的这几种原因后面还写着依据：
+`failed to resolve server` 的原因：
+
+| 级别 | 原因 | 说明 |
+| --- | --- | --- |
+| `warning` | `no answer` | 所有 DNS 服务器均未响应 |
+| `warning` | `no such name` | 域名不存在（NXDOMAIN） |
+| `warning` | `no address record` | 域名没有 A 或 AAAA 记录 |
+| `warning` | `resolver reported an error` | DNS 服务器返回错误，如 SERVFAIL 或 REFUSED |
+| `warning` | `no usable address` | 响应中只有回环等不可用的地址 |
+| `warning` | `no resolver reachable` | 无法连接任何 DNS 服务器 |
+
+## Shadowsocks 服务端
+
+### 被拒绝的请求
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `info` | `shadowsocks: server phone: refused connection from 198.51.100.7:51234: authentication failed` | TCP 连接被拒绝并重置 |
+| `info` | `shadowsocks: server phone: dropped packet from 198.51.100.7:51234: authentication failed` | UDP 包被丢弃，不响应 |
+
+原因：
+
+| 级别 | 原因 | 说明 |
+| --- | --- | --- |
+| `info` | `truncated header` | 数据长度小于请求头 |
+| `info` | `authentication failed` | 密钥不匹配，或不是 Shadowsocks 请求 |
+| `info` | `timestamp predates replay history by 2 s` | 时间戳早于服务端重启前收到的最新请求，无法排除重放。常见于重启后，客户端会自动重连 |
+| `notice` | `timestamp is behind local clock by 45 s` | 客户端时间比服务器慢 30 秒以上 |
+| `notice` | `timestamp is ahead of local clock by 45 s` | 客户端时间比服务器快 30 秒以上 |
+| `notice` | `salt already used` | 重放的 TCP 请求，包括已过期的请求 |
+| `info` | `packet ID already used or too old` | 重复或过旧的 UDP 包 |
+| `notice` | `unexpected header type` | 请求和响应类型不符 |
+| `notice` | `invalid header length` | 请求头长度错误 |
+| `notice` | `variable-length header authentication failed` | 请求头的可变部分无法解密 |
+| `notice` | `neither payload nor padding` | 请求既没有数据也没有填充，不符合 SIP022 3.1.3 |
+| `notice` | `invalid address` | 目的地址格式错误 |
+| `info` | `destination is an address of this host` | 目的地址是服务器本机的回环、链路本地等地址 |
+| `warning` | `out of memory` | 服务器内存不足 |
+
+### 重放检测
+
+TCP 请求因时间戳或重放被拒绝时，日志包含更多信息：
 
 ```
 timestamp is behind local clock by 62 s, salt not received in the last 36012 s, 5 SYN-ACK retransmissions
 salt already used, first received 61 s ago
 ```
 
-客户端给每个请求一个新的随机盐（SIP022 3.1.3），TCP 重发的数据内核只交上来一次。所以同一个盐来了第二次，就是有人复制了这个请求，没有别的解释。被接受过的、因为时间被拒绝过的都记着，比防重放需要的久得多，见[防重放](shadowsocks.md)。
+Shadowsocks 2022 的每个请求使用不同的随机盐（SIP022 3.1.3），相同的盐出现两次即为重放。
 
-| 日志 | 能确定什么 |
+| 日志 | 结论 |
 | --- | --- |
-| `salt already used, first received 61 s ago` | **重放。** 61 秒前收到过一模一样的。写着的地址是后到的那一份的 |
-| `salt not received in the last N s`，N 比慢的秒数多 30 以上；`SYN-ACK retransmissions` 是 4 或 5 | **晚到，不是把收到过的再发一次。** 这份数据第一次收到，而且这条连接不是刚建立的：内核隔 1、2、4、8、16 秒重发 SYN-ACK，一直没有等到对方的回答。对方或者路上断了网，恢复以后才送到。唯一的例外是有人在路上拦下原来的那一份，自己开一条连接、故意半分钟不回答，再把它发来 |
-| 同上，`SYN-ACK retransmissions` 小于 4 | **判断不了。** 这份数据第一次收到，连接是刚建立的。设备的时钟慢，每条连接都会这样，秒数差不多；原来的那一份在路上被拦下、只有复制的到了，也是这样；设备用了 TCP Fast Open 而第一个包丢了，也是 |
-| `salt not received in the last N s`，N 不够大 | **判断不了是不是收到过。** 服务端刚启动，或者请求太多，那时的记录已经没有了 |
+| `salt already used` | 重放。日志中的地址是重放请求的来源 |
+| `salt not received in the last N s`，N 比时间差多 30 以上，且有 4 次以上 `SYN-ACK retransmissions` | 请求延迟到达，通常由客户端网络中断引起 |
+| `salt not received in the last N s`，N 比时间差多 30 以上，且 `SYN-ACK retransmissions` 少于 4 次 | 无法确定。如果每次连接都出现，且时间差相近，通常是客户端时间不准确 |
+| `salt not received in the last N s`，N 较小 | 无法确定。服务端记录的时间不足以判断 |
 
-`SYN-ACK retransmissions` 是内核的 `tcpi_total_retrans`，是次数，不是时间。SYN 太多、内核改用 SYN cookie 时它总是 0。UDP 没有握手也没有盐，只有原因，判断不了。
+`SYN-ACK retransmissions` 为内核重传 SYN-ACK 的次数。UDP 请求没有这些信息。
 
-**为什么时间对的也可能拒绝。** 防重放靠记住 62 秒内见过的盐。服务端重启之后这些记录没有了，系统时间往回拨过也一样。这时如果照常接受，录下请求的人就能重放一次而不被认出。所以只收比以前收过的都新的，满一分钟后恢复成只看相差 30 秒，见[防重放](shadowsocks.md)。有一台设备的时钟快几秒时，别的设备在重启后也会有几秒是这样。两种原因都符合时先说时钟，因为它不会自己好。
+### 客户端地址
 
-### 谁用了服务端的密钥
-
-| 级别 | 日志 | 什么时候 |
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `notice` | `shadowsocks: server phone: authenticated connection from 198.51.100.7:51234: address not seen in the last 36012 s` | TCP。一个新的地址用对了密钥，时间戳也对，不是重放 |
-| `notice` | `shadowsocks: server phone: authenticated packet from 198.51.100.7:51234: address not seen in the last 36012 s` | 同上，UDP；会话中途换到新的地址也写 |
+| `notice` | `shadowsocks: server phone: authenticated connection from 198.51.100.7:51234: address not seen in the last 36012 s` | 新的客户端地址通过 TCP 验证 |
+| `notice` | `shadowsocks: server phone: authenticated packet from 198.51.100.7:51234: address not seen in the last 36012 s` | 新的客户端地址通过 UDP 验证 |
 
-**每个地址只写第一次。** 设备换了网络，地址也是新的；那个时候自己的设备都没有用过这个地址，就是别人有这个密钥，换掉它。N 秒是程序确实知道的那一段，这期间这个地址没有用过这个服务端的密钥；再往前不知道。
+客户端使用新的地址通过验证时记录一条。如果该地址不属于你的设备，说明密钥可能已泄漏，应更换密钥。
 
-- 服务端重启以后从头记，每个地址又各写一行，N 接近 0。所以刚启动时的几行不说明有新的人。
-- 地址是整个 IPv6 地址，不是前 64 位：设备开着隐私扩展（RFC 8981）时地址每天换，每换一次写一行。
-- 每个服务端各算各的，同一个地址用两个服务端是两行。TCP 和 UDP 合在一起算。
-- 记得住最近用过的 256 个地址，忘掉的再来时又写一行，N 从忘掉的那个最后一次用时算起。
-- 30 秒内至多三行。没有写出来的不算见过，它下一次来时再写，这以后的 N 从略去的时候算起；末尾的 `similar messages suppressed` 就是有过这样的。
-- 这一行说的是密钥，不是请求做成了没有：接着还可能有一行拒绝，例如目的地不许去。
+- 每个服务端分别记录最近使用的 256 个地址，重启服务后重新记录。
+- 客户端启用 IPv6 隐私扩展（RFC 8981）时，地址会定期改变，每次改变都会记录。
+- UDP 的来源地址可以伪造，应以 TCP 日志为准。
 
-有两种情况，写着的地址不是有密钥的人的：有人在路上拦下一个请求，赶在 30 秒之内、原来的那一份没有到的时候从自己的地址发来，服务端看到的和原来的一样，但是他读不懂应答；UDP 的来源地址可以伪造，TCP 的不能。
+## Shadowsocks 客户端
 
-### 客户端和本机
-
-| 级别 | 日志 | 什么时候 |
+| 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `warning` | `shadowsocks: client main: rejected response from 203.0.113.9:8443: authentication failed` | TCP。这个出站不能用，多半要改配置。原因除上表外还有下面的 |
-| `info` | `shadowsocks: client main: dropped response from 203.0.113.9:8443: authentication failed` | UDP。谁都能冒充服务器的地址发一个，所以只是 `info` |
-| `info` | `response before request` | 请求还没有发出，应答就来了 |
-| `info` | `response to another request` | 应答里的盐不是这个请求的 |
-| `info` | `unknown client session ID` | 同上，UDP |
-| `info` | `more than two server sessions` | 服务器一分钟内重启了两次，SIP022 3.2.4 |
-| `warning` | `shadowsocks: client main: failed to connect to 203.0.113.9:8443: Connection refused` | 连不上远端服务器。程序的连接被复位 |
-| `debug` | `shadowsocks: server phone: failed to connect to www.example.com: Connection refused` | 设备要的地址连不上，每个都写 |
-| `debug` | `shadowsocks: server phone: failed to resolve www.example.com: no such name` | 设备要的名字问不到 |
-| `warning` | `shadowsocks: client main: failed to bind source address 8.8.8.8:53: Permission denied` | 没能从这个地址把应答发给程序 |
-| `warning` | `shadowsocks: more than 16384 UDP sessions, refusing new ones` | |
-| `warning` | `shadowsocks: failed to create UDP session: Too many open files` | 描述符或内存不够 |
-| `warning` | `shadowsocks: failed to accept connection: Too many open files, retrying in 1 s` | 同上 |
-| `warning` | `shadowsocks: failed to create TCP socket: Too many open files` | 同上 |
-| `warning` | `shadowsocks: failed to create DNS socket: Too many open files` | 同上 |
-| `warning` | `shadowsocks: failed to watch descriptor: No space left on device` | `epoll` 的上限 |
-| `warning` | `shadowsocks: /etc/resolv.conf: invalid nameserver address 'localhost', ignoring` | |
-| `warning` | `shadowsocks: failed to declare origin: Operation not permitted` | 内核没有收下设备或者出站的声明，这条流量没有发出 |
-| `warning` | `shadowsocks: failed to look up neighbour: No buffer space available` | 没问到设备的网卡地址，这一次按 IP 地址认它 |
-| `warning` | `shadowsocks: failed to set socket option 6/1: Invalid argument` | 内核不认识一个选项 |
+| `warning` | `shadowsocks: client main: rejected response from 203.0.113.9:8443: authentication failed` | TCP 响应无效，该出站不可用 |
+| `info` | `shadowsocks: client main: dropped response from 203.0.113.9:8443: authentication failed` | UDP 响应无效，已丢弃 |
 
-### 停止
+除[服务端的原因](#被拒绝的请求)外，还包括：
 
-| 级别 | 日志 | 什么时候 |
+| 级别 | 原因 | 说明 |
 | --- | --- | --- |
-| `info` | `received SIGTERM, shutting down, programs still attached` | `systemctl restart`、关机 |
-| `info` | `received SIGINT, shutting down` | `systemctl stop` |
-| `info` | `load: detached 28 links` | 紧接着上一行。后面是删掉的每条规则和路由，和改回去的 `accept_local` |
-| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: failed to set to 0: Permission denied` | 改不回去 |
+| `info` | `response before request` | 在发送请求前收到响应 |
+| `info` | `response to another request` | 响应与请求不对应 |
+| `info` | `unknown client session ID` | UDP 会话未知 |
+| `info` | `more than two server sessions` | 服务器在一分钟内重启了两次 |
+
+## Shadowsocks 连接和系统错误
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `warning` | `shadowsocks: client main: failed to connect to 203.0.113.9:8443: Connection refused` | 无法连接服务器 |
+| `debug` | `shadowsocks: server phone: failed to connect to www.example.com: Connection refused` | 服务端无法连接客户端请求的地址 |
+| `debug` | `shadowsocks: server phone: failed to resolve www.example.com: no such name` | 服务端无法解析客户端请求的域名 |
+| `warning` | `shadowsocks: client main: failed to bind source address 8.8.8.8:53: Permission denied` | 无法将 UDP 响应发送给程序 |
+| `warning` | `shadowsocks: more than 16384 UDP sessions, refusing new ones` | UDP 会话数量达到上限 |
+| `warning` | `shadowsocks: failed to create UDP session: Too many open files` | 文件描述符或内存不足 |
+| `warning` | `shadowsocks: failed to accept connection: Too many open files, retrying in 1 s` | 文件描述符不足 |
+| `warning` | `shadowsocks: failed to create TCP socket: Too many open files` | 文件描述符不足 |
+| `warning` | `shadowsocks: failed to create DNS socket: Too many open files` | 文件描述符不足 |
+| `warning` | `shadowsocks: failed to watch descriptor: No space left on device` | epoll 监视数量达到上限 |
+| `warning` | `shadowsocks: /etc/resolv.conf: invalid nameserver address 'localhost', ignoring` | `/etc/resolv.conf` 中的地址无效 |
+| `warning` | `shadowsocks: failed to declare origin: Operation not permitted` | 内核拒绝了流量来源信息，相应流量未发送 |
+| `warning` | `shadowsocks: failed to look up neighbour: No buffer space available` | 无法获取设备的 MAC 地址，改用 IP 地址识别 |
+| `warning` | `shadowsocks: failed to set socket option 6/1: Invalid argument` | 内核不支持该套接字选项 |
+
+## 停止
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `info` | `received SIGTERM, shutting down, programs still attached` | 重启服务或关机。内核程序继续运行 |
+| `info` | `received SIGINT, shutting down` | 停止服务 |
+| `info` | `load: detached 28 links` | 内核程序已卸载 |
+| `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: failed to set to 0: Permission denied` | 无法还原系统设置 |
