@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include <inttypes.h>
 #include <stdio.h>
 #include <syslog.h>
 #include "refusal.h"
@@ -22,7 +21,7 @@ const char *refusal_str(struct refusal why, char text[REFUSAL_TEXT])
 {
 	if (!why.by)
 		return refusals[why.reason].text;
-	snprintf(text, REFUSAL_TEXT, "%s by %" PRIu64 " s",
-		 refusals[why.reason].text, why.by);
+	snprintf(text, REFUSAL_TEXT, "%s by %llu s", refusals[why.reason].text,
+		 (unsigned long long)why.by);
 	return text;
 }

@@ -21,6 +21,7 @@ struct timer {
 	struct timer *prev, *next;
 	int64_t at;
 };
+
 struct timers {
 	struct timer *first, *last;
 	int64_t ms;
@@ -43,6 +44,7 @@ struct garbage {
 	struct garbage *next;
 	void *p;
 };
+
 void loop_free(struct garbage *g, void *p);
 
 /* Milliseconds, as of the last time something happened. */

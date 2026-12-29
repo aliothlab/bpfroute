@@ -52,7 +52,8 @@ static void compress(uint32_t words[8], const uint8_t block[BLAKE3_BLOCK],
 		m[i] = le32toh(m[i]);
 	memcpy(s, words, 32);
 	memcpy(s + 8, iv, 16);
-	s[12] = s[13] = 0; /* the number of the chunk */
+	s[12] = 0; /* the number of the chunk */
+	s[13] = 0;
 	s[14] = n;
 	s[15] = flags | CHUNK_START | CHUNK_END | ROOT;
 	for (round = 0; round < 7; round++) {

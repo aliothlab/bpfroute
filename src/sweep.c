@@ -229,8 +229,10 @@ static void find_silent(struct pass *p)
 	for (at = 0; at < p->nsilences; at += n) {
 		n = p->nsilences - at < SILENCE_MAX ? p->nsilences - at :
 						      SILENCE_MAX;
-		run.data_in = run.data_out = &p->silences[at];
-		run.data_size_in = run.data_size_out = n * sizeof(*p->silences);
+		run.data_out = &p->silences[at];
+		run.data_in = run.data_out;
+		run.data_size_out = n * sizeof(*p->silences);
+		run.data_size_in = run.data_size_out;
 		err = bpf_prog_test_run_opts(silence, &run) ? errno :
 		      run.retval != n			    ? EIO :
 							      0;

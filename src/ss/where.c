@@ -123,10 +123,11 @@ static void lookup_failed(struct place *p, enum dns_error why)
 static bool choose(const struct found *f, int kind, struct in6_addr *a)
 {
 	const struct in6_addr *first = NULL;
+	bool want_v4 = kind != V6;
 	int i;
 
 	for (i = 0; i < f->n; i++) {
-		if (!IN6_IS_ADDR_V4MAPPED(&f->addrs[i]) != (kind == V6) ||
+		if (IN6_IS_ADDR_V4MAPPED(&f->addrs[i]) != want_v4 ||
 		    net_inside(&f->addrs[i]))
 			continue;
 		if (IN6_ARE_ADDR_EQUAL(&f->addrs[i], a))
@@ -167,7 +168,9 @@ static void answered(void *of, const struct found *f)
 				   "");
 	p->warned = false;
 	p->pause = AGAIN_MIN;
-	p->failing = p->failed = p->next = 0;
+	p->failing = 0;
+	p->failed = 0;
+	p->next = 0;
 	if (left < FRESH_MIN)
 		left = FRESH_MIN;
 	if (left > FRESH_MAX)
@@ -261,7 +264,9 @@ void where_told(struct client *c, const struct in6_addr *addr)
 		p->asks = true;
 		p->warned = false;
 		p->pause = AGAIN_MIN;
-		p->failing = p->failed = p->next = 0;
+		p->failing = 0;
+		p->failed = 0;
+		p->next = 0;
 		ask_soon(p);
 	}
 }

@@ -13,7 +13,7 @@
 #include "bpf/event.h"
 #include "lib/log.h"
 
-#define PORTS (1 << 16)
+#define PORTS 65536
 
 static struct table *build_prefixes(struct conf *c)
 {

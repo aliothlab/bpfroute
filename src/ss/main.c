@@ -98,7 +98,8 @@ int main(int argc, char **argv)
 			check = true;
 			break;
 		case 'p':
-			parent.fd = starter_pidfd = atoi(optarg);
+			starter_pidfd = atoi(optarg);
+			parent.fd = starter_pidfd;
 			break;
 		case 'r':
 			record = atoi(optarg);

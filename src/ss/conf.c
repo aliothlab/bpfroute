@@ -92,7 +92,8 @@ static void address_get(char *s, struct sockaddr_in6 *a)
 		if (inet_pton(AF_INET6, s + 1, &a->sin6_addr) == 1)
 			return;
 	} else if (inet_pton(AF_INET, s, &v4) == 1) {
-		a->sin6_addr.s6_addr[10] = a->sin6_addr.s6_addr[11] = 0xff;
+		a->sin6_addr.s6_addr[10] = 0xff;
+		a->sin6_addr.s6_addr[11] = 0xff;
 		memcpy(a->sin6_addr.s6_addr + 12, &v4, 4);
 		return;
 	}

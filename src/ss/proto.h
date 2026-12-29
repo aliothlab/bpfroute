@@ -107,6 +107,7 @@ struct window {
 	uint64_t next; /* one more than the highest */
 	uint64_t seen[WINDOW / 64 + 1];
 };
+
 bool window_fits(const struct window *w, uint64_t id);
 void window_add(struct window *w, uint64_t id);
 

@@ -729,7 +729,8 @@ static void read_outbound(struct conf_out *o)
 				    o));
 	if (o->shadowsocks) {
 		o->owned = true;
-		o->owner = into->client_uid = user_id(CLIENT_USER);
+		into->client_uid = user_id(CLIENT_USER);
+		o->owner = into->client_uid;
 	}
 	lex_close_block();
 }

@@ -10,7 +10,6 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
-#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -705,13 +704,13 @@ static void refuse_request(struct conn *c, struct refusal why, struct past past)
 
 	if (past.received) {
 		why = REFUSED(SALT_USED);
-		snprintf(more, sizeof(more),
-			 ", first received %" PRIu32 " s ago", past.age_s);
+		snprintf(more, sizeof(more), ", first received %u s ago",
+			 past.age_s);
 	} else if (why.by) {
-		snprintf(more, sizeof(more),
-			 ", salt not received in the last %" PRIu32
-			 " s, %u SYN-ACK retransmissions",
-			 past.age_s, synack_retransmits(c->ss.fd));
+		snprintf(
+			more, sizeof(more),
+			", salt not received in the last %u s, %u SYN-ACK retransmissions",
+			past.age_s, synack_retransmits(c->ss.fd));
 	}
 	refuse_with(c, why, more);
 }
@@ -737,11 +736,11 @@ static void first(struct conn *c)
 		past = history_add(c->request.salt);
 	if (!why.reason)
 		why = remember(c->request.salt);
-	if (why.by || why.reason == REFUSAL_SALT_USED)
+	if (why.by || why.reason == REFUSAL_SALT_USED) {
 		refuse_request(c, why, past);
-	else if (why.reason)
+	} else if (why.reason) {
 		refuse(c, why);
-	else {
+	} else {
 		net_authenticated(c->server, &c->peer, "connection");
 		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
 	}
@@ -961,7 +960,8 @@ void tcp_init(void)
 	history_init();
 	for (i = 0; i < conf.nservers; i++)
 		n += conf.servers[i].nlisten;
-	l = all = calloc(n, sizeof(*l));
+	all = calloc(n, sizeof(*l));
+	l = all;
 	if (!l)
 		die("out of memory");
 	for (i = 0; i < conf.nservers; i++)

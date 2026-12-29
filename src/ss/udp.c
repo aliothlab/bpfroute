@@ -826,7 +826,8 @@ void udp_init(void)
 	timers_add(&spoofs);
 	for (i = 0; i < conf.nservers; i++)
 		n += conf.servers[i].nlisten;
-	l = all = calloc(n, sizeof(*l));
+	all = calloc(n, sizeof(*l));
+	l = all;
 	if (!l)
 		die("out of memory");
 	for (i = 0; i < conf.nservers; i++)

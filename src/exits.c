@@ -1450,7 +1450,8 @@ static void close_sockets(const struct exit_routing *e)
 
 	for (i = 0; i < 4; i++) {
 		req.r.sdiag_family = families[i / 2];
-		req.r.sdiag_protocol = d.protocol = protocols[i % 2];
+		d.protocol = protocols[i % 2];
+		req.r.sdiag_protocol = d.protocol;
 		if (!ask(NETLINK_SOCK_DIAG, &req.h,
 			 &(struct list){ NULL, on_socket, &d }))
 			outbound_log(LOG_WARNING, e->name,

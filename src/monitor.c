@@ -657,7 +657,7 @@ struct past {
 };
 
 #define PAST_MAX 8000
-#define PAST_BYTES (1u << 20)
+#define PAST_BYTES (1024u * 1024)
 #define OUT_BYTES (12u << 20)
 static struct past past[PAST_MAX];
 static int oldest, npast;
@@ -810,7 +810,8 @@ static const char *const words[] = {
 	"\"}}\n\n",
 	"}\n\n",
 };
-_Static_assert(ARRAY_SIZE(words) < ' ', "JSON may have the byte itself");
+
+static_assert(ARRAY_SIZE(words) < ' ', "JSON may have the byte itself");
 
 static size_t word_at(const char *s)
 {

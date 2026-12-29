@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <arpa/inet.h>
 #include <errno.h>
-#include <inttypes.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -44,8 +43,7 @@ void net_authenticated(const struct server *s, const struct sockaddr_in6 *peer,
 	/* one that is not written is said the next time it comes */
 	if (!server_log_ratelimited(
 		    &s->limits->authenticated, LOG_NOTICE, s,
-		    "authenticated %s from %s: address not seen in the last %" PRIu32
-		    " s",
+		    "authenticated %s from %s: address not seen in the last %u s",
 		    what, net_addr_str(peer), past.age_s))
 		history_drop_address();
 }
