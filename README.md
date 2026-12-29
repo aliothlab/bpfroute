@@ -1,41 +1,155 @@
 # bpfroute
 
-分流：按来源、目的地、端口、域名决定每条连接和每次 DNS 查询走哪个出站，决定在内核（BPF）里做。它不解析域名，不改流量的内容。Shadowsocks 2022 的服务端和客户端是它带起的两个没有特权的进程，写进配置才有；别的代理照样可以接。
+bpfroute 是基于 eBPF 的 Linux 透明分流工具，按程序、设备、域名或 IP 为每条连接选择出站：直连、代理、指定网卡或拒绝。规则在内核中匹配，直连流量不经过代理程序。
+
+## 功能
+
+支持 IPv4 和 IPv6 的 TCP、UDP 流量。
+
+### 匹配条件
+
+| 对象 | 条件 |
+| --- | --- |
+| 本机程序 | 用户、用户组、程序名、systemd 单元 |
+| 经本机上网的设备，如热点和容器 | 接口、IP、MAC 地址 |
+| 目的地 | 域名、IP、端口、协议 |
+
+### 出站
+
+| 类型 | 说明 |
+| --- | --- |
+| 直连 | 使用系统路由，或指定网卡，如 WireGuard |
+| 代理 | 使用内置的 Shadowsocks 2022 客户端 |
+| 拒绝 | 立即返回错误 |
+
+### 其他功能
+
+- **DNS 分流**：查询使用同一套规则，由所选出站的 DNS 服务器解析。
+- **Shadowsocks 2022 服务端**：手机等设备连入后，流量同样按规则分流。
+- **监控页面**：在浏览器中实时查看连接及其命中的规则和出站。
+
+## 系统要求
+
+最新的 Arch Linux，目前是 Linux 7.3 和 systemd 263。
+
+Android 版见 [`android` 分支](https://github.com/aliothlab/bpfroute/tree/android/android)。
 
 ## 安装
 
-Arch Linux：包 `bpfroute-git`，PKGBUILD 在 [aliothlab/archrepo](https://github.com/aliothlab/archrepo) 的 `packages/bpfroute-git/`。
-
-从源码：
+添加 [aliothlab 软件仓库](https://github.com/aliothlab/archrepo#using-the-repository)，然后安装：
 
 ```bash
-sudo pacman -S --needed base-devel clang bpf libbpf openssl systemd-libs
+sudo pacman -S bpfroute-git
 ```
 
+或者从源码编译：
+
 ```bash
+sudo pacman -S --needed base-devel git clang bpf libbpf openssl systemd-libs
+git clone https://github.com/aliothlab/bpfroute.git
+cd bpfroute
 make
-```
-
-```bash
-make check
-```
-
-```bash
 sudo make install
 ```
 
-## 配置
+## 快速开始
 
-配置文件是 `/etc/bpfroute/bpfroute.conf`，写法见 [doc/configuration.md](doc/configuration.md)。
+编辑 `/etc/bpfroute/bpfroute.conf`：
 
-## 运行
+```
+# 中国大陆的域名和 IP 直连，其余流量走代理
 
-启动、停止、日志、监测和排错见 [doc/operation.md](doc/operation.md)。
+global {
+	mark {
+		tproxy = 1
+	}
+	rule {
+		priority = 900
+		table    = 100
+	}
+}
 
-## 设计
+outbound {
+	direct {
+		type = direct
+		dns  = 127.0.0.53           # systemd-resolved，或其他 DNS 服务器的地址
+	}
+	proxy {
+		type        = shadowsocks   # 加密方法为 2022-blake3-aes-256-gcm
+		server      = 203.0.113.1   # 服务器的地址和端口
+		server_port = 8443
+		key         = proxy.key     # 密钥文件，绝对路径，或相对于 /etc/bpfroute/ 的路径
+		port        = 34685         # 客户端在本机监听的端口
+		dns         = 1.1.1.1
+	}
+}
 
-[doc/requirements.md](doc/requirements.md) 是需求，[doc/design.md](doc/design.md) 是设计和取舍，[doc/architecture.md](doc/architecture.md) 是分层和加东西的地方，[doc/conventions.md](doc/conventions.md) 是改动这个仓库的规范，[doc/log.md](doc/log.md) 是全部日志，[doc/stat.md](doc/stat.md) 是全部计数，[doc/shadowsocks.md](doc/shadowsocks.md) 是服务端和客户端，[doc/testing.md](doc/testing.md) 是编辑器的设置和测试，[doc/test-plan.md](doc/test-plan.md) 是全部情况和每一步的预期。
+set {
+	ipset private {
+		10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+	}
+	ipset cn {
+		file(cn.ip)       # 每行一个 CIDR；绝对路径，或相对于 /var/lib/bpfroute/ 的路径
+	}
+	domain cn {
+		file(cn.domain)   # 每行一个域名；路径规则同上
+	}
+}
+
+dns {
+	# 让程序直接发送 DNS 查询，绕过 systemd-resolved
+	proc(resolvectl)                              -> pass
+	unix(/run/systemd/resolve/io.systemd.Resolve) -> reject
+	skuid(systemd-resolve)                        -> pass
+	dport(53)                                     -> hijack
+}
+
+# 从上到下匹配，第一条命中的规则生效
+route {
+	skuid(systemd-resolve, systemd-timesync) -> direct
+	daddr(@private)                          -> direct
+	domain(@cn) || daddr(@cn)                -> direct
+	final                                    -> proxy
+}
+```
+
+创建密钥文件，内容为服务器的密码：
+
+```bash
+sudo install -m 600 /dev/null /etc/bpfroute/proxy.key
+sudoedit /etc/bpfroute/proxy.key
+```
+
+检查配置并启动：
+
+```bash
+sudo bpfroute check && sudo systemctl enable --now bpfroute
+```
+
+## 常用命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `sudo bpfroute check` | 检查配置 |
+| `sudo systemctl restart bpfroute` | 重启服务，应用新配置 |
+| `sudo systemctl stop bpfroute` | 停止服务，所有流量恢复直连 |
+| `sudo bpfroute route 地址` | 查看 IP、域名或 URL 使用的出站，以及当前连接 |
+| `sudo bpfroute stat` | 查看错误统计 |
+| `sudo bpfroute flush` | 清空 DNS 缓存和域名映射 |
+| `journalctl -t bpfroute` | 查看日志 |
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [配置参考](doc/configuration.md) | 全部配置项和规则语法 |
+| [运行与维护](doc/operation.md) | 启动、停止、监控页面、故障排查 |
+| [Shadowsocks 2022](doc/shadowsocks.md) | 内置服务端和客户端的工作方式 |
+| [日志](doc/log.md) | 每条日志的级别和含义 |
+| [错误统计](doc/stat.md) | `bpfroute stat` 各项的含义和常见原因 |
+
+参与开发请先阅读[开发规范](doc/conventions.md)、[架构](doc/architecture.md)、[设计](doc/design.md)和[测试](doc/testing.md)。
 
 ## 许可证
 
-GPL-2.0-or-later，全文见 `LICENSE`。`/usr/lib/bpfroute/shadowsocks` 链接 OpenSSL，它的 Apache-2.0 只和 GPLv3 兼容，所以编译出来的这一个程序按 GPLv3 分发。内嵌的字体是 OFL 1.1，见 `FONT-LICENSES.txt`。
+[GPL-2.0-or-later](LICENSE)。内置 Shadowsocks 程序链接 OpenSSL（Apache-2.0），其二进制文件按 GPLv3 分发。监控页面内嵌的字体使用 [OFL 1.1](FONT-LICENSES.txt)。
