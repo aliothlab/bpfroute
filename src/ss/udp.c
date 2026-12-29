@@ -750,7 +750,7 @@ static bool reconnect(struct session *s)
 	       to_server(s);
 }
 
-void udp_moved(const struct client *c)
+static void on_moved(const struct client *c)
 {
 	struct session *s, *next;
 	int i;
@@ -843,6 +843,7 @@ void udp_init(void)
 
 	timers_add(&sessions);
 	timers_add(&spoofs);
+	where_notify(on_moved);
 	for (i = 0; i < conf.nservers; i++)
 		n += conf.servers[i].nlisten;
 	all = calloc(n, sizeof(*l));

@@ -41,6 +41,8 @@ struct place {
 	struct waiter *waiting;
 };
 
+static void (*server_moved)(const struct client *c);
+
 static int64_t since_boot(void)
 {
 	struct timespec ts;
@@ -86,7 +88,8 @@ static bool now_at(struct place *p, const struct in6_addr now[KINDS])
 	if (!memcmp(p->known, now, sizeof(p->known)))
 		return false;
 	memcpy(p->known, now, sizeof(p->known));
-	udp_moved(p->client);
+	if (server_moved)
+		server_moved(p->client);
 	return true;
 }
 
@@ -269,6 +272,11 @@ void where_told(struct client *c, const struct in6_addr *addr)
 		p->next = 0;
 		ask_soon(p);
 	}
+}
+
+void where_notify(void (*moved)(const struct client *c))
+{
+	server_moved = moved;
 }
 
 void where_init(void)

@@ -16,6 +16,8 @@ struct waiter {
 };
 
 void where_init(void);
+/* What to call when the server of a client has another address. */
+void where_notify(void (*moved)(const struct client *c));
 /* An address of zeros: it is for the client to ask. */
 void where_told(struct client *c, const struct in6_addr *addr);
 bool where_known(const struct client *c);
