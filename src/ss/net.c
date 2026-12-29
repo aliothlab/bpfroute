@@ -214,13 +214,14 @@ static void helper_run(int ask)
 void helper_start(void)
 {
 	int pair[2];
+	pid_t pid;
 
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
 		die("socketpair: %s", strerror(errno));
-	switch (fork()) {
-	case -1:
+	pid = fork();
+	if (pid < 0)
 		die("fork: %s", strerror(errno));
-	case 0:
+	if (!pid) {
 		close(pair[0]);
 		signal(SIGTERM, SIG_IGN); /* it ends when the other does */
 		signal(SIGINT, SIG_IGN);

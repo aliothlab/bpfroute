@@ -16,6 +16,7 @@
  * With a name there are one to four resolvers, and an address of zeros is one
  * that is to be asked for. outbound: what they are asked through.
  */
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -238,7 +239,7 @@ void conf_read(const char *file)
 		n = strlen(buf);
 		if (n == sizeof(buf) - 1 && buf[n - 1] != '\n')
 			bad("line too long");
-		buf[strcspn(buf, "#")] = 0;
+		*strchrnul(buf, '#') = 0;
 		s = trim(buf);
 		if (!*s)
 			continue;

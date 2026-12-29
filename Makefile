@@ -8,13 +8,16 @@ LDFLAGS ?= -Wl,-z,relro,-z,now
 
 # gcc and clang differ in what they take for the default
 STD = -std=gnu23
-# the last two lines are what scripts/Makefile.warn of the kernel has as well,
-# with W=1; not -Wmissing-format-attribute, for the callback type of libbpf has
-# no such attribute
-WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
-       -Wold-style-definition -Wundef -Wvla \
+# scripts/Makefile.warn of the kernel with W=1, and tools/scripts/Makefile.include
+# for what runs in user space; make check-style has the installed kernel say which
+# ones these are. -Wformat=2, -Wvla and -Wswitch-enum are more than it asks for.
+WARN = -Wall -Wextra -Wformat=2 -Wformat-signedness -Wundef -Wvla \
        -Wcast-function-type -Wdate-time -Wenum-conversion \
-       -Wimplicit-fallthrough -Wunused-const-variable
+       -Wimplicit-fallthrough -Wunused-const-variable -Wmissing-include-dirs \
+       -Wbad-function-cast -Wdeclaration-after-statement -Winit-self \
+       -Wmissing-declarations -Wmissing-prototypes -Wnested-externs \
+       -Wold-style-definition -Wpacked -Wredundant-decls -Wshadow \
+       -Wstrict-prototypes -Wswitch-default -Wswitch-enum -Wwrite-strings
 
 INCLUDE = -iquote src
 ALL_CFLAGS = $(STD) $(INCLUDE) $(CPPFLAGS) $(CFLAGS) $(WARN)

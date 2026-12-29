@@ -661,7 +661,7 @@ static void check_oifname(const struct conf_out *o)
 			o->name);
 	if (into->rule_priority >= RULE_MAIN - 1)
 		lex_fail(
-			"outbound %s: oifname needs a priority below %u, not %u",
+			"outbound %s: oifname needs a priority below %d, not %u",
 			o->name, RULE_MAIN - 1, into->rule_priority);
 	if (o->mark == into->mark_tproxy || o->mark == into->mark_direct ||
 	    o->mark == into->mark_hijack)
@@ -898,7 +898,7 @@ static int value_ahead(const char *file, const char *key,
 		cut = !strchr(text, '\n');
 		if (tail)
 			continue;
-		text[strcspn(text, "#")] = '\0';
+		*strchrnul(text, '#') = '\0';
 		for (s = text, d = spaced; *s; s++) {
 			if (strchr("={}", *s)) {
 				*d++ = ' ';

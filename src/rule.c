@@ -96,7 +96,8 @@ static void add_element(struct set *set, const char *s)
 static void add_file(struct set *set, const char *name)
 {
 	const char *was_path = lex.path;
-	char full[WORD_MAX + sizeof(DATA_DIR)], *text = NULL, *item;
+	char full[WORD_MAX + sizeof(DATA_DIR)], *text = NULL, *rest, *line,
+						*item;
 	size_t size = 0, n = 0;
 	int was_line = lex.line;
 	FILE *f;
@@ -111,9 +112,10 @@ static void add_file(struct set *set, const char *name)
 	while (getline(&text, &size, f) > 0) {
 		lex.line++;
 		conf_note_text(into, text, strlen(text));
-		text[strcspn(text, "#\n")] = '\0';
-		item = text + strspn(text, " \t\r");
-		item[strcspn(item, " \t\r")] = '\0';
+		rest = text;
+		line = strsep(&rest, "#\n");
+		line += strspn(line, " \t\r");
+		item = strsep(&line, " \t\r");
 		if (!*item)
 			continue;
 		add_element(set, item);

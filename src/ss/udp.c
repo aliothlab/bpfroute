@@ -275,10 +275,14 @@ static unsigned int addr_hash(const struct sockaddr_in6 *a)
 }
 
 /* A server finds them by the client's number, a client by the program. */
-static struct session **slot(const struct listener *l, uint64_t id,
-			     const struct sockaddr_in6 *peer)
+static struct session **slot_by_id(uint64_t id)
 {
-	return &slots[(l->server ? id : addr_hash(peer)) % SLOTS];
+	return &slots[id % SLOTS];
+}
+
+static struct session **slot_by_addr(const struct sockaddr_in6 *peer)
+{
+	return &slots[addr_hash(peer) % SLOTS];
 }
 
 static bool same_addr(const struct sockaddr_in6 *a,
@@ -330,7 +334,8 @@ static void session_free(struct session *s)
 
 	/* what is on its way out may be for this socket */
 	out_flush();
-	for (at = slot(s->from, s->in[0].id, &s->peer); *at != s;)
+	at = s->from->server ? slot_by_id(s->in[0].id) : slot_by_addr(&s->peer);
+	while (*at != s)
 		at = &(*at)->chain;
 	*at = s->chain;
 	nsessions--;
@@ -503,7 +508,7 @@ static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
 	why = packet_head(&sv->key, p, n, &k);
 	if (why.reason)
 		return why;
-	at = slot(l, k.session, NULL);
+	at = slot_by_id(k.session);
 	s = session_find(l, &k, at);
 	if (s && !window_fits(&s->in[0].window, k.id))
 		return REFUSED(PACKET_ID);
@@ -752,7 +757,7 @@ static void client_take(struct listener *l, int i)
 {
 	const struct client *c = l->client;
 	const struct sockaddr_in6 *from = &got.from[i];
-	struct session **at = slot(l, 0, from), *s;
+	struct session **at = slot_by_addr(from), *s;
 	size_t len = got.m[i].msg_len;
 	struct target t = {};
 	uint8_t *p;

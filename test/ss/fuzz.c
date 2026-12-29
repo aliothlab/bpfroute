@@ -183,6 +183,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		break;
 	case 5:
 		fuzz_dns(data + 1, size - 1);
+		break;
+	default:
+		break;
 	}
 	return 0;
 }

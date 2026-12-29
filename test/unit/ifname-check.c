@@ -156,7 +156,7 @@ static bool judged(const char *path, const char *said)
 			    strstr(text, want) :
 		   !status)
 		return true;
-	printf("# FAIL %s: status %x %s\n", want ?: "good", status, text);
+	printf("# FAIL %s: status %d %s\n", want ?: "good", status, text);
 	return false;
 }
 

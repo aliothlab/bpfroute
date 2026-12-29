@@ -541,7 +541,7 @@ static const char *own_cgroup_path(void)
 	if (!f || !fgets(line, sizeof(line), f) || strncmp(line, "0::", 3))
 		die("/proc/self/cgroup: no cgroup v2");
 	fclose(f);
-	line[strcspn(line, "\n")] = 0;
+	*strchrnul(line, '\n') = 0;
 	snprintf(path, sizeof(path), CGROUP "%s", line + 3);
 	return path;
 }
@@ -2309,7 +2309,8 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 	if (as_lan) {
 		n = build(f, p);
 		fd = socket(AF_PACKET, SOCK_RAW, 0);
-		if (sendto(fd, f, n, 0, (struct sockaddr *)&ll, sizeof(ll)) < 0)
+		if (fd < 0 ||
+		    sendto(fd, f, n, 0, (struct sockaddr *)&ll, sizeof(ll)) < 0)
 			die("lan1: %s", strerror(errno));
 	} else {
 		from = name_of(p->src, p->sport, &len);
@@ -3142,7 +3143,7 @@ static void hushed_at_once(void)
 		wrong += queries[i].via.ifindex != 0;
 	}
 	check(opts.retval == SILENCE_MAX && !wrong,
-	      "%d at once, every other of use since: %d wrong", opts.retval,
+	      "%u at once, every other of use since: %d wrong", opts.retval,
 	      wrong);
 	forget_flows();
 }

@@ -82,6 +82,8 @@ bool link_attach(struct bpf_program *prog, int how, int target, const char *fmt,
 	case AT_TRACE:
 		link = bpf_program__attach_trace(prog);
 		break;
+	default:
+		break;
 	}
 	ok = link && !bpf_link__pin(link, LINK_DIR "/new") &&
 	     !rename(LINK_DIR "/new", path);

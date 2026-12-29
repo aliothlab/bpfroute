@@ -69,6 +69,9 @@ static enum token sign(void)
 			at++;
 			return T_ARROW;
 		}
+		break;
+	default:
+		break;
 	}
 	at--;
 	return T_WORD;

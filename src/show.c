@@ -540,9 +540,9 @@ void show_route(char *arg)
 	host = c ? c + 1 : host;
 	if (*host == '[') {
 		host++;
-		host[strcspn(host, "]")] = '\0';
+		*strchrnul(host, ']') = '\0';
 	} else if (strchr(host, ':') == strrchr(host, ':')) {
-		host[strcspn(host, ":")] = '\0';
+		*strchrnul(host, ':') = '\0';
 	}
 	if (ip_parse(host, &ip)) {
 		route_address(&ip, 0, 0);

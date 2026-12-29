@@ -207,6 +207,9 @@ static bool arm(struct conn *c)
 			ss |= EPOLLOUT;
 		if (c->open.out.n)
 			plain |= EPOLLOUT;
+		break;
+	default:
+		break;
 	}
 	return watch_set(&c->ss, ss) && watch_set(&c->plain, plain);
 }
@@ -777,6 +780,8 @@ static void ss_ready(struct watch *w, uint32_t events)
 	case CONNECT:
 		connected(c);
 		return;
+	case RESOLVE:
+	case RELAY:
 	default:
 		break;
 	}

@@ -44,7 +44,7 @@
 
 struct role {
 	const char *name;
-	char *title; /* what ps shows, and the name of its user */
+	const char *title; /* what ps shows, and the name of its user */
 	__u32 caps;
 	void (*put)(int fd);
 	int conf; /* in memory, there is no file with the keys together */
@@ -384,7 +384,7 @@ static void __noreturn exec_role(const struct role *r, int self)
 	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
 						    .permitted = r->caps,
 						    .inheritable = r->caps } };
-	char *argv[8] = { r->title, "-c", "-", "-p", "3" };
+	const char *argv[8] = { r->title, "-c", "-", "-p", "3" };
 	const char *stream = getenv("JOURNAL_STREAM");
 	struct rlimit files, none = {};
 	int given = -1, last = 3;
@@ -401,7 +401,7 @@ static void __noreturn exec_role(const struct role *r, int self)
 	if (r->given >= 0) {
 		given = fcntl(r->given, F_DUPFD, 5);
 		last = dup2(given, 4);
-		argv[5] = (char *)r->option;
+		argv[5] = r->option;
 		argv[6] = "4";
 	}
 	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
@@ -425,7 +425,7 @@ static void __noreturn exec_role(const struct role *r, int self)
 		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))
 			die("%s: capability %u: %s", r->name, cap,
 			    strerror(errno));
-	execve(SHADOWSOCKS, argv, envp);
+	execve(SHADOWSOCKS, (char **)argv, envp);
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
 

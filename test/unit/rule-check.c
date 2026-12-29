@@ -20,7 +20,7 @@ static const char *const outs[OUTS] = { "one", "two", "reject" };
 static char text[8192];
 static size_t len;
 
-static void put(const char *fmt, ...)
+static void __printf(1, 2) put(const char *fmt, ...)
 {
 	va_list ap;
 
@@ -144,7 +144,7 @@ static int compare(const char *path, const int leads[1 << CONDITIONS])
 			      "reject" :
 			      c.outs[c.routes[i].out].name;
 		if (strcmp(got, outs[leads[truth]])) {
-			printf("# FAIL with %x: %s, not %s\n", truth, got,
+			printf("# FAIL with %d: %s, not %s\n", truth, got,
 			       outs[leads[truth]]);
 			return 1;
 		}

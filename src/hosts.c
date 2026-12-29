@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@ static bool line_has(char *line, const char *name, struct ip *ip)
 	char *word, *rest;
 	struct ip addr;
 
-	line[strcspn(line, "#")] = '\0';
+	*strchrnul(line, '#') = '\0';
 	word = strtok_r(line, SPACE, &rest);
 	if (!word || !ip_parse(word, &addr))
 		return false;

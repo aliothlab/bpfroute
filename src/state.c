@@ -177,7 +177,7 @@ void state_outlast(void)
 	fclose(f);
 	if (strncmp(own, "0::/", 4))
 		return;
-	own[strcspn(own, "\n")] = '\0';
+	*strchrnul(own, '\n') = '\0';
 	for (;;) {
 		strscpy(cgroup, CGROUP, sizeof(cgroup));
 		if (!others_in(cgroup, own + 4))

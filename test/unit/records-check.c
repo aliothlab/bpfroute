@@ -744,6 +744,8 @@ static void at_random(int steps)
 			reconfigure();
 			restart();
 			break;
+		default:
+			break;
 		}
 		q = &who[random() % ARRAY_SIZE(who)];
 		addr = random() % ADDRESSES;

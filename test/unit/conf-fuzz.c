@@ -153,7 +153,7 @@ int main(int argc, char **argv)
 		} else if (!WIFEXITED(status) || WEXITSTATUS(status) != 1 ||
 			   strncmp(said, "bpfroute: config: ", 18)) {
 			bad++;
-			printf("# FAIL round %d: status %#x: %s\n", i, status,
+			printf("# FAIL round %d: status %d: %s\n", i, status,
 			       said);
 		}
 	}

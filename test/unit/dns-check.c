@@ -123,7 +123,6 @@ static void test_answers(void)
 	m[13] = 12;
 	check("a name that points at itself ends", addresses(m, n, ips) >= 0);
 	n = ends(bytes(12, "\3www\7example\3com", 16));
-	q = n;
 	for (i = 0; i < 200; i++)
 		n = record_at(n, 1, 1, v4, 4);
 	m[2] |= 0x80;

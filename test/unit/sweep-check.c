@@ -25,7 +25,7 @@ static struct {
 	};
 	struct flow flow;
 	bool gone;
-} table[NOTED_MAX];
+} rows[NOTED_MAX];
 static int nentries;
 /* the table that the entries stand in, all others are empty */
 static __u32 filled;
@@ -71,14 +71,14 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 		abort();
 	for (k = 0; k < n; k++) {
 		i = ntohl(query[k].key.saddr.a[1]);
-		if (filled != NOTED_LAN_FLOWS || table[i].gone ||
-		    table[i].flow.noted.state != query[k].state)
+		if (filled != NOTED_LAN_FLOWS || rows[i].gone ||
+		    rows[i].flow.noted.state != query[k].state)
 			abort();
 		judged[i]++;
 		memset(&query[k], 0xff, sizeof(query[k]));
 		query[k].via = (struct neighbour){
 			.ifindex = i & 1 ? 0 : 1,
-			.ip.a[0] = htonl(table[i].flow.noted.source),
+			.ip.a[0] = htonl(rows[i].flow.noted.source),
 		};
 	}
 	opts->retval = n;
@@ -103,10 +103,10 @@ static int fake_run(int fd, struct bpf_test_run_opts *opts)
 	opts->retval = n;
 	for (; n; n--, query++) {
 		i = ntohl(((const struct flow_key *)query->key)->saddr.a[1]);
-		if (query->table != filled || table[i].gone ||
-		    table[i].flow.noted.state != query->state)
+		if (query->table != filled || rows[i].gone ||
+		    rows[i].flow.noted.state != query->state)
 			abort();
-		table[i].gone = true;
+		rows[i].gone = true;
 	}
 	return 0;
 }
@@ -122,13 +122,12 @@ bool entries_each(int fd, size_t key_size, size_t value_size,
 	asked |= 1u << which;
 	if (which != filled)
 		return true;
-	if (key_size > sizeof(table->bytes) ||
-	    value_size < sizeof(struct noted))
+	if (key_size > sizeof(rows->bytes) || value_size < sizeof(struct noted))
 		abort();
 	reading = true;
 	for (i = 0; i < nentries; i++)
-		if (!table[i].gone)
-			each(ctx, table[i].bytes, &table[i].flow);
+		if (!rows[i].gone)
+			each(ctx, rows[i].bytes, &rows[i].flow);
 	reading = false;
 	return true;
 }
@@ -193,7 +192,7 @@ static void report(const char *what)
 
 static void begin(__u32 which)
 {
-	memset(table, 0, nentries * sizeof(table[0]));
+	memset(rows, 0, nentries * sizeof(rows[0]));
 	memset(judged, 0, sizeof(judged));
 	memset(neighbours, 0, sizeof(neighbours));
 	nentries = 0;
@@ -204,11 +203,11 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 {
 	int i = nentries++;
 
-	table[i].key.saddr.a[0] = htonl(LOCAL);
-	table[i].key.saddr.a[1] = htonl(i);
-	table[i].key.proto = proto;
-	table[i].flow.noted.source = source;
-	table[i].flow.noted.state = NOTED_STATE(bits, NOW - idle);
+	rows[i].key.saddr.a[0] = htonl(LOCAL);
+	rows[i].key.saddr.a[1] = htonl(i);
+	rows[i].key.proto = proto;
+	rows[i].flow.noted.source = source;
+	rows[i].flow.noted.state = NOTED_STATE(bits, NOW - idle);
 	return i;
 }
 
@@ -218,7 +217,7 @@ static int left_of(__u64 source)
 	int i, n = 0;
 
 	for (i = 0; i < nentries; i++)
-		n += !table[i].gone && table[i].flow.noted.source == source;
+		n += !rows[i].gone && rows[i].flow.noted.source == source;
 	return n;
 }
 
@@ -259,9 +258,9 @@ static void test_lifetimes(void)
 			    t[i].bits | NOTED_GONE);
 		ahead = add(1, -1, t[i].proto, t[i].bits);
 		sweep(false);
-		check(t[i].what, !table[young].gone && table[old].gone &&
-					 !table[going].gone &&
-					 !table[ahead].gone);
+		check(t[i].what, !rows[young].gone && rows[old].gone &&
+					 !rows[going].gone &&
+					 !rows[ahead].gone);
 	}
 	asked = 0;
 	sweep(false);
@@ -345,12 +344,12 @@ static bool oldest_went(__u64 source)
 	int i;
 
 	for (i = 0; i < nentries; i++) {
-		if (table[i].flow.noted.source != source)
+		if (rows[i].flow.noted.source != source)
 			continue;
-		seen = NOTED_SEEN(table[i].flow.noted.state);
-		if (table[i].gone && seen > newest_gone)
+		seen = NOTED_SEEN(rows[i].flow.noted.state);
+		if (rows[i].gone && seen > newest_gone)
 			newest_gone = seen;
-		if (!table[i].gone && seen < oldest_left)
+		if (!rows[i].gone && seen < oldest_left)
 			oldest_left = seen;
 	}
 	return newest_gone <= oldest_left;
@@ -405,8 +404,8 @@ static void test_full(void)
 		add(nentries, nentries % 100, 17, 0);
 	sweep(true);
 	for (i = 0, asked = 0; i < nentries; i++) {
-		asked += !table[i].gone;
-		foreign &= table[i].gone == (i % 100 > 50) || i % 100 == 49 ||
+		asked += !rows[i].gone;
+		foreign &= rows[i].gone == (i % 100 > 50) || i % 100 == 49 ||
 			   i % 100 == 50;
 	}
 	check("more sources than there is room for: the oldest of all go",
@@ -417,13 +416,13 @@ static void test_full(void)
 		add(5, 60, 17, 0);
 	while (nentries < NOTED_MAX) {
 		i = add(100 + nentries, 1, 17, 0);
-		table[i].key.saddr.a[0] = htonl(LOCAL + 1);
+		rows[i].key.saddr.a[0] = htonl(LOCAL + 1);
 	}
 	sweep(true);
 	check("what proxies send to LAN hosts is of one source, from however many sockets",
 	      left_of(5) == NOTED_MAX / 4);
 	for (i = 0, asked = 0; i < nentries; i++)
-		asked += !table[i].gone;
+		asked += !rows[i].gone;
 	check("and it keeps its half", asked == NOTED_MAX / 2);
 }
 

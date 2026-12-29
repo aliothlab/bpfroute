@@ -970,9 +970,10 @@ static const char *proto_name(int proto, char *buf, size_t n)
 		return "gre";
 	case IPPROTO_UDPLITE:
 		return "udplite";
+	default:
+		snprintf(buf, n, "ip/%d", proto);
+		return buf;
 	}
-	snprintf(buf, n, "ip/%d", proto);
-	return buf;
 }
 
 static void client_close(struct client *c)
@@ -1400,6 +1401,8 @@ static int on_event(void *ctx, void *data, size_t size)
 		break;
 	case EVENT_LISTEN:
 		begin_listening(s);
+		break;
+	default:
 		break;
 	}
 	return 0;

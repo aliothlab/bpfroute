@@ -240,13 +240,13 @@ static void test_header(void)
 
 /* An answer with these records behind the question. */
 static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
-		     const void *records, size_t n, int count)
+		     const void *records, size_t n, int nrecords)
 {
 	qlen -= 11;
 	memcpy(p, q, qlen);
 	p[2] = 0x81;
 	p[3] = 0x80;
-	p[7] = count;
+	p[7] = nrecords;
 	p[11] = 0;
 	memcpy(p + qlen, records, n);
 	return qlen + n;

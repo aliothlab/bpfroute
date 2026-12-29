@@ -326,6 +326,7 @@ void prog_attach_all(void)
 {
 	int cgroup = open(CGROUP, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	int ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	enum bpf_prog_type type;
 	struct bpf_program *prog;
 
 	if (cgroup < 0 || ns < 0)
@@ -346,23 +347,20 @@ void prog_attach_all(void)
 		if (prog == skel->progs.sock_create ||
 		    !bpf_program__autoload(prog))
 			continue;
-		switch (bpf_program__type(prog)) {
-		case BPF_PROG_TYPE_SCHED_CLS:
-		case BPF_PROG_TYPE_TRACING:
-		case BPF_PROG_TYPE_RAW_TRACEPOINT:
-			break;
-		case BPF_PROG_TYPE_SK_LOOKUP:
+		type = bpf_program__type(prog);
+		if (type == BPF_PROG_TYPE_SCHED_CLS ||
+		    type == BPF_PROG_TYPE_TRACING ||
+		    type == BPF_PROG_TYPE_RAW_TRACEPOINT)
+			continue;
+		if (type == BPF_PROG_TYPE_SK_LOOKUP)
 			link_attach(prog, AT_NETNS, ns, "%s",
 				    bpf_program__name(prog));
-			break;
-		case BPF_PROG_TYPE_LSM:
+		else if (type == BPF_PROG_TYPE_LSM)
 			link_attach(prog, AT_LSM, 0, "%s",
 				    bpf_program__name(prog));
-			break;
-		default:
+		else
 			link_attach(prog, AT_CGROUP, cgroup, "%s",
 				    bpf_program__name(prog));
-		}
 	}
 	sockets_find();
 	link_finish();
