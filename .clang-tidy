@@ -1,0 +1,3 @@
+# (void) says that a result is not looked at on purpose: doc/conventions.md
+CheckOptions:
+  bugprone-unused-return-value.AllowCastToVoid: true

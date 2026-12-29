@@ -605,6 +605,16 @@ sudo systemctl stop bpfroute
 
 [doc/requirements.md](doc/requirements.md) 是需求，[doc/design.md](doc/design.md) 是设计和取舍，[doc/architecture.md](doc/architecture.md) 是分层和加东西的地方，[doc/conventions.md](doc/conventions.md) 是改动这个仓库的规范，[doc/log.md](doc/log.md) 是全部日志，[doc/stat.md](doc/stat.md) 是全部计数，[doc/shadowsocks.md](doc/shadowsocks.md) 是服务端和客户端，[doc/test-plan.md](doc/test-plan.md) 是全部情况和每一步的预期。
 
+## 用编辑器打开
+
+编辑器里的 clangd 要知道每个文件怎样编译，还要有从内核程序生成的头文件，这两样都不在仓库里。克隆之后运行一次，新加了文件或者 `make clean` 之后再运行一次：
+
+```bash
+make compile_commands.json
+```
+
+没有它，clangd 会对没有错的代码报错，例如找不到 `bpfroute.skel.h`。内核也是这样，见它的 `scripts/clang-tools/`。
+
 ## 测试
 
 先有 `doc/test-plan.md` 里的表，测试按表里的编号报告，格式是 KTAP。`make check-plan KERNEL_SOURCE=内核源码目录` 检查表和测试一一对应，表里引用的每个内核函数都在源码里，`doc/log.md` 和源码里的日志也一一对应，每一条 `#include` 都是 `doc/architecture.md` 的分层允许的。
@@ -612,6 +622,7 @@ sudo systemctl stop bpfroute
 | | 测什么 | 在哪里跑 |
 | --- | --- | --- |
 | `make check` | 配置语言、地址表、缓存、DNS 报文的解析、日志的格式，包括随机改坏的输入 | 任何机器，不需要 root |
+| `make check-clangd` | 用 clangd 打开 `src/` 和 `test/` 里的每一个 C 文件和头文件，和编辑器一样；有一条报错或警告就不过 | 有 python3 的机器，不需要 root |
 | `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
 | `make check-completion` | 装到一个空目录，在终端里对着每个 shell 按 Tab，看最后运行的是什么 | 装了 bash 和 bash-completion、zsh、fish 的机器，缺哪个跳过哪个；不需要 root |
 | `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |

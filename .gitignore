@@ -1,4 +1,7 @@
 /bpfroute
+/compile_commands.json
+/compile_commands.json.[123]
+/.cache/
 /src/*.o
 /src/*.skel.h
 /src/bpf/*.o

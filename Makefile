@@ -157,6 +157,25 @@ check-shadowsocks-san: shadowsocks-san test/ss/origin.bpf.o
 check-plan:
 	test/plan.py $(KERNEL_SOURCE)
 
+# How each file is compiled, for clangd in an editor, clang-tidy and the like;
+# the generated headers have to be there as well. Again after a file was added.
+COMMANDS = $(CLANG) $(ALL_CFLAGS) -DVERSION='"$(VERSION)"' \
+	   -DSHADOWSOCKS='"$(PREFIX)/lib/bpfroute/shadowsocks"' -fsyntax-only
+
+compile_commands.json: src/bpfroute.skel.h src/not_ready.skel.h \
+		       test/bpf/race.skel.h
+	$(COMMANDS) -MJ $@.1 $(filter-out %.bpf.c test/bpf/prog.c, \
+		$(wildcard src/*.c src/*/*.c test/*/*.c))
+	$(COMMANDS) -MJ $@.2 -Wno-missing-field-initializers test/bpf/prog.c
+	$(CLANG) $(BPF_CFLAGS) -fsyntax-only -MJ $@.3 \
+		$(wildcard src/bpf/*.bpf.c test/*/*.bpf.c)
+	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
+	rm $@.[123]
+
+# needs python3 and clangd
+check-clangd: compile_commands.json
+	test/clangd.py
+
 # needs python3 and chromium
 check-page:
 	test/page/check.py $(CHROMIUM)
@@ -214,10 +233,10 @@ uninstall:
 	      $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/bpfroute.fish
 
 clean:
-	rm -f bpfroute shadowsocks shadowsocks-san test/ss/unit test/ss/fuzz \
+	rm -f compile_commands.json bpfroute shadowsocks shadowsocks-san test/ss/unit test/ss/fuzz \
 	      test/ss/confine test/ss/origin.bpf.o \
 	      src/*.skel.h src/*.o src/bpf/*.o test/bpf/prog test/bpf/*.o \
 	      test/bpf/*.skel.h \
 	      $(UNIT:%=test/unit/%)
 
-.PHONY: all check check-shadowsocks check-shadowsocks-san fuzz-shadowsocks check-plan check-page check-completion check-bpf install uninstall clean
+.PHONY: all check compile_commands.json check-clangd check-shadowsocks check-shadowsocks-san fuzz-shadowsocks check-plan check-page check-completion check-bpf install uninstall clean

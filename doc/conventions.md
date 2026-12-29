@@ -145,6 +145,7 @@
 | --- | --- |
 | 格式 | `git clang-format`，用仓库里的 `.clang-format` |
 | 编译没有警告 | `make` |
+| 编辑器里没有报错和警告，没有多余的 `#include` | `make check-clangd` |
 | 内存和未定义行为 | `make clean check SANITIZE=address,undefined` |
 | 分层、配置项、日志、计数、测试编号 | `make check-plan` |
 | 内核里的程序装得上 | `make check-bpf` |
