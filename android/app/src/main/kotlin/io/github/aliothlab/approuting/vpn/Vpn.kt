@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -108,7 +109,14 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			now.update { it.copy(net = true) }
 		}
 
+		override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = tell(network, properties)
+
 		override fun onLost(network: Network) = now.update { it.copy(net = false) }
+	}
+
+	private fun tell(network: Network?, properties: LinkProperties?) {
+		val cellular = connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+		check(engine.setLinks(properties?.links(cellular).orEmpty().joinToString(" "))) { "links" }
 	}
 
 	/** The system does not say when it begins or ceases to block what is outside the VPN, but it then makes the VPN's network anew. */
@@ -213,6 +221,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		val new = plan.shape(context.packageName to Process.myUid())
 		if (new == shape) return true
 		val online = shape?.let { now.value.net } ?: (connectivity.activeNetwork != null)
+		if (shape == null) connectivity.activeNetwork.let { tell(it, connectivity.getLinkProperties(it)) }
 		// The one before goes on until this one is there.
 		val tun = service.establish(new) ?: return false
 		check(engine.start(tun.detachFd())) { "interface" }

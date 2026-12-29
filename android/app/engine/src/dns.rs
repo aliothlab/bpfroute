@@ -124,7 +124,7 @@ impl Dns {
 			}
 		}
 		// A server may not take UDP at all.
-		let mut s = engine.note(server.connect(world.network, world.remote).await)?;
+		let mut s = engine.note(server.connect(world.network, &world.links, world.remote).await)?;
 		let answer = async {
 			s.write_all(&message::framed(q)).await?;
 			let mut m = vec![0; s.read_u16().await? as usize];

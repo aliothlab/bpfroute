@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.net.InetAddresses
+import android.net.IpPrefix
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Kind
@@ -24,6 +26,8 @@ import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.data.Su
 import io.github.aliothlab.approuting.vpn.Known
 import io.github.aliothlab.approuting.vpn.Place
+import io.github.aliothlab.approuting.vpn.Way
+import io.github.aliothlab.approuting.vpn.links
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -260,6 +264,18 @@ class DataTest {
 	}
 
 	@Test
+	fun `the network says what else is local in it`() {
+		fun ip(text: String) = InetAddresses.parseNumericAddress(text)
+		fun net(text: String) = IpPrefix(ip(text.substringBefore('/')), text.substringAfter('/').toInt())
+		val own = mapOf(ip("198.51.100.7") to 24, ip("2001:db8:1::7") to 64)
+		val ways = listOf(Way(net("0.0.0.0/0"), true), Way(net("::/0"), true), Way(net("2001:db8:2::/64"), false), Way(net("2001:db8:3::/64"), true), Way(net("2001:db8::/46"), true))
+		assertEquals(setOf("198.51.100.0/24", "2001:db8:1::/64", "2001:db8:2::/64", "2001:db8::/46", "100.64.0.0/10").map(::net).toSet(), links(own, ways, cellular = false))
+		assertEquals(emptySet<IpPrefix>(), links(own, ways, cellular = true))
+		// A default route is in no way local, even without a router.
+		assertEquals(setOf(net("100.64.0.0/10")), links(emptyMap(), listOf(Way(net("::/0"), false)), cellular = false))
+	}
+
+	@Test
 	fun `an app is remembered when the system no longer shows it`() {
 		val context = RuntimeEnvironment.getApplication()
 		val prefs = context.getSharedPreferences("known", Context.MODE_PRIVATE)
@@ -292,6 +308,7 @@ class DataTest {
 		assertNull(known().find("moved"))
 		assertEquals(Place(10_100), known().find("other"))
 	}
+
 
 	private fun store(scope: CoroutineScope, fake: FakeModule) =
 		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
@@ -339,6 +356,8 @@ class DataTest {
 		assertEquals(Problem.OTHER, store.setRoutes(old.copy(default = Route.DIRECT)))
 		assertEquals(old, store.routes)
 	}
+
+
 
 	private companion object {
 		val NO_SU = Su({ throw IOException() }, File("/nowhere"), listOf("/nonexistent/su", "-c"))

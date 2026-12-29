@@ -76,7 +76,7 @@ class Tunnel : VpnService() {
 		const val RESOLVER = "198.18.0.2"
 		const val ADDRESS6 = "fd4c:1f0e:7a92::1"
 
-		/** As `in_lan()` in `policy.rs`. */
+		/** What is always local, as in `local()` in `policy.rs`. The rest changes with the network: [links]. */
 		val LOCAL = listOf(
 			"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
 			"fc00::/7", "fe80::/10", "ff00::/8",

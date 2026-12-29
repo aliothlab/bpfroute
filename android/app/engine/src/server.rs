@@ -2,7 +2,7 @@
 //! The Shadowsocks 2022 server: how it is reached, and whether it answers.
 
 use crate::journal::Health;
-use crate::policy::in_lan;
+use crate::policy::Links;
 use crate::stream::Stream;
 use resolver::lookup::ROOTS;
 use resolver::{Via, look_up};
@@ -104,7 +104,7 @@ impl Server {
 		Lookup { until: clock() + ttl as u64, addresses }
 	}
 
-	async fn dial(&self, network: u64) -> Result<TcpStream, Health> {
+	async fn dial(&self, network: u64, links: &Links) -> Result<TcpStream, Health> {
 		let all = self.addresses(network).await?;
 		for (i, a) in all.iter().enumerate() {
 			let patience = if i + 1 < all.len() { CONNECT } else { CONNECT_LAST };
@@ -121,20 +121,20 @@ impl Server {
 		}
 		// the name may stand for another address by now
 		*self.known.lock().unwrap() = None;
-		Err(if all.iter().any(|a| in_lan(a.ip())) { Health::Local } else { Health::Unreachable })
+		Err(if all.iter().any(|a| links.local(a.ip())) { Health::Local } else { Health::Unreachable })
 	}
 
 	/// Nothing is sent to `target` before something is written.
-	pub async fn connect(&self, network: u64, target: impl Into<Address>) -> Result<Stream, Health> {
-		let s = self.dial(network).await?;
+	pub async fn connect(&self, network: u64, links: &Links, target: impl Into<Address>) -> Result<Stream, Health> {
+		let s = self.dial(network, links).await?;
 		Ok(Stream::new(self.context.clone(), s, &self.config, target.into()))
 	}
 
 	/// One real request. How many milliseconds it took to connect and to get an answer.
-	pub async fn trial(&self, network: u64) -> Result<u32, Health> {
+	pub async fn trial(&self, network: u64, links: &Links) -> Result<u32, Health> {
 		self.addresses(network).await?;
 		let began = Instant::now();
-		let mut s = self.connect(network, (HOST.to_string(), 80)).await?;
+		let mut s = self.connect(network, links, (HOST.to_string(), 80)).await?;
 		let mut first = [0; 1];
 		let answer = async {
 			s.write_all(REQUEST.as_bytes()).await?;

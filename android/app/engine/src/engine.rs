@@ -4,7 +4,7 @@
 use crate::dns::Dns;
 use crate::journal::{Health, Journal, Protocol, Why};
 use crate::packet::{self, Head, Kind, Parts};
-use crate::policy::{Policy, Route, Verdict};
+use crate::policy::{Links, Policy, Route, Verdict};
 use crate::server::Server;
 use crate::{tcp, udp};
 use bytes::{Bytes, BytesMut};
@@ -47,6 +47,7 @@ pub struct World {
 	pub remote: SocketAddr,
 	/// Goes up when the phone changes to another network.
 	pub network: u64,
+	pub links: Arc<Links>,
 }
 
 pub struct Engine {
@@ -94,7 +95,7 @@ impl Engine {
 		Arc::new(Engine {
 			host,
 			journal: Journal::new(),
-			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: 0 }),
+			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: 0, links: Arc::default() }),
 			dns: Dns::default(),
 			running: Mutex::default(),
 		})
@@ -140,6 +141,10 @@ impl Engine {
 		self.dns.forget();
 	}
 
+	pub fn set_links(&self, links: Links) {
+		self.world.send_modify(|w| w.links = Arc::new(links));
+	}
+
 	pub fn network_changed(&self) {
 		self.world.send_modify(|w| w.network += 1);
 		self.dns.forget();
@@ -170,7 +175,7 @@ impl Engine {
 		tokio::spawn(async move {
 			let world = engine.world.borrow().clone();
 			let Some(server) = world.server else { return };
-			let result = server.trial(world.network).await;
+			let result = server.trial(world.network, &world.links).await;
 			let now = engine.world.borrow().clone();
 			if now.network != world.network || !now.server.is_some_and(|s| Arc::ptr_eq(&s, &server)) {
 				return;

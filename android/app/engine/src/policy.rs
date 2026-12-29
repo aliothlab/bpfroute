@@ -41,13 +41,34 @@ fn on_link(ip: IpAddr) -> bool {
 	}
 }
 
-/// In the network that the phone is in: RFC 1918 and RFC 4193 besides [`on_link`].
-pub fn in_lan(ip: IpAddr) -> bool {
-	on_link(ip)
-		|| match ip {
-			IpAddr::V4(a) => a.is_private(),
-			IpAddr::V6(a) => a.is_unique_local(),
-		}
+/// What else belongs to the network that the phone is in now, by the first bits of the address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Links(Vec<(IpAddr, u8)>);
+
+impl Links {
+	/// `address/length`, with spaces in between.
+	pub fn parse(text: &str) -> Option<Links> {
+		let one = |t: &str| {
+			let (ip, len) = t.split_once('/')?;
+			let (ip, len) = (ip.parse::<IpAddr>().ok()?, len.parse::<u8>().ok()?);
+			(len <= if ip.is_ipv4() { 32 } else { 128 }).then_some((ip, len))
+		};
+		text.split_whitespace().map(one).collect::<Option<_>>().map(Links)
+	}
+
+	/// Whether it is in the local network, as Android has it: RFC 1918 and RFC 4193 besides
+	/// [`on_link`] wherever the phone is, and these.
+	pub fn local(&self, ip: IpAddr) -> bool {
+		on_link(ip)
+			|| match ip {
+				IpAddr::V4(a) => a.is_private(),
+				IpAddr::V6(a) => a.is_unique_local(),
+			} || self.0.iter().any(|&(net, len)| match (ip, net) {
+			(IpAddr::V4(a), IpAddr::V4(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
+			(IpAddr::V6(a), IpAddr::V6(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
+			_ => false,
+		})
+	}
 }
 
 /// A route, and the number of the rule that it comes from.
@@ -59,13 +80,13 @@ pub struct Verdict {
 
 impl Verdict {
 	/// Why it does not get through although its route would let it.
-	pub fn bars(self, dst: IpAddr) -> Option<Why> {
+	pub fn bars(self, dst: IpAddr, links: &Links) -> Option<Why> {
 		match self.route {
 			Route::Reject => None,
 			// no server can hand it to those next to the phone
 			Route::Proxy => on_link(dst).then_some(Why::Link),
 			// Android asks the user which apps may connect to the local network. This one must not do it for them.
-			Route::Direct => in_lan(dst).then_some(Why::Lan),
+			Route::Direct => links.local(dst).then_some(Why::Lan),
 		}
 	}
 }
@@ -119,15 +140,25 @@ mod tests {
 
 	#[test]
 	fn the_local_network_is_for_who_may_go_there() {
-		let why = |route, ip: &str| Verdict { route, rule: None }.bars(ip.parse().unwrap());
+		let links = Links::parse("100.64.0.0/10 2001:db8:1::/64").unwrap();
+		let bars = |route, ip: &str, links: &Links| Verdict { route, rule: None }.bars(ip.parse().unwrap(), links);
+		let why = |route, ip: &str| bars(route, ip, &links);
 		for ip in ["224.0.0.251", "239.255.255.250", "255.255.255.255", "169.254.1.1", "ff02::fb", "ff05::c", "fe80::1"] {
 			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [Some(Why::Link), Some(Why::Lan), None], "{ip}");
 		}
 		for ip in ["10.0.0.1", "172.31.0.1", "192.168.1.1", "fd00::1"] {
 			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
 		}
-		for ip in ["203.0.113.1", "172.32.0.1", "100.64.0.1", "2001:db8::1"] {
+		for ip in ["203.0.113.1", "172.32.0.1", "100.128.0.1", "2001:db8:2::1", "::100.64.0.1"] {
 			assert_eq!([Route::Proxy, Route::Direct].map(|r| why(r, ip)), [None, None], "{ip}");
+		}
+		// what belongs to one network does not to another
+		for ip in ["100.64.0.1", "100.127.255.255", "2001:db8:1::9"] {
+			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
+			assert_eq!(bars(Route::Direct, ip, &Links::default()), None, "{ip}");
+		}
+		for wrong in ["10.0.0.0", "10.0.0.0/33", "x/8", "2001:db8::/129"] {
+			assert_eq!(Links::parse(wrong), None, "{wrong}");
 		}
 	}
 

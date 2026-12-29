@@ -105,7 +105,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						unknown = Some(Instant::now() + REPEAT);
 						continue;
 					}
-					let why = verdict.bars(head.dst.ip());
+					let why = verdict.bars(head.dst.ip(), &world.links);
 					if verdict.route == Route::Reject || why.is_some() {
 						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, why, world.policy.generation);
 						tun.refuse(&head, &p);

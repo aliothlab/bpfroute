@@ -39,6 +39,9 @@ interface Engine {
 
 	fun stop()
 
+	/** What else is in the local network now: `address/length`, with spaces in between. */
+	fun setLinks(text: String): Boolean
+
 	/** The phone is in another network. */
 	fun moved()
 
@@ -71,6 +74,8 @@ object Native : Engine {
 	external override fun start(fd: Int): Boolean
 
 	external override fun stop()
+
+	external override fun setLinks(text: String): Boolean
 
 	external override fun moved()
 

@@ -7,7 +7,7 @@
 //! apps. An app is known by the port that it sends from.
 
 use engine::engine::{Engine, Host, RESOLVER};
-use engine::policy::Policy;
+use engine::policy::{Links, Policy};
 use engine::server::Server;
 use resolver::Via;
 use serde_json::Value;
@@ -760,6 +760,16 @@ fn the_local_network_goes_by_the_route_of_the_app(t: &Test) {
 	let said = |refused: Vec<Value>| refused.iter().map(|r| (r["uid"].as_i64().unwrap() as u16 - 10000, r["out"].as_i64().unwrap(), r["why"].clone())).collect::<Vec<_>>();
 	assert_eq!(said(t.refused()), [(DIRECT, 0, "lan".into()), (DIRECT, 0, "lan".into()), (BLOCKED, 254, Value::Null), (BLOCKED, 254, Value::Null)]);
 	t.engine.journal.clear();
+	// what else is in the network that the phone is in
+	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"it is not");
+	t.engine.set_links(Links::parse("203.0.113.0/29 2001:db8::/64").unwrap());
+	for ip in *FAMILIES {
+		assert_eq!(tcp(DIRECT, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	}
+	assert_eq!(said(t.refused()), vec![(DIRECT, 0, "lan".into()); FAMILIES.len()]);
+	t.engine.set_links(Links::default());
+	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"nor any more");
+	t.engine.journal.clear();
 	// nobody answers what is for several
 	let groups: &[_] = if FAMILIES.len() > 1 { &["239.255.255.250", "169.254.7.7", "ff05::c"] } else { &["239.255.255.250", "169.254.7.7"] };
 	for ip in groups {
@@ -938,7 +948,7 @@ fn quic_without_an_answer(t: &Test) {
 fn the_trial_tells_what_is_wrong(t: &Test) {
 	let trial = |host: &str, port, key| {
 		let s = Server::new(host, port, key, Via::default()).unwrap();
-		let trial = t.runtime.spawn(async move { s.trial(0).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
+		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
 	assert_eq!(trial("127.0.0.1", SERVER, KEY), Ok(()));
@@ -950,7 +960,7 @@ fn the_trial_tells_what_is_wrong(t: &Test) {
 fn the_user_may_choose_who_knows_the_server(t: &Test) {
 	let trial = |resolver: &str, name| {
 		let s = Server::new(name, SERVER, KEY, Via { resolvers: vec![resolver.parse().unwrap()], bootstrap: None }).unwrap();
-		let trial = t.runtime.spawn(async move { s.trial(0).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
+		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
 	assert_eq!(trial("203.0.113.10", "vpn.example.com"), Ok(()));

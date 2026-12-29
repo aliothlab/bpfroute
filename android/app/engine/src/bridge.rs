@@ -3,7 +3,7 @@
 
 use crate::engine::{Engine, Host};
 use crate::journal::Health;
-use crate::policy::Policy;
+use crate::policy::{Links, Policy};
 use crate::server::Server;
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JObject, JString, JValue};
@@ -175,7 +175,7 @@ pub fn set_remote_dns<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, address: JStr
 pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jstring {
 	env.with_env(|env| -> jni::errors::Result<jstring> {
 		let line = match server(env, &host, port, &key, &dns, &bootstrap)? {
-			Some(server) => trial_line(engine().0.block_on(server.trial(0))),
+			Some(server) => trial_line(engine().0.block_on(server.trial(0, &engine().1.world.borrow().links.clone()))),
 			None => json!({"t": "error", "code": "syntax"}),
 		};
 		Ok(env.new_string(line.to_string())?.into_raw())
@@ -206,6 +206,16 @@ pub fn start<'l>(_: EnvUnowned<'l>, _: JObject<'l>, fd: jint) -> jboolean {
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn stop<'l>(_: EnvUnowned<'l>, _: JObject<'l>) {
 	engine().1.stop();
+}
+
+/// What else is in the local network now: `address/length`, with spaces in between.
+#[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
+pub fn set_links<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>) -> jboolean {
+	env.with_env(|env| -> jni::errors::Result<jboolean> {
+		let links = Links::parse(&text.try_to_string(env)?);
+		Ok(links.map(|l| engine().1.set_links(l)).is_some())
+	})
+	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// The phone is in another network.
