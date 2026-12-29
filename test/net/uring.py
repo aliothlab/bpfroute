@@ -1,4 +1,5 @@
-"""Sockets made, connected and written to by io_uring alone, without the system calls for it."""
+"""Create, connect and use sockets only through io_uring, without the
+corresponding system calls."""
 import ctypes, errno, mmap, os, signal, socket, struct, sys
 
 ENTER, SETUP = 426, 425
@@ -19,7 +20,8 @@ def sockaddr(dst, port):
 
 
 class Ring:
-    """One request at a time: by the caller itself, by a worker (IOSQE_ASYNC), or by the thread that polls the ring."""
+    """Submits one request at a time, executed by the caller, by a worker
+    (IOSQE_ASYNC) or by the SQPOLL thread."""
 
     def __init__(self, mode):
         flags, self.each = MODES[mode]
@@ -35,13 +37,14 @@ class Ring:
         self.sqes = mmap.mmap(self.fd, f[0] * 64, flags=mmap.MAP_SHARED | mmap.MAP_POPULATE, offset=0x10000000)
 
     def word(self, offset):
-        """One that the kernel reads and writes meanwhile: in one piece, while struct.pack_into() writes zeros first."""
+        """A word shared with the kernel. Accessed in one piece, as
+        struct.pack_into() writes zeros first."""
         return ctypes.c_uint32.from_buffer(self.ring, offset)
 
     def at(self, offset): return self.word(offset).value
 
     def result(self):
-        """The next completion."""
+        """Wait for the next completion."""
         head = self.at(self.cq[0])
         while head == self.at(self.cq[1]):
             if libc.syscall(ENTER, self.fd, 0, 1, 1, None, 0) < 0:
@@ -51,7 +54,8 @@ class Ring:
         return res, flags
 
     def do(self, op, fd, addr=None, length=0, off=0, tail=0):
-        """Its result, or the error as an exception. `addr` is kept until then."""
+        """Submit a request and return its result, raise an exception on error.
+        Keeps a reference to `addr` meanwhile."""
         where = ctypes.addressof(addr) if addr is not None else 0
         at = self.at(self.sq[1]); i = at & self.at(self.sq[2])
         struct.pack_into("=BBHiQQIIQHHIQQ", self.sqes, i * 64, op, self.each, 0, fd, off, where, length, 0, 1, 0, 0, tail, 0, 0)
@@ -76,7 +80,7 @@ class Ring:
     def send(self, s, data): return self.do(SEND, s.fileno(), ctypes.create_string_buffer(data, len(data)), len(data))
 
     def send_to(self, s, data, dst, port, op):
-        """A datagram with its destination: SENDMSG, SEND, SEND_ZC."""
+        """Send a datagram to an address with SENDMSG, SEND or SEND_ZC."""
         to = sockaddr(dst, port); name = ctypes.create_string_buffer(to, len(to)); body = ctypes.create_string_buffer(data, len(data))
         if op == SENDMSG:
             vec = ctypes.create_string_buffer(struct.pack("=QQ", ctypes.addressof(body), len(data)), 16)
@@ -104,7 +108,7 @@ def tcp(mode, dst, port):
 
 
 def udp(mode, dst, port):
-    """Connected."""
+    """Use a connected UDP socket."""
     try:
         r = Ring(mode); s = r.socket(family(dst), socket.SOCK_DGRAM); r.connect(s, dst, port); r.send(s, b"q")
         return r.receive(s).decode()
@@ -113,7 +117,7 @@ def udp(mode, dst, port):
 
 
 def udp_to(mode, dst, port, op, data=b"q"):
-    """Not connected: each datagram says where it goes. The answer, and who it is from."""
+    """Use an unconnected UDP socket. Returns the response and its source."""
     try:
         r = Ring(mode); s = r.socket(family(dst), socket.SOCK_DGRAM); r.send_to(s, data, dst, port, op)
         s.settimeout(6); got, peer = s.recvfrom(1500)

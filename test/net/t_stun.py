@@ -1,4 +1,4 @@
-"""WebRTC: a flow of UDP whose first datagram is STUN has rules of its own, proto(stun)."""
+"""WebRTC: proto(stun) matches UDP flows whose first datagram is STUN."""
 import contextlib
 
 from lib import *
@@ -12,7 +12,7 @@ ABOVE = "\tdomain(@cn)                -> direct\n"
 BLOCK = "\tdomain(@cn) || daddr(@cn) {\n\t\tproto(stun) -> reject\n\t\tfinal       -> direct\n\t}\n"
 REQUEST, SUCCESS = 0x0001, 0x0101
 OTHER = b"\x80\x6f\0\1" + bytes(24)      # RTP
-CN_NAME = "shared.example.com"          # put into @cn here; its address is a foreign one
+CN_NAME = "shared.example.com"          # added to @cn, although its address is a foreign one
 SENDERS = ("host", HOST_DEFAULT), ("c1", C1), ("hotspot", G)
 REFUSED = {None: "ERR EPERM", "c1": "ERR ECONNREFUSED", "g": "ERR ECONNREFUSED"}
 
@@ -23,8 +23,9 @@ def message(kind=REQUEST, size=28):
 
 @contextlib.contextmanager
 def with_rules(*lines, below="", hotspot=False, instead=False):
-    """These lines above `domain(@cn) -> direct` or instead of it, those of below under it; CN_NAME is in @cn. The hotspot is like
-    this host."""
+    """Insert these lines above `domain(@cn) -> direct` or replace it, and add
+    those of below after it. CN_NAME is in @cn. Without hotspot, the hotspot
+    follows the same rules as this host."""
     def change(text):
         assert text.count(ABOVE) == 1 and text.count("file(cn.domain)") == 1
         text = text.replace(ABOVE, "".join(lines) + ("" if instead else ABOVE) + below).replace("file(cn.domain)", f"file(cn.domain) {CN_NAME}")
@@ -39,7 +40,7 @@ def with_rules(*lines, below="", hotspot=False, instead=False):
 
 
 def ask(dst, port, data):
-    """One datagram from a socket that is connected, and what comes back."""
+    """Send a datagram on a connected socket and return the response."""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
     try:
         s.connect((dst, port)); s.send(data); return s.recv(300).decode()
@@ -48,7 +49,7 @@ def ask(dst, port, data):
 
 
 def in_turn(port, steps):
-    """One socket that is not connected: the datagrams for these addresses, one after another."""
+    """Send datagrams to these addresses in turn on an unconnected socket."""
     s = socket.socket(fam(steps[0][0]), socket.SOCK_DGRAM); s.settimeout(T); out = []
     for dst, data in steps:
         try:
@@ -62,7 +63,7 @@ held = {}
 
 
 def go_on(key, dst, port, data):
-    """The next datagram of a socket that a Process keeps."""
+    """Send the next datagram on a socket held by a Process."""
     s = held.get(key)
     try:
         if not s:
@@ -131,7 +132,8 @@ def mapped(dst, data):
 
 
 def called_by(port, first, peer, w):
-    """What a program does that a peer calls: it has tried to call that peer itself before, or not; it answers with STUN too."""
+    """A program receives a call from a peer, optionally after sending to that
+    peer itself, and responds with STUN."""
     s = socket.socket(fam(peer), socket.SOCK_DGRAM); s.settimeout(T); s.bind(("", port)); out = []
     try:
         if first:
@@ -147,7 +149,7 @@ def called_by(port, first, peer, w):
 
 
 def calls(own, dst, port):
-    """The peer: from an address of its own; what comes back."""
+    """Call from one of the peer's addresses and return the response."""
     s = socket.socket(fam(own), socket.SOCK_DGRAM); s.settimeout(2)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     try:
@@ -158,7 +160,8 @@ def calls(own, dst, port):
 
 
 def everywhere():
-    """from everybody to every kind of place, STUN and what is not"""
+    """STUN and other datagrams from every source to every kind of destination
+    """
     for who, src in SENDERS:
         sh(rig.flush); learn(src, CN_NAME)
         for v in (4, 6):
@@ -172,7 +175,8 @@ def everywhere():
 
 
 def ruled(cases):
-    """what the monitor says of a flow: (who, src, dst, datagram, outbound, rule)"""
+    """check the flows reported by the monitor: (who, src, dst, datagram,
+    outbound, rule)"""
     st = Stream(); hello = next((e for e in st.read(1.5) if e["t"] == "hello"), {}); outs = {int(i): o["name"] for i, o in hello.get("outs", {}).items()}
     for who, src, dst, data, out, rule in cases:
         at(src, ask, dst, 80, data); rows = st.read(1)
@@ -212,7 +216,7 @@ def tests_stun():
                 rig.world.mark(); got = at(HOST_DEFAULT, by_way, way, CN[v], message()); leaked = arrived_at(CN[v])
                 check(f"STUN by {way} to {CN[v]}: refused", got.startswith("ERR") and not leaked, (got, leaked))
                 got = at(HOST_DEFAULT, by_way, way, CN[v], OTHER); check(f"other UDP by {way} to {CN[v]} -> direct", via(got, "direct", CN[v], 80), got)
-                if way != "large":      # sslocal sends nothing that needs more than one packet
+                if way != "large":      # sslocal does not send datagrams that exceed one packet
                     got = at(HOST_DEFAULT, by_way, way, FOREIGN[v], message()); check(f"STUN by {way} to {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
         rig.world.mark(); got = json.loads(at(HOST_DEFAULT, sendmmsg_to, [(FOREIGN[4], 80), (CN[4], 80)], message()))
         check("STUN by sendmmsg(), the second to @cn: only the first goes", via(got.get(FOREIGN[4], ""), "main", FOREIGN[4], 80) and not arrived_at(CN[4]), got)

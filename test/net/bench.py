@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""bench.py [packets] [connections]: the time spent in the kernel's programs,
-per packet and per connection, as kernel.bpf_stats_enabled counts it; and what
-memory the service takes.
+"""bench.py [packets] [connections]: run time of the BPF programs per packet
+and per connection, from kernel.bpf_stats_enabled, and memory usage of the
+service.
 
-Run after env.sh up and env.sh bpfroute. Of ten rounds the least is taken for
-each program: an interrupt that falls into a run is counted with it. The
-counting itself costs some tens of nanoseconds a run, and a machine that is
-emulated is many times slower: compare two versions on one machine.
+Run after env.sh up and env.sh bpfroute. Reports the minimum of ten rounds for
+each program, as the time includes interrupts. The measurement itself adds some
+tens of nanoseconds per run. Emulated machines are many times slower, so only
+compare results from the same machine.
 """
 import json, os, socket, subprocess, sys, time
 
@@ -63,7 +63,7 @@ for who, src in (("host", HOST_DEFAULT), ("lan", C1)):
 
 
 def many(count, first):
-    """This many flows to addresses of their own, one datagram each."""
+    """Create n flows to different addresses, with one datagram each."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     for i in range(first, first + count):
         s.sendto(b"q", (f"8.{i >> 16}.{i >> 8 & 255}.{i & 255}", 9))

@@ -1,12 +1,13 @@
-"""Interfaces of lan that change while the daemon runs."""
+"""LAN interfaces that change while the daemon runs."""
 from lib import *
 
 UNMANAGED = "/run/systemd/network/05-test.network"
 
 
 class Devices:
-    """Devices of a LAN, each in a network namespace of its own and behind an interface of its own. networkd leaves the
-    interfaces alone, and the firewall lets everything of theirs through, so that what the daemon misses gets out."""
+    """LAN devices, each in its own network namespace behind its own interface.
+    networkd does not manage the interfaces and the firewall accepts all their
+    traffic, so anything that the daemon misses gets out."""
 
     def __init__(self, change):
         self.kept = reconfigured(change)
@@ -33,8 +34,9 @@ class Devices:
         self.there = set()
 
     def add(self, n, name, kind="veth"):
-        """The interface name of this host, and device n behind it; the device, as a source. Without an address of its
-        own udev would give it one a moment later, and the device would go on sending to the one before."""
+        """Add device n and return it as a source. The interface has a fixed
+        MAC address, as udev would otherwise change it shortly after creation
+        and the device would keep using the old one."""
         ns = f"d{n}"
         if n not in self.there:
             sh(f"ip netns add {ns}; ip -n {ns} link set lo up"); self.there.add(n)
@@ -51,18 +53,19 @@ class Devices:
         return ns, None
 
     def configured(self, change):
-        """The configuration of before with other changes."""
+        """Apply changes to the original configuration."""
         reconfigured(change(self.kept))
         assert sh(f"systemctl is-active {rig.daemon}") == "active"
 
     @staticmethod
     def rename(old, new):
-        """An interface with another name; since when."""
+        """Rename an interface and return the time."""
         since = time.time(); sh(f"ip link set '{old}' name '{new}'"); return since
 
     @staticmethod
     def strays():
-        """The packets for the address abroad that came to the world by eth0, not by an outbound."""
+        """Packets to the foreign address that left through eth0 instead of an
+        outbound."""
         return sum(int(c) for c in re.findall(r"packets (\d+)", sh("ip netns exec w nft list counters table netdev lan_test")))
 
     def __enter__(self):
@@ -75,7 +78,7 @@ class Devices:
 
 
 def lan_programs(dev):
-    """The programs for LAN hosts that are on it."""
+    """The LAN programs attached to the interface."""
     return " ".join(sorted(set(re.findall(r"lan_(?:in|e)gress", sh(f"bpftool net show dev {dev}")))))
 
 
@@ -87,12 +90,13 @@ def index(name):
 
 
 def lan_table():
-    """The interfaces, by their numbers, that the programs take for those of a LAN."""
+    """Indexes of the interfaces that the programs treat as LAN."""
     return {int.from_bytes(bytes(int(b, 16) for b in e["key"]), "little") for e in json.loads(sh("bpftool -j map dump name by_iif") or "[]")}
 
 
 def keeps_sending(dst, seconds):
-    """A datagram every millisecond, whatever comes of it: how many."""
+    """Send a datagram every millisecond, ignoring errors. Returns the number
+    sent."""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.connect((dst, 7)); s.setblocking(False)
     n, end = 0, time.monotonic() + seconds
     while time.monotonic() < end:
@@ -105,7 +109,7 @@ def keeps_sending(dst, seconds):
 
 
 def transfer(dst, seconds):
-    """A connection that sends all the time: whether all of it arrived as it was."""
+    """Send continuously on one connection and verify the data received."""
     try:
         with socket.create_connection((dst, 9), 20) as s:
             sent, end = hashlib.sha256(), time.monotonic() + seconds
@@ -117,7 +121,8 @@ def transfer(dst, seconds):
 
 
 def meanwhile(jobs, fn):
-    """What the calls (source, function, arguments) returned that ran while fn() did."""
+    """Run the calls (source, function, arguments) in parallel to fn() and
+    return their results."""
     got = [None] * len(jobs)
     threads = [threading.Thread(target=lambda i, j: got.__setitem__(i, at(*j)), args=(i, j)) for i, j in enumerate(jobs)]
     for t in threads:
@@ -173,7 +178,8 @@ def tests_rename():
 
 
 def lan_is(names, rules="", queries=""):
-    """The configuration with these names in lan, and these lines ahead of the others in route and in dns."""
+    """Set the names in lan, and add these lines at the top of route and dns.
+    """
     def change(text):
         text = re.sub(r"(\n\tlan\s*=) .*", lambda m: f"{m[1]} wlan0, vz-nspawn{names and ', ' + names}", text, count=1)
         return text.replace("\nroute {\n", f"\nroute {{\n{rules}", 1).replace("\ndns {\n", f"\ndns {{\n{queries}", 1)
@@ -270,7 +276,8 @@ def tests_wildcard():
 
         case("LAN-10")
         devices.configured(lan_is("ve-*"))
-        # with OWN=1 the client of main ends with the daemon, and what went by it
+        # with OWN=1 the client of main stops with the daemon, and its
+        # connections with it
         flow = Flow(devs["ve-a"], "tcp", (CN if OWN else FOREIGN)[4]); got = flow.read()
         check("behind ve-a: a connection that stays open", "src=" in got, got)
         for names, a, b in (("ve-a", BOTH, ""), ("ve-a*, ve-b*", BOTH, BOTH), ("ve-a", BOTH, ""), ("ve-*", BOTH, BOTH)):
@@ -324,8 +331,9 @@ def tests_kinds():
 
 
 class Machine:
-    """A container of systemd-nspawn with a network of its own. networkd of this host serves it with the file that
-    systemd brings; in it nothing runs, so its address is given here."""
+    """A systemd-nspawn container with its own network. The networkd
+    configuration shipped with systemd serves the host side. Nothing runs in
+    the container, so its address is assigned here."""
 
     def __init__(self, name):
         self.name, before = name, set(os.listdir("/sys/class/net"))
@@ -335,7 +343,8 @@ class Machine:
         self.dev = min(i for i in set(os.listdir("/sys/class/net")) - before if i.startswith("ve-"))
 
     def connect(self):
-        """Up, with an address in the network that networkd chose for it; as a source."""
+        """Bring the container up in the network chosen by networkd, and return
+        it as a source."""
         until(lambda: sh(f"machinectl show {self.name} -P Leader").isdigit(), True, 30)
         sh(f"ip netns attach {self.name} $(machinectl show {self.name} -P Leader); ip -n {self.name} link set host0 up")
         until(lambda: "/28" in self.addresses(), True, 30)

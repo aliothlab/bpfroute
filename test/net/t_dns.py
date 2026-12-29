@@ -1,4 +1,4 @@
-"""Who answers a query, by which way, and what is kept of it."""
+"""DNS: selection of the resolver and outbound, and the cache."""
 from lib import *
 
 
@@ -171,13 +171,14 @@ def tests_cache():
                                        ("and the first one again", "resolvectl revert eth0", NETWORK_DNS)):
             sh(change); before = len(asked(qname))
             got = at(src, dns, server, qname); seen = [e["resolver"] for e in asked(qname)[before:]]
-            # what systemd-resolved has yet to learn of a resolver, it finds out by asking more than once
+            # systemd-resolved may repeat queries while it probes the features
+            # of a resolver
             check(f"{who} through 127.0.0.53, {when}", CN[4] in got and set(seen) == ({resolver} if resolver else set()), f"{got} | {seen}")
-    sh(rig.flush)  # whoever asks here is the same program as in the tests after this one
+    sh(rig.flush)  # clear the records, the following tests query from the same program
 
 
 def flood(server, count, make):
-    """many datagrams to a resolver, none of whose answers is read"""
+    """send many datagrams to a resolver without reading the responses"""
     s = socket.socket(fam(server), socket.SOCK_DGRAM)
     for n in range(count):
         try:
@@ -190,7 +191,7 @@ def flood(server, count, make):
 
 
 def held_streams(server, count, w):
-    """connections to a resolver that never ask anything"""
+    """open connections to a resolver without sending a query"""
     held = []
     for _ in range(count):
         s = socket.socket(fam(server)); s.settimeout(1)
@@ -202,7 +203,7 @@ def held_streams(server, count, w):
 
 
 def ids(server, names):
-    """The IDs of the answers to these names, all asked with the same one."""
+    """The response IDs for these names, queried with the same ID."""
     s = socket.socket(fam(server), socket.SOCK_DGRAM); s.settimeout(T); s.connect((server, 53))
     got = []
     for name in names:
@@ -260,7 +261,7 @@ def tests_hostile():
 
 @contextlib.contextmanager
 def unplugged(resolver):
-    """Whoever is at this address hears nothing from now on, and nobody is told."""
+    """Silently drop all packets to this resolver."""
     sh(f"ip netns exec w nft 'add table inet unplugged; add chain inet unplugged in {{ type filter hook prerouting priority -300; }}; add rule inet unplugged in ip daddr {resolver} drop'")
     try:
         yield
@@ -275,7 +276,7 @@ def tests_resolvers():
     dns_log = lambda log: [l for l in log.new() if l[1].startswith("dns: ")]
 
     def ask(proto="udp"):
-        """The answer, and which of the resolvers saw the query."""
+        """Return the response and the resolver that received the query."""
         qname = unique("example.com"); got = at(HOST_DEFAULT, dns, FOREIGN[4], qname, 1, proto)
         return got, {e["resolver"] for e in asked(qname)}
 

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs at boot in the machine of run.sh. The kernel's own complaints count as a
-# failure, as in tools/testing/selftests/kselftest/runner.sh.
+# Runs at boot in the virtual machine of run.sh. Kernel warnings are a failure, as in
+# tools/testing/selftests/kselftest/runner.sh.
 exec > /mnt/host/log 2>&1
 cp -a /mnt/host/repo /root/repo
 cd /root/repo || exit 1

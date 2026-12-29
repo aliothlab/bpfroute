@@ -1,5 +1,7 @@
-"""phone.py SOCKS_PORT PORT,ADDRESS,PORT...: what an app on the phone does. Each local port leads to one destination, by TCP
-and UDP, through the SOCKS5 port of the shadowsocks client (RFC 1928).
+"""phone.py SOCKS_PORT PORT,ADDRESS,PORT...: traffic of an app on a phone.
+
+Each local port forwards TCP and UDP to one destination, through the SOCKS5
+port of the Shadowsocks client (RFC 1928).
 """
 import socket, struct, sys, threading
 
@@ -23,7 +25,7 @@ def exactly(s, n):
 
 
 def ask(socks, command, address):
-    """a connection to the client after its answer, and the port it answers with"""
+    """a connection to the client after its reply, and the port in the reply"""
     s = socket.create_connection(("127.0.0.1", socks))
     s.sendall(b"\5\1\0"); exactly(s, 2)
     s.sendall(b"\5" + bytes([command]) + b"\0" + address)

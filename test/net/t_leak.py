@@ -1,4 +1,4 @@
-"""That nothing is held for ever: the same traffic again and again takes no more memory."""
+"""Memory leaks: repeated traffic does not increase memory usage."""
 from lib import *
 from t_monitor import Stream, page
 from t_shadowsocks import USERS, Tunnels
@@ -7,7 +7,7 @@ TABLES = ("host_flows", "lan_flows", "tcp_redirects", "dns_nat", "dns_query_src"
 
 
 def ask_many(server, first, n, suffix="baidu.com"):
-    """n names nobody asked for yet, some at a time; how many were answered."""
+    """Resolve n new names in batches. Returns the number of responses."""
     s = socket.socket(fam(server), socket.SOCK_DGRAM); s.connect((server, 53)); s.settimeout(0.5); got = 0
     for at_ in range(first, first + n, 32):
         for i in range(at_, min(at_ + 32, first + n)):
@@ -26,7 +26,7 @@ def ask_tcp(server, first, n):
 
 
 def datagrams(first, n):
-    """One datagram each from a socket of its own, to places nobody went to."""
+    """Send one datagram each from new sockets to new destinations."""
     for i in range(first, first + n):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             try:
@@ -37,7 +37,7 @@ def datagrams(first, n):
 
 
 def datagrams_by(port, n):
-    """One datagram each from a socket of its own to a port of this device."""
+    """Send one datagram each from new sockets to a port of this device."""
     for _ in range(n):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.sendto(b"q", ("127.0.0.1", port))
@@ -45,13 +45,15 @@ def datagrams_by(port, n):
 
 
 def anonymous(what):
-    """kB of each process that no file backs, of those whose command line begins so."""
+    """Anonymous memory in kB of each process whose command line starts with
+    this."""
     return [int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
             for pid in map(int, sh(f"pgrep -f '^{what}'").split())]
 
 
 def held():
-    """kB of the daemon and of the monitor that no file backs, and of the service in the kernel."""
+    """Anonymous memory of the daemon and the monitor, and kernel memory of the
+    service, in kB."""
     group = f"/sys/fs/cgroup/system.slice/{rig.daemon}.service"
     return *anonymous(f"/usr/bin/{rig.daemon}$"), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
 
@@ -61,7 +63,8 @@ def sizes():
 
 
 def one_round(askers, first):
-    """What a machine does all day: queries, connections, a page opened and closed, interfaces and services that come and go."""
+    """Typical activity of a machine: queries, connections, opening and closing
+    the page, interfaces and services that come and go."""
     for (src, server), asker in askers.items():
         asker.run(ask_many, server, 0, 1200); asker.run(ask_many, server, 0, 100, "example.com"); asker.run(ask_many, server, 0, 100, "soa.invalid"); asker.run(ask_tcp, server, 0, 20)
         at(src, burst, FOREIGN[4], 443, 300); at(src, burst, FOREIGN[6], 443, 100); at(src, burst, CN[4], 443, 300)
@@ -80,7 +83,8 @@ def tests_leak(fill=6000, warm=3, rounds=6):
         check(f"{fill} names, more than are kept, are answered", got > fill * 0.95, got)
     got = sh(f"journalctl -u {rig.daemon} -o cat _PID=$(systemctl show -P MainPID {rig.daemon}) | grep -c failed")
     check("every answer is recorded", got == "0", got)
-    # what the monitor has room for it takes page by page, until each place was used once: 8192 of this host, as many of others
+    # the pages of the connection table are allocated on first use, so fill it:
+    # 8192 entries for this host and for other hosts each
     for _ in range(5):
         for src, _ in askers:
             at(src, burst, CN[4], 443, 2000); watching.read(0.5)
@@ -102,9 +106,12 @@ def tests_leak(fill=6000, warm=3, rounds=6):
 
 
 def tunnelled(rounds=5):
-    """The server and the client: what a device sends through the one leaves by the other.
-    While it goes on they hold what every datagram's socket of the last two minutes needs, so
-    what counts is what is left when all of that has ended and what was freed is given back."""
+    """Forward traffic of a device through the server and the client.
+
+    Both keep the state of every UDP socket for two minutes, so memory is
+    compared after the associations have expired and freed memory has been
+    returned.
+    """
     left = []
     with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), (CN[4], 80), ("www.reddit.com", 80)) as far:
         for n in range(2 * rounds):

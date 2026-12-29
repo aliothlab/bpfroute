@@ -1,4 +1,4 @@
-"""Which outbound a flow gets, and what must not get out."""
+"""Selection of the outbound, and traffic that must not get out."""
 import threading
 
 from lib import *
@@ -63,8 +63,8 @@ def tests_udp_shapes():
             got = at(src, udp, CN[v], 80, 3000)
             check(f"{who} udp 3000 bytes {CN[v]} -> direct", via(got, "direct", CN[v], 80) and "len=3000" in got, got)
     case("UDP-02")
-    # sslocal refuses to send what does not fit in one packet to its server, so the
-    # proxied case is 1400 bytes arriving in fragments over a 1280-byte path
+    # sslocal does not send datagrams that exceed one packet to its server, so
+    # the proxied case uses 1400 bytes fragmented on a path with an MTU of 1280
     sh("ip route add 8.8.8.8 via 10.99.0.1 mtu 1280; ip -6 route add 2001:4860:4860::8888 via fd99::1 mtu 1280;"
        "ip -n c1 link set host0 mtu 1280")
     for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
@@ -114,14 +114,16 @@ def tests_refused():
 
 
 def elsewhere(python, dst, port):
-    """tcp() as another program: the same interpreter under another name."""
+    """Run tcp() in another program: the same interpreter under another name.
+    """
     return subprocess.run([python, "-c", "import socket, sys\n"
                            "s = socket.create_connection((sys.argv[1], int(sys.argv[2])), 6)\n"
                            "print(s.recv(300).decode(), end='')", dst, str(port)], capture_output=True, text=True).stdout
 
 
 def from_port(proto, server, qname, wait):
-    """A query from a port of its own. Without waiting for the answer the port is free at once: a connection is reset."""
+    """Query from a fixed port. Without waiting for the response, the TCP
+    connection is reset so that the port can be reused immediately."""
     q = asking(qname)
     s = socket.socket(fam(server), socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 23456)); s.settimeout(T)
@@ -261,8 +263,9 @@ def tests_domain():
 
 
 def at_once(server, first, second, seconds, dst, port):
-    """In one process two threads each ask for a name of the same address, connect as soon as they are answered and go
-    on connecting: for each thread when it was answered, and for each of its connections when it began and what it got."""
+    """Two threads of one process each resolve a name with the same address,
+    then connect repeatedly. For each thread, returns the time of the response,
+    and the start time and result of every connection."""
     out = {}
 
     def ask_and_connect(who, qname):
@@ -288,7 +291,8 @@ def tests_must():
     conflicts = lambda: int(re.search(r"domain_conflict +(\d+)", sh("bpfroute stat")).group(1))
 
     def rules(*must):
-        """These above every other rule with domain(); without must reddit.com goes to proton, the other name directly."""
+        """Insert these rules above all others with domain(). Without must,
+        reddit.com is routed to proton and the other name direct."""
         above, below = "\tdomain(refused.example)", "\tdomain(hltv.org, @reddit)"
         new = text.replace(above, "".join(f"\t{r}\n" for r in must) + above).replace(below, f"\tdomain({plain}) -> direct\n{below}")
         reconfigured(new); got = sh("bpfroute check 2>&1; systemctl is-active bpfroute")
@@ -376,7 +380,8 @@ def tests_must():
     who = ", ".join(sorted((os.path.basename(os.path.realpath("/proc/self/exe")), mac)))
 
     def lists(what, *want):
-        """the names under the address, each once with all who asked, a program in two units once"""
+        """the names listed for the address, each with its clients, and a
+        program in two units only once"""
         width = max(map(len, want))
         for v in (4, 6):
             got = sh(f"bpfroute route {LEARNED[v]}").splitlines()
@@ -461,7 +466,7 @@ def tests_constant():
 def tests_server():
     section("8  clients of this host's ssserver")
     case("SRV-01")
-    renew(server_of("main"), server_of("proton"))  # forgets the names it resolved
+    renew(server_of("main"), server_of("proton"))  # clears the names resolved by the server
     tunnel = lambda port, proto="tcp": at(PHONE, tcp, "127.0.0.1", port, b"\n") if proto == "tcp" else at(PHONE, udp, "127.0.0.1", port)
     for port, proto, dst, out in ((7001, "tcp", "8.8.8.8:80", "main"), (7001, "udp", "8.8.8.8:80", "main"),
                                   (7002, "tcp", "220.181.38.148:80", "direct"), (7002, "udp", "220.181.38.148:80", "direct"),
@@ -470,7 +475,7 @@ def tests_server():
                                   (7101, "tcp", "8.8.8.8:80", "proton"), (7102, "tcp", "220.181.38.148:80", "proton")):
         got = tunnel(port, proto)
         v = 6 if dst.count(":") > 1 else 4
-        # a name: a server takes one of its addresses, of either family
+        # for a name, the server may use an address of either family
         other = {SITE[4]: SITE[6], LEARNED[4]: LEARNED[6]}.get(dst.removesuffix(":80"))
         check(f"client {proto} to {dst} -> {out}", f"src={EXIT[out][v]} dst={dst}" in got or other and via(got, out, other, 80), got)
     for port, what in ((7003, "8.8.8.8:853"), (7008, "8.8.8.8:3478")):
@@ -574,7 +579,8 @@ def tests_answer():
             got = at(src, segment_answer, dev, dst, 80, 0x04)
             check(f"{who} tcp {dst}:80, a reset of no connection: no answer", got == "no answer", got)
             at(src, tx_checksum, dev, 1)
-        # The answer comes back while connect() still holds the socket, so the kernel only notes it and acts on the next one.
+        # the response arrives while connect() holds the socket lock, so the
+        # kernel defers the error to the next call
         got = at(src, syn_answer, dev, FOREIGN[4], 3478, gw[4], b"\x01\x01\x01\x00")
         check(f"{who} tcp {FOREIGN[4]}:3478 with IP options: port unreachable",
               got in ("unreachable quote=64, ECONNREFUSED", "unreachable quote=64; unreachable quote=64, ECONNREFUSED"), got)
@@ -601,7 +607,8 @@ def tests_service():
     case("SVC-01")
     held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 20123), ("0.0.0.0", 20124))]
     until(lambda: {("udp", "20123"), ("udp", "20124")} <= heard_in(), True, 10)
-    # the firewall of this environment lets a container reach nothing on the host but the DNS
+    # the firewall of the test environment only allows containers to use DNS on
+    # the host
     sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport { 20123, 20124 } accept')
     try:
         for who, src in (("c1", C1), ("hotspot", G)):

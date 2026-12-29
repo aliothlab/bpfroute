@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""laptop.py CONF: a configuration of a machine with two outbounds, as it is, on the environment of env.sh.
+"""laptop.py CONF: test the configuration of a real machine in the environment
+of env.sh.
 
-The laptop has two outbounds, no hotspot and no ssserver. Only the addresses of the simulated proxy servers are added.
+The laptop has two outbounds, no hotspot and no ssserver. The configuration is
+unmodified except for the addresses of the simulated proxy servers.
 """
 import os, re, sys, time
 

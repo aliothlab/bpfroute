@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""shutdown.py running|absent: this machine is powered off, and to the last
-moment something tries to get out of it.
+"""shutdown.py running|absent: check that no traffic gets out while the machine
+shuts down.
 
-Run in the machine of test/vm/run.sh, as the last thing there. While everything
-is attached, a connection to a port that a rule refuses fails at once; without
-it, the kernel begins to connect. Who tries belongs to a unit that shutting down
-does not stop, and ignores every signal it can. What it says goes to the
-console, since nobody else is left to hear it.
+Run as the last command in the virtual machine of test/vm/run.sh. While the
+programs are attached, a connection to a rejected port fails immediately,
+otherwise the kernel starts to connect. The probe runs in a unit that is not
+stopped at shutdown and ignores all signals it can. The output goes to the
+console, as nothing else is left to read it.
 """
 import errno, os, signal, socket, sys, time
 
@@ -39,7 +39,7 @@ def try_until_the_end(mode):
         got = held()
         lost = lost or (None if got else who)
         tries[who, got] = tries.get((who, got), 0) + 1
-    # not before: whoever logs out hangs it up
+    # opened only now, since logout hangs up the terminal
     console = open("/dev/ttyS0", "w", buffering=1)
     late = {got for who, got in tries if who != "systemd"}
     ok = (lost is None and late == {True}) if mode == "running" else (tries.get(("systemd", True), 0) > 100 and late == {False})

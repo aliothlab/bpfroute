@@ -1,4 +1,4 @@
-"""What bpfroute route and the monitor tell."""
+"""bpfroute route and the monitor."""
 import contextlib, itertools, pathlib, sys
 
 from lib import *
@@ -8,12 +8,13 @@ import events
 
 
 class Row(dict):
-    """an event, and when it came"""
+    """an event and its time of arrival"""
     came = 0
 
 
 class Stream:
-    """the monitor's event stream; every event on it is held against doc/monitor.md"""
+    """the event stream of the monitor, every event is checked against
+    doc/monitor.md"""
     wrong, count = [], 0
     marks = itertools.count(61000)
 
@@ -26,9 +27,9 @@ class Stream:
         self.mine = set()
 
     def read(self, seconds=0.7, until=lambda rows: True):
-        """What comes in this time, and what has been recorded by its end, however long the monitor takes: until it has
-        told of a connection that is made for that. If it is not enough then, what comes until it is, unless nothing
-        comes for fifteen seconds."""
+        """Return the events of this period. A marker connection at the end
+        ensures that the monitor has caught up. Continues until the rows
+        satisfy `until`, or no event arrives for 15 seconds."""
         rows = self.take(seconds); end = time.time() + 15
         mark = next(self.marks); burst(CN[4], mark, 1)
         marked = lambda: {e["id"] for e in rows if e["t"] == "begin" and e["dport"] == mark}
@@ -70,7 +71,8 @@ def over(rows, row):
 
 @contextlib.contextmanager
 def server_on(address, port, binary="/usr/bin/python3"):
-    """A server like serve() of lib.py on one address, as a program of its own."""
+    """A server on one address like serve() in lib.py, as a separate program.
+    """
     code = f"import sys; sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r}); import lib; lib.serve({port}, {address!r})"
     p = subprocess.Popen([binary, "-c", code])
     for _ in range(100):
@@ -182,7 +184,8 @@ def tests_listing():
         check(f"{command} by somebody who is not root: that is what it says", got == "bpfroute: /run/bpfroute/bpf: Permission denied (you must be root)\n1", got)
 
 class Gone:
-    """The hotspot's device is out of reach: nothing gets to it and nothing it sends is heard. On a radio of wifi.sh it is out of range."""
+    """Disconnect the hotspot client: drop all its traffic, or move it out of
+    range with wifi.sh."""
     def __init__(self):
         phy = sh("ip netns exec g iw dev wlan0 info 2>/dev/null | awk '/wiphy/ {print $2}'")
         self.group = f"/sys/kernel/debug/ieee80211/phy{phy}/hwsim/group" if phy else None
@@ -197,7 +200,7 @@ class Gone:
             open(self.group, "w").write("1")
         else:
             sh("ip netns exec g nft delete table netdev gone")
-        # iwd looks for its network ever more seldom
+        # iwd increases the interval between scans
         scan = "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bpfroute-wifi/bus iwctl station wlan0 scan; " if self.group else ""
         got = until(lambda: "1 received" in sh(f"{scan}ip netns exec g ping -c1 -W1 192.168.66.1"), True, 60)
         check("the device is back", got, got)
@@ -259,7 +262,7 @@ def tests_away():
 
 
 def serve_early(port, w):
-    """A TCP service that takes data with the SYN (TCP Fast Open)."""
+    """A TCP service that accepts data in the SYN (TCP Fast Open)."""
     s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_FASTOPEN, 16); s.bind(("::", port)); s.listen(16); os.write(w, b"-")
     while True:
@@ -274,7 +277,7 @@ def serve_multipath(port, w):
 
 
 def speaks_early(dst, port):
-    # a timeout of Python's would make it one that does not wait for the connection
+    # settimeout() would make the socket non-blocking during connect()
     s = socket.socket(fam(dst)); s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, struct.pack("ll", T, 0))
     try:
         s.sendto(b"q", socket.MSG_FASTOPEN, (dst, port)); return s.recv(300).decode() or "closed"
@@ -287,7 +290,7 @@ def tests_interface():
     st = Stream(); st.read(1)
     came = lambda e: e["t"] == "begin" and e["dir"] == "in" and e["dport"] == 5203
     def shown(what, src, ask, dst, want, *args):
-        """The client is told of once, with this interface."""
+        """The client is reported exactly once, with this interface."""
         got = at(src, ask, dst, 5203, *args); rows = [e for e in st.read(1, lambda rows: any(map(came, rows))) if came(e)]
         check(what, got.startswith("pong") and len(rows) == 1 and all(rows[0][k] == v for k, v in want.items()) and rows[0]["src"], (got, rows[:3]))
         return rows[0] if rows else {}
@@ -295,7 +298,7 @@ def tests_interface():
     vz = sh("ip -4 -o addr show vz-nspawn | awk '$4 ~ /^192/ {print $4}' | cut -d/ -f1")
     link = sh("ip -6 -o addr show dev vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
     uplink = {"if": "eth0", "if_lan": False, "machine": None}; vz_nspawn, wlan0 = ({"if": i, "if_lan": True} for i in ("vz-nspawn", "wlan0"))
-    # the firewall lets a container go beyond this host, not to it
+    # the firewall allows containers to reach other hosts, but not this one
     rule = re.search(r"handle (\d+)", sh('nft -ae insert rule inet KILLSWITCH input iifname { vz-nspawn, new0, other0 } meta l4proto { tcp, udp } th dport 5203 accept')).group(1)
     case("MON-18")
     with server_on("::", 5203):
@@ -317,7 +320,7 @@ def tests_interface():
     until(lambda: sh("systemctl is-active bpfroute-test-c1in.scope"), "active", 20)
     sh(f"busctl call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager RegisterMachine "
        f"sayssus c1in 0 bpfroute-test container {leader.pid} /")
-    time.sleep(6)       # what the monitor knows of an address that it does not know is at most 5 seconds old
+    time.sleep(6)       # the monitor caches unknown addresses for up to 5 seconds
     with server_on("::", 5203):
         for proto, ask in (("tcp", tcp), ("udp", udp)):
             for v in (4, 6):
@@ -371,7 +374,8 @@ PROXIES = *map(client_of, ("main", "hk", "proton")), *map(server_of, ("main", "p
 
 
 def geoip(path, bits, networks):
-    """A MaxMind DB, as the format's description of version 2.0 has it: networks: {prefix: (asn, name, country)}"""
+    """Build a MaxMind DB according to version 2.0 of the format. networks:
+    {prefix: (asn, name, country)}"""
     def text(s):
         b = s.encode(); return bytes([2 << 5 | min(len(b), 29)]) + (bytes([len(b) - 29]) if len(b) > 28 else b"") + b
     def number(n): return bytes([6 << 5 | 4]) + struct.pack("!I", n)
@@ -435,7 +439,8 @@ def tests_monitor():
         return lambda rows: sum(e["t"] == "begin" and e.get("dport") == port for e in rows) >= n
 
     def ends(what, row, rows, since=None):
-        """The rows have the end of this one, or those that still come; in time since it was closed."""
+        """Check that the end of this connection is reported in time, in rows
+        or in later events."""
         if row and not over(rows, row):
             rows = st.read(0, lambda more: over(more, row))
         check(what, over(rows, row), row)
@@ -491,10 +496,10 @@ def tests_monitor():
     leader = subprocess.Popen(["systemd-run", "--scope", "--quiet", "--unit=bpfroute-test-c1box",
                                "ip", "netns", "exec", "c1", "sleep", "300"])
     until(lambda: sh("systemctl is-active bpfroute-test-c1box.scope"), "active", 20)
-    time.sleep(20); at(C1, tcp, FOREIGN[4], 80); st.read()      # what it knows is never older: it has just asked, in vain
+    time.sleep(20); at(C1, tcp, FOREIGN[4], 80); st.read()      # worst case for the cache: a lookup without result has just been made
     sh(f"busctl call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager RegisterMachine "
        f"sayssus c1box 0 bpfroute-test container {leader.pid} /")
-    time.sleep(5)       # so old may be what it knows of those that it does not know
+    time.sleep(5)       # lifetime of an unknown address in the cache
     for v in (4, 6):
         seen(f"c1 tcp {FOREIGN[v]}: a registered container goes by its name", lambda: at(C1, tcp, FOREIGN[v], 80),
              {"t": "begin", "dir": "lan", "machine": "c1box", "mac": macs[4], "dst": FOREIGN[v]})

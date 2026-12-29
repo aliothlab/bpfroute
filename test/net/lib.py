@@ -1,6 +1,5 @@
-"""What the tests are written with: clients that run as a source, judges of what
-comes back, and the record of what the outside world saw.
-"""
+"""Common code of the network tests: clients that run as a source, checks of
+the responses, and access to the log of the outside world."""
 import argparse, contextlib, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, threading, time
 
 RUN = "/run/bpfroute-test"
@@ -15,13 +14,13 @@ EXIT = {
 }
 FOREIGN = {4: "8.8.8.8", 6: "2001:4860:4860::8888"}
 CN = {4: "220.181.38.148", 6: "240e::148"}
-CN_LONG = {4: "5.154.155.54"}       # inside a /31 of the CN list
+CN_LONG = {4: "5.154.155.54"}       # in a /31 of the CN list
 CN_NEXT = {4: "5.154.155.1"}        # same /24, not in the list
 VPS = {4: "45.76.1.2", 6: "2001:19f0:1::2"}
 PRIVATE = {4: "10.99.0.1", 6: "fd99::1"}
 SITE = {4: "151.101.1.140", 6: "2a04:4e42::140"}        # *.example.com
 LEARNED = {4: "151.101.65.140", 6: "2a04:4e42:200::140"}  # *.reddit.com, *.shared.example.com
-LATER = {4: "151.101.129.140", 6: "2a04:4e42:400::140"}   # x.reddit.com, resolved mid-test
+LATER = {4: "151.101.129.140", 6: "2a04:4e42:400::140"}   # x.reddit.com, resolved during the test
 PUBLIC_DNS = ("1.1.1.1", "1.0.0.1")
 NETWORK_DNS = "114.114.114.114"
 PROTON_DNS = {4: "10.2.0.1", 6: "2a07:b944::2:1"}
@@ -31,13 +30,14 @@ CF_DNS = {4: "1.1.1.1", 6: "2606:4700:4700::1111"}
 def fam(a): return socket.AF_INET6 if ":" in a else socket.AF_INET
 def ver(a): return 6 if ":" in a else 4
 def place(a, port):
-    """The address as the socket calls take it; fe80::1%eth0 is one on that link."""
+    """Convert an address for the socket calls. fe80::1%eth0 is an address on
+    that link."""
     a, _, dev = a.partition("%")
     return (a, port, 0, socket.if_nametoindex(dev)) if dev else (a, port)
 def name(e): return "timeout" if isinstance(e, TimeoutError) else errno.errorcode.get(e.errno, repr(e))
 
 
-# ---- what a client does (runs in a forked child, inside the source's netns and group)
+# ---- clients, run by at() in the namespace and group of the source
 
 def tcp(dst, port, hello=b""):
     s = socket.socket(fam(dst)); s.settimeout(T)
@@ -48,20 +48,21 @@ def tcp(dst, port, hello=b""):
 
 
 def touch(dst, port):
-    """A connection that is made and closed."""
+    """Open a connection and close it."""
     socket.create_connection((dst, port), T).close()
     return "touched"
 
 
 def burst(dst, port, n):
-    """n connections begun and dropped at once."""
+    """Start n connections and drop them immediately."""
     for _ in range(n):
         s = socket.socket(fam(dst)); s.setblocking(False); s.connect_ex((dst, port)); s.close()
     return "done"
 
 
 def late_tcp(dst, port, seconds, w):
-    """A connection that keeps trying for a while, whatever happens to the rules meanwhile."""
+    """A connection attempt that continues for this time, while the rules may
+    change."""
     s = socket.socket(fam(dst)); s.settimeout(seconds); os.write(w, b"-")
     try:
         s.connect((dst, port)); os.write(w, (s.recv(300).decode() or "closed").encode())
@@ -70,7 +71,7 @@ def late_tcp(dst, port, seconds, w):
 
 
 def tcp_other(dst, port, family, protocol):
-    """A v4 destination through an AF_INET6 socket, or an MPTCP socket."""
+    """An IPv4 destination through an AF_INET6 socket, or an MPTCP socket."""
     s = socket.socket(family, socket.SOCK_STREAM, protocol); s.settimeout(T)
     try:
         s.connect(("::ffff:" + dst if family == socket.AF_INET6 and ver(dst) == 4 else dst, port)); return s.recv(300).decode() or "closed"
@@ -87,7 +88,8 @@ def udp_mapped(dst, port):
 
 
 def udp_clients(dst, port, n):
-    """n sockets, each with a port of its own, that send one datagram and are gone."""
+    """n sockets on different ports that send one datagram each and are closed.
+    """
     for i in range(n):
         with socket.socket(fam(dst), socket.SOCK_DGRAM) as s:
             s.bind(("", 20000 + i)); s.sendto(b"q", (dst, port))
@@ -96,7 +98,7 @@ def udp_clients(dst, port, n):
 
 
 def serve(port, address="::"):
-    """On this host: answers "pong" on TCP and UDP, on every address or on one."""
+    """Respond "pong" on TCP and UDP on this host, on all addresses or one."""
     t, u = socket.socket(fam(address)), socket.socket(fam(address), socket.SOCK_DGRAM)
     for s in (t, u):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
@@ -111,7 +113,7 @@ def serve(port, address="::"):
 
 
 def bound_to(dev, proto, dst, port):
-    """A socket bound to a device before it connects."""
+    """A socket bound to a device before connecting."""
     s = socket.socket(fam(dst), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM); s.settimeout(T)
     try:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode())
@@ -121,7 +123,8 @@ def bound_to(dev, proto, dst, port):
 
 
 def bound_from(local, proto, dst, port):
-    """A socket bound to a local address and port before it connects; closed with a reset, so the port is free again."""
+    """A socket bound to a local address and port before connecting. Closed
+    with a reset so that the port can be reused."""
     s = socket.socket(fam(dst), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM); s.settimeout(T)
     try:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -134,7 +137,7 @@ def bound_from(local, proto, dst, port):
 
 
 def takes_port(proto, port, addr="127.0.0.1"):
-    """Somebody who is not root binds a port, on a loopback address if no other is named."""
+    """An unprivileged user binds a port, on a loopback address by default."""
     os.setgroups([]); os.setgid(65534); os.setuid(65534)
     s = socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM, 262 if proto == "mptcp" else 0)
     try:
@@ -145,13 +148,13 @@ def takes_port(proto, port, addr="127.0.0.1"):
 
 
 def with_egid(group, fn, *args):
-    """Only the effective group is changed, as a setgid program would have it."""
+    """Change only the effective group, like a setgid program."""
     os.setegid(grp.getgrnam(group).gr_gid)
     return fn(*args)
 
 
 def spoofed_udp(src, sport, dst, dport):
-    """One UDP datagram that claims to come from somebody else."""
+    """Send a UDP datagram with a forged source address."""
     payload = b"q"
     udp_len = 8 + len(payload)
     ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + udp_len, 1, 0, 64, 17, 0, socket.inet_aton(src), socket.inet_aton(dst))
@@ -163,7 +166,7 @@ def spoofed_udp(src, sport, dst, dport):
 
 
 def squat(port, seconds, out_w):
-    """Somebody who is not the proxy listens on the proxy's port."""
+    """Listen on the port of the proxy as another program."""
     s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         s.bind(("::", port)); s.listen(8); s.settimeout(seconds); os.write(out_w, b"L")
@@ -173,7 +176,7 @@ def squat(port, seconds, out_w):
 
 
 def accepted_then(dst, port):
-    """A socket that came out of accept(), taken apart and connected again."""
+    """A socket returned by accept(), disconnected and connected again."""
     listener = socket.socket(fam(dst)); listener.bind(("", 0)); listener.listen(1)
     peer = socket.socket(fam(dst)); peer.connect(("::1" if ":" in dst else "127.0.0.1", listener.getsockname()[1]))
     s, _ = listener.accept(); s.settimeout(T)
@@ -187,7 +190,8 @@ def accepted_then(dst, port):
 
 
 def posing_as(foreign, port, victim, victim_port, seconds, out_w):
-    """Without any privilege: a socket bound to somebody else's address and connected to the one who talks to it."""
+    """Without privileges, bind to the address of another host and connect to
+    its peer."""
     os.setgid(65534); os.setuid(65534)
     s = socket.socket(fam(foreign), socket.SOCK_DGRAM); s.settimeout(seconds)
     try:
@@ -202,7 +206,7 @@ def posing_as(foreign, port, victim, victim_port, seconds, out_w):
 
 
 def answering(port, wait, dst, dport, out_w):
-    """A UDP socket that is there before anything arrives for it, and speaks later."""
+    """A UDP socket that is bound first and sends later."""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
     s.bind(("", port)); os.write(out_w, b"B"); time.sleep(wait)
     try:
@@ -212,7 +216,8 @@ def answering(port, wait, dst, dport, out_w):
 
 
 def forked(src, fn, *args):
-    """fn(*args, write end of a pipe) as src in a child; the read end, once the child wrote its first byte."""
+    """Run fn(*args, write end of a pipe) as src in a child. Returns the read
+    end once the child has written its first byte."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -227,14 +232,14 @@ def result(pid, r):
     return out.strip()
 
 
-# the programs that this one attaches
+# the programs attached by bpfroute
 OURS = {"connect4", "connect6", "sendmsg4", "sendmsg6", "recvmsg4", "recvmsg6", "getpeername4", "getpeername6", "getsockname4",
         "getsockname6", "post_bind4", "post_bind6", "sock_create", "sock_release", "tcp_sockops", "host_egress", "host_ingress",
         "uplink_egress", "lan_ingress", "lan_egress", "proxy_sk_lookup", "cgroup_mkdir", "cgroup_rmdir", "unix_connect", "not_ready"}
 
 
 def verdict(program, packet):
-    """What a program says to one packet leaving through eth0: 1 lets it pass."""
+    """Run a program on a packet leaving through eth0. 1 accepts the packet."""
     frame = bytes(12) + (b"\x08\x00" if packet[0] >> 4 == 4 else b"\x86\xdd") + packet
     ctx = bytearray(192); struct.pack_into("I", ctx, 40, socket.if_nametoindex("eth0"))
     open("/run/verdict.pkt", "wb").write(frame); open("/run/verdict.ctx", "wb").write(ctx)
@@ -243,7 +248,8 @@ def verdict(program, packet):
 
 
 def while_shut():
-    """(what, an IP packet of this host, whether it may leave) while nothing but not_ready is attached."""
+    """(description, IP packet of this host, whether it may leave) while only
+    not_ready is attached."""
     def v4(proto, payload, frag=0):
         return struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, frag, 64, proto, 0,
                            socket.inet_aton(HOST[4]), socket.inet_aton(FOREIGN[4])) + payload
@@ -279,7 +285,8 @@ def while_shut():
 
 
 def dns_big(server, qname):
-    """An answer larger than one packet, asked for with EDNS: how many addresses came, or that it was cut short."""
+    """Request a response larger than one packet with EDNS. Returns the number
+    of addresses, or that it was truncated."""
     q = struct.pack("!HHHHHH", os.getpid() & 0xffff, 0x0100, 1, 0, 0, 1)
     q += b"".join(bytes([len(l)]) + l.encode() for l in qname.split(".")) + b"\0" + struct.pack("!HH", 1, 1)
     q += b"\0" + struct.pack("!HHIH", 41, 4096, 0, 0)
@@ -300,7 +307,8 @@ def udp(dst, port, size=1):
 
 
 def to_group(group, dev):
-    """Sends to the group on dev; what another socket of the same host hears."""
+    """Send to the group on dev and return what another socket on the same host
+    receives."""
     v6 = ver(group) == 6; index = socket.if_nametoindex(dev)
     ear, s = (socket.socket(fam(group), socket.SOCK_DGRAM) for _ in range(2))
     ear.bind(("", 5399)); ear.settimeout(3)
@@ -396,14 +404,15 @@ def enter(ns, group):
 
 
 def in_cgroup(name):
-    """a source of this host in a cgroup of its own, as a unit has one"""
+    """a source on this host in its own cgroup, like a unit"""
     path = f"/sys/fs/cgroup/asks-{name}"
     os.makedirs(path, exist_ok=True)
     return (None, path)
 
 
 class Process:
-    """One process that runs what it is given, one call after another, as at() does each in a process of its own."""
+    """A process that runs several calls, whereas at() uses a new process for
+    each."""
 
     def __init__(self, src):
         self.calls, calls = multiprocessing.Pipe(); self.pid = os.fork()
@@ -425,7 +434,8 @@ class Process:
 
 
 def at(src, fn, *args):
-    """Run fn(*args) as source src = (netns, group or cgroup) and return what it returned."""
+    """Run fn(*args) as source src = (netns, group or cgroup) and return its
+    result."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -443,7 +453,8 @@ def at(src, fn, *args):
 
 
 class Flow:
-    """One TCP connection or one connected UDP socket to port 7, kept open in a child."""
+    """A TCP connection or connected UDP socket to port 7, kept open in a
+    child."""
 
     def __init__(self, src, kind, dst):
         self.cmd_r, self.cmd_w = os.pipe(); self.out_r, self.out_w = os.pipe()
@@ -488,10 +499,10 @@ class Flow:
             os.close(fd)
 
 
-# ---- what a LAN host gets back for a packet that is rejected
+# ---- responses to rejected packets of LAN devices
 
 def tx_checksum(dev, on):
-    """Whether the interface leaves the transport checksum for the device to finish (ETHTOOL_STXCSUM)."""
+    """Whether the interface offloads transport checksums (ETHTOOL_STXCSUM)."""
     value = ctypes.create_string_buffer(struct.pack("II", 0x17, on))
     with socket.socket() as s:
         fcntl.ioctl(s, 0x8946, struct.pack("16sP", dev.encode(), ctypes.addressof(value)))
@@ -511,7 +522,8 @@ def pseudo(src, dst, proto, n):
 
 
 def l3(frame):
-    """(header length, protocol, source, destination, packet) of an Ethernet frame."""
+    """(header length, protocol, source, destination, packet) of an Ethernet
+    frame."""
     if frame[12:14] == b"\x08\x00":
         return (frame[14] & 15) * 4, frame[23], frame[26:30], frame[30:34], frame[14:14 + struct.unpack("!H", frame[16:18])[0]]
     if frame[12:14] == b"\x86\xdd":
@@ -526,7 +538,8 @@ def watch(dev):
 
 
 def frames(p, seconds=1.5):
-    """What crosses the interface for a while: (frame, outgoing, its transport checksum is left to the device)."""
+    """Capture on the interface: (frame, outgoing, transport checksum left to
+    the device)."""
     out = []; end = time.monotonic() + seconds
     while (left := end - time.monotonic()) > 0 and select.select([p], [], [], left)[0]:
         data, anc, _, addr = p.recvmsg(65535, 64)
@@ -535,7 +548,8 @@ def frames(p, seconds=1.5):
 
 
 def ip_faults(frame, sent, src, n):
-    """What is wrong in the IP and Ethernet headers of an answer of n bytes from src to who sent."""
+    """Check the Ethernet and IP headers of a response of n bytes from src to
+    the sender."""
     hl, _, s, d, pkt = l3(frame); bad = []
     if (frame[:6], frame[6:12]) != (sent[6:12], sent[:6]): bad.append("mac")
     if s != src or d != l3(sent)[2]: bad.append(f"addresses={s.hex()}>{d.hex()}")
@@ -550,7 +564,8 @@ def ip_faults(frame, sent, src, n):
 
 
 def judge_reset(frame, pending, sent):
-    """An answer to the TCP segment sent, as RFC 9293 3.10.7.1 has it."""
+    """Check a response to this TCP segment against RFC 9293, section 3.10.7.1.
+    """
     hl, _, src, dst, pkt = l3(sent); seg = pkt[hl:]
     _, _, seq, ack, off, *_ = struct.unpack("!HHIIHHHH", seg[:20])
     span = len(seg) - (off >> 12) * 4 + (off >> 1 & 1) + (off & 1)
@@ -569,7 +584,8 @@ def judge_reset(frame, pending, sent):
 
 
 def judge_unreachable(frame, pending, sents, gw):
-    """A port unreachable for one of the packets sent: from the gateway, quoting as much as RFC 1812 and RFC 4443 allow."""
+    """Check a port unreachable for one of these packets: sent by the gateway,
+    quoting as much as RFC 1812 and RFC 4443 allow."""
     hl, proto, src, dst, pkt = l3(frame); icmp = pkt[hl:]; quote = icmp[8:]
     v6 = hl == 40; cap = 1232 if v6 else 548
     sent = next((f for f in sents if l3(f)[4][:cap] == quote), None)
@@ -582,7 +598,7 @@ def judge_unreachable(frame, pending, sents, gw):
 
 
 def answers(seen, dst, gw):
-    """Each answer to what went out to dst, judged."""
+    """Check every response to the packets sent to dst."""
     d = socket.inet_pton(fam(dst), dst)
     sents = [f for f, out, _ in seen if out and l3(f)[3] == d]
     got = []
@@ -606,7 +622,7 @@ def syn_answer(dev, dst, port, gw, options=b""):
 
 
 def segment_answer(dev, dst, port, flags, payload=b""):
-    """A TCP segment that belongs to no connection, sent as it is."""
+    """Send a TCP segment that does not belong to a connection."""
     p = watch(dev); u = socket.socket(fam(dst), socket.SOCK_DGRAM); u.connect((dst, port))
     src = socket.inet_pton(fam(dst), u.getsockname()[0]); d = socket.inet_pton(fam(dst), dst)
     seg = struct.pack("!HHIIHHHH", 40000 + os.getpid() % 20000, port, 0x01020304, 0x0a0b0c0d if flags & 0x10 else 0, 5 << 12 | flags, 1024, 0, 0) + payload
@@ -625,7 +641,8 @@ def datagram_answers(dev, dst, port, gw, size=1, count=1):
 
 
 def again_answers(dev, dst, port, gw):
-    """One datagram, then the same frame once more a second later, then once more to every station on the link."""
+    """Send a datagram, the same frame again a second later, and once more as
+    broadcast."""
     p = watch(dev); s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.sendto(b"q", (dst, port))
     seen = frames(p); d = socket.inet_pton(fam(dst), dst)
     sent = next(f for f, out, _ in seen if out and l3(f)[3] == d)
@@ -636,10 +653,11 @@ def again_answers(dev, dst, port, gw):
     return " | ".join(got)
 
 
-# ---- bookkeeping
+# ---- logs and results
 
 class Log:
-    """what world.py or dns.py has seen: a line of JSON each, written before it answers"""
+    """the log of world.py or dns.py, with one line of JSON for each request,
+    written before the response"""
     def __init__(self, path):
         self.path = path; self.mark()
 
@@ -647,11 +665,11 @@ class Log:
         self.pos = 0; self.pos = len(self.whole())
 
     def new(self):
-        """all since the mark"""
+        """everything since the mark"""
         return [json.loads(l) for l in self.whole().splitlines()]
 
     def whole(self):
-        """without the end of a line that is still being written"""
+        """complete lines only"""
         with open(self.path, "rb") as f:
             f.seek(self.pos); text = f.read()
         return text[:text.rfind(b"\n") + 1]
@@ -661,8 +679,10 @@ LEVEL = {"3": "err", "4": "warning", "5": "notice", "6": "info", "7": "debug"}
 
 
 class Journal:
-    """What the daemon and its children say from now on, (level, text) each; the servers and clients of shadowsocks
-    apart, they start beside it. It is read on from the last entry that was read, never from a time."""
+    """New messages of the daemon and its child processes as (level, text).
+    Those of the Shadowsocks processes are kept separate, as they start in
+    parallel. Continues after the last entry read instead of using timestamps.
+    """
     def __init__(self):
         self.lines, self.proxies, self.when = [], [], {}
         self.cursor = json.loads(sh("journalctl --sync; journalctl -n 1 -o json"))["__CURSOR"]
@@ -675,11 +695,12 @@ class Journal:
         return self.lines
 
     def until(self, enough, seconds=30):
-        """Reads until that is so; whether it is. That it is not is a failure."""
+        """Read until the condition holds. A timeout is a failure."""
         return until(lambda: bool(enough(self.read())), True, seconds)
 
     def both(self):
-        """all since the last time: what the daemon said, what those of shadowsocks said"""
+        """all messages since the last call, of the daemon and of the
+        Shadowsocks processes"""
         got = self.read(), self.proxies; self.lines, self.proxies = [], []
         return got
 
@@ -688,7 +709,7 @@ class Journal:
 
 
 class rig:
-    """what the tests run on, filled in by run.py"""
+    """the test environment, set by run.py"""
     verbose = False
     hotspot = "direct"
     reload = "systemctl restart bpfroute"
@@ -703,7 +724,7 @@ serial = [0]
 
 
 class Held:
-    """a TCP connection from a source that stays as it is until it is told: c close, r reset"""
+    """a TCP connection that stays open until told to close (c) or reset (r)"""
     def __init__(self, src, dst, port=7):
         self.up, w = os.pipe(); r, self.down = os.pipe()
         self.pid = os.fork()
@@ -733,7 +754,7 @@ def section(title):
 
 
 def case(name):
-    """The case of doc/test-plan.md that the checks from here on belong to."""
+    """Start a case of doc/test-plan.md. The following checks belong to it."""
     now_testing[0] = name
 
 
@@ -744,7 +765,8 @@ def check(what, ok, got):
 
 
 def report(seconds):
-    """A line for every case, then the totals; how many cases failed."""
+    """Print a line for every case and the totals. Returns the number of failed
+    cases."""
     cases = {}
     for name, _, ok in results:
         cases.setdefault(name, []).append(ok)
@@ -773,7 +795,8 @@ def reach(src_name, src, dst, port, out, protos=("tcp", "udp")):
 
 
 def refused(src_name, src, dst, port, protos=("tcp", "udp"), prompt=True):
-    """The connection fails and nothing arrives; with prompt, the client is told at once."""
+    """The connection fails and nothing arrives. With prompt, it has to fail
+    immediately."""
     rig.world.mark()
     for proto in protos:
         got = at(src, tcp if proto == "tcp" else udp, dst, port)
@@ -783,7 +806,8 @@ def refused(src_name, src, dst, port, protos=("tcp", "udp"), prompt=True):
 
 
 def resolved_by(src_name, src, server, suffix, resolvers, out, proto="udp", answer=None, port=53, qtype=1):
-    """A query for a fresh name reaches one of `resolvers`, coming out of `out`."""
+    """A query for a new name reaches one of `resolvers` through the outbound
+    `out`."""
     qname = unique(suffix)
     got = at(src, dns, server, qname, qtype, proto, port)
     time.sleep(0.05)
@@ -796,7 +820,8 @@ def resolved_by(src_name, src, server, suffix, resolvers, out, proto="udp", answ
     return got
 
 
-# With OWN=1, as env.sh had it, bpfroute runs the servers and the clients of main and hk itself.
+# with OWN=1 in env.sh, bpfroute runs the servers and the clients of main and
+# hk itself
 OWN = bool(os.environ.get("OWN"))
 SERVER = "shadowsocks" if OWN else "ssserver"
 PROGRAM = "/usr/lib/bpfroute/shadowsocks"
@@ -806,14 +831,16 @@ def unit_of(proxy): return ("bpfroute" if proxy.startswith("bpfroute-") else pro
 
 
 def pid_of(proxy):
-    """The process of a proxy, 0 if there is none. The helper of a client is younger."""
+    """PID of a proxy, or 0. The oldest one is used, since the client also has
+    a helper process."""
     if proxy.startswith("bpfroute-"):
         return int(sh(f"pgrep -o -f '^{proxy} '") or 0)
     return int(sh(f"systemctl show -P MainPID {proxy}"))
 
 
 def away(proxy):
-    """It ends and does not come back: the one of bpfroute, because it cannot be run."""
+    """Stop a proxy permanently. For the built-in ones the program is renamed
+    so that it cannot be restarted."""
     if not proxy.startswith("bpfroute-"):
         return sh(f"systemctl stop {proxy}")
     os.rename(PROGRAM, PROGRAM + ".away"); sh(f"pkill -f '^{proxy} '"); until(lambda: pid_of(proxy), 0, 10)
@@ -828,7 +855,7 @@ def again(proxy):
 
 
 def listening(proxy, was=0):
-    """Until it runs, as another process than it was, and listens."""
+    """Wait until the proxy listens in a new process."""
     def there():
         pid = pid_of(proxy)
         return pid not in (0, was) and all(f"pid={pid}," in sh(f"ss -H{how}np") for how in ("lt", "lu"))
@@ -848,19 +875,21 @@ def sh(cmd):
 
 
 def refused_or(who, src, dst, port, out):
-    """While the daemon is away its own client is too; five seconds later both are back."""
+    """The built-in client stops with the daemon, and both are back after five
+    seconds."""
     for proto, fn in (("tcp", tcp), ("udp", udp)):
         got = at(src, fn, dst, port)
         check(f"{who} {proto} {dst}:{port} fails, or -> {out} once that is back", got.startswith("ERR") or got == "closed" or via(got, out, dst, port), got)
 
 
 def monitors():
-    """The processes of the monitor: one, or none."""
+    """PIDs of the monitor: one or none."""
     return sh(f"pgrep -P $(systemctl show -P MainPID {rig.daemon}) -f '^/usr/bin/{rig.daemon}'").split()
 
 
 def leave(sig="TERM"):
-    """The daemon goes, as in a restart, and is not back for an hour: what it attached stays."""
+    """Stop the daemon as in a restart, but delay the start by an hour. The
+    programs stay attached."""
     drop = f"/run/systemd/system/{rig.daemon}.service.d"
     sh(f"mkdir -p {drop}; printf '[Service]\\nRestartSec=1h\\n' > {drop}/away.conf; systemctl daemon-reload;"
        f"systemctl kill --kill-whom=main -s {sig} {rig.daemon}")
@@ -868,18 +897,18 @@ def leave(sig="TERM"):
 
 
 def soon():
-    """After leave(): systemd starts the daemon by itself when it always does."""
+    """After leave(): let systemd restart the daemon after the normal delay."""
     sh(f"rm -f /run/systemd/system/{rig.daemon}.service.d/away.conf; systemctl daemon-reload")
 
 
 def back():
-    """The daemon again after leave()."""
+    """Start the daemon after leave()."""
     soon(); start()
 
 
 def start(how="start"):
-    """The daemon, and once it is ready what it starts after that: the page, the servers and the clients that its
-    configuration has. Whether it is ready."""
+    """Start the daemon and wait for the monitor page and the Shadowsocks
+    processes in its configuration. Returns whether it is ready."""
     if subprocess.run(["systemctl", how, rig.daemon], capture_output=True).returncode:
         return False
     text = open(f"/etc/{rig.daemon}/{rig.daemon}.conf").read()
@@ -895,24 +924,25 @@ def restart():
 
 
 def arrived(enough):
-    """What the world has seen since the mark, once that is enough, or after five seconds."""
+    """Return the requests logged by the world since the mark, once `enough`
+    holds or after five seconds."""
     until(lambda: bool(enough(rig.world.new())), True, 5)
     return rig.world.new()
 
 
 def heard_in(ns=None):
-    """The ports that somebody listens on."""
+    """The listening ports."""
     return {(l.split()[0], l.split()[4].rsplit(":", 1)[1]) for l in sh(f"ip netns exec {ns} ss -Hltun" if ns else "ss -Hltun").splitlines()}
 
 
 def known():
-    """The addresses that the programs take for this host's."""
+    """The local addresses known to the programs."""
     return {socket.inet_ntop(socket.AF_INET6, bytes(int(b, 16) for b in e["key"]))
             for e in json.loads(sh("bpftool -j map dump name local_addrs") or "[]")}
 
 
 def served(dev):
-    """Whether the daemon has seen this interface and attached its programs."""
+    """Whether the daemon has attached its programs to this interface."""
     return "tcx/" in sh(f"bpftool net show dev {dev}")
 
 
@@ -926,14 +956,15 @@ def find_relay():
 
 
 def gateways():
-    """This host's addresses on the interfaces in lan, as they are now: networkd may give the bridge another."""
+    """Current addresses of this host on the LAN interfaces. networkd may
+    assign another network to the bridge."""
     return {ns: {4: sh(f"ip -4 -o addr show {dev} | awk '$4 ~ /^192/ {{print $4}}' | cut -d/ -f1"),
                  6: sh(f"ip -6 -o addr show {dev} scope global | awk '{{print $4}}' | cut -d/ -f1 | head -1")}
             for ns, dev in (("c1", "vz-nspawn"), ("c2", "vz-nspawn"), ("g", "wlan0"))}
 
 
 def reconfigured(change):
-    """The configuration with its text changed, loaded; what it was before."""
+    """Apply a change to the configuration and return the previous one."""
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     kept = open(path).read()
     open(path, "w").write(change(kept) if callable(change) else change)
@@ -942,7 +973,7 @@ def reconfigured(change):
 
 
 def lookup(qname):
-    """The addresses of a name as a program gets them from the C library."""
+    """Resolve a name through the C library."""
     try:
         return " ".join(sorted({a[4][0] for a in socket.getaddrinfo(qname, 80, type=socket.SOCK_STREAM)}))
     except OSError as e:
@@ -950,7 +981,8 @@ def lookup(qname):
 
 
 def unix_connect(path, tail=b""):
-    """connect() to a socket in the file system; tail: what the address counts after the path."""
+    """connect() to a Unix socket. tail is the part of the address length after
+    the path."""
     s = socket.socket(socket.AF_UNIX)
     raw = struct.pack("H", socket.AF_UNIX) + path.encode() + tail
     if ctypes.CDLL(None, use_errno=True).connect(s.fileno(), raw, len(raw)):
@@ -964,7 +996,8 @@ def asked(qname):
 
 
 def named_by(src_name, src, suffix, resolvers, out, answer):
-    """getaddrinfo() for a fresh name is answered by one of `resolvers`, asked from `out`."""
+    """getaddrinfo() for a new name is resolved by one of `resolvers` through
+    `out`."""
     qname = unique(suffix)
     got = at(src, lookup, qname)
     seen = asked(qname)
@@ -974,29 +1007,32 @@ def named_by(src_name, src, suffix, resolvers, out, answer):
     return qname
 
 
-# ---- the sources
+# ---- sources
 
 NOT_ROOT = "setpriv --reuid=b --regid=b --clear-groups"
 HOST_DEFAULT = (None, None)
 HOST_DIRECT = (None, "tproxy-direct")
 HOST_HK = (None, "tproxy-hk")
 HOST_PROTON = (None, "tproxy-proton")
-C1 = ("c1", None)       # container, like the host
+C1 = ("c1", None)       # container, same rules as the host
 C2 = ("c2", None)       # container pinned to proton
-# What goes on while the daemon is started again: with OWN=1 the clients of main and hk end with it.
+# These connections survive a restart of the daemon. With OWN=1 the clients of
+# main and hk do not.
 STAYS, STAYS_HOST, STAYS_LAN = ("proton", HOST_PROTON, C2) if OWN else ("main", HOST_DEFAULT, C1)
 G = ("g", None)         # hotspot device
-PHONE = ("p", None)     # a machine on the internet; its sslocal tunnels (127.0.0.1:70xx) use this host's ssserver
+PHONE = ("p", None)     # a host on the internet, whose sslocal tunnels (127.0.0.1:70xx) use the ssserver of this host
 
 
 def bridge():
-    """The link-local address by which the containers have this host as their router."""
+    """The link-local address of this host used as gateway by the containers.
+    """
     return sh("ip -6 -o addr show vz-nspawn scope link | awk '{print $4}' | cut -d/ -f1")
 
 
 def readdress():
-    """networkd picks the bridge's network anew: the containers follow it. The bridge may have another link-local
-    address too, and what is routed through the last one, until it runs out half an hour later, goes nowhere."""
+    """Renew the addresses of the containers after networkd has chosen a new
+    network for the bridge. Also removes routes through its previous link-local
+    address, which would remain for half an hour."""
     router = bridge()
     for c in ("c1", "c2"):
         for old in re.findall(r"via (\S+)", sh(f"ip -n {c} -6 route show default")):
@@ -1023,7 +1059,8 @@ def wait_for(fn, seconds=20):
 
 
 def until(fn, want, seconds):
-    """What fn returns once it is that, or after this long; that is a failure, whatever becomes of what it returns."""
+    """Poll until fn returns want. A timeout is a failure, regardless of how
+    the result is used."""
     end = time.time() + seconds
     while (got := fn()) != want and time.time() < end:
         time.sleep(0.05)
@@ -1035,7 +1072,8 @@ def until(fn, want, seconds):
     return got
 
 
-# As for the tests of the kernel: on a machine that says that it is slow everything is done, but nothing is too late.
+# As in the kernel selftests, a slow machine runs all tests but ignores time
+# limits.
 SLOW = os.environ.get("KSFT_MACHINE_SLOW") == "yes"
 
 
@@ -1046,12 +1084,14 @@ def in_time(what, took, most, least=0):
     check(what, took >= least and (SLOW or not late), f"{took:.2f} s, {most} s at the most")
 
 
-# For so long the relay waits for a resolver: five seconds, by a clock of whole ones, looked at every second.
+# The relay waits 5 seconds for a resolver. Its clock has a resolution of one
+# second, and it checks once a second.
 WAITS = 5 + 1 + 1
 
 
 def within(what, most, fn, want, since=None):
-    """It becomes so, and no look at it that begins later than this, from now or since then, finds it otherwise."""
+    """Check that fn returns want within `most` seconds from now or from since.
+    """
     since, wrong = since or time.time(), 0
     while (at_ := time.time()) and (got := fn()) != want and wrong < most + 15:
         wrong = at_ - since; time.sleep(0.05)
@@ -1062,7 +1102,8 @@ def within(what, most, fn, want, since=None):
 
 
 def longest_without(fn, want, seconds):
-    """The longest time on end, of the seconds to come, in which fn did not return that; None if it does not at last."""
+    """The longest period within the given time in which fn did not return
+    want. None if it does not in the end."""
     end, gone, longest = time.time() + seconds, None, 0
     while (at_ := time.time()) < end:
         if (got := fn()) == want:
@@ -1074,13 +1115,13 @@ def longest_without(fn, want, seconds):
 
 
 def noted(table, port=7):
-    """How many entries there are of flows to this port."""
+    """The number of entries for flows to this port."""
     entries = [e["formatted"] for e in json.loads(sh(f"bpftool -j map dump name {table}") or "[]")]
     return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
 
 
 def probe(dst, port):
-    """A connection made by a program whose file is called probe-proc."""
+    """Connect from a program whose file name is probe-proc."""
     code = f"import socket; s = socket.create_connection(('{dst}', {port}), {T}); print(s.recv(300).decode())"
     r = subprocess.run([f"{RUN}/probe-proc", "-c", code], capture_output=True, text=True)
     return r.stdout.strip() or "ERR " + (r.stderr.strip().splitlines() or ["closed"])[-1]
@@ -1097,7 +1138,7 @@ def cgroups_known():
 
 
 def started(cmd):
-    """what a probe printed that a command started"""
+    """output of a probe started by a command"""
     return sh(cmd)
 
 

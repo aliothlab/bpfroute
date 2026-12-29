@@ -1,4 +1,4 @@
-"""What a program sees of its sockets, and packets that are not as usual."""
+"""Results of socket calls as seen by programs, and unusual packets."""
 import threading
 
 import uring
@@ -26,7 +26,7 @@ def with_control(server, qname):
 
 
 def peer_after_query(dst, server, qname):
-    """getpeername() of a connected socket that has asked somebody else a question"""
+    """getpeername() of a connected socket after a query to another address"""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(3); s.connect((dst, 80))
     s.sendto(query(qname), (server, 53)); first = s.getpeername()[:2]
     s.send(b"q")
@@ -34,7 +34,8 @@ def peer_after_query(dst, server, qname):
 
 
 def query_other_query(server, dst, qname):
-    """a socket connected to a resolver asks, speaks to another address, asks again"""
+    """a socket connected to a resolver sends a query, a datagram to another
+    address, and another query"""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(3); s.connect((server, 53)); out = []
     for step in ("ask", "other", "ask"):
         try:
@@ -48,7 +49,8 @@ def query_other_query(server, dst, qname):
 
 
 def two_threads(server, dst, qname, count=4000):
-    """one socket, two threads: one asks a resolver, one speaks to another address"""
+    """one socket shared by two threads, one sends queries and the other
+    datagrams to another address"""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); failed = {}
 
     def send(data, to):
@@ -65,7 +67,7 @@ def two_threads(server, dst, qname, count=4000):
 
 
 def names(dst, protocol):
-    """getpeername() and what the other end saw"""
+    """getpeername() and the address seen by the remote end"""
     s = socket.socket(fam(dst), socket.SOCK_STREAM, protocol); s.settimeout(5); s.connect((dst, 80))
     return f"{s.getpeername()[:2]} {s.recv(300).decode()}"
 
@@ -79,7 +81,8 @@ def fast_open(dst):
 
 
 def connected_twice(proto, dst, other):
-    """connect(), then connect() elsewhere: UDP as it is, TCP after AF_UNSPEC"""
+    """connect() twice to different addresses, for TCP with AF_UNSPEC in
+    between"""
     s = socket.socket(fam(dst), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM); s.settimeout(T); out = []
     libc = ctypes.CDLL(None, use_errno=True)
     for to in (dst, other):
@@ -94,7 +97,7 @@ def connected_twice(proto, dst, other):
 
 
 def without_waiting(dst):
-    """a connect() that does not wait, finished by poll()"""
+    """a non-blocking connect() completed with poll()"""
     s = socket.socket(fam(dst)); s.setblocking(False); first = s.connect_ex((dst, 80))
     select.select([], [s], [], T); err = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     s.settimeout(T)
@@ -176,14 +179,14 @@ def unplugged_exit():
 
 
 def in_segments(dst, sizes=5):
-    """one call that the kernel cuts into datagrams, UDP_SEGMENT"""
+    """one call segmented by the kernel (UDP_SEGMENT)"""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T); s.connect((dst, 80))
     s.sendmsg([b"q" * 1000 * sizes], [(socket.IPPROTO_UDP, 103, struct.pack("H", 1000))])
     return " | ".join(s.recv(300).decode() for _ in range(sizes))
 
 
 def made_then_joined(group, proto, dst):
-    """a socket used by a process that has changed its group since it made it"""
+    """a socket created before the process changes its group"""
     s = socket.socket(fam(dst), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM); s.settimeout(T)
     os.setgid(grp.getgrnam(group).gr_gid)
     s.connect((dst, 80)); s.send(b"q")
@@ -256,7 +259,7 @@ def held_mptcp(dst, r, w):
 
 
 def serve_mptcp(port, w):
-    """A service that listens by MPTCP and closes a connection when its client has."""
+    """An MPTCP service that closes the connection after the client."""
     s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM, MPTCP)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("::", port)); s.listen(16); os.write(w, b"-")
     while True:
@@ -302,7 +305,7 @@ def tests_mptcp():
 
 
 def world_at(port):
-    """In the world: every foreign address answers on one more port, as world.py does."""
+    """Respond on one more port on all foreign addresses, like world.py."""
     code = open(f"{os.path.dirname(os.path.abspath(__file__))}/world.py").read()
     code = re.sub(r"for p in \(80, 443, 853.*?\):", f"for p in ({port},):", code)
     code = re.sub(r"for p in \(80, 443, 3478.*?\):", f"for p in ({port},):", code)
@@ -345,7 +348,7 @@ def tests_ports():
         server.kill(); server.wait()
 
 
-# ---- frames a LAN host makes itself
+# ---- raw frames from a LAN device
 
 def udp_frame(src_mac, dst_mac, src, dst, dport, tags=b"", extension=b"", payload=b"frame", sport=20600):
     s, d = socket.inet_pton(fam(src), src), socket.inet_pton(fam(dst), dst)
@@ -378,7 +381,8 @@ def tests_frames():
     options = bytes([17, 0, 1, 4, 0, 0, 0, 0])
 
     def arrives(what, frames, wanted=0):
-        """From where to where, once so many have; all that do in most of a second if none is to."""
+        """Source and destination of the first n packets. With n = 0, of all
+        packets within most of a second."""
         there = lambda: sorted({(e["src"], e["dst"]) for e in rig.world.new() if e.get("len") == 5})
         rig.world.mark(); at(C1, send_frames, "host0", frames); time.sleep(0.6)
         until(lambda: len(there()) >= wanted, True, 5)
@@ -406,7 +410,7 @@ def tests_frames():
           got == sorted([(EXIT["direct"][6], f"{CN[6]}:80"), (EXIT["main"][6], f"{FOREIGN[6]}:80")]), got)
 
 
-# ---- uplinks that are not Ethernet
+# ---- uplinks other than Ethernet
 
 def tests_uplinks():
     section("uplinks: interfaces without an Ethernet header")

@@ -1,4 +1,4 @@
-"""What bpfroute stat counts, and what the monitor says it was not told."""
+"""bpfroute stat, and the lost events reported by the monitor."""
 import pathlib
 
 from t_dns import asking, flood
@@ -84,7 +84,8 @@ def tests_stat():
 
 
 def sockets(n):
-    """n sockets, one after the other, all kept; how many there were, and the error of the first that there was not"""
+    """create n sockets and keep them open, return the number created and the
+    first error"""
     import resource
     resource.setrlimit(resource.RLIMIT_NOFILE, (n + 100,) * 2); kept = []
     try:
@@ -121,14 +122,15 @@ def tests_short():
     within("it goes on, and knows the socket that the proxy has now", 1, lambda: via(at(HOST_DEFAULT, udp, FOREIGN[4], 80), "main", FOREIGN[4], 80), True, began)
 
     case("STAT-07")
-    # what is kept over a restart stays on the account of the cgroup that the service had when it was made
+    # memory retained across a restart is charged to the cgroup in which it was
+    # allocated
     stop(); start(); daemon = int(sh("systemctl show -P MainPID bpfroute"))
     group = "/sys/fs/cgroup" + sh("systemctl show -P ControlGroup bpfroute")
     flow = Flow(HOST_DEFAULT, "tcp", FOREIGN[4]); flow.read()
     was = stat(); rig.world.mark(); os.kill(daemon, signal.SIGSTOP)
     limit = open(f"{group}/memory.max").read()
     try:
-        # what it has now, and room for a few hundred sockets at most
+        # current usage plus room for a few hundred sockets
         open(f"{group}/memory.max", "w").write(str(int(open(f"{group}/memory.current").read()) + (64 << 10)))
         got = at(HOST_DEFAULT, sockets, 20000); n = raised(was)
         check("no memory for what is known of a socket: no program gets a socket that would not be judged", got.endswith("ERR EPERM"), got)

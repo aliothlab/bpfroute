@@ -1,4 +1,4 @@
-"""Sockets that were there before the programs: whose they are."""
+"""Sockets created before the programs were attached."""
 import multiprocessing
 
 from lib import *
@@ -25,7 +25,8 @@ def connected(dst, port):
 
 
 def said_to(s, dst=None, data=b"q"):
-    """What comes back for a datagram: by send() on a connected socket, or by sendto()."""
+    """Send a datagram and return the response. Uses sendto() if dst is given.
+    """
     try:
         s.sendto(data, dst) if dst else s.send(data)
         return s.recv(300).decode(errors="replace")
@@ -41,7 +42,7 @@ def then_tcp(s, dst, port):
 
 
 class Holder:
-    """A process that keeps what make() returns, and does with it what it is told."""
+    """A process that holds the result of make() and runs functions on it."""
 
     def __init__(self, src, make, *args):
         self.calls, calls = multiprocessing.Pipe(); self.pid = os.fork()
@@ -68,7 +69,8 @@ class Holder:
 
 
 def share(kept, number=None):
-    """In a holder: a child that has the same sockets, with this process number if one is asked for."""
+    """Run in a holder: fork a child that shares the sockets, optionally with a
+    given PID."""
     if number:
         open("/proc/sys/kernel/ns_last_pid", "w").write(str(number - 1))
     pid = os.fork()
@@ -84,7 +86,8 @@ def drop(kept):
 
 
 def in_flight():
-    """A listener and a connected socket that are in no process, only in a message that nobody has read."""
+    """A listening and a connected socket that exist only in an unread
+    SCM_RIGHTS message."""
     a, b = socket.socketpair(); t, u = listener(5218), connected(FOREIGN[4], 80)
     socket.send_fds(a, [b"-"], [t.fileno(), u.fileno()]); drop((t, u))
     return a, b

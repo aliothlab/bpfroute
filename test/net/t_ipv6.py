@@ -1,6 +1,5 @@
-"""IPv6 as a network gives it: addresses from router advertisements, prefixes and
-routers that come and go, link-local addresses, headers between IP and transport,
-errors that routers report, an uplink with nothing but IPv6."""
+"""IPv6: router advertisements, changing prefixes and routers, link-local
+addresses, extension headers, ICMPv6 errors, and an IPv6-only uplink."""
 from lib import *
 
 FIRST, SECOND = "2a02:db1:1", "2a02:db1:2"
@@ -11,7 +10,7 @@ PADDING = bytes([0, 0, 1, 4, 0, 0, 0, 0])
 
 
 def advertise(prefixes, router=ROUTER, lifetime=60, rdnss=True, extra=""):
-    """What the network says of itself from now on; prefixes: [(prefix, valid, preferred)]"""
+    """Announce these prefixes from now on: [(prefix, valid, preferred)]"""
     silent()
     text = f"interface eth0 {{\nAdvSendAdvert on; MinRtrAdvInterval 3; MaxRtrAdvInterval 4; AdvDefaultLifetime {lifetime};\n{extra}\n"
     text += f"AdvRASrcAddress {{ {router}; }};\n"
@@ -24,14 +23,14 @@ def advertise(prefixes, router=ROUTER, lifetime=60, rdnss=True, extra=""):
 
 
 def silent():
-    """The router says no more, not even good-bye."""
+    """Stop the router without a final advertisement."""
     if os.path.exists(f"{RUN}/radvd.pid"):
         sh(f"kill -9 $(cat {RUN}/radvd.pid); rm -f {RUN}/radvd.pid")
         time.sleep(0.3)
 
 
 def own(prefix="", flags=""):
-    """This host's global addresses on the uplink, without those that are still being checked."""
+    """Global addresses of this host on the uplink, without tentative ones."""
     lines = sh(f"ip -6 -o addr show dev eth0 scope global {flags}").splitlines()
     return [l.split()[3].split("/")[0] for l in lines if "tentative" not in l and l.split()[3].startswith(prefix)]
 
@@ -41,7 +40,7 @@ def out_of(got):
 
 
 def near(who, src, dst, port, prefix, protos=("tcp", "udp"), wanted=None):
-    """Direct, from an address of the prefix."""
+    """Sent direct, from an address in this prefix."""
     for proto in protos:
         got = at(src, tcp if proto == "tcp" else udp, dst, port)
         ok = f"dst={dst}:{port}" in got and out_of(got).startswith(prefix) and (not wanted or out_of(got) in wanted)
@@ -49,7 +48,7 @@ def near(who, src, dst, port, prefix, protos=("tcp", "udp"), wanted=None):
 
 
 def with_header(dst, port, proto, option, value, v=6):
-    """A socket that puts a header of its own between IP and transport."""
+    """Send with an extension header between IPv6 and the transport."""
     s = socket.socket(fam(dst), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM); s.settimeout(T)
     try:
         s.setsockopt(socket.IPPROTO_IPV6, option, value)
@@ -59,7 +58,7 @@ def with_header(dst, port, proto, option, value, v=6):
 
 
 def in_fragments(dst, port, size):
-    """A datagram cut into packets of 1280 bytes."""
+    """Send a datagram in fragments of 1280 bytes."""
     s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(T)
     s.setsockopt(socket.IPPROTO_IPV6, 24, 1280)
     try:
@@ -69,12 +68,14 @@ def in_fragments(dst, port, size):
 
 
 def by_way_of(first, last):
-    """A segment routing header, RFC 8754 2: to first, then to last."""
+    """Routing header for segment routing (RFC 8754, section 2), via first to
+    last."""
     return bytes([0, 4, 4, 1, 1, 0, 0, 0]) + bytes(16) + socket.inet_pton(socket.AF_INET6, first)
 
 
 def ask_from(server, qname, connected):
-    """A query by a socket that is connected or not, and who the answer seems to come from."""
+    """Send a query on a connected or unconnected socket, and return the source
+    of the response."""
     to = place(server, 53)
     s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(T); q = asking(qname)
     try:
@@ -89,7 +90,7 @@ def ask_from(server, qname, connected):
 
 
 def too_far(dst, port, hops):
-    """A datagram that a router on the way gives up: what the socket is told, and by whom."""
+    """Let the hop limit expire, and return the error and who reported it."""
     s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(T)
     s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS, hops); s.setsockopt(socket.IPPROTO_IPV6, 25, 1)
     s.connect((dst, port)); s.send(b"q")
@@ -102,7 +103,8 @@ def too_far(dst, port, hops):
 
 
 def twice(dst, port, size):
-    """The first datagram may be too big for a link on the way; the next is cut to fit."""
+    """Retry after EMSGSIZE, since the first datagram may exceed the path MTU.
+    """
     s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.settimeout(1.5); s.connect((dst, port)); got = "ERR nothing"
     for _ in range(3):
         try:
@@ -131,7 +133,8 @@ def joins(group, dev):
 
 
 def heard(where, dev, wanted, fn):
-    """The frames that wanted says yes to, of those that cross dev while fn runs: what from, where to."""
+    """Source and destination of the frames that match `wanted` on dev while fn
+    runs."""
     r, w = os.pipe(); pid = os.fork()
     if pid == 0:
         enter(where, None); p = watch(dev); os.write(w, b"-")
@@ -147,7 +150,7 @@ def heard(where, dev, wanted, fn):
 
 
 def pushing(port, seconds, w):
-    """Somebody outside who goes on speaking, clearly, to whoever came."""
+    """A remote host that keeps sending unencrypted data to every client."""
     here = (*FOREIGN.values(), *CN.values())
     tcps = [socket.create_server((a, port), family=fam(a)) for a in here]
     udps = [socket.socket(fam(a), socket.SOCK_DGRAM) for a in here]
@@ -176,7 +179,7 @@ def listening_to(proto, dst, port, w):
 
 
 def tests_gone():
-    """The one who asked is not there any more, and the proxy goes on answering."""
+    """The client is gone while the proxy keeps responding."""
     section("gone: answers of the proxy for addresses that are not here any more")
     said = lambda f, *whom: b"SECRET" in f and {socket.inet_pton(fam(a), a) for a in whom} & set(l3(f)[2:4])
     clear = lambda f: said(f, *FOREIGN.values())
@@ -426,7 +429,7 @@ def lan():
 
 
 def lends(prefix):
-    """The network's DHCPv6 server from now on: whoever asks gets a /56 out of this."""
+    """DHCPv6 server of the network, which delegates a /56 from this prefix."""
     sh("pkill kea-dhcp6; sleep 0.5; mkdir -p /run/kea")
     open(f"{RUN}/kea.json", "w").write(json.dumps({"Dhcp6": {
         "interfaces-config": {"interfaces": ["eth0"]}, "lease-database": {"type": "memfile", "persist": False},
@@ -522,7 +525,7 @@ def of_client(out):
 
 
 def alone():
-    """Nothing but IPv6 on the uplink, and the proxies' servers reached by it."""
+    """IPv6-only uplink, with the proxy servers reached over IPv6."""
     case("IP6-17")
     kept = {o: open(of_client(o)).read() for o in ("main", "hk")}
     try:

@@ -1,4 +1,4 @@
-"""unit(): a process by the systemd unit it is in."""
+"""unit(): match processes by systemd unit."""
 from lib import *
 
 

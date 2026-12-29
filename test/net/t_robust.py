@@ -1,4 +1,4 @@
-"""Restarts, reloads, failures and those who try to get around it."""
+"""Restart, reload, failures and attempts to bypass the policy."""
 from lib import *
 
 
@@ -31,7 +31,7 @@ def tests_robust():
         pid = os.fork()
         if pid == 0:
             os.close(stop_w); enter(*src)
-            # each source of datagrams costs the proxy memory for minutes
+            # the proxy keeps an association for every source port for minutes
             n = 0
             while not select.select([stop_r], [], [], 0.01)[0]:
                 n += 1
@@ -362,7 +362,7 @@ def tests_reload():
     mine = sh("ip -n c1 link show host0 | awk '/ether/ {print $2}'")
     many = ", ".join(f"02:00:00:01:{n >> 8:02x}:{n & 255:02x}" for n in range(300))
     reconfigured(lambda t: t.replace("route {\n", f"route {{\n\tsmac({many}) -> proton\n\tsmac({mine}) -> hk\n", 1))
-    # the kernel frees the table of the configuration before a moment after its programs
+    # the kernel frees the maps shortly after the programs
     tables = lambda: sorted(m["id"] for m in json.loads(sh("bpftool -j map show")) if m.get("name") == "by_mac")
     got = len(json.loads(sh(f"bpftool -j map dump id {tables()[-1]}")))
     check("three hundred MACs that differ in the last bytes: all are there", got >= 301, got)
@@ -417,7 +417,8 @@ def tests_exchange():
                 reach(f"{when}: {who}", src, LEARNED[v], 80, "proton")
 
     def run_by_hand():
-        """The configuration as it is, by a daemon that keeps what is in the kernel where one of another configuration finds it."""
+        """Run the daemon with the current configuration, using the pinned
+        objects that a daemon with another configuration takes over."""
         p = subprocess.Popen([rig.daemon], stderr=subprocess.PIPE, text=True)
         for line in p.stderr:
             if "ready" in line:
@@ -426,7 +427,9 @@ def tests_exchange():
         return p
 
     def start_with(instead, conf="swapped"):
-        """Another configuration, begun in a mount namespace where the last step before the programs are attached is `instead`."""
+        """Start with another configuration, in a mount namespace where the
+        last file read before attaching the programs is replaced by `instead`.
+        """
         return subprocess.Popen(["unshare", "-m", "sh", "-c",
                                  f"mount --bind {instead} /proc/sys/net/ipv4/conf/lo/accept_local && exec {rig.daemon} run {RUN}/{conf}.conf"],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -501,7 +504,8 @@ def conf_error(text):
 
 
 def links():
-    """The numbers of the links of every program that this one attaches, wherever they are pinned."""
+    """The IDs of the links of all bpfroute programs, regardless of where they
+    are pinned."""
     progs = {p["id"] for p in json.loads(sh("bpftool -j prog show")) if p.get("name") in OURS}
     return sorted(l["id"] for l in json.loads(sh("bpftool -j link show")) if l.get("prog_id") in progs)
 
@@ -516,8 +520,8 @@ def link_exists(id):
 
 
 def attached():
-    """Everything there is of it in the kernel, by the numbers that a new one would not have. What
-    a server of shadowsocks left for the next one, SSS-17, stays until the machine goes down."""
+    """IDs of all kernel objects of bpfroute. Excludes the record kept for the
+    Shadowsocks server (SSS-17), which remains until shutdown."""
     return "\n".join([str(links()), sh("ip rule show prio 900; ip -6 rule show prio 900; ip route show table 100; ip -6 route show table 100;"
                                        "ls /sys/fs/bpf | grep bpfroute; ls /run/bpfroute | grep -v ^newest-request; cat /proc/sys/net/ipv4/conf/lo/accept_local")])
 
@@ -529,7 +533,7 @@ def tests_stop():
                 for proto, fn in (("tcp", tcp), ("udp", udp))]
     path, kept = conf_error(lambda t: t)
     stop(); start()
-    # the link of an LSM program takes no other program: that one is attached anew
+    # an LSM link does not support BPF_LINK_UPDATE and is attached again
     lsm = json.loads(sh("bpftool -j link show pinned /run/bpfroute/bpf/links/unix_connect"))["id"]
     was = [n for n in links() if n != lsm]
     kept_on = lambda: set(was) <= set(links()) and sh("cat /proc/sys/net/ipv4/conf/lo/accept_local") == "1"
@@ -645,7 +649,8 @@ def tests_stop():
     check("another one has its programs where everybody's are: this one does not start, and tries again", got == "1\nauto-restart", got)
     got = links(); check("what is attached stays", got == was, (was, got))
     got = sh(f"systemctl stop {unit}; systemctl show -P ActiveState -P NFileDescriptorStore {unit}")
-    # failed: that came while it tried, not between two tries; service_stop() in src/core/service.c of systemd
+    # failed if the signal arrives during a start attempt rather than between
+    # two, see service_stop() in src/core/service.c of systemd
     check("it can be stopped", got in ("inactive\n0", "failed\n0"), got)
     got = wait_for(lambda: "ERR" * bool(links()) or "none")
     check("and nothing of it is attached", got == "none", links())
@@ -696,7 +701,7 @@ def tests_expire():
 
 
 def many_flows(n):
-    """This many flows, one datagram each, to where a rule refuses them."""
+    """Create n flows of one datagram each to a rejected destination."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         for i in range(n):
             try:
@@ -715,7 +720,8 @@ def tests_full():
     before = len(dropped()); began = time.time(); at(C1, many_flows, 100000); took = time.time() - began
     size = len(json.loads(sh("bpftool -j map dump name lan_flows")))
     check(f"100000 flows of a container in {took:.0f} s: the table takes 65536 at the most", 0 < size <= 65536, size)
-    # full is what has less than a sixteenth of room, and a half is what stays
+    # eviction starts when less than 1/16 is free, and leaves the table half
+    # full
     got = dropped()[before:]; check("it gave way, and the log says so", got and min(got) >= 65536 * 15 // 16 - 32768, got)
     for (who, proto), f in flows.items():
         got = f.again()
@@ -751,7 +757,8 @@ def tests_failure():
             check(f"{who} {proto} {dst}:{port} fails", got.startswith("ERR") or got == "closed", got)
 
     def goes_on(when, without):
-        """With OWN=1 the client has gone with the daemon: without it a connection is refused, not direct."""
+        """With OWN=1 the client stops with the daemon. Its connections must be
+        refused, not sent direct."""
         rig.world.mark()
         for v in (4, 6):
             for who, src in (("host", STAYS_HOST), ("lan", STAYS_LAN)):

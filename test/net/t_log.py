@@ -1,4 +1,4 @@
-"""What the daemon says of itself in the journal; doc/log.md has every line."""
+"""Messages of the daemon in the journal, as listed in doc/log.md."""
 from lib import *
 
 DROP = "/run/systemd/system/bpfroute.service.d"
@@ -12,7 +12,7 @@ def index(name):
 
 
 def attached():
-    """the lines about the interfaces that the test host has, in the order of their numbers"""
+    """the messages about the interfaces of the test host, ordered by index"""
     names = sorted(os.listdir("/sys/class/net"), key=index)
     return [("info", f"net: {n}: attached as " + ("LAN interface" if n in ("wlan0", "vz-nspawn") else
              "uplink" if open(f"/sys/class/net/{n}/type").read() == "1\n" else "layer 3 uplink"))
@@ -50,8 +50,11 @@ def taken():
 
 
 def said(what, log, want, exact=(), quiet=0.5, beside=()):
-    """What the log has since the last time is want, line for line, and nothing more follows for a moment. want is made
-    of patterns, exact of plain text put in where want has None. beside: what those of shadowsocks say meanwhile."""
+    """Check that the messages since the last call match want line by line, and
+    that no others follow within `quiet` seconds. want contains regular
+    expressions. None in want is replaced by the next list of literal messages
+    from exact. beside contains the messages of the Shadowsocks processes, in
+    any order."""
     plain = iter(exact)
     want = [w for part in want for w in ([(l, re.escape(m)) for l, m in next(plain)] if part is None else [part])]
     log.until(lambda got: len(got) >= len(want) and len(log.proxies) >= len(beside)); time.sleep(quiet); got, others = log.both()
@@ -75,7 +78,7 @@ def tests_log():
         return restart()
 
     def afresh():
-        """Started again; what it says of that is not looked at."""
+        """Restart and discard the messages."""
         restart(); log.until(all_there); log.new()
 
     def all_there(got):
@@ -94,7 +97,7 @@ def tests_log():
          [routing("added") + attached()], beside=BESIDE)
 
     case("LOG-03")
-    # the link of an LSM program takes no other program: that one is attached anew
+    # an LSM link does not support BPF_LINK_UPDATE and is attached again
     restart()
     said("started again: nothing in the system is changed, nothing says so", log,
          [("info", ENDS), begins(), ("info", "load: recovered links from previous run, programs still attached"),
@@ -158,7 +161,8 @@ def tests_log():
     sh("ip rule del priority 900; ip -6 route del local default dev lo table 100")
     said("a rule and a route that somebody removed", log, [None],
          [[routing("was removed, restored", "notice")[0], routing("was removed, restored", "notice")[3]]])
-    # up again only after it has tried in vain, or there is nothing to say; then it tries every five seconds
+    # wait for a failed attempt before bringing lo up, otherwise nothing is
+    # logged. The daemon retries every five seconds.
     sh("ip link set lo down"); log.until(lambda got: any("failed to add" in m for _, m in got)); sh("ip link set lo up")
     until(lambda: all("local default dev lo" in sh(f"ip {v} route show table 100") for v in ("-4", "-6")), True, 20); time.sleep(1)
     got = log.new()
@@ -328,7 +332,8 @@ def tests_log():
 
 
 def fill_egress(ifindex):
-    """Programs that do nothing on the way out of an interface, until it takes no more; their links."""
+    """Attach no-op programs to egress until the interface accepts no more.
+    Returns their links."""
     libc = ctypes.CDLL(None, use_errno=True)
     code = ctypes.create_string_buffer(struct.pack("<BBhiBBhi", 0xb7, 0, 0, -1, 0x95, 0, 0, 0))
     lic = ctypes.create_string_buffer(b"GPL")
@@ -354,7 +359,7 @@ def tests_wildcard():
     waits = lambda got: [m for l, m in got if l == "info" and "waiting" in m]
 
     def begun(change):
-        """What it says from its start until it is ready."""
+        """The messages from the start until the daemon is ready."""
         log.new(); reconfigured(change)
         log.until(lambda got: PAGE in got and len(log.proxies) >= len(BESIDE)); return log.new()
 

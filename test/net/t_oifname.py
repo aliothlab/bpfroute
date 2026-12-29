@@ -1,4 +1,5 @@
-"""An outbound of type direct with oifname: what is sent to it leaves by that interface or not at all."""
+"""Outbounds of type direct with oifname: traffic leaves through that interface
+or not at all."""
 import ctypes
 
 from lib import *
@@ -7,9 +8,9 @@ from t_socket import fast_open, in_segments
 from t_stat import raised, stat
 
 WG = {4: "10.2.0.2", 6: "2a07:b944::2:2"}
-PEER = {4: "45.76.4.2", 6: "2001:19f0:4::2"}        # the other end of the tunnel, by eth0
-BEYOND = {4: "45.76.4.1", 6: "2001:19f0:4::1"}      # what is behind it
-OUT = {4: "9.9.9.9", 6: "2620:fe::fe"}              # a rule sends these to the outbound, whoever asks
+PEER = {4: "45.76.4.2", 6: "2001:19f0:4::2"}        # the remote end of the tunnel, reached through eth0
+BEYOND = {4: "45.76.4.1", 6: "2001:19f0:4::1"}      # hosts behind the tunnel
+OUT = {4: "9.9.9.9", 6: "2620:fe::fe"}              # routed to the outbound by a rule, for all sources
 OUT2 = {4: "149.112.112.112", 6: "2620:fe::9"}
 IN_LAN = {4: "192.168.66.77", 6: "fd66::77"}
 ETH = {4: "10.98.0.2", 6: "fd98::2"}
@@ -23,14 +24,15 @@ CONF = f"/etc/{rig.daemon}/{rig.daemon}.conf"
 
 
 def count(ns, table):
-    """What the counters of a table of nft have, by their names."""
+    """The named counters of an nftables table."""
     text = sh(f"ip netns exec {ns} nft list table netdev {table}")
     return {n: int(c) for n, c in re.findall(r"counter (\w+) \{\s*packets (\d+)", text)}
 
 
 class Vpn:
-    """wg0 of this host, its other end in xv, the world behind that; the firewall as the outbound needs it, and a
-    configuration with the outbound. leaked() are the packets that came to the world by eth0 and should not have."""
+    """wg0 on this host with its peer in xv and the internet behind it, the
+    firewall rules required by the outbound, and a configuration with the
+    outbound. leaked() returns packets that left through eth0 by mistake."""
     dev, more, dns = "wg0", "", "10.2.0.1, 2a07:b944::2:1"
 
     def __init__(self, begin=True):
@@ -112,7 +114,7 @@ def timed(fn, *args):
 
 
 def at_once(what, src, fn, *args, want=GONE):
-    """It fails with that, before anybody has waited for anything."""
+    """The call fails immediately with this error."""
     got = at(src, timed, fn, *args); m = re.fullmatch(r"(.*) after ([0-9.]+) s", got, re.S)
     check(f"{what}: {want}", m and m[1] == want, got)
     if m:
@@ -124,13 +126,14 @@ def works(what, src, v, protos=("tcp", "udp"), out="wg0"):
 
 
 def back_on(what, src, v, since=None, out="wg0", most=1):
-    """It works again, a second after it could."""
+    """The connection works again within `most` seconds."""
     for proto, fn in (("tcp", tcp), ("udp", udp)):
         within(f"{what} {proto} {OUT[v]}: again", most, lambda: via(at(src, fn, OUT[v], 80), out, OUT[v], 80), True, since)
 
 
 def fails_everywhere(what, vpn, t=None):
-    """Every kind of sender, both families: none gets anything, and nothing of it is seen by eth0."""
+    """All kinds of senders fail for both families, and nothing leaves through
+    eth0."""
     for v in (4, 6):
         for who, fn in (("host tcp", tcp), ("host udp", udp)):
             at_once(f"{what}: {who} {OUT[v]}", HOST_DEFAULT, as_user, fn, OUT[v], 80)
@@ -145,8 +148,9 @@ def fails_everywhere(what, vpn, t=None):
 
 
 def outer_rules(prio=900, networks=False):
-    """The rules and routes of the outbound, but for what depends on the kernel's order. networks: a network of a LAN by the
-    name of its interface, since networkd may choose another when it starts."""
+    """The rules and routes of the outbound, sorted. With networks, LAN
+    networks are replaced by their interface name, since networkd may choose
+    others on start."""
     text = sh(f"for f in -4 -6; do ip -d $f rule show prio {prio}; ip -d $f rule show prio {prio + 1}; ip $f route show table {TABLE} 2>/dev/null; done")
     for net, dev in re.findall(r"^(192\.168\.\S+/24) dev (vz-nspawn|wlan0)", sh("ip route show table main") if networks else "", re.M):
         text = text.replace(f" to {net} ", f" to {dev} ")
@@ -154,7 +158,8 @@ def outer_rules(prio=900, networks=False):
 
 
 def sendmmsg_to(targets, data=b"q"):
-    """One call, a datagram for each; the answers, by who sent them."""
+    """Send one datagram to each address in a single call. Returns the
+    responses by source."""
     class iovec(ctypes.Structure): _fields_ = [("base", ctypes.c_char_p), ("len", ctypes.c_size_t)]
     class msghdr(ctypes.Structure):
         _fields_ = [("name", ctypes.c_char_p), ("namelen", ctypes.c_uint), ("iov", ctypes.POINTER(iovec)), ("iovlen", ctypes.c_size_t),
@@ -175,7 +180,7 @@ def sendmmsg_to(targets, data=b"q"):
 
 
 def late_answer(addr, port, w):
-    """Answers a second after the question; what it hears of that."""
+    """Respond after one second and return what the service receives."""
     s = socket.socket(fam(addr), socket.SOCK_DGRAM); s.settimeout(T); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((addr, port)); os.write(w, b"B")
     try:
@@ -190,7 +195,7 @@ def ask_and_leave(dst, port):
 
 
 def told(peer, port, n=1):
-    """What a service of this host answers, over TCP and to a UDP socket that is not connected."""
+    """Query a service of this host over TCP and an unconnected UDP socket."""
     got = [tcp(peer, port)]
     s = socket.socket(fam(peer), socket.SOCK_DGRAM); s.settimeout(3)
     try:
@@ -233,7 +238,7 @@ def tests_oifname():
         rig.dnslog.mark()
         for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
             for proto in ("udp", "tcp"):
-                for _ in range(2):      # each of the two resolvers
+                for _ in range(2):      # once for each resolver
                     resolved_by(who, src, server, "x.reddit.com", tuple(PROTON_DNS.values()), "wg0", proto)
         names = {e["src"] for e in rig.dnslog.new() if e["resolver"] in PROTON_DNS.values()}
         check("what the resolvers of the outbound heard came from wg0", names and names <= set(WG.values()), names)
@@ -264,7 +269,9 @@ def tests_oifname():
             for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
                 got = at(src, tcp_bulk, OUT[v]); check(f"the path behind the tunnel takes less: {who}, 2 MiB to {OUT[v]}", f"src={WG[v]}" in got and "sha=MATCH" in got, got)
                 sh(f"ip {f} route flush cache; ip -n c1 {f} route flush cache")
-                # with its headers it is 1418 or 1438 bytes: wg0 takes 1420, what is behind the tunnel 1300, and each loss tells of one of them
+                # 1418 or 1438 bytes with headers, wg0 has an MTU of 1420 and
+                # the path behind the tunnel 1300. Each loss reveals one of
+                # them.
                 for _ in range(3):
                     got = at(src, udp, OUT[v], 80, 1390)
                     if "len=" in got:
@@ -285,7 +292,7 @@ def tests_oifname():
             serve(5201)
         until(lambda: ("tcp", "5201") in heard_in(), True, 10)
         for v in (4, 6):
-            for who, src in (("somebody behind the tunnel", ("w", None)), ("g", G)):     # the firewall lets containers have DHCP and DNS alone
+            for who, src in (("somebody behind the tunnel", ("w", None)), ("g", G)):     # the firewall only allows DHCP and DNS from containers
                 got = at(src, told, WG[v], 5201, 2); check(f"{who} asks {WG[v]}: the answers come from there", got == f"pong | pong from {WG[v]} | pong from {WG[v]}", got)
             got = at(PHONE, told, HOST[v], 5201); check(f"and {HOST[v]} answers as ever", got == f"pong | pong from {HOST[v]}", got)
         os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
@@ -319,7 +326,8 @@ def tests_oifname():
 
 
 def server_asked_by(vpn):
-    """The server of main by a name, for which server_resolver is this outbound."""
+    """The server of main is given by a name, and server_resolver is this
+    outbound."""
     zone, qname = f"{RUN}/zone", "vps9.example.net"
     questions = lambda: sorted((e["resolver"], e["src"], e["type"]) for e in rig.dnslog.new() if e["name"] == qname)
     with open(zone, "w") as f:
@@ -342,19 +350,19 @@ def server_asked_by(vpn):
 
 
 def faults(dst):
-    """What bpfroute route has to say of the way to the address."""
+    """The problems reported by bpfroute route for this address."""
     return [l.strip() for l in sh(f"bpfroute route {dst}").splitlines() if "unreachable" in l]
 
 
 def unlearned():
-    """No address has a name any more."""
+    """Clear all names recorded for addresses."""
     table = "/run/bpfroute/bpf/config/domains"
     for e in json.loads(sh(f"bpftool -j map dump pinned {table}")):
         sh(f"bpftool map delete pinned {table} key hex {' '.join(b[2:] for b in e['key'])}")
 
 
 def connected_before(dst, port, change):
-    """A UDP socket that is connected, then something changes, then it sends."""
+    """Connect a UDP socket, make a change, then send."""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
     s.connect((dst, port)); change()
     try:
@@ -369,7 +377,8 @@ def peer_of(dst, port):
 
 
 class Eth1:
-    """A second uplink, with a router; it is at the far end of the world, so its own default route has a worse metric."""
+    """A second uplink with its own router. It is connected to the far side of
+    the world, so its default route has a higher metric."""
     def __init__(self, made_of="ip link add {} type veth peer name eth1 netns w", dev="eth1", far="eth1"):
         self.dev = dev
         sh(f"""{made_of.format(dev)}
@@ -401,7 +410,8 @@ def tests_oif_eth():
         within("its default routes are gone: so are those of the outbound", 1, lambda: sh(f"ip route show table {TABLE} default; ip -6 route show table {TABLE} default").count(" via "), 0, since)
         for v in (4, 6):
             for fn in (tcp, udp):
-                # what the kernel says for a route of type unreachable: fib_props in net/ipv4/fib_semantics.c, ip6_rt_type_to_error()
+                # the errors for a route of type unreachable: fib_props in
+                # net/ipv4/fib_semantics.c, ip6_rt_type_to_error()
                 at_once(f"no router: {fn.__name__} {OUT[v]}", HOST_DEFAULT, fn, OUT[v], 80, want="ERR EHOSTUNREACH")
             got = at(C1, tcp, OUT[v], 80); check(f"no router: c1 {OUT[v]}", got.startswith("ERR"), got)
         want = [("warning", f"net: outbound proton: no {f} default route through eth1") for f in ("IPv4", "IPv6")]
@@ -536,7 +546,7 @@ def tests_oif_link():
         sh("ip -n xv link set wg down")
         got = at(HOST_DEFAULT, tcp, OUT[4], 80); check("the other end is gone: nobody answers", got == "ERR timeout", got)
         sh(f"ip -n xv link set wg up; ip -n xv route replace {WG[4]} dev wg; ip -n xv -6 route replace {WG[6]} dev wg")
-        since = time.time()     # WireGuard has another handshake 15 s after what nobody answered: KEEPALIVE_TIMEOUT + REKEY_TIMEOUT
+        since = time.time()     # WireGuard starts a new handshake 15 s after unanswered data: KEEPALIVE_TIMEOUT + REKEY_TIMEOUT
         for v in (4, 6):
             back_on("it is back: host", HOST_DEFAULT, v, since, most=16)
         vpn.kept_in("addresses and the other end")
@@ -568,7 +578,8 @@ def tests_oif_networkd():
 
 
 def longest_without_rules(command):
-    """How often, while a command runs and two seconds more, a rule by the mark was not there."""
+    """Number of times a fwmark rule was missing while the command ran, and for
+    two seconds after."""
     p = subprocess.Popen(command, shell=True); end = time.time() + 2; missed = 0
     while p.poll() is None or time.time() < end:
         missed += sh(f"ip rule show fwmark {MARK}; ip -6 rule show fwmark {MARK}").count(f"lookup {TABLE}") != 2
@@ -576,7 +587,7 @@ def longest_without_rules(command):
 
 
 def sends_on(proto, dst, seconds):
-    """Connections or datagrams, one after another, whatever becomes of them."""
+    """Open connections or send datagrams continuously, ignoring errors."""
     end, n = time.time() + seconds, 0
     u = socket.socket(fam(dst), socket.SOCK_DGRAM)
     while time.time() < end:
@@ -606,7 +617,8 @@ def tests_oif_churn(seconds=60):
                     threads.append(threading.Thread(target=lambda *a: got.append(at(a[0], sends_on, a[1], OUT[a[2]], seconds)), args=(src, proto, v)))
         for t in threads:
             t.start()
-        # A sender that is forked while sh() has its pipe open holds that open to its own end, and sh() waits for it.
+        # A child forked while sh() is running inherits its pipe, and sh()
+        # would wait until that child exits.
         until(lambda: all(open(f"/proc/self/task/{t.native_id}/children").read() for t in threads), True, 10)
         end, n = time.time() + seconds - 2, 0
         while time.time() < end:
@@ -616,9 +628,10 @@ def tests_oif_churn(seconds=60):
             t.join()
         check(f"{n} rounds", n > 3 and len(got) == len(threads) and all(g.isdigit() for g in got), got)
         vpn.kept_in(f"{sum(int(g) for g in got if g.isdigit())} attempts")
-        for ns in ("", "ip netns exec c1", "ip netns exec g"):      # what is still trying to end would be in the way of others
+        for ns in ("", "ip netns exec c1", "ip netns exec g"):      # close remaining connections, they would disturb other tests
             sh(f"{ns} ss -K dst {OUT[4]}; {ns} ss -K dst '[{OUT[6]}]'")
-        # nor may the other ends send again to connections of which they never heard the end: this host answers with a reset
+        # also at the remote end, which would otherwise retransmit and be
+        # answered with a reset
         sh(f"ip netns exec w ss -K dst {WG[4]}; ip netns exec w ss -K dst '[{WG[6]}]'")
         since = time.time()
         for v in (4, 6):
@@ -626,7 +639,8 @@ def tests_oif_churn(seconds=60):
 
 
 class Stopped:
-    """The daemon stands still: only what is in the kernel is left."""
+    """The daemon is stopped with SIGSTOP, only the programs in the kernel run.
+    """
     def __enter__(self):
         self.pid = int(sh(f"systemctl show -P MainPID {rig.daemon}")); os.kill(self.pid, signal.SIGSTOP)
         until(lambda: "T" in sh(f"ps -o stat= -p {self.pid}"), True, 5)
@@ -636,7 +650,7 @@ class Stopped:
 
 
 def from_source(src, dst, port):
-    """A datagram that names its source itself, with IP_PKTINFO."""
+    """Send a datagram with a source address set by IP_PKTINFO."""
     s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
     level, kind, info = (socket.IPPROTO_IPV6, 50, socket.inet_pton(socket.AF_INET6, src) + bytes(4)) if ":" in src else \
                         (socket.IPPROTO_IP, 8, bytes(4) + socket.inet_aton(src) + bytes(4))
@@ -652,9 +666,14 @@ def unspec(s):
 
 
 def moves(first, second, how):
-    """One UDP socket, connected to the first and then used for the second, in one of several ways. An IPv6 socket that was
-    disconnected still hears nobody but its first peer: __udp_disconnect() in net/ipv4/udp.c leaves sk_v6_daddr, which
-    compute_score() in net/ipv6/udp.c looks at. So a sender tells only that its datagrams got out."""
+    """Use one UDP socket for the first address and then the second, in several
+    ways.
+
+    An IPv6 socket still only receives from its first peer after a disconnect:
+    __udp_disconnect() in net/ipv4/udp.c does not clear sk_v6_daddr, which is
+    checked by compute_score() in net/ipv6/udp.c. The result then only shows
+    whether the datagram was sent.
+    """
     s = socket.socket(fam(first), socket.SOCK_DGRAM); s.settimeout(2); out = []
 
     def say(fn):
@@ -679,7 +698,8 @@ def moves(first, second, how):
 
 
 def tcp_moves(first, second):
-    """One TCP socket, connected to the first, taken apart and connected to the second."""
+    """Connect one TCP socket to the first address, disconnect it and connect
+    to the second."""
     s = socket.socket(fam(first)); s.settimeout(T); s.connect((first, 80)); out = [s.recv(300).decode()]
     unspec(s)
     try:
@@ -690,7 +710,8 @@ def tcp_moves(first, second):
 
 
 def marked(first, second):
-    """A socket whose program has set a mark itself: where it gets, and what its mark is after both."""
+    """A socket with a mark set by the program. Returns the responses and the
+    final mark."""
     s = socket.socket(fam(first)); s.settimeout(T); s.setsockopt(socket.SOL_SOCKET, 36, 77)
     s.connect((first, 80)); out = [s.recv(300).decode()]; unspec(s); s.connect((second, 80)); out.append(s.recv(300).decode())
     return " | ".join([*out, str(s.getsockopt(socket.SOL_SOCKET, 36))])
@@ -719,7 +740,7 @@ def tests_oif_leak():
         want, was = outer_rules(), stat()
         with Stopped():
             sh(f"for f in -4 -6; do while ip $f rule del prio 900 fwmark {MARK} 2>/dev/null; do :; done; while ip $f rule del prio 901 2>/dev/null; do :; done;"
-               f"ip $f route flush table {TABLE}; done; ip -6 route del unreachable default table {TABLE} metric 4294967295")     # ip never flushes that one
+               f"ip $f route flush table {TABLE}; done; ip -6 route del unreachable default table {TABLE} metric 4294967295")     # not removed by ip route flush
             check("the daemon stands still, and the rules and routes are gone", not outer_rules(), outer_rules())
             for what, f in flows.items():
                 got = f.again(); check(f"what was open gets nowhere: {what}", got.startswith("ERR"), got)
@@ -756,7 +777,7 @@ def tests_oif_leak():
         vpn.down(); until(lambda: "901:" in sh("ip rule; ip -6 rule"), False, 5)
         with Stopped():
             vpn.up()
-            sh("wg set wg0 peer $(ip netns exec xv wg show wg public-key) persistent-keepalive 1")      # or the other end sends by the keys of before
+            sh("wg set wg0 peer $(ip netns exec xv wg show wg public-key) persistent-keepalive 1")      # otherwise the peer keeps using the previous keys
             until(lambda: sh("wg show wg0 latest-handshakes").split()[-1] != "0", True, 5)
             for v in (4, 6):
                 got = at(("w", None), told, WG[v], 5209); check(f"gone, and back before it has heard of that: nothing is said about a port of {WG[v]} where nobody is", got == "ERR timeout | ERR timeout", got)
@@ -790,7 +811,7 @@ def tests_oif_leak():
                 was = vpn.passed("xv")[f"to{v}"]; got = at(HOST_DEFAULT, moves, a, b, "unspec, sendto").split(" | "); by_wg0 = vpn.passed("xv")[f"to{v}"] - was
                 check("disconnected, then sendto(): refused once at the most, and right after that",
                       (ok(got[1], b, y) or got[1] == "sent" or got[1].startswith("ERR ECONN")) and (ok(got[2], b, y) or v == 6 and got[2] == "sent"), got)
-                sent = sum(not g.startswith("ERR") for g in got[1:]); check("and what goes to the outbound with the interface, and only that, went by it", by_wg0 == 1 if x == "wg0" else by_wg0 >= sent, (got, by_wg0))      # an error about an answer goes by it too
+                sent = sum(not g.startswith("ERR") for g in got[1:]); check("and what goes to the outbound with the interface, and only that, went by it", by_wg0 == 1 if x == "wg0" else by_wg0 >= sent, (got, by_wg0))      # errors about responses use the outbound as well
                 got = at(HOST_DEFAULT, moves, a, b, "sendto").split(" | ")
                 check("connected, and sendto() elsewhere: right or refused; the connection stays", (ok(got[1], b, y) or got[1].startswith("ERR ")) and ok(got[2], a, x), got)
         vpn.kept_in("sockets that move")
@@ -809,8 +830,9 @@ def tests_oif_leak():
 
 
 def aborted(got):
-    """What a program is told of a socket that sock_diag has closed. A UDP socket is not connected any more, and send() says
-    that before it says why: udp_sendmsg() in net/ipv4/udp.c."""
+    """The error a program gets on a socket closed by sock_diag. A UDP socket
+    is disconnected first, so send() reports that instead: udp_sendmsg() in
+    net/ipv4/udp.c."""
     return got in ("ERR ECONNABORTED", "ERR EDESTADDRREQ") or "ConnectionAbortedError" in got
 
 
@@ -872,8 +894,10 @@ def tests_oif_change():
             works("changed back: host", HOST_DEFAULT, 4); works("c1", C1, 6)
 
         case("OIF-32")
-        # by hand, what is in the kernel is where a daemon of another configuration finds it. That one stops where it reads the
-        # last thing before its programs are attached: its rules and routes are there by then
+        # Without systemd, so that a daemon with another configuration takes
+        # over the pinned objects. It blocks on the last file read before
+        # attaching the programs, when its rules and routes are already
+        # installed.
         def by_hand(config, hold=None):
             hold = f"mount --bind {hold} /proc/sys/net/ipv4/conf/all/rp_filter && " if hold else ""
             return subprocess.Popen(["unshare", "-m", "sh", "-c", f"{hold}exec {rig.daemon} run {config}"], stderr=subprocess.PIPE, text=True)
@@ -895,7 +919,8 @@ def tests_oif_change():
             check(f"{when}: the rules and routes of the first are there", set(want) <= set(outer_rules()), outer_rules())
             p.kill(); p.wait()
         d = by_hand(CONF); check("the first one again", ready(d), ""); rig.relay = find_relay()
-        # the outbound was another one in between, so what goes by it begins anew, as it does with one of any type
+        # the outbound was replaced in between, so its connections are closed
+        # as for any type
         for one in ("host tcp", "host udp"):
             got = all_[one].again(); check(f"the first one again: {one}: over at once", aborted(got), got)
         got = all_["c1 tcp"].again(); check("c1 tcp: reset", got == "ERR ECONNRESET", got)

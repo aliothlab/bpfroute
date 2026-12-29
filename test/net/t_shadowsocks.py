@@ -1,4 +1,4 @@
-"""The servers and the clients of shadowsocks that bpfroute runs itself; env.sh with OWN=1."""
+"""Shadowsocks servers and clients run by bpfroute, with OWN=1 in env.sh."""
 import base64, pwd, sys
 
 from lib import *
@@ -8,16 +8,17 @@ import wire
 from t_monitor import Stream
 from t_socket import world_at
 
-USERS = SERVER_USER, CLIENT_USER = "bpfroute-server", "bpfroute-client"     # and the titles of the processes
+USERS = SERVER_USER, CLIENT_USER = "bpfroute-server", "bpfroute-client"     # also the process titles
 KEY = "/etc/bpfroute/test.key"
 HOTSPOT = "192.168.66.1"
 DEVICE = "192.168.66.10"
 OTHER, THIRD = {4: "8.8.4.4", 6: "2606:4700:4700::1111"}, "1.0.0.1"
-SOL, ORIGIN, OUTBOUND = 0x62706672, 1, 2     # src/bpf/origin.h
+SOL, ORIGIN, OUTBOUND = 0x62706672, 1, 2     # defined in src/bpf/origin.h
 
 
 def settled(there=USERS, last=None):
-    """Whether exactly these run, others than the last ones, and stay."""
+    """Check that exactly these processes run, that they are not the previous
+    ones, and that they keep running."""
     for _ in range(60):
         got = {u: pid_of(u) for u in USERS}
         if all(bool(p) == (u in there) and (not p or p != (last or {}).get(u)) for u, p in got.items()):
@@ -28,7 +29,7 @@ def settled(there=USERS, last=None):
 
 
 class Tunnels:
-    """A device with a client of shadowsocks-rust: a local port for each target, which apps on it use."""
+    """A device running shadowsocks-rust, with a local port for each target."""
     def __init__(self, ns, server, port, *targets, key=None, socks=1090, first=7201):
         name = f"{RUN}/tunnels-{ns}-{socks}"
         json.dump({"locals": [{"local_address": "127.0.0.1", "local_port": socks, "mode": "tcp_and_udp"}], "server": server, "server_port": port,
@@ -46,7 +47,8 @@ class Tunnels:
         return at(self.src, tcp, "127.0.0.1", port, b"\n") if proto == "tcp" else at(self.src, udp, "127.0.0.1", port)
 
     def reach(self, who, target, out, dst=None, protos=("tcp", "udp")):
-        """dst: the addresses of a target that is a name; the server takes any"""
+        """dst: addresses of a target given by name, of which the server may
+        use any"""
         for proto in protos:
             got = self.ask(target, proto)
             check(f"{who} {proto} {target[0]}:{target[1]} -> {out}", any(via(got, out, a, target[1]) for a in dst or target[:1]), got)
@@ -144,7 +146,8 @@ def monitored(far, near, mac):
 
 
 def declare(uid, inbound=b"main", size=56, kind=socket.SOCK_STREAM, option=ORIGIN, connected=False, level=SOL, outbound=None):
-    """What the kernel says to somebody who names a device, or an outbound."""
+    """Declare an inbound device or an outbound as this user, and return the
+    result."""
     s = socket.socket(socket.AF_INET, kind)
     if connected:
         s.setblocking(False); s.connect_ex((FOREIGN[4], 80))
@@ -185,7 +188,7 @@ def declarations():
 
 
 class Service:
-    """Listens on this host, on every address, and keeps who has spoken to it."""
+    """A service on all addresses of this host that records its clients."""
     def __init__(self, port):
         self.seen, self.sockets = [], [socket.socket(socket.AF_INET6, kind) for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)]
         for s in self.sockets:
@@ -216,7 +219,8 @@ class Service:
 
 
 def to_this_host():
-    """The addresses of this host are judged as any other that a device names: only what goes out directly arrives."""
+    """Connections from devices to this host follow the rules as well: only
+    those sent direct arrive."""
     by_rule = {7301: "direct", 7302: "reject", 7303: "main", 7304: "byeth"}
     rules = "".join(f"\tinbound(main) && dport({port}) -> {out}\n" for port, out in by_rule.items())
     kept = reconfigured(lambda t: t.replace("\nroute {\n", "\nroute {\n" + rules).replace(
@@ -245,7 +249,8 @@ def to_this_host():
 
 
 def the_ports():
-    """Numbers that a server and a client listen on, as ports of other hosts and for other programs."""
+    """Port numbers used by the server and client, on other hosts and by other
+    programs."""
     for port in 10000, 34685:
         world = world_at(port)
         try:
@@ -267,7 +272,8 @@ def the_ports():
 
 
 def listening(port):
-    """Where somebody listens on a port, over which protocol. An IPv4 address of an AF_INET6 socket is an IPv4 address."""
+    """Listening sockets by port and protocol. IPv4-mapped addresses are
+    reported as IPv4."""
     lines = [l.split() for l in sh("ss -Hltun").splitlines()]
     return sorted((l[0], re.sub(r"^\[::ffff:([0-9.]+)\]$", r"\1", l[4].rsplit(":", 1)[0])) for l in lines if l[4].endswith(f":{port}"))
 
@@ -342,7 +348,7 @@ def main_caps():
 
 
 def remembers(pid, *secrets):
-    """Where in the memory of a process one of these is."""
+    """Mappings of the process that contain one of these secrets."""
     found = []
     with open(f"/proc/{pid}/mem", "rb", 0) as mem:
         for line in open(f"/proc/{pid}/maps"):
@@ -356,7 +362,7 @@ def remembers(pid, *secrets):
 
 
 def shut_in(key):
-    """Each process as /proc shows it: what a unit of its own would have to say of it, and more."""
+    """Verify in /proc that the processes are sandboxed."""
     for user in USERS:
         pids = [int(p) for p in sh(f"pgrep -f '^{user} '").split()]
         who = pwd.getpwnam(user)
@@ -393,7 +399,8 @@ def shut_in(key):
 
 
 def foreign(text):
-    """The configuration with clients of another program in place of its own."""
+    """A configuration that uses external clients instead of the built-in ones.
+    """
     return re.sub(r"type = shadowsocks\n\t\tserver = .*\n\t\tserver_port = .*\n\t\tkey = .*\n", "type = tproxy\n\t\towner = ss-local\n", text)
 
 
@@ -406,7 +413,8 @@ def raw(dst, port, data):
 
 
 def replayed(ahead):
-    """What a device gets that sends one request before and after a restart; its clock is ahead by so many seconds."""
+    """Send the same request before and after a restart, from a device whose
+    clock is ahead by this many seconds."""
     key = base64.b64decode(open(KEY).read())
     first, _, _ = wire.request(key, (FOREIGN[4], 80), b"\n", ts=ahead)
     before = at(("p", None), raw, HOST[4], 10000, first)
@@ -574,12 +582,13 @@ HOSTS = "/etc/hosts"
 
 
 def leads_of(client, kind):
-    """The addresses that the sockets of the client for main lead to at the server's port."""
+    """Server addresses to which the client of main is connected."""
     return {l.split()[-2].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:") for l in sh(f"ss -H{kind}np 'dport = :8388' | grep pid={client},").splitlines()} - set(EXIT["hk"].values())
 
 
 def named(kept):
-    """The server of main by a name in /etc/hosts, that of an address after the other."""
+    """The server of main is given by a name in /etc/hosts, with changing
+    addresses."""
     before, name = open(HOSTS).read(), "vps-main"
     daemon = lambda: sh("systemctl show -P MainPID bpfroute")
     fds = lambda pid: [os.readlink(f"/proc/{pid}/fd/{f}") for f in os.listdir(f"/proc/{pid}/fd")]
@@ -641,7 +650,7 @@ def named(kept):
         in_place(lines(VPS[4]))
         check("it is there again: the log says so", log.until(lambda _: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[4]} by {HOSTS}") in log.proxies), log.proxies)
         check("until then there was one warning, for two changes", log.proxies.count(gone) == 1, log.proxies)
-        renamed(lines(VPS[6]))      # it was at the other when the daemon started
+        renamed(lines(VPS[6]))      # restore the address used when the daemon started
         check("and at the other address again", log.until(lambda _: log.proxies.count(("info", f"shadowsocks: outbound main: server {name} changed to {VPS[6]} by {HOSTS}")) == 1), log.proxies)
         away_and_back(name, lines, in_place, renamed)
         renew(CLIENT_USER)
@@ -669,7 +678,8 @@ def named(kept):
 
 
 def away_and_back(name, lines, in_place, renamed):
-    """The file itself goes, and comes back by a name that is given to one that is there already. From IPv6 to IPv6."""
+    """Delete or rename the file, then create it as a link to an existing file.
+    The address stays an IPv6 one."""
     gone = ("warning", f"shadowsocks: outbound main: server {name} no longer in {HOSTS}, keeping")
     now_at = lambda v: ("info", f"shadowsocks: outbound main: server {name} changed to {VPS[v]} by {HOSTS}")
     other = HOSTS + ".other"
@@ -687,19 +697,19 @@ def away_and_back(name, lines, in_place, renamed):
         check(f"{how}: there again, at the other address", log.until(lambda _: now_at(v) in log.proxies), log.proxies)
         in_time(f"{how}: there again in time", log.when.get(now_at(v), 0) - began, 3)
         check(f"{how}: nothing else was said", log.proxies == [warning, now_at(v)], log.proxies)
-        renamed(lines(VPS[v]))      # a file again, and nothing left to look at later
+        renamed(lines(VPS[v]))      # regular file again, nothing left to retry
     pid = int(sh("systemctl show -P MainPID bpfroute"))
     slept = lambda: re.search(r"^voluntary_ctxt_switches:\s+(\d+)", open(f"/proc/{pid}/status").read(), re.M).group(1)
     log = Journal(); v = 10 - v
     before = slept(); os.rename(HOSTS, HOSTS + "~")
-    while slept() == before:            # it has heard of that before the new one is there
+    while slept() == before:            # wait until the daemon has processed the rename
         time.sleep(0.01)
     in_place(lines(VPS[v]))
     log.until(lambda _: now_at(v) in log.proxies); time.sleep(4); log.read()
     check("saved by an editor that puts the old one away first: the new address, no warning", log.proxies == [now_at(v)], log.proxies)
     most = int(open("/proc/sys/fs/inotify/max_queued_events").read())
     log = Journal(); v = 10 - v; os.kill(pid, signal.SIGSTOP)
-    for n in range(most // 2 + 1):      # made, written
+    for n in range(most // 2 + 1):      # two events: create, close
         open(f"/etc/bpfroute-test{n % 2}", "w").close()
         os.unlink(f"/etc/bpfroute-test{n % 2}")
     in_place(lines(VPS[v])); os.kill(pid, signal.SIGCONT)
@@ -710,7 +720,8 @@ def away_and_back(name, lines, in_place, renamed):
 
 
 def by_domain(kept):
-    """The server of main by a name that /etc/hosts does not have: SSS-10 to SSS-16."""
+    """The server of main is given by a domain name that is not in /etc/hosts:
+    SSS-10 to SSS-16."""
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     before, zone, far = open(HOSTS).read(), f"{RUN}/zone", sh(f"pgrep -f 'ssserver.*exit-xm.json'")
     daemon = lambda: sh("systemctl show -P MainPID bpfroute")
@@ -720,7 +731,8 @@ def by_domain(kept):
     at_by_dns = lambda name, *v: ("info", f"shadowsocks: client main: server {name} resolved to {', '.join(VPS[x] for x in v)}")
 
     def known(**names):
-        """What the resolvers of the world say from now on: v4, v6 and for how long; none: there is no such name."""
+        """Set the records of the name: v4, v6 and TTL, or NXDOMAIN with none.
+        """
         with open(zone + ".new", "w") as f:
             json.dump({k.replace("_", ".") + ".example.net": v for k, v in names.items()}, f)
         os.rename(zone + ".new", zone)
@@ -825,11 +837,13 @@ def by_domain(kept):
             got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80); check("main fails", got.startswith("ERR"), got)
         finally:
             sh("ip link set eth0 up"); until(routes, [True, True], 30)
-        # the way is there before the address is, RFC 4862 5.4: until then the kernel takes that of another interface
+        # the route exists before the address leaves the tentative state (RFC
+        # 4862, section 5.4), and until then the kernel selects an address of
+        # another interface
         until(lambda: sh("ip -6 -o addr show dev eth0 tentative"), "", 30)
         rig.relay = find_relay()
         everywhere("there is a network, the first connection")
-        silent = "silent.example.net"       # a resolver that says nothing
+        silent = "silent.example.net"       # this name gets no response
         reconfigured(conf(silent, "asking", THIRD)); check("nobody answers: both are there", *settled())
         refused("nobody answers: host", HOST_DEFAULT, FOREIGN[4], 80, prompt=False); refused("nobody answers: c1", C1, FOREIGN[6], 80, prompt=False)
         for v in (4, 6):
@@ -864,7 +878,8 @@ def by_domain(kept):
 
 
 def many_changes(client, daemon, lines, write, leads):
-    """While the client does not hear, until the pipe to it was full once."""
+    """Change the address while the client is stopped, until the pipe to it
+    fills up."""
     end = next(f"/proc/{client}/fd/{f}" for f in os.listdir(f"/proc/{client}/fd") if os.readlink(f"/proc/{client}/fd/{f}").startswith("pipe:"))
     pipe = os.open(end, os.O_RDONLY | os.O_NONBLOCK)
     memory = lambda: int(re.search(r"VmRSS:\s+(\d+)", open(f"/proc/{daemon}/status").read()).group(1))
@@ -881,12 +896,12 @@ def many_changes(client, daemon, lines, write, leads):
         end = time.time() + 10
         while (now := waiting()) == most and time.time() < end:
             time.sleep(0.001)
-        if now <= most:     # it made room, or was not told
+        if now <= most:     # the pipe was drained, or nothing was written
             break
         most = now
         if i == 100:
             used = memory()
-    now = until(waiting, 32, 5)     # the two addresses, once
+    now = until(waiting, 32, 5)     # the two addresses, once each
     more = memory() - used
     check("it was told until the pipe was full, then what it had not read made room", (most, now) == (65536, 32), (i, most, now))
     check("the daemon needs no more memory for that", more < 100, f"{more} KB after {i} changes")
