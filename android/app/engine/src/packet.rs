@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! What is read from the interface, and the packets that are made here: refusals and UDP.
 
+use bytes::Bytes;
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
 	IPV6_MIN_MTU, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, Icmpv6DstUnreachable, Icmpv6Packet, Icmpv6Repr, IpAddress, IpProtocol, IpRepr,
@@ -17,21 +18,25 @@ const QUOTE_V6: usize = IPV6_MIN_MTU - 40 - 8 - 40;
 pub enum Kind {
 	Tcp { syn: bool, ack: bool, rst: bool },
 	Udp,
-	Ping,
+	/// Such as a ping: what no proxy takes. The number is that of the protocol.
+	Other(u8),
 }
 
-/// One that is well-formed, and has one sender and one receiver.
+/// One that is well-formed and has one sender.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
 	pub kind: Kind,
 	pub src: SocketAddr,
 	pub dst: SocketAddr,
+	/// It is for several receivers, or for all. Nobody answers it: RFC 1122 3.2.2.
+	pub many: bool,
 	/// Where the TCP, UDP or ICMP header starts.
 	at: usize,
 	end: usize,
 }
 
-/// None for what is dropped: fragments, other protocols, and what is broken or for many receivers.
+/// None for what is dropped: what is broken, and what the kernel itself says about the interface
+/// and about what it was sent. A packet that came in parts has gone through [`Parts`] before.
 pub fn read(p: &[u8]) -> Option<Head> {
 	let (src, dst, protocol, at, end) = match p.first()? >> 4 {
 		4 => {
@@ -49,7 +54,7 @@ pub fn read(p: &[u8]) -> Option<Head> {
 		}
 		_ => return None,
 	};
-	if !single(src) || !single(dst) {
+	if src.is_unspecified() || dst.is_unspecified() || many(src) {
 		return None;
 	}
 	let body = p.get(at..end)?;
@@ -62,19 +67,123 @@ pub fn read(p: &[u8]) -> Option<Head> {
 			let u = UdpPacket::new_checked(body).ok()?;
 			(Kind::Udp, u.src_port(), u.dst_port())
 		}
-		// echo requests
-		IpProtocol::Icmp if body.first() == Some(&8) => (Kind::Ping, 0, 0),
-		IpProtocol::Icmpv6 if body.first() == Some(&128) => (Kind::Ping, 0, 0),
-		_ => return None,
+		// Only an echo request is from an app.
+		IpProtocol::Icmp if body.first() != Some(&8) => return None,
+		IpProtocol::Icmpv6 if body.first() != Some(&128) => return None,
+		IpProtocol::Igmp | IpProtocol::Ipv6NoNxt => return None,
+		other => (Kind::Other(other.into()), 0, 0),
 	};
-	if kind != Kind::Ping && (sport == 0 || dport == 0) {
+	if !matches!(kind, Kind::Other(_)) && (sport == 0 || dport == 0) {
 		return None;
 	}
-	Some(Head { kind, src: (src, sport).into(), dst: (dst, dport).into(), at, end })
+	Some(Head { kind, src: (src, sport).into(), dst: (dst, dport).into(), many: many(dst), at, end })
 }
 
-fn single(a: IpAddr) -> bool {
-	!a.is_unspecified() && !a.is_multicast() && a != IpAddr::from([255; 4])
+fn many(a: IpAddr) -> bool {
+	a.is_multicast() || a == IpAddr::from([255; 4])
+}
+
+/// Datagrams that are larger than the interface takes. The kernel cuts them and hands over the
+/// parts in order, though those of others may come between.
+#[derive(Default)]
+pub struct Parts(Vec<Part>);
+
+struct Part {
+	src: IpAddr,
+	dst: IpAddr,
+	id: u32,
+	/// Its header, without what is only there for the parts, and the data up to here.
+	packet: Vec<u8>,
+	header: usize,
+}
+
+/// Where a part belongs, and where its own data starts.
+struct Cut {
+	part: Part,
+	offset: usize,
+	more: bool,
+	at: usize,
+	end: usize,
+}
+
+impl Parts {
+	/// Datagrams that are put together at the same time.
+	const MOST: usize = 8;
+
+	/// Gives back what is whole.
+	pub fn join(&mut self, p: Bytes) -> Option<Bytes> {
+		let Some(cut) = cut(&p) else { return Some(p) };
+		let Cut { part, offset, more, at, end } = cut;
+		let known = self.0.iter().position(|o| (o.src, o.dst, o.id) == (part.src, part.dst, part.id));
+		let mut whole = known.map(|i| self.0.remove(i));
+		if offset == 0 {
+			whole = Some(part);
+		}
+		let mut whole = whole.filter(|w| w.packet.len() - w.header == offset)?;
+		whole.packet.extend_from_slice(p.get(at..end)?);
+		if whole.packet.len() > u16::MAX as usize {
+			return None;
+		}
+		if !more {
+			return Some(whole.finish());
+		}
+		if self.0.len() == Parts::MOST {
+			self.0.remove(0);
+		}
+		self.0.push(whole);
+		None
+	}
+}
+
+impl Part {
+	fn finish(mut self) -> Bytes {
+		let len = self.packet.len();
+		if self.src.is_ipv4() {
+			let mut ip = Ipv4Packet::new_unchecked(&mut self.packet);
+			ip.set_total_len(len as u16);
+			ip.set_more_frags(false);
+			ip.set_frag_offset(0);
+		} else {
+			Ipv6Packet::new_unchecked(&mut self.packet).set_payload_len((len - 40) as u16);
+		}
+		self.packet.into()
+	}
+}
+
+/// None for a packet that is whole, or broken.
+fn cut(p: &[u8]) -> Option<Cut> {
+	if p.first()? >> 4 == 4 {
+		let ip = Ipv4Packet::new_checked(p).ok()?;
+		let (offset, more, header) = (ip.frag_offset() as usize, ip.more_frags(), ip.header_len() as usize);
+		if !more && offset == 0 {
+			return None;
+		}
+		let part = Part { src: ip.src_addr().into(), dst: ip.dst_addr().into(), id: ip.ident() as u32, packet: p[..header].into(), header };
+		return Some(Cut { part, offset, more, at: header, end: ip.total_len() as usize });
+	}
+	let ip = Ipv6Packet::new_checked(p).ok()?;
+	let end = 40 + ip.payload_len() as usize;
+	// where the kind of the next header is said
+	let (mut says, mut at) = (6, 40);
+	for _ in 0..8 {
+		match IpProtocol::from(*p.get(says)?) {
+			IpProtocol::HopByHop | IpProtocol::Ipv6Route | IpProtocol::Ipv6Opts => {
+				says = at;
+				at += (*p.get(at + 1)? as usize + 1) * 8;
+			}
+			IpProtocol::Ipv6Frag => {
+				let part: &[u8; 8] = p[..end].get(at..at + 8)?.try_into().ok()?;
+				let place = u16::from_be_bytes([part[2], part[3]]);
+				let mut packet = p[..at].to_vec();
+				packet[says] = part[0];
+				let id = u32::from_be_bytes([part[4], part[5], part[6], part[7]]);
+				let part = Part { src: ip.src_addr().into(), dst: ip.dst_addr().into(), id, packet, header: at };
+				return Some(Cut { part, offset: (place & !7) as usize, more: place & 1 == 1, at: at + 8, end });
+			}
+			_ => return None,
+		}
+	}
+	None
 }
 
 /// Goes past the extension headers, of which the kernel itself writes hardly any.
@@ -140,13 +249,13 @@ pub fn reset(head: &Head, p: &[u8]) -> Option<Vec<u8>> {
 
 /// Tells the sender that it is not let through.
 pub fn unreachable(head: &Head, p: &[u8]) -> Vec<u8> {
-	let ping = head.kind == Kind::Ping;
+	let other = matches!(head.kind, Kind::Other(_));
 	match (head.src.ip(), head.dst.ip()) {
 		(IpAddr::V4(src), IpAddr::V4(dst)) => {
 			let was = Ipv4Packet::new_unchecked(p);
 			let from = was.header_len() as usize;
 			let repr = Icmpv4Repr::DstUnreachable {
-				reason: if ping { Icmpv4DstUnreachable::CommProhibited } else { Icmpv4DstUnreachable::PortUnreachable },
+				reason: if other { Icmpv4DstUnreachable::CommProhibited } else { Icmpv4DstUnreachable::PortUnreachable },
 				header: Ipv4Repr { src_addr: src, dst_addr: dst, next_header: was.next_header(), payload_len: head.end - from, hop_limit: was.hop_limit() },
 				data: &p[from..head.end.min(from + QUOTE_V4)],
 			};
@@ -157,7 +266,7 @@ pub fn unreachable(head: &Head, p: &[u8]) -> Vec<u8> {
 		(IpAddr::V6(src), IpAddr::V6(dst)) => {
 			let was = Ipv6Packet::new_unchecked(p);
 			let repr = Icmpv6Repr::DstUnreachable {
-				reason: if ping { Icmpv6DstUnreachable::AdminProhibit } else { Icmpv6DstUnreachable::PortUnreachable },
+				reason: if other { Icmpv6DstUnreachable::AdminProhibit } else { Icmpv6DstUnreachable::PortUnreachable },
 				header: Ipv6Repr { src_addr: src, dst_addr: dst, next_header: was.next_header(), payload_len: head.end - 40, hop_limit: was.hop_limit() },
 				data: &p[40..head.end.min(40 + QUOTE_V6)],
 			};
@@ -281,26 +390,120 @@ mod tests {
 	}
 
 	#[test]
-	fn what_is_not_forwarded_is_dropped() {
+	fn what_nobody_sent_is_dropped() {
 		let (src, dst) = at(V4);
 		let good = datagram(src, dst, b"x");
 		assert_eq!(read(&[]), None);
 		assert_eq!(read(&good[..good.len() - 1]), None);
-		for many in ["224.0.0.251:5353", "255.255.255.255:67", "0.0.0.0:1"] {
-			assert_eq!(read(&datagram(src, many.parse().unwrap(), b"x")), None);
+		for (from, to) in [(src, "0.0.0.0:1"), ("224.0.0.1:1".parse().unwrap(), V4.1), (src, "203.0.113.7:0")] {
+			assert_eq!(read(&datagram(from, to.parse().unwrap(), b"x")), None);
 		}
-		assert_eq!(read(&datagram(at(V6).0, "[ff02::fb]:5353".parse().unwrap(), b"x")), None);
-		let mut fragment = good.clone();
-		fragment[6] |= 0x20;
-		assert_eq!(read(&fragment), None);
-		let mut other = good.clone();
-		other[9] = 47;
-		assert_eq!(read(&other), None);
-		assert_eq!(read(&datagram(src, "203.0.113.7:0".parse().unwrap(), b"x")), None);
+		// what the kernel says itself: a port that is closed, and groups that it is in
+		let mut icmp = good.clone();
+		(icmp[9], icmp[20]) = (1, 3);
+		assert_eq!(read(&icmp), None);
+		icmp[9] = 2;
+		assert_eq!(read(&icmp), None);
+		let mut icmp = datagram(at(V6).0, at(V6).1, b"x");
+		(icmp[6], icmp[40]) = (58, 143);
+		assert_eq!(read(&icmp), None);
+	}
+
+	#[test]
+	fn what_no_proxy_takes_is_read_as_well() {
+		let (src, dst) = at(V4);
+		let mut p = datagram(src, dst, b"x");
+		(p[9], p[20]) = (1, 8);
+		assert_eq!(read(&p).unwrap().kind, Kind::Other(1));
+		p[9] = 47;
+		let h = read(&p).unwrap();
+		assert_eq!((h.kind, h.dst), (Kind::Other(47), (dst.ip(), 0).into()));
+		let r = unreachable(&h, &p);
+		assert_eq!((r[20], r[21]), (3, 13));
+		for (from, to) in [(V4.0, "224.0.0.251:5353"), (V4.0, "255.255.255.255:67"), (V6.0, "[ff02::fb]:5353")] {
+			assert!(read(&datagram(from.parse().unwrap(), to.parse().unwrap(), b"x")).unwrap().many);
+		}
+	}
+
+	/// As the kernel cuts it: every part but the last one has a multiple of 8 bytes.
+	fn parts(p: &[u8], size: usize, id: u8) -> Vec<Bytes> {
+		let v4 = p[0] >> 4 == 4;
+		let header = if v4 { 20 } else { 40 };
+		let chunks: Vec<_> = p[header..].chunks(size).collect();
+		chunks.iter().enumerate().map(|(i, data)| {
+			let (offset, more) = (i * size, i + 1 < chunks.len());
+			let mut part = p[..header].to_vec();
+			if v4 {
+				let mut ip = Ipv4Packet::new_unchecked(&mut part[..]);
+				ip.set_total_len((header + data.len()) as u16);
+				ip.set_ident(id as u16);
+				ip.set_more_frags(more);
+				ip.set_frag_offset(offset as u16);
+			} else {
+				part[6] = 44;
+				part[4..6].copy_from_slice(&(8 + data.len() as u16).to_be_bytes());
+				part.extend([p[6], 0]);
+				part.extend((offset as u16 | more as u16).to_be_bytes());
+				part.extend([0, 0, 0, id]);
+			}
+			part.extend_from_slice(data);
+			part.into()
+		}).collect()
+	}
+
+	#[test]
+	fn what_was_cut_is_put_together() {
+		for ends in [V4, V6] {
+			let (src, dst) = at(ends);
+			let mut all = Parts::default();
+			let whole = |data: &[u8], p: Bytes| {
+				let h = read(&p).unwrap();
+				assert_eq!((h.kind, h.src, h.dst), (Kind::Udp, src, dst));
+				assert!(h.payload(&p) == data);
+			};
+			let data: Vec<u8> = (0..65_000).map(|i| (i / 7) as u8).collect();
+			let p = datagram(src, dst, &data);
+			assert_eq!(all.join(p.clone().into()), Some(p.clone().into()));
+			// two at once
+			let (a, b) = (parts(&p, 8976, 1), parts(&datagram(src, dst, &data[..20_000]), 8976, 2));
+			let mut done = 0;
+			for i in 0..a.len() {
+				for (parts, data) in [(&a, &data[..]), (&b, &data[..20_000])] {
+					if let Some(p) = parts.get(i).and_then(|p| all.join(p.clone())) {
+						assert_eq!(i + 1, parts.len());
+						whole(data, p);
+						done += 1;
+					}
+				}
+			}
+			assert_eq!((done, all.0.len()), (2, 0));
+			// one without a part of it, which the next one with this number does not take over
+			for p in [&a[0], &a[2], &a[3]] {
+				assert_eq!(all.join(p.clone()), None);
+			}
+			assert_eq!(all.0.len(), 0);
+			// they do not wait forever
+			for id in 0..20 {
+				assert_eq!(all.join(parts(&p, 8976, id)[0].clone()), None);
+			}
+			assert_eq!(all.0.len(), Parts::MOST);
+			// longer than a packet can be
+			for i in 0..9usize {
+				let mut p = if i == 0 { a[0].to_vec() } else { a[1].to_vec() };
+				if ends == V4 {
+					Ipv4Packet::new_unchecked(&mut p[..]).set_frag_offset((i * 8976) as u16);
+				} else {
+					p[42..44].copy_from_slice(&((i * 8976) as u16 | 1).to_be_bytes());
+				}
+				assert_eq!(all.join(p.into()), None);
+			}
+			assert!(all.0.iter().all(|p| p.packet.len() < 10_000));
+		}
 	}
 
 	#[test]
 	fn nothing_that_can_be_read_breaks_the_reader() {
+		let mut all = Parts::default();
 		let mut n = 1u32;
 		for ends in [V4, V6] {
 			let (src, dst) = at(ends);
@@ -313,6 +516,7 @@ mod tests {
 						p[i] = (n >> 24) as u8;
 					}
 					p.truncate(n as usize % (p.len() + 1));
+					all.join(p.clone().into());
 					if let Some(h) = read(&p) {
 						h.payload(&p);
 						reset_or_unreachable(&h, &p);

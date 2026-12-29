@@ -70,8 +70,9 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 		tokio::spawn(dns::serve(tun.engine.clone(), uid, theirs));
 		return talk(&mut entry, head, syn, Box::pin(ours), None, verdict, None).await;
 	}
-	if verdict.route == Route::Reject {
-		engine.journal.refuse(Protocol::Tcp, uid, head.dst, verdict, world.policy.generation);
+	let why = verdict.bars(head.dst.ip());
+	if verdict.route == Route::Reject || why.is_some() {
+		engine.journal.refuse(Protocol::Tcp, uid, head.dst, verdict, why, world.policy.generation);
 		return tun.refuse(&head, &syn);
 	}
 	let _open = engine.journal.begin(Protocol::Tcp, uid, head.dst, verdict, world.policy.generation);

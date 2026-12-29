@@ -43,9 +43,11 @@ import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
 import io.github.aliothlab.approuting.core.Connection
 import io.github.aliothlab.approuting.core.FIRST_APP
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.PER_USER
 import io.github.aliothlab.approuting.core.Route
+import io.github.aliothlab.approuting.core.Why
 import io.github.aliothlab.approuting.core.hosts
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
@@ -110,6 +112,13 @@ private fun name(ui: Ui, uid: Int, source: Source) = when {
 	source.whose != null -> stringResource(R.string.for_app, name(ui, source.whose))
 	source.process != null -> ui.store.app(uid)?.member(source.process)?.label ?: source.process
 	else -> null
+}
+
+private fun Why.text(guard: Guard?) = when (this) {
+	Why.LINK -> R.string.why_link
+	Why.LAN -> if (guard == Guard.BLOCKING) R.string.why_lan_blocked else R.string.why_lan
+	Why.PROTOCOL -> R.string.why_protocol
+	Why.FULL -> R.string.why_full
 }
 
 private val Route?.way get() = this?.label ?: R.string.conn_rejected
@@ -228,16 +237,18 @@ fun HostActivityPage(ui: Ui, uid: Int, host: String, outcome: Route?, source: So
 		if (last != null) {
 			item(key = "route") {
 				val route = stringResource(outcome.way)
+				val why = last.why?.let { stringResource(it.text(ui.store.status?.guard)) } ?: if (uid == NOBODY) stringResource(R.string.uid_none_why) else null
 				val rule = last.rule?.takeIf { last.gen == ui.store.rules?.gen }
 				if (rule == null) SegmentedListItem(
 					ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
-					supportingContent = if (uid == NOBODY) ({ Text(stringResource(R.string.uid_none_why)) }) else null,
+					supportingContent = why?.let { { Text(it) } },
 				) { Text(route) }
 				else SegmentedListItem(
 					{ ui.open(Page.CurrentRules(rule)) }, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
 					supportingContent = {
-						// The rule of one that was refused while there was no proxy names the proxy.
-						Text(joined(last.route.takeIf { it != outcome }?.let { stringResource(it.label) }, stringResource(R.string.rule_n, rule)))
+						// The rule of one that was refused for another reason still names the proxy, or whatever it says.
+						val by = joined(last.route.takeIf { it != outcome }?.let { stringResource(it.label) }, stringResource(R.string.rule_n, rule))
+						Text(listOfNotNull(why, by).joinToString("\n"))
 					},
 				) { Text(route) }
 			}

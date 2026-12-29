@@ -232,7 +232,7 @@ struct Places {
 
 fn listen(port: u16, serve: impl Fn(TcpStream) + Send + Sync + 'static) {
 	let serve = Arc::new(serve);
-	for &ip in FAMILIES.iter().chain(&["203.0.113.3"]) {
+	for &ip in FAMILIES.iter().chain(&["203.0.113.3", LAN]) {
 		let l = TcpListener::bind(at(ip, port)).unwrap();
 		let serve = serve.clone();
 		spawn(move || {
@@ -604,7 +604,7 @@ fn udp_comes_back(_: &Test) {
 			let s = udp(app, at(ip, ECHO));
 			let mut b = vec![0; 65536];
 			// shadowsocks-rust drops empty ones at the server
-			for n in [if app == DIRECT { 0 } else { 2 }, 1, 512, 1200, 1452, 4000, 8950] {
+			for n in [if app == DIRECT { 0 } else { 2 }, 1, 512, 1200, 1452, 4000, 8950, 8973, 30_000, 65_000] {
 				s.send(&bytes(n)).unwrap();
 				assert_eq!(s.recv(&mut b).unwrap_or_else(|e| panic!("{app} {n}: {e}")), n);
 				assert!(b[..n] == bytes(n));
@@ -713,24 +713,75 @@ fn dns_over_tls_is_refused_by_the_resolver_alone(_: &Test) {
 	assert_eq!(tcp(PROXIED, (RESOLVER.ip(), 853).into()).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 }
 
-fn a_ping_is_refused(_: &Test) {
+fn raw(protocol: i32) -> OwnedFd {
 	unsafe {
-		let fd = OwnedFd::from_raw_fd(check(libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP)));
+		let fd = OwnedFd::from_raw_fd(check(libc::socket(libc::AF_INET, libc::SOCK_RAW, protocol)));
 		let t = libc::timeval { tv_sec: 5, tv_usec: 0 };
 		check(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&raw const t).cast(), size_of::<libc::timeval>() as _));
+		fd
+	}
+}
+
+fn what_no_proxy_takes_is_refused_and_written_down(t: &Test) {
+	let answers = raw(libc::IPPROTO_ICMP);
+	let ping = [8u8, 0, 0xf7, 0xfe, 0, 1, 0, 0];
+	for (protocol, data) in [(libc::IPPROTO_ICMP, &ping[..]), (libc::IPPROTO_GRE, &[0; 8])] {
 		let (a, len) = sockaddr(at(V4, 0));
-		let ping = [8u8, 0, 0xf7, 0xfe, 0, 1, 0, 0];
-		check(libc::sendto(fd.as_raw_fd(), ping.as_ptr().cast(), 8, 0, (&raw const a).cast(), len) as _);
+		check(unsafe { libc::sendto(raw(protocol).as_raw_fd(), data.as_ptr().cast(), 8, 0, (&raw const a).cast(), len) } as _);
 		let mut b = [0u8; 1500];
 		loop {
-			check(libc::recv(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) as _);
+			check(unsafe { libc::recv(answers.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) } as _);
 			// not one that an earlier test left
-			if b[37] == 1 {
+			if b[37] == protocol as u8 {
 				break;
 			}
 		}
 		assert_eq!(b[20..22], [3, 13]);
 	}
+	let refused: Vec<_> = t.refused().iter().map(|r| (r["proto"].clone(), r["dst"].clone(), r["uid"].clone(), r["why"].clone())).collect();
+	assert_eq!(refused, ["icmp", "ip-47"].map(|p| (p.into(), V4.into(), (-1).into(), "protocol".into())));
+}
+
+fn the_local_network_goes_by_the_route_of_the_app(t: &Test) {
+	echo(tcp(PROXIED, at(LAN, ECHO)).unwrap(), b"the one that the server is in");
+	for app in [DIRECT, BLOCKED] {
+		assert_eq!(tcp(app, at(LAN, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		let s = udp(app, at(LAN, ECHO));
+		s.send(b"x").unwrap();
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	}
+	let said = |refused: Vec<Value>| refused.iter().map(|r| (r["uid"].as_i64().unwrap() as u16 - 10000, r["out"].as_i64().unwrap(), r["why"].clone())).collect::<Vec<_>>();
+	assert_eq!(said(t.refused()), [(DIRECT, 0, "lan".into()), (DIRECT, 0, "lan".into()), (BLOCKED, 254, Value::Null), (BLOCKED, 254, Value::Null)]);
+	t.engine.journal.clear();
+	// nobody answers what is for several
+	let groups: &[_] = if FAMILIES.len() > 1 { &["239.255.255.250", "169.254.7.7", "ff05::c"] } else { &["239.255.255.250", "169.254.7.7"] };
+	for ip in groups {
+		let s = udp(PROXIED, at(ip, 1900));
+		s.send(b"x").unwrap();
+		s.set_nonblocking(true).unwrap();
+		sleep(Duration::from_millis(100));
+		let answer = if ip.starts_with("169") { ErrorKind::ConnectionRefused } else { ErrorKind::WouldBlock };
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), answer, "{ip}");
+	}
+	assert_eq!(said(t.refused()), vec![(PROXIED, 1, "link".into()); groups.len()]);
+}
+
+fn there_is_an_end_to_connections(t: &Test) {
+	// Each of them has a place in the table for as long as it may still show that it is there.
+	for n in 0..9000u16 {
+		if n % 64 == 0 {
+			// the interface does not take more at once
+			sleep(Duration::from_millis(5));
+		}
+		let to = at(&format!("198.51.100.{}", n % 250), 1000 + n);
+		assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, to).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
+	}
+	// the owners of some of those beyond the limit are still asked for
+	sleep(Duration::from_millis(500));
+	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	let refused: Vec<_> = t.refused().into_iter().filter(|r| r["uid"] == 10000 + PROXIED).collect();
+	assert_eq!((refused.len(), &refused[0]["why"]), (1, &"full".into()));
+	wait(|| tcp(PROXIED, at(V4, ECHO)).is_ok());
 }
 
 fn only_what_changes_is_cut(t: &Test) {
@@ -991,7 +1042,9 @@ fn main() {
 				a_server_without_udp_still_answers_for_names,
 				the_user_may_choose_who_answers_behind_the_proxy,
 				dns_over_tls_is_refused_by_the_resolver_alone,
-				a_ping_is_refused,
+				what_no_proxy_takes_is_refused_and_written_down,
+				the_local_network_goes_by_the_route_of_the_app,
+				there_is_an_end_to_connections,
 				only_what_changes_is_cut,
 				a_server_that_is_not_there,
 				a_server_that_does_not_answer,

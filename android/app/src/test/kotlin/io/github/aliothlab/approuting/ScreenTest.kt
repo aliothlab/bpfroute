@@ -1398,6 +1398,38 @@ class ScreenTest {
 		text("系统无法确定连接属于哪个应用，因此拒绝").assertIsDisplayed()
 	}
 
+	@Test
+	fun `a connection says why it was rejected although its route would let it go`() {
+		vpn()
+		fun refused(id: Int, dst: String, port: Int, proto: String, uid: Int, out: Int, why: String) =
+			"""{"t":"refused","id":$id,"ts":1798460000,"last":1798460000,"count":1,"proto":"$proto","dst":"$dst","dport":$port,"uid":$uid,"for_uid":null,"process":null,"out":$out,"rule":${if (uid < 0) null else 1},"gen":1,"name":null,"why":"$why"}"""
+		app.tunnel.lines = listOf(
+			FakeModule.HELLO, refused(1, "239.255.255.250", 1900, "udp", 10_106, 1, "link"), refused(2, "192.168.1.9", 80, "tcp", 10_106, 0, "lan"),
+			refused(3, "203.0.113.8", 443, "tcp", 10_106, 1, "full"), refused(4, "203.0.113.9", 0, "icmp", -1, 2, "protocol"), FakeModule.NOW,
+		)
+		tap("连接")
+		screen.waitUntil { screen.onAllNodesWithText("微博").fetchSemanticsNodes().isNotEmpty() }
+		tap("微博")
+		for ((host, why) in listOf(
+			"239.255.255.250" to "多播、广播和链路本地地址无法通过代理访问", "192.168.1.9" to "此应用无法排除在 VPN 之外，因此不能访问局域网", "203.0.113.8" to "同时连接数已达上限",
+		)) {
+			tap(host)
+			screen.onNodeWithText(why, substring = true).assertIsDisplayed()
+			screen.shoot("rejected-${host.substringAfterLast('.')}")
+			back()
+		}
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
+		tap("192.168.1.9")
+		screen.onNodeWithText("系统屏蔽未使用 VPN 的连接时，直连的应用无法访问局域网", substring = true).assertIsDisplayed()
+		back()
+		back()
+		tap("未知应用")
+		tap("203.0.113.9")
+		text("VPN 模式只支持 TCP 和 UDP").assertIsDisplayed()
+		// a ping has no port
+		assertEquals(2, screen.onAllNodesWithText("203.0.113.9").fetchSemanticsNodes().size)
+	}
+
 	/** Answers what the app has asked the system for. */
 	private fun answer(permission: String, yes: Boolean) = screen.activityRule.scenario.onActivity {
 		val asked = shadowOf(it).lastRequestedPermission

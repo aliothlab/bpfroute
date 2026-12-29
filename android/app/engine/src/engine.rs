@@ -2,9 +2,9 @@
 //! Takes each packet of the interface to the connection that it belongs to.
 
 use crate::dns::Dns;
-use crate::journal::{Health, Journal};
-use crate::packet::{self, Head, Kind};
-use crate::policy::{Policy, Verdict};
+use crate::journal::{Health, Journal, Protocol, Why};
+use crate::packet::{self, Head, Kind, Parts};
+use crate::policy::{Policy, Route, Verdict};
 use crate::server::Server;
 use crate::{tcp, udp};
 use bytes::{Bytes, BytesMut};
@@ -16,7 +16,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::sleep;
 
 /// Of the interface. There is no wire below it that would want smaller packets.
@@ -25,6 +25,8 @@ pub const MTU: usize = 9000;
 pub const RESOLVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2)), 53);
 /// Each may have two descriptors, and a process on Android has 32768.
 const CONNECTIONS: usize = 8192;
+/// Those beyond that whose owners are asked for at the same time. The others are only refused.
+const ASKED: usize = 64;
 /// Packets that wait for a connection. The window is smaller.
 const QUEUE: usize = 256;
 /// How long to wait before the owner of a socket is asked for again.
@@ -64,6 +66,7 @@ pub struct Tun {
 	fd: AsyncFd<OwnedFd>,
 	tcp: Table<(SocketAddr, SocketAddr)>,
 	udp: Table<SocketAddr>,
+	beyond: Arc<Semaphore>,
 	stopped: watch::Receiver<()>,
 }
 
@@ -109,7 +112,7 @@ impl Engine {
 		let (stop, stopped) = watch::channel(());
 		// SAFETY: an OwnedFd stays the same descriptor as long as it is there
 		let fd = unsafe { AsyncFd::register(fd) }?;
-		let tun = Arc::new(Tun { engine: self.clone(), fd, tcp: Table::default(), udp: Table::default(), stopped });
+		let tun = Arc::new(Tun { engine: self.clone(), fd, tcp: Table::default(), udp: Table::default(), beyond: Arc::new(Semaphore::new(ASKED)), stopped });
 		tokio::spawn(tun.read());
 		*self.running.lock().unwrap() = Some(stop);
 		Ok(())
@@ -198,6 +201,7 @@ impl Tun {
 	async fn read(self: Arc<Self>) {
 		let mut stopped = self.stopped.clone();
 		let mut buf = BytesMut::new();
+		let mut parts = Parts::default();
 		loop {
 			tokio::select! {
 				biased;
@@ -209,7 +213,11 @@ impl Tun {
 						buf.reserve(MTU);
 						match ready.try_io(|fd| self.read_one(fd, &mut buf)) {
 							Ok(Ok(0)) => return,
-							Ok(Ok(_)) => self.take(buf.split().freeze()),
+							Ok(Ok(_)) => {
+								if let Some(p) = parts.join(buf.split().freeze()) {
+									self.take(p);
+								}
+							}
 							Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
 							// the system took the interface away
 							Ok(Err(_)) => return,
@@ -251,21 +259,30 @@ impl Tun {
 				} else if let Some((entry, _)) = self.open(|t| &t.tcp, key) {
 					tokio::spawn(tcp::run(entry, head, p));
 				} else {
-					self.refuse(&head, &p);
+					self.beyond(Protocol::Tcp, head, p);
 				}
 			}
 			Kind::Udp if head.dst == RESOLVER => {
 				tokio::spawn(udp::query(self.clone(), head, p));
 			}
+			// It answers nothing else, as in tcp.rs.
+			Kind::Udp if head.dst.ip() == RESOLVER.ip() => self.refuse(&head, &p),
 			Kind::Udp => {
 				let key = head.src;
 				let Some(p) = pass(&self.udp, &key, p) else { return };
 				if let Some((entry, first)) = self.open(|t| &t.udp, key) {
 					_ = first.try_send(p);
 					tokio::spawn(udp::run(entry, key));
+				} else {
+					self.beyond(Protocol::Udp, head, p);
 				}
 			}
-			Kind::Ping => self.refuse(&head, &p),
+			// The system knows whose TCP and UDP is, and nothing else.
+			Kind::Other(n) => {
+				let policy = self.engine.world.borrow().policy.clone();
+				self.engine.journal.refuse(Protocol::Other(n), -1, head.dst, policy.of(-1), Some(Why::Protocol), policy.generation);
+				self.refuse(&head, &p);
+			}
 		}
 	}
 
@@ -279,8 +296,25 @@ impl Tun {
 		Some((Entry { tun: self.clone(), queue, key, table }, tx))
 	}
 
+	/// Refuses what there is no room for.
+	fn beyond(self: &Arc<Self>, protocol: Protocol, head: Head, p: Bytes) {
+		let Ok(permit) = self.beyond.clone().try_acquire_owned() else { return self.refuse(&head, &p) };
+		let tun = self.clone();
+		tokio::spawn(async move {
+			let uid = tun.engine.owner(protocol == Protocol::Tcp, head.src, head.dst).await;
+			let policy = tun.engine.world.borrow().policy.clone();
+			let verdict = policy.of(uid);
+			tun.engine.journal.refuse(protocol, uid, head.dst, verdict, (verdict.route != Route::Reject).then_some(Why::Full), policy.generation);
+			tun.refuse(&head, &p);
+			drop(permit);
+		});
+	}
+
 	/// Tells an app at once, so that it does not wait.
 	pub fn refuse(&self, head: &Head, p: &[u8]) {
+		if head.many {
+			return;
+		}
 		match head.kind {
 			Kind::Tcp { .. } => {
 				if let Some(r) = packet::reset(head, p) {

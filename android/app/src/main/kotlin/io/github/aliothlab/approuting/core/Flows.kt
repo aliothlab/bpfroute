@@ -23,6 +23,8 @@ data class Connection(
 	val name: String?,
 	/** The full name of the process that made it, when that could still be found out. */
 	val process: String?,
+	/** Why it was refused although its route would let it go. */
+	val why: Why?,
 	val open: Boolean,
 ) {
 	/** The name that was looked up, or else the address. */
@@ -30,7 +32,20 @@ data class Connection(
 	/** What became of it, whatever the route of the app is now: null when it was rejected. */
 	val outcome get() = route.takeIf { refused == 0 }
 	val dns get() = port == 53
-	val endpoint get() = if (':' in address) "[$address]:$port" else "$address:$port"
+	/** Only TCP and UDP have ports. */
+	val endpoint get() = if (port == 0) address else if (':' in address) "[$address]:$port" else "$address:$port"
+}
+
+/** By the engine's words for them. */
+enum class Why {
+	/** It is for those on the same link, whom a proxy does not reach. */
+	LINK,
+	/** It is for the local network, which this app does not open to others. */
+	LAN,
+	/** It is neither TCP nor UDP. */
+	PROTOCOL,
+	/** There are too many connections. */
+	FULL
 }
 
 /** What shares a host and an outcome, newest first. */
@@ -86,7 +101,7 @@ class Flows {
 	private fun read(o: JSONObject, last: Long, refused: Int) = Connection(
 		id = o.getLong("id"), time = o.getLong("ts"), last = last, refused = refused, protocol = o.getString("proto").uppercase(),
 		address = o.getString("dst"), port = o.getInt("dport"), uid = o.getInt("uid"), forUid = o.int("for_uid"), route = outs[o.getInt("out")],
-		rule = o.int("rule"), gen = o.long("gen"), name = o.text("name"), process = o.text("process"), open = refused == 0,
+		rule = o.int("rule"), gen = o.long("gen"), name = o.text("name"), process = o.text("process"), why = word<Why>(o.text("why")), open = refused == 0,
 	)
 
 	/** The one that changed last is the last. */

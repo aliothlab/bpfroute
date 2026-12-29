@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Where the traffic of each app goes, as the app hands it over.
 
+use crate::journal::Why;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -56,6 +57,19 @@ pub struct Verdict {
 	pub rule: Option<u32>,
 }
 
+impl Verdict {
+	/// Why it does not get through although its route would let it.
+	pub fn bars(self, dst: IpAddr) -> Option<Why> {
+		match self.route {
+			Route::Reject => None,
+			// no server can hand it to those next to the phone
+			Route::Proxy => on_link(dst).then_some(Why::Link),
+			// Android asks the user which apps may connect to the local network. This one must not do it for them.
+			Route::Direct => in_lan(dst).then_some(Why::Lan),
+		}
+	}
+}
+
 #[derive(Debug)]
 pub struct Policy {
 	pub generation: u32,
@@ -101,6 +115,20 @@ mod tests {
 		assert_eq!(of(10124), (Route::Direct, Some(2)));
 		assert_eq!(of(0), (Route::Proxy, Some(3)));
 		assert_eq!(of(-1), (Route::Reject, None));
+	}
+
+	#[test]
+	fn the_local_network_is_for_who_may_go_there() {
+		let why = |route, ip: &str| Verdict { route, rule: None }.bars(ip.parse().unwrap());
+		for ip in ["224.0.0.251", "239.255.255.250", "255.255.255.255", "169.254.1.1", "ff02::fb", "ff05::c", "fe80::1"] {
+			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [Some(Why::Link), Some(Why::Lan), None], "{ip}");
+		}
+		for ip in ["10.0.0.1", "172.31.0.1", "192.168.1.1", "fd00::1"] {
+			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
+		}
+		for ip in ["203.0.113.1", "172.32.0.1", "100.64.0.1", "2001:db8::1"] {
+			assert_eq!([Route::Proxy, Route::Direct].map(|r| why(r, ip)), [None, None], "{ip}");
+		}
 	}
 
 	#[test]

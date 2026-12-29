@@ -54,7 +54,7 @@ impl Dns {
 		let world = engine.world.borrow().clone();
 		let verdict = world.policy.of(uid);
 		if verdict.route == Route::Reject {
-			engine.journal.refuse(if tcp { Protocol::Tcp } else { Protocol::Udp }, uid, RESOLVER, verdict, world.policy.generation);
+			engine.journal.refuse(if tcp { Protocol::Tcp } else { Protocol::Udp }, uid, RESOLVER, verdict, None, world.policy.generation);
 			return Some(message::refusal(q));
 		}
 		let key = (verdict.route, tcp, q[2..].to_vec());

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! What the app shows: the connections, whether the server answers, and which apps have
-//! trouble. The lines are those of `app flows` and `app state` in android/interface.md.
+//! trouble. The lines are those of `app flows` and `app state` in android/interface.md. Besides,
+//! `why` says what kept something from going where its route would let it go.
 
 use crate::policy::Verdict;
 use resolver::Reason;
@@ -24,6 +25,43 @@ const TRY_EVERY: Duration = Duration::from_secs(60);
 pub enum Protocol {
 	Tcp,
 	Udp,
+	/// By its number.
+	Other(u8),
+}
+
+impl Protocol {
+	fn word(self) -> String {
+		match self {
+			Protocol::Tcp => "tcp".into(),
+			Protocol::Udp => "udp".into(),
+			Protocol::Other(1 | 58) => "icmp".into(),
+			Protocol::Other(n) => format!("ip-{n}"),
+		}
+	}
+}
+
+/// Why something was refused that its route would let through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+	/// It is for those on the same link, whom a proxy does not reach.
+	Link,
+	/// It is for the local network, which this app does not open to others.
+	Lan,
+	/// It is neither TCP nor UDP.
+	Protocol,
+	/// There are too many connections.
+	Full,
+}
+
+impl Why {
+	fn word(self) -> &'static str {
+		match self {
+			Why::Link => "link",
+			Why::Lan => "lan",
+			Why::Protocol => "protocol",
+			Why::Full => "full",
+		}
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +104,7 @@ struct Record {
 	dst: SocketAddr,
 	uid: i32,
 	verdict: Verdict,
+	why: Option<Why>,
 	generation: u32,
 	name: Option<Arc<str>>,
 	ended: Option<u64>,
@@ -175,7 +214,7 @@ impl Journal {
 		let name = i.names.get(&(uid, dst.ip())).cloned();
 		i.made.insert(
 			id,
-			Record { since: t, last: t, refused: 0, protocol, dst, uid, verdict, generation, name, ended: None, added: change, changed: change },
+			Record { since: t, last: t, refused: 0, protocol, dst, uid, verdict, why: None, generation, name, ended: None, added: change, changed: change },
 		);
 		if i.made.len() > MADE {
 			i.made.pop_first();
@@ -196,7 +235,7 @@ impl Journal {
 	}
 
 	/// Every refusal of an app by the same port of the same address is one record.
-	pub fn refuse(&self, protocol: Protocol, uid: i32, dst: SocketAddr, verdict: Verdict, generation: u32) {
+	pub fn refuse(&self, protocol: Protocol, uid: i32, dst: SocketAddr, verdict: Verdict, why: Option<Why>, generation: u32) {
 		let mut i = self.lock();
 		i.change += 1;
 		let (change, t) = (i.change, now());
@@ -204,7 +243,7 @@ impl Journal {
 		if let Some(id) = i.repeated.get(&key).copied()
 			&& let Some(r) = i.refused.get_mut(&id)
 		{
-			(r.last, r.changed, r.verdict, r.generation) = (t, change, verdict, generation);
+			(r.last, r.changed, r.verdict, r.why, r.generation) = (t, change, verdict, why, generation);
 			r.refused = r.refused.saturating_add(1);
 			return self.changed(i);
 		}
@@ -213,7 +252,7 @@ impl Journal {
 		let name = i.names.get(&(uid, dst.ip())).cloned();
 		i.refused.insert(
 			id,
-			Record { since: t, last: t, refused: 1, protocol, dst, uid, verdict, generation, name, ended: None, added: change, changed: change },
+			Record { since: t, last: t, refused: 1, protocol, dst, uid, verdict, why, generation, name, ended: None, added: change, changed: change },
 		);
 		i.repeated.insert(key, id);
 		if i.refused.len() > REFUSED
@@ -395,13 +434,14 @@ impl Record {
 	fn line(&self, t: &str, id: u64) -> Value {
 		let rule = self.verdict.rule;
 		let mut v = json!({
-			"t": t, "id": id, "ts": self.since, "proto": if self.protocol == Protocol::Tcp { "tcp" } else { "udp" },
+			"t": t, "id": id, "ts": self.since, "proto": self.protocol.word(),
 			"dst": self.dst.ip().to_string(), "dport": self.dst.port(), "uid": self.uid, "for_uid": null, "process": null,
 			"out": self.verdict.route.out(), "rule": rule, "gen": rule.map(|_| self.generation), "name": self.name.as_deref(),
 		});
 		if self.refused > 0 {
 			v["last"] = self.last.into();
 			v["count"] = self.refused.into();
+			v["why"] = self.why.map(Why::word).into();
 		}
 		v
 	}
@@ -463,10 +503,10 @@ mod tests {
 	async fn the_same_refusal_is_counted() {
 		let j = Journal::new();
 		for _ in 0..3 {
-			j.refuse(Protocol::Tcp, 10123, at(1), REJECT, 7);
+			j.refuse(Protocol::Tcp, 10123, at(1), REJECT, None, 7);
 		}
-		j.refuse(Protocol::Tcp, 10123, at(2), REJECT, 7);
-		j.refuse(Protocol::Udp, 10123, at(1), REJECT, 7);
+		j.refuse(Protocol::Tcp, 10123, at(2), REJECT, None, 7);
+		j.refuse(Protocol::Udp, 10123, at(1), REJECT, None, 7);
 		let counts: Vec<_> = lines(&j).await.iter().filter(|v| v["t"] == "refused").map(|v| v["count"].as_u64().unwrap()).collect();
 		assert_eq!(counts, [3, 1, 1]);
 	}
@@ -476,7 +516,7 @@ mod tests {
 		let j = Journal::new();
 		for n in 0..REFUSED as u32 + 10 {
 			drop(j.begin(Protocol::Tcp, 1, (n.to_be_bytes(), 1).into(), PROXY, 1));
-			j.refuse(Protocol::Tcp, 1, (n.to_be_bytes(), 1).into(), REJECT, 1);
+			j.refuse(Protocol::Tcp, 1, (n.to_be_bytes(), 1).into(), REJECT, None, 1);
 		}
 		let i = j.lock();
 		assert_eq!((i.made.len(), i.refused.len(), i.repeated.len()), (MADE, REFUSED, REFUSED));
@@ -486,11 +526,11 @@ mod tests {
 	async fn cleared_records_do_not_come_back() {
 		let j = Journal::new();
 		let open = j.begin(Protocol::Tcp, 1, at(1), PROXY, 1);
-		j.refuse(Protocol::Tcp, 1, at(1), REJECT, 1);
+		j.refuse(Protocol::Tcp, 1, at(1), REJECT, None, 1);
 		j.clear();
 		drop(open);
 		assert_eq!(lines(&j).await.len(), 2);
-		j.refuse(Protocol::Tcp, 1, at(1), REJECT, 1);
+		j.refuse(Protocol::Tcp, 1, at(1), REJECT, None, 1);
 		assert_eq!(lines(&j).await[1]["count"], 1);
 	}
 

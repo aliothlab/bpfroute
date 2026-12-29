@@ -255,6 +255,11 @@
 	<string name="uid_unseen">Unknown app (UID %1$d)</string>
 	<string name="uid_none">Unknown app</string>
 	<string name="uid_none_why">Rejected because Android couldn’t tell which app it’s from</string>
+	<string name="why_link">Multicast, broadcast, and link-local addresses can’t be reached through a proxy</string>
+	<string name="why_lan_blocked">Direct apps can’t access LAN while connections without VPN are blocked</string>
+	<string name="why_lan">This app can’t be excluded from the VPN, so it can’t access LAN</string>
+	<string name="why_protocol">VPN mode supports only TCP and UDP</string>
+	<string name="why_full">Too many simultaneous connections</string>
 	<string name="err_start_title">Couldn’t start</string>
 	<string name="err_config_title">Invalid configuration file</string>
 	<string name="err_config_body">Check /data/adb/bpfroute/bpfroute.conf, then try again</string>

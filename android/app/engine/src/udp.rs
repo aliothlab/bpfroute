@@ -105,8 +105,9 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						unknown = Some(Instant::now() + REPEAT);
 						continue;
 					}
-					if verdict.route == Route::Reject {
-						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, world.policy.generation);
+					let why = verdict.bars(head.dst.ip());
+					if verdict.route == Route::Reject || why.is_some() {
+						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, why, world.policy.generation);
 						tun.refuse(&head, &p);
 						if port.is_none() {
 							return;
@@ -210,7 +211,8 @@ impl Port {
 			Way::Proxy(s) => s.send(head.dst, data).await,
 			Way::Direct(all) => direct(&mut all[head.dst.is_ipv6() as usize], head.dst, data).await,
 		};
-		if sent.is_err_and(|e| e.kind() == io::ErrorKind::NetworkUnreachable) {
+		// what cannot go out at all, not what was lost
+		if sent.is_err_and(|e| e.kind() == io::ErrorKind::NetworkUnreachable || matches!(e.raw_os_error(), Some(libc::EMSGSIZE | libc::EPERM))) {
 			tun.refuse(head, p);
 		}
 	}
@@ -242,7 +244,7 @@ impl Port {
 	}
 
 	fn take(&mut self, tun: &Tun, src: SocketAddr, from: SocketAddr, data: &[u8]) {
-		if from.is_ipv4() != src.is_ipv4() || data.len() > crate::engine::MTU - 48 {
+		if from.is_ipv4() != src.is_ipv4() {
 			return;
 		}
 		if let Some(place) = self.places.get_mut(&from) {
