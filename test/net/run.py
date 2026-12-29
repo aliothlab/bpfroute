@@ -53,6 +53,7 @@ SECTIONS = {
     "log": t_log.tests_log,
     "log-wildcard": t_log.tests_wildcard,
     "stat": t_stat.tests_stat,
+    "short": t_stat.tests_short,
     "older": t_older.tests_older,
     "listing": t_monitor.tests_listing,
     "away": t_monitor.tests_away,

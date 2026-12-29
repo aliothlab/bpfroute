@@ -81,3 +81,63 @@ def tests_stat():
     check("what was not lost is told", 0 < len(got) < 4000, len(got))
     check("in the form of doc/monitor.md", not Stream.wrong, Stream.wrong[:3])
     st.s.close()
+
+
+def sockets(n):
+    """n sockets, one after the other, all kept; how many there were, and the error of the first that there was not"""
+    import resource
+    resource.setrlimit(resource.RLIMIT_NOFILE, (n + 100,) * 2); kept = []
+    try:
+        for _ in range(n):
+            kept.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+    except OSError as e:
+        return f"{len(kept)} ERR {name(e)}"
+    return f"{len(kept)}"
+
+
+def binds(uid, port, n):
+    """A user binds a port of this host n times"""
+    os.setgroups([]); os.setuid(uid)
+    for _ in range(n):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", port)); s.close()
+    return "bound"
+
+
+def tests_short():
+    section("short: the daemon stands still, the memory of the service is used up")
+    daemon = int(sh("systemctl show -P MainPID bpfroute")); proxy = client_of("main")
+    uid = os.stat(f"/proc/{pid_of(proxy)}").st_uid
+
+    case("WAKE-02")
+    away(proxy); os.kill(daemon, signal.SIGSTOP)
+    try:
+        was = stat(); got = at((None, None), binds, uid, 34684, 600)
+        check("600 sockets are bound to the port of an outbound while the daemon stands still: not one waits, or fails", got == "bound" and not raised(was), (got, raised(was)))
+        sh(f"systemctl start --no-block {proxy}") if not OWN else None
+        until(lambda: pid_of(proxy) > 0 and "34684" in sh("ss -Hlun"), True, 20) if not OWN else None
+    finally:
+        os.kill(daemon, signal.SIGCONT); began = time.time()
+    if OWN: again(proxy); began = time.time()
+    within("it goes on, and knows the socket that the proxy has now", 1, lambda: via(at(HOST_DEFAULT, udp, FOREIGN[4], 80), "main", FOREIGN[4], 80), True, began)
+
+    case("STAT-07")
+    # what is kept over a restart stays on the account of the cgroup that the service had when it was made
+    stop(); start(); daemon = int(sh("systemctl show -P MainPID bpfroute"))
+    group = "/sys/fs/cgroup" + sh("systemctl show -P ControlGroup bpfroute")
+    flow = Flow(HOST_DEFAULT, "tcp", FOREIGN[4]); flow.read()
+    was = stat(); rig.world.mark(); os.kill(daemon, signal.SIGSTOP)
+    limit = open(f"{group}/memory.max").read()
+    try:
+        # what it has now, and room for a few hundred sockets at most
+        open(f"{group}/memory.max", "w").write(str(int(open(f"{group}/memory.current").read()) + (64 << 10)))
+        got = at(HOST_DEFAULT, sockets, 20000); n = raised(was)
+        check("no memory for what is known of a socket: no program gets a socket that would not be judged", got.endswith("ERR EPERM"), got)
+        check("that is counted, and nothing else", set(n) == {"no_storage"}, n)
+        got = flow.again(); check("a connection from before goes on", EXIT["main"][4] in got, got)
+    finally:
+        open(f"{group}/memory.max", "w").write(limit); os.kill(daemon, signal.SIGCONT); flow.close()
+    leaked = [e for e in rig.world.new() if e["src"] in HOST.values()]
+    check("nothing came straight from this host", not leaked, leaked[:2])
+    for v in (4, 6):
+        reach("there is memory again: host", HOST_DEFAULT, FOREIGN[v], 80, "main"); reach("c1", C1, FOREIGN[v], 80, "main")
+    got = int(sh("systemctl show -P MainPID bpfroute")); check("and it is the same daemon", got == daemon, (daemon, got))
