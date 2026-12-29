@@ -14,7 +14,7 @@
 #include <bpf/bpf_endian.h>
 /* IWYU pragma: end_exports */
 
-#define __maybe_unused __attribute__((unused))
+#define __maybe_unused __attribute__((__unused__))
 
 /* A word that another CPU may be writing is read once and whole. */
 #define READ_ONCE(x) (*(const volatile typeof(x) *)&(x))
@@ -45,17 +45,13 @@ extern void *bpf_cast_to_kern_ctx(void *ctx) __ksym;
 /* The kernel fields read here, found by name when the program is loaded. */
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
-typedef struct {
-	__u32 val;
-} kuid_t;
-
-typedef struct {
-	__u32 val;
-} kgid_t;
-
 struct cred {
-	kuid_t fsuid;
-	kgid_t fsgid;
+	struct {
+		__u32 val;
+	} fsuid;
+	struct {
+		__u32 val;
+	} fsgid;
 };
 
 struct qstr {
@@ -119,16 +115,14 @@ struct socket {
 	struct sock *sk;
 };
 
-typedef struct {
-	struct net *net;
-} possible_net_t;
-
 struct sock_common {
 	__be32 skc_rcv_saddr;
 	__u16 skc_num;
 	unsigned short skc_family;
 	unsigned char skc_state;
-	possible_net_t skc_net;
+	struct {
+		struct net *net;
+	} skc_net;
 	struct in6_addr skc_v6_rcv_saddr;
 };
 
