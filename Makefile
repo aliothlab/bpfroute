@@ -1,4 +1,4 @@
-# what a command has left behind when it fails is no target
+# do not keep incomplete targets of failed commands
 .DELETE_ON_ERROR:
 
 PREFIX ?= /usr
@@ -9,11 +9,11 @@ CFLAGS ?= -O2 -g -Wp,-D_FORTIFY_SOURCE=3 -fstack-protector-strong \
 	  -fstack-clash-protection
 LDFLAGS ?= -Wl,-z,relro,-z,now
 
-# gcc and clang differ in what they take for the default
+# the defaults of gcc and clang differ
 STD = -std=gnu23
-# scripts/Makefile.warn of the kernel with W=1, and tools/scripts/Makefile.include
-# for what runs in user space; make check-style has the installed kernel say which
-# ones these are. -Wformat=2, -Wvla and -Wswitch-enum are more than it asks for.
+# The warnings of the kernel: scripts/Makefile.warn with W=1, and
+# tools/scripts/Makefile.include. make check-style compares them with the installed
+# kernel. -Wformat=2, -Wvla and -Wswitch-enum are additional.
 WARN = -Wall -Wextra -Wformat=2 -Wformat-signedness -Wundef -Wvla \
        -Wcast-function-type -Wdate-time -Wenum-conversion \
        -Wimplicit-fallthrough -Wunused-const-variable -Wmissing-include-dirs \
@@ -28,7 +28,7 @@ ALL_CFLAGS = $(STD) $(INCLUDE) $(CPPFLAGS) $(CFLAGS) $(WARN)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
 
-# what both programs use
+# shared by both programs
 LIB_SOURCES = $(wildcard src/lib/*.c)
 LIB_HEADERS = $(wildcard src/lib/*.h)
 
@@ -47,7 +47,7 @@ bpfroute: $(SOURCES) $(HEADERS) src/bpfroute.skel.h src/not_ready.skel.h \
 		-fPIE $(SOURCES) -o $@ \
 		$(LDFLAGS) -pie -lbpf -lsystemd
 
-# a program of its own, which bpfroute runs as other users
+# separate program, started by bpfroute as other users
 SS_SOURCES = $(wildcard src/ss/*.c) $(LIB_SOURCES)
 SS_HEADERS = $(wildcard src/ss/*.h) src/bpf/origin.h $(LIB_HEADERS)
 
@@ -63,15 +63,15 @@ src/not_ready.skel.h: src/bpf/not_ready.o
 	$(BPFTOOL) gen object src/not_ready.o $^
 	$(BPFTOOL) gen skeleton src/not_ready.o name not_ready_bpf > $@
 
-# BTF needs -g. The file names it records are made relative, and the DWARF
-# sections, which gen object leaves out, never reach the installed program.
+# -g is required for BTF. The file names in it are made relative to the source
+# directory. bpftool gen object removes the DWARF sections.
 src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check message-check upstream-check \
        answers-check log-check sweep-check hosts-check ifname-check rule-check child-check
 
-# make clean check SANITIZE=address,undefined
+# usage: make clean check SANITIZE=address,undefined
 SANITIZE ?=
 check: export UBSAN_OPTIONS = halt_on_error=1
 
@@ -108,7 +108,7 @@ test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
 			 src/records.c src/stats.c src/lib/log.c
 test/unit/upstream-check test/unit/answers-check: LDLIBS = -lbpf
 
-# these include what they check
+# these include the source file they test
 test/unit/records-check: INCLUDED = src/records.c
 test/unit/upstream-check: INCLUDED = src/upstream.c
 test/unit/answers-check: INCLUDED = src/answers.c
@@ -142,7 +142,7 @@ test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
 	$(CLANG) $(STD) $(INCLUDE) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
 		-lcrypto
 
-# finds its own memory errors, and at SIGUSR1 what it has lost
+# built with sanitizers, reports leaks on SIGUSR1
 shadowsocks-san: $(SS_SOURCES) test/ss/leak.c $(SS_HEADERS)
 	$(CC) $(STD) $(INCLUDE) $(SS_SAN) $(WARN) -DSANITIZED \
 		-DVERSION='"$(VERSION)"' $(SS_SOURCES) \
@@ -157,8 +157,7 @@ fuzz-shadowsocks: test/ss/fuzz
 	test/ss/fuzz -max_total_time=$(FUZZ_SECONDS) -max_len=2048 \
 		-print_final_stats=1 test/ss/corpus
 
-# needs root, python3 with cryptography, and a machine that is there for this
-# alone
+# requires root, python-cryptography and a dedicated virtual machine
 check-shadowsocks: shadowsocks test/ss/origin.bpf.o test/ss/confine
 	test/ss/confine
 	test/ss/run.py
@@ -166,12 +165,12 @@ check-shadowsocks: shadowsocks test/ss/origin.bpf.o test/ss/confine
 check-shadowsocks-san: shadowsocks-san test/ss/origin.bpf.o
 	SHADOWSOCKS=$(CURDIR)/shadowsocks-san test/ss/run.py
 
-# make check-plan KERNEL_SOURCE=...
+# usage: make check-plan KERNEL_SOURCE=...
 check-plan:
 	test/plan.py $(KERNEL_SOURCE)
 
-# How each file is compiled, for clangd in an editor, clang-tidy and the like;
-# the generated headers have to be there as well. Again after a file was added.
+# Compilation database for clangd and clang-tidy. Includes the generated headers.
+# Run again after adding a file.
 COMMANDS = $(CLANG) $(ALL_CFLAGS) -DVERSION='"$(VERSION)"' \
 	   -DSHADOWSOCKS='"$(PREFIX)/lib/bpfroute/shadowsocks"' -fsyntax-only
 
@@ -185,24 +184,24 @@ compile_commands.json: src/bpfroute.skel.h src/not_ready.skel.h \
 	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
 	rm $@.[123]
 
-# needs python3 and clangd
+# requires python3 and clangd
 check-clangd: compile_commands.json
 	test/clangd.py
 
-# needs python3, clang, sparse, and linux-headers for the kernel's checkpatch.pl;
-# make check-style KERNEL=the build directory of another kernel
+# requires python3, clang, sparse, and linux-headers for checkpatch.pl
+# usage: make check-style [KERNEL=build directory of the kernel]
 check-style: compile_commands.json
 	test/style/check.py $(KERNEL)
 
-# needs python3 and chromium
+# requires python3 and chromium
 check-page:
 	test/page/check.py $(CHROMIUM)
 
-# needs python3, and bash with bash-completion, zsh or fish
+# requires python3, and bash with bash-completion, zsh or fish
 check-completion: bpfroute
 	test/completion/check.py
 
-# needs root
+# requires root
 check-bpf: test/bpf/prog
 	test/bpf/prog
 
