@@ -9,7 +9,7 @@
 #include "crypto.h"
 #include "lib/log.h"
 
-static EVP_CIPHER *gcm, *ecb;
+static struct evp_cipher_st *gcm, *ecb;
 static struct blake3_context subkey;
 
 /* Looking a cipher up is slow, so it is done once. */

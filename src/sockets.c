@@ -37,8 +37,8 @@ static bool run(struct bpf_link *iter)
 /* Once. map: whose sockets it goes through, if it does not go through all. */
 static bool run_once(struct bpf_program *prog, struct bpf_map *map)
 {
-	union bpf_iter_link_info info = {};
 	LIBBPF_OPTS(bpf_iter_attach_opts, opts);
+	union bpf_iter_link_info info = {};
 	struct bpf_link *iter;
 	bool ran;
 

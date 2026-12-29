@@ -43,7 +43,7 @@ static void servers_moved(struct watch *w, uint32_t events)
 	free(at);
 }
 
-static void __noreturn usage(void)
+static void __noreturn show_usage(void)
 {
 	fputs("usage: shadowsocks -c FILE [-t | -p FD [-r FD] [-s FD]]\n"
 	      "       shadowsocks -V\n"
@@ -110,11 +110,11 @@ int main(int argc, char **argv)
 			puts(VERSION);
 			return 0;
 		default:
-			usage();
+			show_usage();
 		}
 	}
 	if (!path || optind != argc)
-		usage();
+		show_usage();
 	/* its lines are among those of the program that started it */
 	log_init("shadowsocks", false, LOG_INFO);
 	/* no trace and no dump of a process that has keys */

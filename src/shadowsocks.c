@@ -377,15 +377,14 @@ void shadowsocks_init(void)
  * to; no memory, no environment. The program shuts itself in once it listens, see
  * src/ss/confine.c.
  */
-static void __noreturn become(const struct role *r, int self)
+static void __noreturn exec_role(const struct role *r, int self)
 {
 	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
 						 0 };
 	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
 						    .permitted = r->caps,
 						    .inheritable = r->caps } };
-	char *argv[] = { r->title,	    "-c", "-", "-p", "3",
-			 (char *)r->option, "4",  NULL };
+	char *argv[8] = { r->title, "-c", "-", "-p", "3" };
 	const char *stream = getenv("JOURNAL_STREAM");
 	struct rlimit files, none = {};
 	int given = -1, last = 3;
@@ -402,8 +401,8 @@ static void __noreturn become(const struct role *r, int self)
 	if (r->given >= 0) {
 		given = fcntl(r->given, F_DUPFD, 5);
 		last = dup2(given, 4);
-	} else {
-		argv[5] = NULL;
+		argv[5] = (char *)r->option;
+		argv[6] = "4";
 	}
 	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
 	    syscall(SYS_close_range, last + 1, ~0U, 0))
@@ -442,7 +441,7 @@ static bool start(struct supervised *s)
 		tell_client();
 	pid = child_fork(&s->child);
 	if (!pid)
-		become(r, self);
+		exec_role(r, self);
 	close(self);
 	return pid > 0;
 }

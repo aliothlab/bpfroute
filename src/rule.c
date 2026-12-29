@@ -423,8 +423,22 @@ static void add_unix(const char *v, __u64 bit)
 /* A rule is about a program of this host or about a device, not about both. */
 enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 
-enum { SKUID, SKGID, PROC, UNIT, IIFNAME, INBOUND, SMAC, SADDR, DADDR, DPORT,
-       PROTO, DOMAIN, UNIX, NKINDS };
+enum {
+	SKUID,
+	SKGID,
+	PROC,
+	UNIT,
+	IIFNAME,
+	INBOUND,
+	SMAC,
+	SADDR,
+	DADDR,
+	DPORT,
+	PROTO,
+	DOMAIN,
+	UNIX,
+	NKINDS
+};
 
 static const struct kind {
 	const char *name;

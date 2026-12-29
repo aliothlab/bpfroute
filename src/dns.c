@@ -748,28 +748,31 @@ static bool write_message(int fd, size_t n)
 #else
 #error "no system call filter for this architecture"
 #endif
-#define ALLOW(nr)                                      \
-	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1), \
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
 
-/* read, write and leaving */
+/* to read, to write and to leave */
+static const int calls[] = { SYS_read, SYS_write, SYS_exit_group,
+			     SYS_clock_gettime };
+
 static bool confine(void)
 {
-	static struct sock_filter filter[] = {
+	size_t n = ARRAY_SIZE(calls), i;
+	struct sock_filter f[ARRAY_SIZE(calls) + 6] = {
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, arch)),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NATIVE, 1, 0),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, nr)),
-		ALLOW(__NR_read),
-		ALLOW(__NR_write),
-		ALLOW(__NR_exit_group),
-		ALLOW(__NR_clock_gettime),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
 	};
-	static struct sock_fprog prog = { ARRAY_SIZE(filter), filter };
+	struct sock_fprog prog = { ARRAY_SIZE(f), f };
 
+	for (i = 0; i < n; i++)
+		f[4 + i] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, calls[i], n - i, 0);
+	f[4 + n] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K,
+						SECCOMP_RET_ERRNO | EPERM);
+	f[5 + n] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K,
+						SECCOMP_RET_ALLOW);
 	return !prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
 }
 
