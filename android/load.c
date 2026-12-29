@@ -477,6 +477,9 @@ void prog_attach(void (*changed)(void))
 		endings_start();
 		link_attach(skel->progs.server_answers, AT_TRACE, 0,
 			    "server_answers");
+		if (!link_attach(skel->progs.proxy_answers, AT_TCX,
+				 LOOPBACK_IFINDEX, "proxy_answers"))
+			die("lo: %s", strerror(errno));
 	}
 	link_finish();
 	pin_program(skel->progs.end_proxied);
@@ -489,6 +492,7 @@ void prog_attach(void (*changed)(void))
 	pin_again(skel->maps.refusals);
 	pin_again(skel->maps.health);
 	pin_again(skel->maps.troubles);
+	pin_again(skel->maps.heard);
 	pin_again(skel->maps.route_texts);
 	pin_again(skel->maps.uplinks);
 	pin_again(skel->maps.in_use);

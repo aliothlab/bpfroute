@@ -130,6 +130,32 @@ struct {
 } nets SEC(".maps");
 
 struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct server_health);
+} health SEC(".maps");
+
+/* by the number of the app; of one of the system's for another one, that one's
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, TROUBLES_MAX);
+	__type(key, __u32);
+	__type(value, struct trouble);
+} troubles SEC(".maps");
+
+/* By the same number: when it last had an answer over TCP or QUIC, in ticks
+ * since the phone started.
+ */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, TROUBLES_MAX);
+	__type(key, __u32);
+	__type(value, __u32);
+} heard SEC(".maps");
+
+struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, TAGS_MAX);
 	__type(key, __u64);
@@ -303,6 +329,12 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 static __always_inline __u32 since_start(void)
 {
 	return bpf_ktime_get_boot_ns() / 1000000000;
+}
+
+/* since the phone started, as struct server_health and struct trouble have it */
+static __always_inline __u32 ticks_now(void)
+{
+	return bpf_ktime_get_boot_ns() / (1000000000 / TICKS);
 }
 
 /* An app sends the first packet of a flow itself, as long as nothing has to be
@@ -899,6 +931,44 @@ static __always_inline bool choose(struct __sk_buff *skb, const struct pkt *p,
 	return true;
 }
 
+/* The first datagram of a connection of QUIC, of any version, by any port: RFC
+ * 8999 5.1, and RFC 9000 14.1 for how long it is. Whoever speaks QUIC there has
+ * to answer it, which nobody has to do for another datagram.
+ */
+#define QUIC_LONG 0xc0
+#define QUIC_FIRST 1200
+
+static __always_inline bool begins_quic(struct __sk_buff *skb,
+					const struct pkt *p)
+{
+	struct {
+		__u8 first;
+		__u8 version[4];
+	} h;
+
+	return skb->len >= p->l4 + UDP_HLEN + QUIC_FIRST &&
+	       !bpf_skb_load_bytes(skb, p->l4 + UDP_HLEN, &h, sizeof(h)) &&
+	       (h.first & QUIC_LONG) == QUIC_LONG &&
+	       (h.version[0] | h.version[1] | h.version[2] | h.version[3]);
+}
+
+/* A connection that has no answer yet. Whether the server is there is seen now,
+ * as later it may be there again.
+ */
+static __always_inline void ask_again(struct flow_choice *f, __u32 now)
+{
+	struct server_health *h;
+	__u32 zero = 0;
+
+	if (now - f->began < AGAIN_AFTER)
+		return;
+	f->is |= CHOICE_IS_AGAIN;
+	h = bpf_map_lookup_elem(&health, &zero);
+	if (h && (h->answered_quic / TICKS > f->began ||
+		  h->answered / TICKS > f->began))
+		f->is |= CHOICE_IS_COUNTED;
+}
+
 static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 			  const struct sender *who)
 {
@@ -913,16 +983,22 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 	if (f && f->cookie == made.cookie && f->config == cfg.id &&
 	    f->uid == uid && now - f->seen <= UDP_IDLE) {
 		out = f->out;
-		if (f->is)
+		if (f->is & CHOICE_IS_ESSENTIAL)
 			more = essential;
 		if (f->seen != now)
 			f->seen = now;
+		if (f->is & CHOICE_IS_QUIC && !f->heard)
+			ask_again(f, now);
 	} else {
-		if (!choose(skb, p, who, &made) || !note(&p->key, &made))
+		if (!choose(skb, p, who, &made))
 			return TCX_DROP; /* the next one */
-		out = made.out;
 		if (made.is)
 			more = essential;
+		if (proxy(made.out) && begins_quic(skb, p))
+			made.is |= CHOICE_IS_QUIC;
+		if (!note(&p->key, &made))
+			return TCX_DROP;
+		out = made.out;
 	}
 	if (out == OUT_RELAY && !note_asker(skb, p, uid, more)) {
 		count(STAT_QUERY_DROPPED);
@@ -1007,6 +1083,59 @@ SEC("tcx/egress")
 int uplink_ip(struct __sk_buff *skb)
 {
 	return egress(skb, 0);
+}
+
+/* ---- what a proxy says ---- */
+
+/* An app has had an answer. What it sent before that and had none for does not
+ * matter any more, whichever way it went: RFC 9114 3.1 wants an app to try TCP
+ * when UDP does not get through.
+ */
+static __always_inline void heard_by(__u32 uid, __u32 at)
+{
+	const struct trouble *t = bpf_map_lookup_elem(&troubles, &uid);
+	const __u32 *was = bpf_map_lookup_elem(&heard, &uid);
+
+	if (!was || (__s32)(at - *was) > 0)
+		bpf_map_update_elem(&heard, &uid, &at, BPF_ANY);
+	if (t && (__s32)(at - t->last) >= 0)
+		bpf_map_delete_elem(&troubles, &uid);
+}
+
+/* Over TCP the socket knows whether anything came, over UDP nobody does. The
+ * client sends it to the app by lo, where all that goes by a proxy passes: most
+ * of that is TCP, and is left alone at once.
+ */
+SEC("tcx/egress")
+int proxy_answers(struct __sk_buff *skb)
+{
+	bool v6 = skb->protocol == bpf_htons(ETH_P_IPV6);
+	__u32 now = since_start(), zero = 0, at;
+	struct server_health *h;
+	struct flow_choice *f;
+	struct flow_key key;
+	struct pkt p;
+	__u8 proto;
+	int kind;
+
+	at = ETH_HLEN + (v6 ? offsetof(struct ipv6hdr, nexthdr) :
+			      offsetof(struct iphdr, protocol));
+	if (bpf_skb_load_bytes(skb, at, &proto, sizeof(proto)) ||
+	    proto != IPPROTO_UDP)
+		return TCX_NEXT;
+	kind = parse(skb, ETH_HLEN, &p);
+	if (kind != PKT_WHOLE && kind != PKT_FIRST)
+		return TCX_NEXT;
+	flow_reverse(&key, &p.key);
+	f = bpf_map_lookup_elem(&flows, &key);
+	if (!f || !(f->is & CHOICE_IS_QUIC) || f->heard == now)
+		return TCX_NEXT;
+	f->heard = now;
+	h = bpf_map_lookup_elem(&health, &zero);
+	if (h)
+		h->answered_quic = ticks_now();
+	heard_by(f->for_uid ?: f->uid, ticks_now());
+	return TCX_NEXT;
 }
 
 /* ---- the sockets that take what stays here ---- */
@@ -1413,22 +1542,6 @@ struct {
 	__type(value, struct in_use);
 } in_use SEC(".maps");
 
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, struct server_health);
-} health SEC(".maps");
-
-/* by the number of the app; of one of the system's for another one, that one's
- */
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, TROUBLES_MAX);
-	__type(key, __u32);
-	__type(value, struct trouble);
-} troubles SEC(".maps");
-
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
 struct sock_common___flags {
@@ -1453,12 +1566,6 @@ struct tcp_sock___counts {
 };
 
 #pragma clang attribute pop
-
-/* since the phone started, as struct server_health and struct trouble have it */
-static __always_inline __u32 ticks_now(void)
-{
-	return bpf_ktime_get_boot_ns() / (1000000000 / TICKS);
-}
 
 /* how long ago that was */
 static __always_inline __u32 ticks_from(__u32 jiffies)
@@ -1525,52 +1632,49 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	}
 }
 
-/* One more of an app's that has no answer. was: what is known of it, or NULL.
- * answered: whether the server has answered somebody since this one asked.
+/* One more of an app's that has no answer. asked: when it was sent something the
+ * last time. They are not seen in the order that they asked in.
  */
-static __always_inline void count_trouble(__u32 uid, const struct trouble *was,
-					  const struct ip *to, bool counts,
-					  bool answered)
+static __always_inline void count_trouble(__u32 uid, const struct ip *to,
+					  __u32 asked,
+					  const struct server_health *h)
 {
-	__u32 now = ticks_now();
-	struct trouble new = { .began = now, .last = now, .to = *to };
+	const struct trouble *was = bpf_map_lookup_elem(&troubles, &uid);
+	const __u32 *last = bpf_map_lookup_elem(&heard, &uid);
+	const bool counts = (__s32)(h->answered - asked) > 0;
+	struct trouble new = {
+		.began = asked,
+		.last = asked,
+		.count = counts,
+		.open = !counts,
+		.to = *to,
+	};
 
+	if (last && (__s32)(*last - asked) >= 0)
+		return;
 	if (was) {
-		new.count = was->count;
-		if (was->count)
+		new.count += was->count + trouble_counts(was, h);
+		if (was->count || trouble_counts(was, h))
 			new.began = was->began;
-		else if (counts)
-			new.began = was->last;
-		new.count += counts;
 		new.several = was->several || !same_ip(&was->to, to);
+		if ((__s32)(asked - was->last) < 0) {
+			new.last = was->last;
+			new.open = was->open && !trouble_counts(was, h);
+			new.to = was->to;
+		}
 	}
-	if (answered)
-		new.count++;
-	else
-		new.open = 1;
 	bpf_map_update_elem(&troubles, &uid, &new, BPF_ANY);
-}
-
-/* The one that has an answer may have asked before those that have none. */
-static __always_inline void
-end_trouble(const struct inet_connection_sock___waits *icsk, __u32 uid,
-	    const struct trouble *t)
-{
-	const __u32 at = ticks_now() - ticks_from(icsk->icsk_ack.lrcvtime);
-
-	if (t && (__s32)(at - t->last) >= 0)
-		bpf_map_delete_elem(&troubles, &uid);
 }
 
 /* One of an app's by a proxy, as look_at_server(). */
 static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 {
 	struct sock_common *skc = &sk->inet_conn.icsk_inet.sk.__sk_common;
+	struct inet_connection_sock___waits *icsk = (void *)sk;
 	struct tcp_sock___counts *tp = (void *)sk;
 	__u32 uid = app_of(((struct sock___owned *)sk)->sk_uid.val), zero = 0;
 	__u32 since;
 	struct flow_key key;
-	struct trouble *t;
 	struct choice *c;
 	struct server_health *h;
 
@@ -1578,9 +1682,9 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 	if (!c || c->way != CHOICE_TURNS || c->forced || !proxy(c->out))
 		return;
 	uid = for_whom_sock(skc, uid) ?: uid;
-	t = bpf_map_lookup_elem(&troubles, &uid);
 	if (answered(sk)) {
-		end_trouble((void *)sk, uid, t);
+		heard_by(uid,
+			 ticks_now() - ticks_from(icsk->icsk_ack.lrcvtime));
 		return;
 	}
 	since = ticks_from(tp->lsndtime);
@@ -1592,8 +1696,7 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 		return;
 	c->is |= CHOICE_IS_COUNTED;
 	other_end(&key, skc);
-	count_trouble(uid, t, &key.daddr, t && trouble_counts(t, h),
-		      h->answered > ticks_now() - since);
+	count_trouble(uid, &key.daddr, ticks_now() - since, h);
 }
 
 #define TCP_ESTABLISHED 1

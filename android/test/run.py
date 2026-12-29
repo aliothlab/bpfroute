@@ -2210,6 +2210,96 @@ def troubles():
     follow.close()
 
 
+INITIAL = b"\xc3\0\0\0\1\x08" + b"\x11" * 1194   # RFC 9000 17.2.2, as long as 14.1 wants it
+
+
+class Quic:
+    """What a client sends until it has an answer: RFC 9002 sends it again after 1 and 3 seconds."""
+
+    def __init__(self, uid, address, port=444, what=INITIAL):
+        self.s, self.what = socket.socket(family(address), socket.SOCK_DGRAM), what
+        os.fchown(self.s.fileno(), uid, -1)
+        self.s.connect((address, port))
+        self.s.send(what)
+
+    def answered(self, timeout=0):
+        return bool(select.select([self.s], [], [], timeout)[0])
+
+
+@case("G18")
+def troubles_of_quic():
+    ok("G18", "it runs", managed())
+    said = lambda: asked("state")[1][1]
+    none = {"t": "troubles", "apps": []}
+    seen = lambda: {a["uid"]: a["count"] for a in said()["apps"]}
+    both = (NEAR[4], WEB[4]) * 2
+    query(SECOND, "near.example", net=UP)
+    one, other, once, back, tcp_not, mixed, down, late = range(10501, 10509)
+
+    def told_to(uid, places):
+        """Over TCP: nobody is there, and the server says so by its end."""
+        for a in places:
+            app(uid, told, a, 444)
+
+    ok("G18", "over QUIC there are answers", Quic(PROXIED, WEB[4], 443).answered(5))
+    began = int(time.time())
+    fails = [Quic(uid, a) for uid, places in ((SECOND, both), (one, (NEAR[4],) * 4), (back, both), (mixed, both[:2])) for a in places]
+    fails += [Quic(SECOND, NEAR[6])]
+    fails += [Quic(other, a, what=b"x" * 1200) for a in both]
+    given_up = [Quic(once, a) for a in both]
+    told_to(tcp_not, both)
+    time.sleep(max(0, began + 1.5 - time.time()))
+    for a in both[:2]:
+        told_to(mixed, [a])
+        app(PROXIED, tcp, WEB[4])
+    ok("G18", "nothing is said before 10 seconds are over", SECOND not in seen(), said())
+    time.sleep(max(0, began + 3.5 - time.time()))
+    for q in fails:
+        q.s.send(q.what)
+    ok("G18", "it falls back to TCP, as RFC 9114 wants it", by_proxy(4, app(back, tcp, WEB[4])))
+    ok("G18", "or TCP does not work, and QUIC does", Quic(tcp_not, WEB[4], 443).answered(5))
+    ok("G18", "no answer came", not any(q.answered() for q in fails + given_up))
+    time.sleep(max(0, began + 12 - time.time()))
+    told_to(late, both[:2])
+    app(PROXIED, tcp, WEB[4])
+    now = said()["apps"]
+    ok("G18", "who has no answer at all is said, over QUIC, or some over it and some over TCP", {a["uid"]: a["count"] for a in now} == {SECOND: 5, mixed: 4}, now)
+    ok("G18", "since the first one, with the last name", began - 2 <= next(a for a in now if a["uid"] == SECOND)["since"] <= began + 2, (now, began))
+    q = Quic(SECOND, WEB[4], 443)
+    q.s.close()
+    ok("G18", "an answer ends it, also if the app is gone", wait_for("it", lambda: seen() == {mixed: 4}, 5), said())
+    app(mixed, tcp, WEB[4])
+    ok("G18", "one over TCP too", wait_for("it", lambda: said() == none, 5), said())
+    Quic(late, WEB[4], 443).answered(5)
+    told_to(late, both[:1])
+    app(PROXIED, tcp, WEB[4])
+    ok("G18", "one over QUIC begins the count over TCP anew", said() == none, said())
+
+    server.kill()
+    server.wait()
+    fails = [Quic(uid, a) for uid in (SECOND, down) for a in both]
+    time.sleep(3)
+    for q in fails:
+        q.s.send(q.what)
+    serve()
+    ok("G18", "the server is back", usable())
+    time.sleep(9)
+    ok("G18", "it was the server: no app is said", said() == none, said())
+
+    began = time.time()
+    fails = [Quic(SECOND, a) for a in both]
+    time.sleep(1.5)
+    app(PROXIED, tcp, WEB[4])
+    time.sleep(2)
+    for q in fails:
+        q.s.send(q.what)
+    time.sleep(max(0, began + 12 - time.time()))
+    ok("G18", "again", seen() == {SECOND: 4}, said())
+    routes("direct com.example.second@0")
+    ok("G18", "it is over if the app goes another way", said() == none, said())
+    routes()
+
+
 @case("G13")
 def one_app_alone():
     """The server is as good as before, only an app asks where nobody answers."""

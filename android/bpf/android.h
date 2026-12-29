@@ -111,10 +111,21 @@ struct choice {
 };
 
 /* the condition system(essential) holds for it; it is one of those in a row
- * that had no answer
+ * that had no answer while the server had one for others
  */
 #define CHOICE_IS_ESSENTIAL 1
 #define CHOICE_IS_COUNTED 2
+/* Of a flow alone: it is a connection of QUIC by a proxy, and had no answer when
+ * its app sent something again after AGAIN_AFTER.
+ */
+#define CHOICE_IS_QUIC 4
+#define CHOICE_IS_AGAIN 8
+
+/* Seconds. RFC 9002: the first packet is sent again after one, then after two
+ * more. An app that has given up before did not want an answer, as when TCP was
+ * faster.
+ */
+#define AGAIN_AFTER 2
 
 /* What was decided for two ends. A datagram is judged by it as long as it is of
  * the same socket, and the proxy's socket is found by it. For TCP it says what
@@ -135,8 +146,8 @@ struct flow_choice {
 	__u32 pid_since;
 	__u16 rule; /* RULE_MAX: none was asked */
 	__u8 out;
-	__u8 is; /* CHOICE_IS_ESSENTIAL */
-	__u32 pad;
+	__u8 is; /* CHOICE_IS_* */
+	__u32 heard; /* of QUIC: when something came last, 0 if nothing did */
 };
 
 /* What was refused is not noted each by itself: an app that is refused tries
@@ -238,15 +249,17 @@ struct server_health {
 	__u32 silent;
 	__u32 nsilent;
 	__u32 tried; /* when the daemon had no answer itself: doubt.c */
+	__u32 answered_quic; /* an app, over QUIC */
 };
 
 /* how long after something was sent there has to be an answer */
 #define ANSWER_WITHIN (5 * TICKS)
 
-/* The connections of an app by a proxy that had no answer, one after the other.
+/* The connections of an app over TCP by a proxy that had no answer, one after
+ * the other. Those over QUIC are among the flows: see android/troubles.c.
  * It counts only if the server has answered others meanwhile or after it: then
- * the server is not what is wrong. began, last: when that was seen of the first
- * one that counts and of the last one of all, in ticks since the phone started.
+ * the server is not what is wrong. began, last: when the first one that counts
+ * and the last one of all asked, in ticks since the phone started.
  * open: of the last one it is not known yet. several: they went to more than
  * one address.
  */
