@@ -38,7 +38,8 @@ class TestApp : App() {
 	/** What the engine tells apart, but for a few characters. */
 	override fun kind(text: String): Kind {
 		val address = if ("://" in text) Regex("(?:tls://|https://(?=[^/]+/))([^/]+).*").matchEntire(text)?.groupValues?.get(1) ?: return Kind.WRONG else text
-		if (!InetAddresses.isNumericAddress(address)) return if (address != text && address.any(Char::isLetter)) Kind.NAME else Kind.WRONG
+		// Robolectric asks the DNS of this computer about names.
+		if (address.any { it !in "0123456789abcdefABCDEF:." } || !InetAddresses.isNumericAddress(address)) return if (address != text && address.any(Char::isLetter)) Kind.NAME else Kind.WRONG
 		return InetAddresses.parseNumericAddress(address).run { if (isAnyLocalAddress || isLoopbackAddress || isLinkLocalAddress || isMulticastAddress) Kind.WRONG else Kind.ADDRESS }
 	}
 
