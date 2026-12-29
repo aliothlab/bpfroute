@@ -57,10 +57,17 @@ void dns_cancel(struct lookup *l);
 
 /* For dns.c and its tests. type is 1 or 28. */
 size_t dns_question(uint8_t *p, uint16_t id, const char *name, uint16_t type);
-/* The addresses an answer to that question has, -1 if it is not one. ttl: the
- * shortest of its records, if there are addresses.
+/* Where to write the addresses, and how many. ttl is written: the shortest of the
+ * records, if there are addresses.
  */
+struct dns_addrs {
+	struct in6_addr *to;
+	int max;
+	uint32_t ttl;
+};
+
+/* How many addresses an answer to that question has, -1 if it is not one. */
 int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
-	       struct in6_addr *addrs, int max, uint32_t *ttl);
+	       struct dns_addrs *addrs);
 
 #endif

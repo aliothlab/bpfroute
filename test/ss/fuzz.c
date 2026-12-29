@@ -138,7 +138,7 @@ static void fuzz_dns(const uint8_t *data, size_t size)
 	uint8_t q[DNS_QUESTION_MAX], *p = copy(data, size, 0, 0);
 	struct in6_addr a[DNS_ADDRS];
 	size_t qlen = dns_question(q, 0x3131, "a.tt", 1);
-	uint32_t ttl;
+	struct dns_addrs addrs = { a, DNS_ADDRS, 0 };
 	int n;
 
 	/* most of the time it is an answer to the question */
@@ -148,7 +148,7 @@ static void fuzz_dns(const uint8_t *data, size_t size)
 		memcpy(p + 4, q + 4, 2);
 		memcpy(p + 12, q + 12, qlen - 12 - 11);
 	}
-	n = dns_answer(p, size, q, qlen, a, DNS_ADDRS, &ttl);
+	n = dns_answer(p, size, q, qlen, &addrs);
 	check(n >= -1 && n <= DNS_ADDRS);
 	free(p);
 }

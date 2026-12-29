@@ -269,17 +269,15 @@ struct refusal request_second(struct request *r, uint8_t *p, struct target *t,
 }
 
 size_t request_make(const struct key *key, struct aead *a,
-		    const struct target *t, const void *payload, size_t len,
-		    uint8_t salt[SALT], uint8_t *out)
+		    const struct target *t, struct iovec payload, uint8_t *out)
 {
-	uint16_t pad = padding(len);
+	uint16_t pad = padding(payload.iov_len);
 	uint8_t *p = out, *fixed;
 	size_t n;
 
-	random_bytes(salt, SALT);
-	memcpy(p, salt, SALT);
+	random_bytes(p, SALT);
 	p += SALT;
-	if (!aead_open(a, key, salt, SALT, true))
+	if (!aead_open(a, key, out, SALT, true))
 		return 0;
 	fixed = p;
 	p += REQUEST_FIXED + TAG;
@@ -288,9 +286,9 @@ size_t request_make(const struct key *key, struct aead *a,
 	n += 2;
 	memset(p + n, 0, pad);
 	n += pad;
-	if (len)
-		memcpy(p + n, payload, len);
-	n += len;
+	if (payload.iov_len)
+		memcpy(p + n, payload.iov_base, payload.iov_len);
+	n += payload.iov_len;
 	fixed[0] = TO_SERVER;
 	put64(fixed + 1, wall());
 	put16(fixed + 9, n);
@@ -384,14 +382,16 @@ struct refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
 	return ACCEPTED;
 }
 
-uint8_t *packet_make(const struct key *key, struct aead *a, bool answer,
-		     uint64_t session, uint64_t id, uint64_t client,
-		     const struct target *t, uint8_t *p, size_t *n)
+struct iovec packet_make(const struct key *key, struct aead *a, bool answer,
+			 const struct packet *k)
 {
-	uint8_t address[ADDR_MAX], head[BLOCK], *q = p;
-	size_t len = addr_put(address, t);
-	uint16_t pad = t->addr.sin6_port == htons(53) ? padding(*n) : 0;
+	uint8_t address[ADDR_MAX], head[BLOCK], *q = k->payload;
+	size_t len = addr_put(address, &k->target);
+	uint8_t *end = k->payload + k->len;
+	uint16_t pad = 0;
 
+	if (k->target.addr.sin6_port == htons(53))
+		pad = padding(k->len);
 	q -= len;
 	memcpy(q, address, len);
 	q -= pad;
@@ -400,18 +400,17 @@ uint8_t *packet_make(const struct key *key, struct aead *a, bool answer,
 	put16(q, pad);
 	if (answer) {
 		q -= 8;
-		put64(q, client);
+		put64(q, k->client);
 	}
 	q -= 8;
 	put64(q, wall());
 	*--q = answer ? TO_CLIENT : TO_SERVER;
-	put64(head, session);
-	put64(head + 8, id);
-	seal_with(a, head + 4, q, p + *n - q);
+	put64(head, k->session);
+	put64(head + 8, k->id);
+	seal_with(a, head + 4, q, end - q);
 	q -= BLOCK;
 	key_block(key->encrypt, head, q);
-	*n += p - q + TAG;
-	return q;
+	return (struct iovec){ q, end + TAG - q };
 }
 
 bool window_fits(const struct window *w, uint64_t id)

@@ -173,15 +173,16 @@ static uint32_t ttl_of(const uint8_t *p)
 }
 
 int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
-	       struct in6_addr *addrs, int max, uint32_t *ttl)
+	       struct dns_addrs *addrs)
 {
 	const uint8_t *at, *end = p + n;
 	size_t question = qlen - 12 - 11;
 	int found = 0, records;
 	unsigned int type, len;
+	struct in6_addr *to;
 	uint32_t left;
 
-	*ttl = UINT32_MAX;
+	addrs->ttl = UINT32_MAX;
 	if (n < 12 + question || memcmp(p, q, 2) || !(p[2] & 0x80) || p[4] ||
 	    p[5] != 1 || !same_question(p + 12, q + 12, question))
 		return -1;
@@ -189,7 +190,7 @@ int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 		return 0;
 	records = p[6] << 8 | p[7];
 	at = p + 12 + question;
-	while (records-- && found < max) {
+	while (records-- && found < addrs->max) {
 		at = skip_name(at, end);
 		if (!at || end - at < 10)
 			break;
@@ -199,15 +200,18 @@ int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 		at += 10;
 		if ((size_t)(end - at) < len)
 			break;
+		to = &addrs->to[found];
 		if (type == A && len == 4) {
-			memset(&addrs[found], 0, 10);
-			memset(addrs[found].s6_addr + 10, 0xff, 2);
-			memcpy(addrs[found++].s6_addr + 12, at, 4);
+			memset(to, 0, 10);
+			memset(to->s6_addr + 10, 0xff, 2);
+			memcpy(to->s6_addr + 12, at, 4);
+			found++;
 		} else if (type == AAAA && len == 16) {
-			memcpy(&addrs[found++], at, 16);
+			memcpy(to, at, 16);
+			found++;
 		}
-		if (left < *ttl)
-			*ttl = left;
+		if (left < addrs->ttl)
+			addrs->ttl = left;
 		at += len;
 	}
 	return found;
@@ -280,6 +284,7 @@ static void ready(struct watch *w, uint32_t events)
 	struct lookup *l = container_of(w, struct lookup, w);
 	uint8_t p[4096];
 	ssize_t n;
+	struct dns_addrs addrs;
 	int i, found;
 
 	(void)events;
@@ -290,12 +295,13 @@ static void ready(struct watch *w, uint32_t events)
 	for (i = 0; i < 2; i++) {
 		if (l->got[i])
 			continue;
-		found = dns_answer(p, n, l->q[i], l->qlen, l->addrs[i],
-				   DNS_ADDRS / 2, &l->ttl[i]);
+		addrs = (struct dns_addrs){ l->addrs[i], DNS_ADDRS / 2, 0 };
+		found = dns_answer(p, n, l->q[i], l->qlen, &addrs);
 		if (found < 0)
 			continue;
 		l->got[i] = true;
 		l->rcode[i] = p[3] & 0xf;
+		l->ttl[i] = addrs.ttl;
 		l->n[i] = found;
 	}
 	if (l->got[0] && l->got[1])

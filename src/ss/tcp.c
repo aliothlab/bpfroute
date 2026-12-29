@@ -312,8 +312,9 @@ static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
 	f->started = true;
 	if (cl) {
 		wait_for(c, NULL);
-		len = request_make(&cl->key, &f->aead, &c->target, p, n,
-				   c->request.salt, head);
+		len = request_make(&cl->key, &f->aead, &c->target,
+				   (struct iovec){ p, n }, head);
+		memcpy(c->request.salt, head, SALT);
 		v[0] = (struct iovec){ head, len };
 		return len ? 1 : -1;
 	}

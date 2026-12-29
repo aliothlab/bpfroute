@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <netinet/in.h>
+#include <sys/uio.h>
 #include "crypto.h"
 #include "refusal.h"
 
@@ -71,13 +72,12 @@ struct refusal request_first(const struct key *key, uint8_t *p,
 /* p holds r->rest bytes and their tag. */
 struct refusal request_second(struct request *r, uint8_t *p, struct target *t,
 			      uint8_t **payload, size_t *len);
-/* The payload is copied; it has to be at most REQUEST_PAYLOAD_MAX. Returns the
- * length, 0 if there is no memory.
+/* The payload is copied; it has to be at most REQUEST_PAYLOAD_MAX. out begins with
+ * the salt then. Returns the length, 0 if there is no memory.
  */
 #define REQUEST_PAYLOAD_MAX (CHUNK_MAX - ADDR_MAX - 2 - PAD_MAX)
 size_t request_make(const struct key *key, struct aead *a,
-		    const struct target *t, const void *payload, size_t len,
-		    uint8_t salt[SALT], uint8_t *out);
+		    const struct target *t, struct iovec payload, uint8_t *out);
 
 /* p holds RESPONSE_FIRST bytes. */
 struct refusal response_first(const struct key *key,
@@ -94,12 +94,11 @@ struct refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
 			   struct packet *k);
 struct refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
 			   struct packet *k);
-/* Writes what stands before the payload at p, which has PACKET_HEAD_MAX bytes
- * of room before it and TAG behind, and encrypts. Returns where it begins.
+/* Writes what stands before the payload of k, which has PACKET_HEAD_MAX bytes of
+ * room before it and TAG behind, and encrypts. All of k but its head is given.
  */
-uint8_t *packet_make(const struct key *key, struct aead *a, bool answer,
-		     uint64_t session, uint64_t id, uint64_t client,
-		     const struct target *t, uint8_t *p, size_t *n);
+struct iovec packet_make(const struct key *key, struct aead *a, bool answer,
+			 const struct packet *k);
 
 /* Which packets of a session have been there, RFC 6479. */
 #define WINDOW 2048

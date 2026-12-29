@@ -464,20 +464,19 @@ static void from_world(struct watch *w, uint32_t events)
 {
 	struct session *s = container_of(w, struct session, w);
 	const struct listener *l = s->from;
-	struct target t = {};
-	uint8_t *p;
-	size_t len;
+	struct packet k = { .session = s->id, .client = s->in[0].id };
+	struct iovec v;
 	int i, n;
 
 	(void)events;
 	n = receive(w->fd, false);
 	for (i = 0; i < n; i++) {
-		t.addr = got.from[i];
-		len = got.m[i].msg_len;
-		p = packet_make(&l->server->key, &s->aead, true, s->id,
-				s->sent++, s->in[0].id, &t,
-				in[i] + PACKET_HEAD_MAX, &len);
-		out_add(l->w.fd, &s->peer, &s->here, p, len);
+		k.id = s->sent++;
+		k.target.addr = got.from[i];
+		k.payload = in[i] + PACKET_HEAD_MAX;
+		k.len = got.m[i].msg_len;
+		v = packet_make(&l->server->key, &s->aead, true, &k);
+		out_add(l->w.fd, &s->peer, &s->here, v.iov_base, v.iov_len);
 	}
 	out_flush();
 	if (n > 0)
@@ -495,21 +494,45 @@ static struct session *session_find(const struct listener *l,
 	return NULL;
 }
 
+/* A session of a peer that has shown that it has the key. */
+static struct session *session_begin(struct listener *l, const struct packet *k,
+				     struct aead *opens,
+				     const struct sockaddr_in6 *peer)
+{
+	const struct server *sv = l->server;
+	struct session *s =
+		session_new(l, &sv->key, slot_by_id(k->session), from_world);
+
+	if (!s) {
+		aead_close(opens);
+		return NULL;
+	}
+	s->in[0].id = k->session;
+	s->in[0].aead = *opens;
+	s->peer = *peer;
+	s->origin = origin_of(peer, sv->name);
+	if (!origin_declare(s->w.fd, &s->origin) ||
+	    !watch_set(&s->w, EPOLLIN)) {
+		session_free(s);
+		return NULL;
+	}
+	return s;
+}
+
 static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
 				  const struct sockaddr_in6 *peer,
 				  const struct in6_pktinfo *here)
 {
 	const struct server *sv = l->server;
 	struct aead fresh = {};
-	struct session *s, **at;
-	struct packet k;
 	struct refusal why;
+	struct session *s;
+	struct packet k;
 
 	why = packet_head(&sv->key, p, n, &k);
 	if (why.reason)
 		return why;
-	at = slot_by_id(k.session);
-	s = session_find(l, &k, at);
+	s = session_find(l, &k, slot_by_id(k.session));
 	if (s && !window_fits(&s->in[0].window, k.id))
 		return REFUSED(PACKET_ID);
 	if (!s && !aead_open(&fresh, &sv->key, k.head, 8, false))
@@ -521,20 +544,9 @@ static struct refusal server_take(struct listener *l, uint8_t *p, size_t n,
 	}
 	net_authenticated(sv, peer, "packet");
 	if (!s) {
-		s = session_new(l, &sv->key, at, from_world);
-		if (!s) {
-			aead_close(&fresh);
+		s = session_begin(l, &k, &fresh, peer);
+		if (!s)
 			return ACCEPTED;
-		}
-		s->in[0].id = k.session;
-		s->in[0].aead = fresh;
-		s->peer = *peer;
-		s->origin = origin_of(peer, sv->name);
-		if (!origin_declare(s->w.fd, &s->origin) ||
-		    !watch_set(&s->w, EPOLLIN)) {
-			session_free(s);
-			return ACCEPTED;
-		}
 	}
 	window_add(&s->in[0].window, k.id);
 	if (!IN6_ARE_ADDR_EQUAL(&s->peer.sin6_addr, &peer->sin6_addr)) {
@@ -758,11 +770,12 @@ static void client_take(struct listener *l, int i)
 	const struct client *c = l->client;
 	const struct sockaddr_in6 *from = &got.from[i];
 	struct session **at = slot_by_addr(from), *s;
-	size_t len = got.m[i].msg_len;
-	struct target t = {};
-	uint8_t *p;
+	struct packet k = { .payload = in[i] + PACKET_HEAD_MAX,
+			    .len = got.m[i].msg_len };
+	struct sockaddr_in6 *to = &k.target.addr;
+	struct iovec v;
 
-	if (!sent_to(&got.m[i].msg_hdr, &t.addr) || net_itself(c, &t.addr))
+	if (!sent_to(&got.m[i].msg_hdr, to) || net_itself(c, to))
 		return;
 	for (s = *at; s; s = s->chain)
 		if (s->from == l && same_addr(&s->peer, from))
@@ -782,9 +795,10 @@ static void client_take(struct listener *l, int i)
 		}
 	}
 	timer_set(&sessions, &s->timer);
-	p = packet_make(&c->key, &s->aead, false, s->id, s->sent++, 0, &t,
-			in[i] + PACKET_HEAD_MAX, &len);
-	out_add(s->w.fd, NULL, NULL, p, len);
+	k.session = s->id;
+	k.id = s->sent++;
+	v = packet_make(&c->key, &s->aead, false, &k);
+	out_add(s->w.fd, NULL, NULL, v.iov_base, v.iov_len);
 	out.to_server = s;
 }
 

@@ -220,12 +220,93 @@ static void level_set(const char *s)
 	log_set_level(LOG_ERR + i);
 }
 
-void conf_read(const char *file)
+/* Where the lines of the file belong. */
+enum block { TOP, SERVER, CLIENT };
+
+/* The part of a line behind the first word, which ends there then. */
+static char *split_word(char *s)
 {
-	enum { TOP, SERVER, CLIENT } in = TOP;
-	char buf[1024], *s, *value;
+	s += strcspn(s, " \t");
+	if (*s)
+		*s++ = 0;
+	return trim(s);
+}
+
+static enum block block_begin(const char *kind, const char *name)
+{
 	struct server *server;
 	struct client *client;
+
+	if (!strcmp(kind, "server")) {
+		conf.servers = grow(conf.servers, conf.nservers,
+				    sizeof(*conf.servers));
+		server = &conf.servers[conf.nservers++];
+		name_set(server->name, name);
+		server->limits = grow(NULL, 0, sizeof(*server->limits));
+		return SERVER;
+	}
+	if (!strcmp(kind, "client")) {
+		conf.clients = grow(conf.clients, conf.nclients,
+				    sizeof(*conf.clients));
+		client = &conf.clients[conf.nclients++];
+		name_set(client->name, name);
+		client->limits = grow(NULL, 0, sizeof(*client->limits));
+		return CLIENT;
+	}
+	bad("expected server NAME { or client NAME {");
+}
+
+static void block_end(enum block in)
+{
+	if (in == SERVER)
+		server_end(&conf.servers[conf.nservers - 1]);
+	else
+		client_end(&conf.clients[conf.nclients - 1]);
+}
+
+static void top_line(const char *key, const char *value)
+{
+	if (!strcmp(key, "origin")) {
+		if (strcmp(value, "yes") && strcmp(value, "no"))
+			bad("origin is yes or no");
+		conf.origin = !strcmp(value, "yes");
+	} else if (!strcmp(key, "log-level")) {
+		level_set(value);
+	} else {
+		bad("unknown '%s', expected origin, log-level, server, client",
+		    key);
+	}
+}
+
+static void setting(enum block in, char *s)
+{
+	char *value = strchr(s, '=');
+
+	if (!value)
+		bad("expected KEY = VALUE");
+	*value++ = 0;
+	s = trim(s);
+	value = trim(value);
+	if (!*value)
+		bad("'%s' has no value", s);
+	switch (in) {
+	case SERVER:
+		server_line(&conf.servers[conf.nservers - 1], s, value);
+		break;
+	case CLIENT:
+		client_line(&conf.clients[conf.nclients - 1], s, value);
+		break;
+	case TOP:
+	default:
+		top_line(s, value);
+		break;
+	}
+}
+
+void conf_read(const char *file)
+{
+	enum block in = TOP;
+	char buf[1024], *s;
 	size_t n;
 	FILE *f;
 
@@ -245,61 +326,13 @@ void conf_read(const char *file)
 			continue;
 		n = strlen(s);
 		if (in != TOP && !strcmp(s, "}")) {
-			if (in == SERVER)
-				server_end(&conf.servers[conf.nservers - 1]);
-			else
-				client_end(&conf.clients[conf.nclients - 1]);
+			block_end(in);
 			in = TOP;
-			continue;
-		}
-		if (in == TOP && s[n - 1] == '{') {
+		} else if (in == TOP && s[n - 1] == '{') {
 			s[n - 1] = 0;
-			value = s + strcspn(s, " \t");
-			if (*value)
-				*value++ = 0;
-			value = trim(value);
-			if (!strcmp(s, "server")) {
-				in = SERVER;
-				conf.servers = grow(conf.servers, conf.nservers,
-						    sizeof(*conf.servers));
-				server = &conf.servers[conf.nservers++];
-				name_set(server->name, value);
-				server->limits =
-					grow(NULL, 0, sizeof(*server->limits));
-			} else if (!strcmp(s, "client")) {
-				in = CLIENT;
-				conf.clients = grow(conf.clients, conf.nclients,
-						    sizeof(*conf.clients));
-				client = &conf.clients[conf.nclients++];
-				name_set(client->name, value);
-				client->limits =
-					grow(NULL, 0, sizeof(*client->limits));
-			} else {
-				bad("expected server NAME { or client NAME {");
-			}
-			continue;
-		}
-		value = strchr(s, '=');
-		if (!value)
-			bad("expected KEY = VALUE");
-		*value++ = 0;
-		s = trim(s);
-		value = trim(value);
-		if (!*value)
-			bad("'%s' has no value", s);
-		if (in == SERVER) {
-			server_line(&conf.servers[conf.nservers - 1], s, value);
-		} else if (in == CLIENT) {
-			client_line(&conf.clients[conf.nclients - 1], s, value);
-		} else if (!strcmp(s, "origin")) {
-			if (strcmp(value, "yes") && strcmp(value, "no"))
-				bad("origin is yes or no");
-			conf.origin = !strcmp(value, "yes");
-		} else if (!strcmp(s, "log-level")) {
-			level_set(value);
+			in = block_begin(s, split_word(s));
 		} else {
-			bad("unknown '%s', expected origin, log-level, server, client",
-			    s);
+			setting(in, s);
 		}
 	}
 	OPENSSL_cleanse(buf, sizeof(buf));

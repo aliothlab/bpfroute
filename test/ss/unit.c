@@ -209,7 +209,7 @@ static void test_header(void)
 	static struct key k;
 	struct target t = {}, got;
 	struct request r;
-	uint8_t salt[SALT], out[REQUEST_MAX + 1000], *payload, data[1000] = {};
+	uint8_t out[REQUEST_MAX + 1000], *payload, data[1000] = {};
 	bool good = true, padded = true;
 	size_t len, n, i;
 
@@ -219,7 +219,7 @@ static void test_header(void)
 	for (i = 0; i <= 1000; i++) {
 		struct aead a;
 
-		n = request_make(&k, &a, &t, data, i, salt, out);
+		n = request_make(&k, &a, &t, (struct iovec){ data, i }, out);
 		aead_close(&a);
 		good &= !request_first(&k, out, &r).reason &&
 			n == REQUEST_FIRST + r.rest + TAG &&
@@ -252,6 +252,20 @@ static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
 	return qlen + n;
 }
 
+/* What the last answer has. */
+static struct in6_addr dns_found[DNS_ADDRS];
+static uint32_t ttl;
+
+static int addresses(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
+		     int max)
+{
+	struct dns_addrs addrs = { dns_found, max, 0 };
+	int found = dns_answer(p, n, q, qlen, &addrs);
+
+	ttl = addrs.ttl;
+	return found;
+}
+
 static void test_dns(void)
 {
 	static const uint8_t records[] = {
@@ -263,30 +277,27 @@ static void test_dns(void)
 		0, 0, 0, 9, 0, 4, 192, 0, 2, 2
 	};
 	uint8_t q[DNS_QUESTION_MAX], p[512], *exact;
-	struct in6_addr a[DNS_ADDRS];
 	size_t qlen, n, i;
 	bool good = true;
 	int r, last = -1;
-	uint32_t ttl;
 
 	qlen = dns_question(q, 0x1234, "a.tt", 1);
 	n = answer(p, q, qlen, records, sizeof(records), 5);
 	ok("DN-01",
-	   dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 &&
-		   a[0].s6_addr[15] == 1 && a[1].s6_addr[15] == 2 &&
-		   IN6_IS_ADDR_V4MAPPED(&a[0]),
+	   addresses(p, n, q, qlen, DNS_ADDRS) == 2 &&
+		   dns_found[0].s6_addr[15] == 1 &&
+		   dns_found[1].s6_addr[15] == 2 &&
+		   IN6_IS_ADDR_V4MAPPED(&dns_found[0]),
 	   "behind an alias, between other records");
-	ok("DN-01", dns_answer(p, n, q, qlen, a, 1, &ttl) == 1,
-	   "no more than asked");
+	ok("DN-01", addresses(p, n, q, qlen, 1) == 1, "no more than asked");
 	/* the last record has 9 s, the one before it 65544 s, the alias 65545 s */
-	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 9;
-	good &= dns_answer(p, n, q, qlen, a, 1, &ttl) == 1 && ttl == 65544;
+	good = addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 9;
+	good &= addresses(p, n, q, qlen, 1) == 1 && ttl == 65544;
 	p[n - 10] = 0x7f;
-	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 9;
+	good &= addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 9;
 	ok("WH-02", good, "it is good for as long as the shortest time");
 	p[n - 10] = 0x80;
-	ok("WH-02",
-	   dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2 && ttl == 0,
+	ok("WH-02", addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 0,
 	   "a time with the highest bit is none");
 	p[n - 10] = 0;
 	good = true;
@@ -296,19 +307,19 @@ static void test_dns(void)
 		if (!exact)
 			die("no memory");
 		memcpy(exact, p, i);
-		r = dns_answer(exact, i, q, qlen, a, DNS_ADDRS, &ttl);
+		r = addresses(exact, i, q, qlen, DNS_ADDRS);
 		free(exact);
 		good &= r >= last && (i >= qlen - 11 || r == -1);
 		last = r;
 	}
 	ok("DN-06", good, "cut anywhere: what is whole counts");
 	p[12 + 1] = 'A';
-	good = dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 2;
+	good = addresses(p, n, q, qlen, DNS_ADDRS) == 2;
 	p[12 + 1] = 'c';
-	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == -1;
+	good &= addresses(p, n, q, qlen, DNS_ADDRS) == -1;
 	p[12 + 1] = 'a';
 	p[3] = 0x83;
-	good &= dns_answer(p, n, q, qlen, a, DNS_ADDRS, &ttl) == 0;
+	good &= addresses(p, n, q, qlen, DNS_ADDRS) == 0;
 	ok("DN-06", good, "case, another name, an error");
 }
 
@@ -333,8 +344,8 @@ static struct refusal ask(time_t made)
 	static uint8_t p[REQUEST_MAX + 1];
 	const struct key key = {};
 	const time_t now = real;
+	char x[] = "x";
 	struct target to = {};
-	uint8_t salt[SALT];
 	struct request r = {};
 	struct aead a = {};
 	struct refusal why;
@@ -342,7 +353,7 @@ static struct refusal ask(time_t made)
 	to.addr.sin6_family = AF_INET6;
 	to.addr.sin6_port = htons(7);
 	real = made;
-	request_make(&key, &a, &to, "x", 1, salt, p);
+	request_make(&key, &a, &to, (struct iovec){ x, 1 }, p);
 	real = now;
 	why = request_first(&key, p, &r);
 	aead_close(&a);

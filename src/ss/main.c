@@ -81,51 +81,55 @@ static void log_ready(void)
 		pr_info("client ready: %s", clients);
 }
 
-int main(int argc, char **argv)
+static struct watch parent = { .fd = -1, .ready = starter_gone };
+static struct watch servers = { .fd = -1, .ready = servers_moved };
+
+struct options {
+	const char *path;
+	int record;
+	bool check;
+};
+
+static struct options read_options(int argc, char **argv)
 {
-	static struct watch parent = { .fd = -1, .ready = starter_gone };
-	static struct watch servers = { .fd = -1, .ready = servers_moved };
-	const char *path = NULL;
-	int c, record = -1;
-	bool check = false;
+	struct options o = { .record = -1 };
+	int c;
 
 	while ((c = getopt(argc, argv, "c:tp:r:s:V")) != -1) {
 		switch (c) {
 		case 'c':
-			path = optarg;
+			o.path = optarg;
 			break;
 		case 't':
-			check = true;
+			o.check = true;
 			break;
 		case 'p':
 			starter_pidfd = atoi(optarg);
 			parent.fd = starter_pidfd;
 			break;
 		case 'r':
-			record = atoi(optarg);
+			o.record = atoi(optarg);
 			break;
 		case 's':
 			servers.fd = atoi(optarg);
 			break;
 		case 'V':
 			puts(VERSION);
-			return 0;
+			exit(0);
 		default:
 			show_usage();
 		}
 	}
-	if (!path || optind != argc)
+	if (!o.path || optind != argc)
 		show_usage();
-	/* its lines are among those of the program that started it */
-	log_init("shadowsocks", false, LOG_INFO);
-	/* no trace and no dump of a process that has keys */
-	prctl(PR_SET_DUMPABLE, 0);
-	crypto_init();
-	conf_read(path);
-	if (!conf.nservers && !conf.nclients)
-		die("config: %s: neither server nor client", path);
-	if (check)
-		return 0;
+	return o;
+}
+
+/* Everything that needs the loop, or more than the program may do once it is
+ * confined.
+ */
+static void start(int record)
+{
 	signal(SIGPIPE, SIG_IGN);
 	fresh_init(record);
 	loop_init();
@@ -144,6 +148,23 @@ int main(int argc, char **argv)
 		helper_start();
 	tcp_init();
 	udp_init();
+}
+
+int main(int argc, char **argv)
+{
+	struct options o = read_options(argc, argv);
+
+	/* its lines are among those of the program that started it */
+	log_init("shadowsocks", false, LOG_INFO);
+	/* no trace and no dump of a process that has keys */
+	prctl(PR_SET_DUMPABLE, 0);
+	crypto_init();
+	conf_read(o.path);
+	if (!conf.nservers && !conf.nclients)
+		die("config: %s: neither server nor client", o.path);
+	if (o.check)
+		return 0;
+	start(o.record);
 	confine(conf.nservers);
 	log_ready();
 	loop_run();

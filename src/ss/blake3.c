@@ -27,9 +27,16 @@ static uint32_t rotr(uint32_t v, int n)
 	return v >> n | v << (32 - n);
 }
 
-static void g(uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d, uint32_t x,
-	      uint32_t y)
+/* The words that a quarter of a round mixes: the columns, then the diagonals. */
+static const uint8_t mixed[8][4] = {
+	{ 0, 4, 8, 12 },  { 1, 5, 9, 13 },  { 2, 6, 10, 14 }, { 3, 7, 11, 15 },
+	{ 0, 5, 10, 15 }, { 1, 6, 11, 12 }, { 2, 7, 8, 13 },  { 3, 4, 9, 14 },
+};
+
+static void mix(uint32_t s[16], const uint8_t at[4], uint32_t x, uint32_t y)
 {
+	uint32_t *a = &s[at[0]], *b = &s[at[1]], *c = &s[at[2]], *d = &s[at[3]];
+
 	*a += *b + x;
 	*d = rotr(*d ^ *a, 16);
 	*c += *d;
@@ -57,12 +64,8 @@ static void compress(uint32_t words[8], const uint8_t block[BLAKE3_BLOCK],
 	s[14] = n;
 	s[15] = flags | CHUNK_START | CHUNK_END | ROOT;
 	for (round = 0; round < 7; round++) {
-		for (i = 0; i < 4; i++)
-			g(&s[i], &s[4 + i], &s[8 + i], &s[12 + i], m[2 * i],
-			  m[2 * i + 1]);
-		for (i = 0; i < 4; i++)
-			g(&s[i], &s[4 + (i + 1) % 4], &s[8 + (i + 2) % 4],
-			  &s[12 + (i + 3) % 4], m[8 + 2 * i], m[9 + 2 * i]);
+		for (i = 0; i < 8; i++)
+			mix(s, mixed[i], m[2 * i], m[2 * i + 1]);
 		for (i = 0; i < 16; i++)
 			next[i] = m[permutation[i]];
 		memcpy(m, next, sizeof(m));
