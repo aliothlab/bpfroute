@@ -122,7 +122,7 @@ class ScreenTest {
 	@Test
 	fun `each problem is explained where the mode is chosen`() {
 		for ((exit, code, says) in listOf(
-			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 root 管理器中授权，然后重试。"),
+			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 KernelSU 中授权，然后重试。"),
 			Triple(127, "kernelsu", "需要 KernelSU 3.3.2 或更高版本"),
 			Triple(127, "late-load", "KernelSU 必须随系统启动加载，不支持延迟加载模式"),
 			Triple(127, "corrupt", "模块安装失败"),
@@ -147,7 +147,7 @@ class ScreenTest {
 		text("保存").assertIsNotEnabled()
 		val fields = screen.onAllNodes(hasSetTextAction())
 		fields[0].performTextInput("vps.example.com")
-		text("直连查询，不经过代理。查询失败时不会改用其他 DNS 服务器。").assertIsDisplayed()
+		text("服务器域名解析（直连）").assertIsDisplayed()
 		fields[1].performTextInput("84x43")
 		fields[1].performTextReplacement("8443")
 		fields[2].performTextInput("short")
@@ -159,17 +159,17 @@ class ScreenTest {
 		assertEquals(1, asked("app server test"))
 		assertEquals("host vps.example.com\nport 8443\nkey ${FakeModule.KEY}\nend\n", module.asked.single { it.first == "app server set" }.second)
 		text("准备就绪").assertIsDisplayed()
-		text("默认代理所有应用，可先为各应用设置出站。").assertIsDisplayed()
+		text("所有应用默认走代理，也可以单独设置").assertIsDisplayed()
 		screen.shoot("home-ready")
 		text("vps.example.com").assertExists()
 		// Nothing was set or turned on by itself.
 		assertEquals(0, asked("app routes set") + asked("app start"))
 		button("分流").performClick()
 		screen.waitForIdle()
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		button("分流").performClick()
 		screen.waitForIdle()
-		text("已关闭").assertIsDisplayed()
+		text("已停止").assertIsDisplayed()
 	}
 
 	@Test
@@ -228,8 +228,8 @@ class ScreenTest {
 		module.mine = false
 		ready("off")
 		assertEquals(1, asked("app server adopt"))
-		text("已关闭").assertIsDisplayed()
-		text("“拒绝”仅在开启时生效").assertIsDisplayed()
+		text("已停止").assertIsDisplayed()
+		text("停止期间，应用的联网限制不生效").assertIsDisplayed()
 		screen.shoot("home-off")
 	}
 
@@ -239,11 +239,11 @@ class ScreenTest {
 		button("分流").assertIsOff().performClick()
 		screen.waitForIdle()
 		button("分流").assertIsOn()
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		screen.shoot("home-on")
 		button("分流").performClick()
 		screen.waitForIdle()
-		text("已关闭").assertIsDisplayed()
+		text("已停止").assertIsDisplayed()
 		assertEquals("off", module.state.value.getString("run"))
 	}
 
@@ -255,12 +255,12 @@ class ScreenTest {
 			Triple("server", arrayOf("net" to true, "server" to "unreachable"), "无法连接服务器"),
 			Triple("name", arrayOf("server" to "unresolved"), "无法解析服务器域名"),
 			Triple("reply", arrayOf("server" to "silent"), "服务器无响应"),
-			Triple("hold", arrayOf("run" to "hold"), "切换未完成"),
+			Triple("hold", arrayOf("run" to "hold"), "模式切换未完成"),
 			Triple("config", arrayOf("run" to "bad"), "配置文件有误"),
-			Triple("disabled", arrayOf("run" to "on", "server" to "ok", "module" to "disabled"), "模块已在 KernelSU 中停用，重启后所有应用均为直连"),
-			Triple("removed", arrayOf("module" to "removed"), "模块已在 KernelSU 中移除，重启后所有应用均为直连"),
+			Triple("disabled", arrayOf("run" to "on", "server" to "ok", "module" to "disabled"), "模块已在 KernelSU 中停用，重启后分流失效"),
+			Triple("removed", arrayOf("module" to "removed"), "模块已在 KernelSU 中卸载，重启后分流失效"),
 			Triple("stale", arrayOf("module" to "ok", "version" to "old"), "模块更新失败，仍在运行旧版本"),
-			Triple("later", arrayOf("module" to "restart"), "模块将在重启后更新"),
+			Triple("later", arrayOf("module" to "restart"), "重启后完成模块更新"),
 			Triple("off-disabled", arrayOf("run" to "down", "module" to "disabled"), "模块已停用"),
 			Triple("restart", arrayOf("module" to "restart"), "需要重启设备"),
 		)) {
@@ -272,7 +272,7 @@ class ScreenTest {
 		module.set("run" to "starting")
 		screen.mainClock.autoAdvance = false
 		screen.mainClock.advanceTimeBy(1500)
-		text("正在连接…").assertIsDisplayed()
+		text("正在启动…").assertIsDisplayed()
 		screen.shoot("home-starting")
 	}
 
@@ -289,7 +289,7 @@ class ScreenTest {
 		assertEquals(0, asked("app stop"))
 		module.exit = 0
 		tap("重试")
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 	}
 
 	@Test
@@ -343,15 +343,15 @@ class ScreenTest {
 		module.installed.complete(Unit)
 		screen.mainClock.autoAdvance = true
 		screen.waitForIdle()
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		text("模块更新失败，仍在运行旧版本").assertIsDisplayed()
 		tap("重试")
 		text("需要 KernelSU 3.3.2 或更高版本").assertIsDisplayed()
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		module.installs = works
 		tap("重试")
 		gone("模块更新失败，仍在运行旧版本")
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 	}
 
 	@Test
@@ -360,7 +360,7 @@ class ScreenTest {
 		module.set("module" to "disabled")
 		screen.waitForIdle()
 		tap("恢复")
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		gone("恢复")
 		// removed, and the phone has restarted
 		module.exit = 127
@@ -369,7 +369,7 @@ class ScreenTest {
 		text("未安装 bpfroute 模块").assertIsDisplayed()
 		assertEquals(0, asked("install"))
 		tap("安装")
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 	}
 
 	private fun apps() {
@@ -387,7 +387,7 @@ class ScreenTest {
 		screen.shoot("route")
 		tap("直连")
 		assertEquals("direct", module.routes["com.example.a10110@0"])
-		gone("拒绝所有连接，包括局域网")
+		gone("禁止联网，包括局域网")
 	}
 
 	@Test
@@ -450,17 +450,17 @@ class ScreenTest {
 		tap("系统")
 		text("拒绝").performScrollTo()
 		tap("拒绝")
-		text("系统服务将无法联网，时间不再同步。时间偏差超过 30 秒时，代理将无法连接。").assertIsDisplayed()
+		text("系统服务将无法联网，时间也无法自动同步。误差超过 30 秒后，代理将无法连接。").assertIsDisplayed()
 	}
 
 	@Test
 	fun `an app that cannot connect through the proxy is marked`() {
 		ready()
-		screen.onAllNodes(hasText("代理连接失败", substring = true)).assertCountEquals(0)
+		screen.onAllNodes(hasText("无法通过代理连接", substring = true)).assertCountEquals(0)
 		module.troubles.value = listOf(FakeModule.trouble(10_109, 5, "api.github.com"), FakeModule.trouble(10_130, 3, null), FakeModule.trouble(0, 9, null))
 		screen.waitForIdle()
-		text("已开启").assertIsDisplayed()
-		text("2 个应用代理连接失败").assertExists()
+		text("运行中").assertIsDisplayed()
+		text("2 个应用无法通过代理连接").assertExists()
 		screen.shoot("home-trouble")
 		tap("应用")
 		// Also one that is hidden otherwise.
@@ -474,7 +474,7 @@ class ScreenTest {
 		module.troubles.value = emptyList()
 		screen.waitForIdle()
 		gone("最近 5 个连接无响应")
-		gone("代理连接失败")
+		gone("无法通过代理连接")
 		text("“GitHub”已改为直连").assertIsDisplayed()
 	}
 
@@ -602,7 +602,7 @@ class ScreenTest {
 		module.errors["app routes set"] = "custom"
 		tap("微博")
 		tap("直连")
-		text("配置文件包含域名或 IP 规则。请按 bpfroute 模块的说明修改，然后重试。").assertIsDisplayed()
+		text("bpfroute.conf 中有域名或 IP 规则，App 无法修改。请按模块的 README 调整，然后重试。").assertIsDisplayed()
 	}
 
 	@Test
@@ -741,33 +741,33 @@ class ScreenTest {
 		text("203.0.113.3:443").assertIsDisplayed()
 		screen.shoot("activity-host")
 		tap("规则 2")
-		text("拒绝 DoT，使系统改用普通 DNS，以便识别域名").assertIsDisplayed()
+		text("拦截系统的 DoT 和 DoH，以便接管 DNS 查询").assertIsDisplayed()
 		text("通话、短信、WLAN 登录和时间同步").assertIsDisplayed()
 		screen.shoot("rules")
 		repeat(4) { back() }
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 	}
 
 	@Test
 	fun `what one app does for another is told on both pages`() {
 		activity()
 		list().performScrollToKey(10_111)
-		text("由“下载管理器”建立 · 8 分钟前").assertIsDisplayed()
+		text("由“下载管理器”发起 · 8 分钟前").assertIsDisplayed()
 		list().performScrollToKey(10_130)
 		tap("下载管理器")
-		for (whose in listOf("用于“Telegram”", "用于“YouTube”")) text(whose).assertIsDisplayed()
+		for (whose in listOf("为“Telegram”发起", "为“YouTube”发起")) text(whose).assertIsDisplayed()
 		screen.onAllNodesWithText("play.googleapis.com").assertCountEquals(2)
 		gone("最近")
 		screen.shoot("activity-for")
 		screen.onAllNodesWithText("play.googleapis.com").onLast().performClick()
 		screen.waitForIdle()
-		text("用于“YouTube” · 1 个连接").assertIsDisplayed()
+		text("为“YouTube”发起 · 1 个连接").assertIsDisplayed()
 		text("203.0.113.8:443").assertIsDisplayed()
 		gone("203.0.113.6:443")
 		repeat(2) { back() }
 		list().performScrollToKey(10_111)
 		tap("YouTube")
-		text("由“下载管理器”建立").assertIsDisplayed()
+		text("由“下载管理器”发起").assertIsDisplayed()
 		text("1 个连接 · 8 分钟前").assertIsDisplayed()
 		screen.shoot("activity-by")
 	}
@@ -883,7 +883,7 @@ class ScreenTest {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
-		tap("第三方许可")
+		tap("开源许可")
 		screen.shoot("licenses")
 		list().performScrollToKey("Jetpack Compose")
 		tap("Jetpack Compose")
@@ -901,7 +901,7 @@ class ScreenTest {
 		tap("微博")
 		screen.activityRule.scenario.recreate()
 		screen.waitForIdle()
-		text("拒绝所有连接，包括局域网").assertIsDisplayed()
+		text("禁止联网，包括局域网").assertIsDisplayed()
 		tap("直连")
 		assertEquals("direct", module.routes["com.example.a10107@0"])
 	}
@@ -923,21 +923,21 @@ class ScreenTest {
 
 	@Test
 	fun `a VPN needs neither root nor the module`() {
-		text("使用系统 VPN 服务，无需 root 权限").assertIsDisplayed()
+		text("使用系统 VPN 服务，无需 root").assertIsDisplayed()
 		screen.shoot("home-mode")
 		vpn()
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		screen.shoot("home-vpn")
 		assertEquals(listOf("start"), app.tunnel.asked)
 		assertEquals(emptyList<Any>(), module.asked)
 		app.tunnel.status.value = app.tunnel.status.value.copy(run = Run.REVOKED)
 		text("VPN 已断开").assertIsDisplayed()
 		tap("重新连接")
-		text("已开启").assertIsDisplayed()
+		text("运行中").assertIsDisplayed()
 		resolvers("192.0.2.53", private = "dns.example")
-		text("已设置专用 DNS，所有 DNS 查询均使用默认出站").assertIsDisplayed()
+		text("系统设置了私人 DNS（Private DNS），所有应用的 DNS 查询都走默认出站").assertIsDisplayed()
 		app.tunnel.status.value = Status(null, Run.OFF, guard = Guard.BLOCKING)
-		text("系统已屏蔽未使用 VPN 的连接，所有应用均无法联网").assertIsDisplayed()
+		text("系统已屏蔽未使用 VPN 的连接，启动后才能联网").assertIsDisplayed()
 		screen.shoot("home-vpn-blocked")
 	}
 
@@ -945,7 +945,7 @@ class ScreenTest {
 	fun `the system asks before the first VPN`() {
 		app.tunnel.question = Intent("consent")
 		vpn()
-		text("已关闭").assertIsDisplayed()
+		text("已停止").assertIsDisplayed()
 		assertEquals("consent", shadowOf(screen.activity).nextStartedActivityForResult.intent.action)
 		assertEquals(emptyList<String>(), app.tunnel.asked)
 	}
@@ -975,7 +975,7 @@ class ScreenTest {
 		resolvers()
 		text("当前网络未提供 DNS 服务器").assertIsDisplayed()
 		resolvers("192.0.2.53", private = "dns.example")
-		text("专用 DNS：dns.example").assertIsDisplayed()
+		text("私人 DNS：dns.example").assertIsDisplayed()
 		tap("自定义 DNS")
 		fields.assertCountEquals(4)
 		screen.shoot("server-dns")
@@ -988,7 +988,7 @@ class ScreenTest {
 			tap("保存")
 			text("DNS 服务器地址无效。示例：192.0.2.1、tls://dns.example、https://dns.example/dns-query").assertIsDisplayed()
 		}
-		gone("解析 DNS 服务器域名")
+		gone("DNS 服务器域名解析（直连）")
 		fields[3].performTextReplacement("2606:4700:4700::1111")
 		tap("保存")
 		assertEquals(listOf("test 2606:4700:4700::1111"), app.tunnel.asked)
@@ -1008,9 +1008,9 @@ class ScreenTest {
 		tap("服务器")
 		val fields = screen.onAllNodes(hasSetTextAction())
 		fields.assertCountEquals(4)
-		gone("解析 DNS 服务器域名")
+		gone("DNS 服务器域名解析（直连）")
 		fields[3].performTextReplacement("https://dns.example/dns-query")
-		text("解析 DNS 服务器域名").assertExists()
+		text("DNS 服务器域名解析（直连）").assertExists()
 		screen.shoot("server-doh")
 		val label = "自定义 DNS"
 		screen.onAllNodesWithText(label)[1].performScrollTo().performClick()
@@ -1062,7 +1062,7 @@ class ScreenTest {
 		screen.waitForIdle()
 		text("1.1.1.1").assertIsDisplayed()
 		tap("远程 DNS")
-		text("走代理的应用通过代理向它查询域名").assertIsDisplayed()
+		text("为走代理的应用解析域名").assertIsDisplayed()
 		gone("保存")
 		tap("自定义 DNS")
 		text("保存").assertIsNotEnabled()
@@ -1119,7 +1119,7 @@ class ScreenTest {
 		gone("绕过局域网")
 		screen.shoot("settings-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
-		text("已开启，但未屏蔽未使用 VPN 的连接").assertIsDisplayed()
+		text("已开启，允许未使用 VPN 的连接").assertIsDisplayed()
 		tap("运行模式")
 		tap("BPF")
 		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
@@ -1164,7 +1164,7 @@ class ScreenTest {
 		gone("微信 (999)")
 		tap("微博")
 		gone("仅局域网")
-		text("不包括局域网").assertIsDisplayed()
+		text("禁止访问互联网，不限制局域网").assertIsDisplayed()
 		screen.shoot("route-vpn")
 		tap("直连")
 		back()
@@ -1172,9 +1172,9 @@ class ScreenTest {
 		tap("连接")
 		// they are read on another thread
 		screen.waitUntil { screen.onAllNodesWithText("未知应用").fetchSemanticsNodes().isNotEmpty() }
-		text("直连应用不经过 VPN，不在此显示").assertIsDisplayed()
+		text("直连的应用不经过 VPN，这里没有记录").assertIsDisplayed()
 		screen.shoot("connections-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
-		gone("直连应用不经过 VPN，不在此显示")
+		gone("直连的应用不经过 VPN，这里没有记录")
 	}
 }

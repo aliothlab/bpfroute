@@ -222,7 +222,6 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		if (typed.domain) {
 			resolver(R.string.server_domain, R.string.dns_custom_summary, custom, dns) { custom = it }
 			if (named) resolver(R.string.dns_domain, null, customBootstrap, bootstrap) { customBootstrap = it }
-			item(key = "domain note") { Note(stringResource(R.string.server_domain_note), MaterialTheme.colorScheme.onSurfaceVariant) }
 		}
 		error?.let { item(key = "error") { Note(it.text(), MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
 		if (adding || typed != saved) item(key = "save") { Save(typed.complete && !saving, saving, refused == typed) { save(typed) } }
