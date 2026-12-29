@@ -133,7 +133,7 @@ config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tprox
 | `notice` | `sweep: map lan_flows: full, evicted 32768 oldest entries` | 表已满，已淘汰占用最多的程序或设备的最旧记录 |
 | `warning` | `sweep: map lan_flows: failed to read: Operation not permitted, retrying in 60 s` | 无法读取表 |
 | `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 无法删除表中的记录 |
-| `warning` | `sweep: map lan_flows: failed to look for silent connections: Operation not permitted, retrying in 60 s` | 无法检查空闲连接 |
+| `warning` | `sweep: map lan_flows: failed to check for idle connections: Operation not permitted, retrying in 60 s` | 无法检查空闲连接 |
 | `warning` | `load: map uplinks: failed to update: Cannot allocate memory` | 无法更新表 |
 | `warning` | `load: failed to iterate over sockets: Cannot allocate memory` | 无法识别代理的 UDP 套接字，发往该代理的 UDP 流量可能失败 |
 

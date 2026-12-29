@@ -319,7 +319,7 @@ static void role_prepare(struct role *r, uid_t uid)
 	struct passwd *pw = getpwuid(uid);
 
 	if (!pw)
-		die("%s: no user %u", r->name, uid);
+		die("%s: unknown user %u", r->name, uid);
 	r->uid = uid;
 	r->gid = pw->pw_gid;
 	r->conf = memfd_create(r->title, MFD_CLOEXEC | MFD_NOEXEC_SEAL);
@@ -404,7 +404,7 @@ static void drop_privileges(const struct role *r)
 	    setresuid(r->uid, r->uid, r->uid) ||
 	    syscall(SYS_capset, &head, caps) ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-		die("%s: cannot become %s: %s", r->name, r->title,
+		die("%s: failed to change user to %s: %s", r->name, r->title,
 		    strerror(errno));
 	for (cap = 0; cap < 32; cap++)
 		if (r->caps & CAP(cap) &&
@@ -430,7 +430,8 @@ static void __noreturn exec_role(const struct role *r, int self)
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
 	if (lseek(r->conf, 0, SEEK_SET) || dup2(r->conf, STDIN_FILENO) < 0)
-		die("%s: its configuration: %s", r->name, strerror(errno));
+		die("%s: failed to pass configuration: %s", r->name,
+		    strerror(errno));
 	self = fcntl(self, F_DUPFD, 5);
 	if (r->given >= 0) {
 		given = fcntl(r->given, F_DUPFD, 5);
@@ -440,7 +441,8 @@ static void __noreturn exec_role(const struct role *r, int self)
 	}
 	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
 	    syscall(SYS_close_range, last + 1, ~0U, 0))
-		die("%s: descriptors: %s", r->name, strerror(errno));
+		die("%s: failed to pass descriptors: %s", r->name,
+		    strerror(errno));
 	set_limits();
 	drop_privileges(r);
 	execve(SHADOWSOCKS, (char **)argv, envp);

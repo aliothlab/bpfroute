@@ -52,7 +52,7 @@ void hooks_check_connect(void)
 	     lsm = strtok_r(NULL, ",\n", &save))
 		active |= !strcmp(lsm, "bpf");
 	if (!active)
-		die("unix() needs the kernel's BPF security module: bpf is not in " ACTIVE_LSMS
+		die("unix() requires the BPF LSM: bpf is not in " ACTIVE_LSMS
 		    " (kernel parameter lsm=)");
 
 	btf = btf__load_vmlinux_btf();
@@ -63,13 +63,13 @@ void hooks_check_connect(void)
 	t = id > 0 ? btf__type_by_id(btf, btf__type_by_id(btf, id)->type) :
 		     NULL;
 	if (!t || !btf_is_func_proto(t) || btf_vlen(t) != 3)
-		die("unix(): this kernel's socket_connect hook is not the one this program knows");
+		die("unix(): unsupported socket_connect hook in this kernel");
 	arg = btf_params(t);
 	t = skip_typedefs(btf, arg[2].type);
 	if (!points_to(btf, arg[0].type, "socket") ||
 	    !points_to(btf, arg[1].type, "sockaddr") || !t || !btf_is_int(t) ||
 	    t->size != sizeof(int))
-		die("unix(): this kernel's socket_connect hook is not the one this program knows");
+		die("unix(): unsupported socket_connect hook in this kernel");
 	btf__free(btf);
 }
 
@@ -93,6 +93,6 @@ void hooks_check_cgroup(void)
 		path = skip_typedefs(btf, btf_params(t)[2].type);
 	path = path && btf_is_ptr(path) ? skip_typedefs(btf, path->type) : NULL;
 	if (!path || !btf_is_int(path) || path->size != sizeof(char))
-		die("unit(): this kernel's cgroup_mkdir tracepoint is not the one this program knows");
+		die("unit(): unsupported cgroup_mkdir tracepoint in this kernel");
 	btf__free(btf);
 }

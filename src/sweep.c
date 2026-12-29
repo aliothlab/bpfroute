@@ -245,7 +245,7 @@ static void find_silent(struct pass *p)
 		if (err) {
 			pr_ratelimited(
 				LOG_WARNING,
-				"map %s: failed to look for silent connections: %s, retrying in %d s",
+				"map %s: failed to check for idle connections: %s, retrying in %d s",
 				tables[p->table].name, strerror(err),
 				SWEEP_EVERY);
 			return;

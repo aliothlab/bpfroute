@@ -54,8 +54,8 @@ www.reddit.com -> proton
 
   151.101.1.140 -> proton
     names
-      www.cnn.com            asked by 52:54:00:12:34:56, firefox
-      www.reddit.com (must)  asked by curl, firefox
+      www.cnn.com            queried by 52:54:00:12:34:56, firefox
+      www.reddit.com (must)  queried by curl, firefox
     connections
       tcp  host       192.168.1.5:44312 -> 443  proton
       tcp  vz-nspawn  10.0.5.2:38114 -> 443     main    idle 0 s

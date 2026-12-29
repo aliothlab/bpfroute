@@ -385,7 +385,7 @@ def tests_must():
         width = max(map(len, want))
         for v in (4, 6):
             got = sh(f"bpfroute route {LEARNED[v]}").splitlines()
-            check(what, got[1:2 + len(want)] == ["  names"] + [f"    {n:<{width}}  asked by {who}" for n in want], got)
+            check(what, got[1:2 + len(want)] == ["  names"] + [f"    {n:<{width}}  queried by {who}" for n in want], got)
 
     lists("one name with must: it and the last one are listed", f"{names[0]} (must)", names[1])
     rules()

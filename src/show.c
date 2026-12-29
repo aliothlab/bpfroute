@@ -352,7 +352,7 @@ static void show_names(struct lines *found, int indent)
 		if (!at || strcmp(at[0], found->cells[i][0])) {
 			at = lines_add(&l);
 			cell(&at[0], "%s", found->cells[i][0]);
-			cell(&at[1], "asked by %s", who);
+			cell(&at[1], "queried by %s", who);
 		} else if (strcmp(before, who)) {
 			others = at[1];
 			cell(&at[1], "%s, %s", others, who);
@@ -487,11 +487,11 @@ static void read_conf(void)
 	close(pin_open("config/route"));
 	state = state_read();
 	if (state.abi != ABI)
-		die("the bpfroute that runs is of another version, restart it");
+		die("version differs from the running bpfroute, restart bpfroute first");
 	conf_read(state.config, &c);
 	conf = &c;
 	if (conf->digest != state.digest)
-		die("%s or a list it names has changed, restart bpfroute first",
+		die("%s or one of its list files has changed, restart bpfroute first",
 		    state.config);
 }
 

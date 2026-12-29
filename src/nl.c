@@ -27,7 +27,7 @@ void nl_put(struct nl_req *req, int type, const void *data, size_t len)
 	struct rtattr *a = (void *)((char *)req + at);
 
 	if (at + RTA_SPACE(len) > sizeof(*req))
-		die("netlink: no room for attribute %d", type);
+		die("netlink: message too long for attribute %d", type);
 	a->rta_type = type;
 	a->rta_len = RTA_LENGTH(len);
 	memcpy(RTA_DATA(a), data, len);

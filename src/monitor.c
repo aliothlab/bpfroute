@@ -1823,11 +1823,12 @@ static void become_user(void)
 	const struct passwd *pw = getpwuid(conf->monitor_uid);
 
 	if (!pw)
-		die("no user %u", conf->monitor_uid);
+		die("unknown user %u", conf->monitor_uid);
 	if (setgroups(0, NULL) ||
 	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
 	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid))
-		die("cannot become " MONITOR_USER ": %s", strerror(errno));
+		die("failed to change user to " MONITOR_USER ": %s",
+		    strerror(errno));
 	endpwent();
 	/* cleared when the user changes */
 	prctl(PR_SET_PDEATHSIG, SIGKILL);

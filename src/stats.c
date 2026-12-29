@@ -42,7 +42,7 @@ __u64 stats_read(int fd, int relay_fd, __u32 which)
 		ncpus = libbpf_num_possible_cpus();
 		values = ncpus > 0 ? calloc(ncpus, sizeof(*values)) : NULL;
 		if (!values)
-			die("map stats: no memory for its values");
+			die("out of memory");
 	}
 	if (which >= STAT_RELAY) {
 		i -= STAT_RELAY;

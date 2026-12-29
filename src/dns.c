@@ -344,5 +344,5 @@ __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes,
 		close(udp.fd);
 		close(tcp.fd);
 	}
-	die("relay: no port is free for both UDP and TCP");
+	die("relay: no port available for both UDP and TCP");
 }
