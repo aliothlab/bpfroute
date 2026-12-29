@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! What one port of an app sends over UDP, to however many places.
+
+use crate::engine::{Entry, RESOLVER, Tun, World, outdated};
+use crate::journal::{Open, Protocol};
+use crate::message;
+use crate::packet::{self, Head};
+use crate::policy::{Route, Verdict};
+use crate::server::{Server, Session};
+use bytes::Bytes;
+use std::collections::HashMap;
+use std::future::{Future, pending};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UdpSocket;
+use tokio::time::{Instant, sleep_until};
+
+/// As BPF has it. RFC 4787 REQ-5 wants at least this for what is no request with one answer.
+const IDLE: Duration = Duration::from_secs(120);
+const DATAGRAM: usize = 65536;
+
+struct Place {
+	used: Instant,
+	/// Has the server sent something from there?
+	answered: bool,
+	_open: Open,
+}
+
+/// Where the packets go out.
+enum Way {
+	None,
+	Proxy(Session),
+	/// For IPv4 and IPv6.
+	Direct([Option<UdpSocket>; 2]),
+}
+
+struct Port {
+	uid: i32,
+	verdict: Verdict,
+	server: Option<Arc<Server>>,
+	network: u64,
+	way: Way,
+	places: HashMap<SocketAddr, Place>,
+}
+
+pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
+	let tun = entry.tun.clone();
+	let mut port: Option<Port> = None;
+	let mut old: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(pending());
+	let mut buf = vec![0; DATAGRAM];
+	loop {
+		let idle = port.as_ref().and_then(|p| p.places.values().map(|p| p.used + IDLE).min());
+		tokio::select! {
+			biased;
+			_ = &mut old => return,
+			p = entry.queue.recv() => {
+				let Some(p) = p else { return };
+				let Some(head) = packet::read(&p) else { continue };
+				if !port.as_ref().is_some_and(|port| port.places.contains_key(&head.dst)) {
+					let uid = tun.engine.owner(false, src, head.dst).await;
+					let world = tun.engine.world.borrow().clone();
+					let verdict = world.policy.of(uid);
+					if verdict.route == Route::Reject {
+						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, world.policy.generation);
+						tun.refuse(&head, &p);
+						if port.is_none() {
+							return;
+						}
+						continue;
+					}
+					// another app may have the port by now
+					if port.as_ref().is_none_or(|port| port.uid != uid) {
+						let new = Port::new(uid, verdict, &world);
+						old = Box::pin(watch(tun.clone(), uid, verdict, new.server.clone()));
+						port = Some(new);
+					}
+					let port = port.as_mut().expect("it was made just now");
+					let open = tun.engine.journal.begin(Protocol::Udp, uid, head.dst, port.verdict, world.policy.generation);
+					port.places.insert(head.dst, Place { used: Instant::now(), answered: false, _open: open });
+				}
+				let port = port.as_mut().expect("a place belongs to a port");
+				port.send(&tun, &head, &p).await;
+			}
+			r = receive(port.as_ref().map(|p| &p.way), &mut buf) => {
+				let port = port.as_mut().expect("there is a way");
+				match r {
+					Ok((n, from)) => port.take(&tun, src, from, &buf[..n]),
+					// such as the word of a router that nobody is there
+					Err(_) => {}
+				}
+			}
+			_ = until(idle) => {
+				let port = port.as_mut().expect("there is a time");
+				port.places.retain(|_, p| p.used.elapsed() < IDLE);
+				if port.places.is_empty() {
+					return;
+				}
+			}
+		}
+	}
+}
+
+async fn watch(tun: Arc<Tun>, uid: i32, verdict: Verdict, server: Option<Arc<Server>>) {
+	outdated(&tun, uid, verdict, server).await
+}
+
+async fn until(t: Option<Instant>) {
+	match t {
+		Some(t) => sleep_until(t).await,
+		None => pending().await,
+	}
+}
+
+async fn receive(way: Option<&Way>, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+	match way {
+		Some(Way::Proxy(s)) => s.receive(buf).await,
+		Some(Way::Direct([Some(a), Some(b)])) => {
+			tokio::select! {
+				r = a.readable() => r?,
+				r = b.readable() => r?,
+			}
+			match a.try_recv_from(buf) {
+				Err(e) if e.kind() == io::ErrorKind::WouldBlock => b.try_recv_from(buf),
+				r => r,
+			}
+		}
+		Some(Way::Direct([Some(s), None] | [None, Some(s)])) => s.recv_from(buf).await,
+		_ => pending().await,
+	}
+}
+
+impl Port {
+	fn new(uid: i32, verdict: Verdict, world: &World) -> Port {
+		let server = if verdict.route == Route::Proxy { world.server.clone() } else { None };
+		Port { uid, verdict, server, network: world.network, way: Way::None, places: HashMap::new() }
+	}
+
+	async fn send(&mut self, tun: &Tun, head: &Head, p: &[u8]) {
+		if let Some(place) = self.places.get_mut(&head.dst) {
+			place.used = Instant::now();
+		}
+		let network = tun.engine.world.borrow().network;
+		if network != self.network {
+			self.network = network;
+			// the server knows the session, but nobody else knows a port in another network
+			self.way = match std::mem::replace(&mut self.way, Way::None) {
+				Way::Proxy(s) => self.proxy(tun, Some(s)).await,
+				_ => Way::None,
+			};
+		}
+		if matches!(self.way, Way::None) {
+			self.way = match self.verdict.route {
+				Route::Proxy => self.proxy(tun, None).await,
+				_ => Way::Direct([None, None]),
+			};
+		}
+		let data = head.payload(p);
+		let sent = match &mut self.way {
+			Way::None => Err(io::ErrorKind::NetworkUnreachable.into()),
+			Way::Proxy(s) => s.send(head.dst, data).await,
+			Way::Direct(all) => direct(&mut all[head.dst.is_ipv6() as usize], head.dst, data).await,
+		};
+		if sent.is_err_and(|e| e.kind() == io::ErrorKind::NetworkUnreachable) {
+			tun.refuse(head, p);
+		}
+	}
+
+	async fn proxy(&self, tun: &Tun, before: Option<Session>) -> Way {
+		let Some(server) = &self.server else { return Way::None };
+		match Session::open(server, self.network, before).await {
+			Ok(s) => Way::Proxy(s),
+			Err(health) => {
+				tun.engine.journal.failed(health);
+				Way::None
+			}
+		}
+	}
+
+	fn take(&mut self, tun: &Tun, src: SocketAddr, from: SocketAddr, data: &[u8]) {
+		if from.is_ipv4() != src.is_ipv4() || data.len() > crate::engine::MTU - 48 {
+			return;
+		}
+		if let Some(place) = self.places.get_mut(&from) {
+			place.used = Instant::now();
+			if !place.answered && self.verdict.route == Route::Proxy {
+				place.answered = true;
+				tun.engine.journal.answered(Some(self.uid));
+			}
+		}
+		if from.port() == RESOLVER.port() {
+			tun.engine.dns.overhear(&tun.engine, self.uid, data);
+		}
+		tun.write(&packet::datagram(from, src, data));
+	}
+}
+
+async fn direct(socket: &mut Option<UdpSocket>, to: SocketAddr, data: &[u8]) -> io::Result<()> {
+	if socket.is_none() {
+		let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+		*socket = Some(UdpSocket::bind((any, 0)).await?);
+	}
+	socket.as_ref().expect("it was made just now").send_to(data, to).await?;
+	Ok(())
+}
+
+/// One question to the resolver in the VPN.
+pub async fn query(tun: Arc<Tun>, head: Head, p: Bytes) {
+	let q = head.payload(&p);
+	if message::question(q).is_none() {
+		return;
+	}
+	let uid = tun.engine.owner(false, head.src, head.dst).await;
+	if let Some(a) = tun.engine.dns.answer(&tun.engine, uid, q, false).await {
+		tun.write(&packet::datagram(head.dst, head.src, &a));
+	}
+}

@@ -1,0 +1,883 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The engine between two network namespaces, with a real interface, the TCP of Linux as the
+//! app, and shadowsocks-rust as the server. Needs root.
+//!
+//! In the first namespace are the engine, the server and all the places on lo. In the second
+//! one is the interface with the default route, where a VPN has it, and the sockets of the
+//! apps. An app is known by the port that it sends from.
+
+use engine::engine::{Engine, Host, RESOLVER};
+use engine::policy::Policy;
+use engine::server::Server;
+use serde_json::Value;
+use shadowsocks_service::config::{Config, ConfigType, ServerInstanceConfig};
+use shadowsocks_service::shadowsocks::config::{Mode, ServerConfig};
+use shadowsocks_service::shadowsocks::crypto::CipherKind;
+use std::io::{ErrorKind, Read, Write};
+use std::mem::{size_of, zeroed};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, LazyLock};
+use std::thread::{sleep, spawn};
+use std::time::{Duration, Instant};
+
+const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+const OTHER_KEY: &str = "AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+const V4: &str = "203.0.113.1";
+const V6: &str = "2001:db8::7";
+/// Some machines that build have no IPv6 at all. A phone has.
+static FAMILIES: LazyLock<&[&str]> = LazyLock::new(|| if UdpSocket::bind("[::]:0").is_ok() { &[V4, V6] } else { &[V4] });
+const SERVER: u16 = 8388;
+const TCP_ONLY: u16 = 8389;
+/// Takes connections, and says nothing.
+const MUTE: u16 = 8390;
+const ECHO: u16 = 7001;
+const GREETS: u16 = 7002;
+const SOURCE: u16 = 7003;
+const SINK: u16 = 7004;
+const SILENT: u16 = 7005;
+const CLOSED: u16 = 7009;
+
+/// The uids of the apps, by the thousands of the port.
+const PROXIED: u16 = 20;
+const DIRECT: u16 = 21;
+const BLOCKED: u16 = 22;
+const PROXIED_TOO: u16 = 23;
+const NOBODY: u16 = 29;
+const POLICY: &str = r#"{"gen":5,"default":["proxy",9],"apps":{"10021":["direct",2],"10022":["reject",1]}}"#;
+
+struct Ports;
+
+impl Host for Ports {
+	fn owner(&self, _: bool, src: SocketAddr, _: SocketAddr) -> i32 {
+		match src.port() / 1000 {
+			NOBODY => -1,
+			n @ 20..=28 => 10000 + n as i32,
+			n => panic!("a port of nobody: {n}"),
+		}
+	}
+}
+
+fn check(ok: libc::c_int) -> libc::c_int {
+	assert!(ok >= 0, "{}", std::io::Error::last_os_error());
+	ok
+}
+
+fn sockaddr(a: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+	unsafe {
+		let mut s: libc::sockaddr_storage = zeroed();
+		match a {
+			SocketAddr::V4(a) => {
+				let p = &mut *(&raw mut s).cast::<libc::sockaddr_in>();
+				p.sin_family = libc::AF_INET as _;
+				p.sin_port = a.port().to_be();
+				p.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
+				(s, size_of::<libc::sockaddr_in>() as _)
+			}
+			SocketAddr::V6(a) => {
+				let p = &mut *(&raw mut s).cast::<libc::sockaddr_in6>();
+				p.sin6_family = libc::AF_INET6 as _;
+				p.sin6_port = a.port().to_be();
+				p.sin6_addr.s6_addr = a.ip().octets();
+				(s, size_of::<libc::sockaddr_in6>() as _)
+			}
+		}
+	}
+}
+
+#[repr(C)]
+struct In6Ifreq {
+	addr: [u8; 16],
+	len: u32,
+	index: i32,
+}
+
+/// linux/ipv6_route.h
+#[repr(C)]
+struct In6Rtmsg {
+	addresses: [[u8; 16]; 3],
+	kind: u32,
+	lengths: [u16; 2],
+	metric: u32,
+	info: libc::c_ulong,
+	flags: u32,
+	index: i32,
+}
+
+/// The addresses of an interface, one after the other, and then it is up.
+fn configure(name: &str, v4: &[(&str, u8)], v6: &[&str], default: bool) {
+	unsafe {
+		let s4 = check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0));
+		let s6 = libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0);
+		let mut r: libc::ifreq = zeroed();
+		let named = |r: &mut libc::ifreq, name: &str| {
+			*r = zeroed();
+			for (to, c) in r.ifr_name.iter_mut().zip(name.bytes()) {
+				*to = c as _;
+			}
+		};
+		for (i, (a, len)) in v4.iter().enumerate() {
+			named(&mut r, &if i == 0 { name.to_string() } else { format!("{name}:{i}") });
+			let (s, _) = sockaddr(format!("{a}:0").parse().unwrap());
+			r.ifr_ifru.ifru_addr = *(&raw const s).cast();
+			check(libc::ioctl(s4, libc::SIOCSIFADDR as _, &r));
+			let mask = std::net::Ipv4Addr::from(u32::MAX << (32 - len));
+			let (s, _) = sockaddr((mask, 0).into());
+			r.ifr_ifru.ifru_addr = *(&raw const s).cast();
+			check(libc::ioctl(s4, libc::SIOCSIFNETMASK as _, &r));
+		}
+		named(&mut r, name);
+		r.ifr_ifru.ifru_mtu = if default { 9000 } else { 65536 };
+		check(libc::ioctl(s4, libc::SIOCSIFMTU as _, &r));
+		check(libc::ioctl(s4, libc::SIOCGIFFLAGS as _, &r));
+		r.ifr_ifru.ifru_flags |= libc::IFF_UP as i16;
+		check(libc::ioctl(s4, libc::SIOCSIFFLAGS as _, &r));
+		check(libc::ioctl(s4, libc::SIOCGIFINDEX as _, &r));
+		let index = r.ifr_ifru.ifru_ifindex;
+		for a in v6.iter().filter(|_| s6 >= 0) {
+			let a = In6Ifreq { addr: a.parse::<std::net::Ipv6Addr>().unwrap().octets(), len: 128, index };
+			check(libc::ioctl(s6, libc::SIOCSIFADDR as _, &a));
+		}
+		if default {
+			let mut r: libc::rtentry = zeroed();
+			let any = sockaddr("0.0.0.0:0".parse().unwrap()).0;
+			r.rt_dst = *(&raw const any).cast();
+			r.rt_genmask = r.rt_dst;
+			r.rt_flags = libc::RTF_UP;
+			let mut dev = std::ffi::CString::new(name).unwrap().into_bytes_with_nul();
+			r.rt_dev = dev.as_mut_ptr().cast();
+			check(libc::ioctl(s4, libc::SIOCADDRT as _, &r));
+			let r = In6Rtmsg { metric: 1, flags: libc::RTF_UP as _, index, ..zeroed() };
+			if s6 >= 0 {
+				check(libc::ioctl(s6, libc::SIOCADDRT as _, &r));
+			}
+		}
+		libc::close(s4);
+		libc::close(s6);
+	}
+}
+
+fn new_interface() -> OwnedFd {
+	unsafe {
+		let fd = check(libc::open(c"/dev/net/tun".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC));
+		let mut r: libc::ifreq = zeroed();
+		for (to, c) in r.ifr_name.iter_mut().zip(b"vpn0") {
+			*to = *c as _;
+		}
+		r.ifr_ifru.ifru_flags = (libc::IFF_TUN | libc::IFF_NO_PI) as _;
+		check(libc::ioctl(fd, libc::TUNSETIFF as _, &r));
+		configure("vpn0", &[("198.18.0.1", 30)], &["fd00:0:0:18::1"], true);
+		OwnedFd::from_raw_fd(fd)
+	}
+}
+
+/// The sockets of the apps. Only the thread in the second namespace makes them.
+static NEXT: AtomicU16 = AtomicU16::new(0);
+
+fn socket(app: u16, kind: libc::c_int, to: SocketAddr) -> std::io::Result<OwnedFd> {
+	let port = app * 1000 + NEXT.fetch_add(1, SeqCst) % 1000;
+	unsafe {
+		let family = if to.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
+		let fd = OwnedFd::from_raw_fd(check(libc::socket(family, kind | libc::SOCK_CLOEXEC, 0)));
+		let one = 1i32;
+		check(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_REUSEADDR, (&raw const one).cast(), 4));
+		let t = libc::timeval { tv_sec: 15, tv_usec: 0 };
+		for which in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+			check(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, which, (&raw const t).cast(), size_of::<libc::timeval>() as _));
+		}
+		let (a, len) = sockaddr(if to.is_ipv4() { (std::net::Ipv4Addr::UNSPECIFIED, port).into() } else { (std::net::Ipv6Addr::UNSPECIFIED, port).into() });
+		check(libc::bind(fd.as_raw_fd(), (&raw const a).cast(), len));
+		let (a, len) = sockaddr(to);
+		if libc::connect(fd.as_raw_fd(), (&raw const a).cast(), len) < 0 {
+			return Err(std::io::Error::last_os_error());
+		}
+		Ok(fd)
+	}
+}
+
+fn at(ip: &str, port: u16) -> SocketAddr {
+	(ip.parse::<IpAddr>().unwrap(), port).into()
+}
+
+fn tcp(app: u16, to: SocketAddr) -> std::io::Result<TcpStream> {
+	socket(app, libc::SOCK_STREAM, to).map(TcpStream::from)
+}
+
+fn udp(app: u16, to: SocketAddr) -> UdpSocket {
+	socket(app, libc::SOCK_DGRAM, to).unwrap().into()
+}
+
+fn bytes(n: usize) -> Vec<u8> {
+	(0..n).map(|i| (i * 31 + i / 251) as u8).collect()
+}
+
+/// The places behind the server, which are also those that a direct connection reaches.
+struct Places {
+	/// Connections to SILENT that are open.
+	silent: Arc<AtomicUsize>,
+	sunk: Arc<AtomicUsize>,
+	/// Questions that came to 1.1.1.1.
+	asked: Arc<AtomicUsize>,
+}
+
+fn listen(port: u16, serve: impl Fn(TcpStream) + Send + Sync + 'static) {
+	let serve = Arc::new(serve);
+	for &ip in FAMILIES.iter().chain(&["203.0.113.3"]) {
+		let l = TcpListener::bind(at(ip, port)).unwrap();
+		let serve = serve.clone();
+		spawn(move || {
+			for s in l.incoming().flatten() {
+				let serve = serve.clone();
+				spawn(move || serve(s));
+			}
+		});
+	}
+}
+
+fn copy(mut s: TcpStream) {
+	let mut b = vec![0; 65536];
+	while let Ok(n @ 1..) = s.read(&mut b) {
+		if s.write_all(&b[..n]).is_err() {
+			return;
+		}
+	}
+	_ = s.shutdown(Shutdown::Write);
+}
+
+fn places() -> Places {
+	let p = Places { silent: Arc::default(), sunk: Arc::default(), asked: Arc::default() };
+	listen(ECHO, copy);
+	listen(GREETS, |mut s| {
+		s.write_all(b"hello, who is there?\n").unwrap();
+		copy(s);
+	});
+	listen(SOURCE, |mut s| {
+		let b = bytes(1 << 20);
+		let mut n = [0; 1];
+		s.read_exact(&mut n).unwrap();
+		for _ in 0..n[0] {
+			if s.write_all(&b).is_err() {
+				return;
+			}
+		}
+	});
+	let sunk = p.sunk.clone();
+	listen(SINK, move |mut s| {
+		let mut b = vec![0; 65536];
+		let mut all = 0;
+		while let Ok(n @ 1..) = s.read(&mut b) {
+			all += n;
+		}
+		sunk.store(all, SeqCst);
+		_ = s.write_all(b"done");
+	});
+	let silent = p.silent.clone();
+	listen(SILENT, move |mut s| {
+		silent.fetch_add(1, SeqCst);
+		let mut b = [0; 1024];
+		while let Ok(1..) = s.read(&mut b) {}
+		silent.fetch_sub(1, SeqCst);
+	});
+	// what a trial of the server asks: any answer will do
+	listen(80, |mut s| {
+		let mut b = [0; 1024];
+		_ = s.read(&mut b);
+		_ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+	});
+	for &ip in *FAMILIES {
+		let s = UdpSocket::bind(at(ip, ECHO)).unwrap();
+		spawn(move || {
+			let mut b = vec![0; 65536];
+			while let Ok((n, from)) = s.recv_from(&mut b) {
+				if &b[..n] == b"from?" {
+					s.send_to(from.to_string().as_bytes(), from).unwrap();
+				} else if &b[..n] == b"others" {
+					let other = UdpSocket::bind(if from.is_ipv4() { "203.0.113.2:4000" } else { "[2001:db8::7]:4000" }).unwrap();
+					other.send_to(b"from another", from).unwrap();
+				} else {
+					s.send_to(&b[..n], from).unwrap();
+				}
+			}
+		});
+	}
+	resolver("1.1.1.1:53", [192, 0, 2, 1], p.asked.clone());
+	resolver("203.0.113.9:53", [192, 0, 2, 2], Arc::default());
+	resolver("203.0.113.10:53", [127, 0, 0, 1], Arc::default());
+	p
+}
+
+/// Answers every question with the same address, and "big…" with a lot of them.
+fn resolver(at: &str, address: [u8; 4], asked: Arc<AtomicUsize>) {
+	let answer = move |q: &[u8]| {
+		let mut m = q.to_vec();
+		m[2] |= 0x80;
+		let n = if q[q.len() - 3] == 28 {
+			0
+		} else if q[13..].starts_with(b"big") {
+			100
+		} else {
+			1
+		};
+		m[7] = n;
+		for _ in 0..n {
+			m.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+			m.extend(address);
+		}
+		m
+	};
+	let s = UdpSocket::bind(at).unwrap();
+	let l = TcpListener::bind(at).unwrap();
+	let count = asked.clone();
+	spawn(move || {
+		let mut b = [0; 4096];
+		while let Ok((n, from)) = s.recv_from(&mut b) {
+			count.fetch_add(1, SeqCst);
+			let mut m = answer(&b[..n]);
+			if m.len() > 512 {
+				m.truncate(n);
+				m[2] |= 2;
+				m[7] = 0;
+			}
+			s.send_to(&m, from).unwrap();
+		}
+	});
+	spawn(move || {
+		for mut s in l.incoming().flatten() {
+			let mut n = [0; 2];
+			while s.read_exact(&mut n).is_ok() {
+				let mut q = vec![0; u16::from_be_bytes(n) as usize];
+				s.read_exact(&mut q).unwrap();
+				asked.fetch_add(1, SeqCst);
+				let m = answer(&q);
+				s.write_all(&[&(m.len() as u16).to_be_bytes(), &m[..]].concat()).unwrap();
+			}
+		}
+	});
+}
+
+fn query(id: u16, name: &str) -> Vec<u8> {
+	let mut m = [&id.to_be_bytes()[..], &[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]].concat();
+	for label in name.split('.') {
+		m.push(label.len() as u8);
+		m.extend(label.bytes());
+	}
+	m.extend([0, 0, 1, 0, 1]);
+	m
+}
+
+async fn shadowsocks() {
+	let mut c = Config::new(ConfigType::Server);
+	for (port, mode) in [(SERVER, Mode::TcpAndUdp), (TCP_ONLY, Mode::TcpOnly)] {
+		let mut s = ServerConfig::new(at("127.0.0.1", port), KEY, CipherKind::AEAD2022_BLAKE3_AES_256_GCM).unwrap();
+		s.set_mode(mode);
+		c.server.push(ServerInstanceConfig::with_server_config(s));
+	}
+	shadowsocks_service::server::run(c).await.unwrap();
+}
+
+struct Test {
+	engine: Arc<Engine>,
+	runtime: tokio::runtime::Runtime,
+	places: Places,
+}
+
+impl Test {
+	fn server(&self, port: u16, key: &str) {
+		self.engine.set_server(Server::new("127.0.0.1", port, key, None));
+	}
+
+	fn state(&self) -> Value {
+		serde_json::from_str(&self.engine.journal.state()).unwrap()
+	}
+
+	fn wait_for(&self, what: &str, ok: impl Fn(&Value) -> bool) {
+		let until = Instant::now() + Duration::from_secs(20);
+		while !ok(&self.state()) {
+			assert!(Instant::now() < until, "{what}: {}", self.state());
+			sleep(Duration::from_millis(20));
+		}
+	}
+
+	fn lines(&self) -> Vec<Value> {
+		let journal = self.engine.journal.clone();
+		self.runtime.block_on(async move {
+			let (to, mut from) = tokio::sync::mpsc::channel(1);
+			let text = tokio::select! {
+				() = journal.follow(to) => unreachable!(),
+				text = from.recv() => String::from_utf8(text.unwrap()).unwrap(),
+			};
+			text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+		})
+	}
+
+	fn ask(&self, app: u16, name: &str) -> Option<Vec<u8>> {
+		let s = udp(app, RESOLVER);
+		let q = query(77, name);
+		s.send(&q).unwrap();
+		let mut b = [0; 4096];
+		let n = s.recv(&mut b).ok()?;
+		assert_eq!(b[..2], q[..2]);
+		Some(b[..n].to_vec())
+	}
+}
+
+fn echo(mut s: TcpStream, data: &[u8]) {
+	let mut w = s.try_clone().unwrap();
+	std::thread::scope(|scope| {
+		scope.spawn(move || {
+			w.write_all(data).unwrap();
+			w.shutdown(Shutdown::Write).unwrap();
+		});
+		let mut got = Vec::new();
+		s.read_to_end(&mut got).unwrap();
+		assert!(got == data, "{} of {}", got.len(), data.len());
+	});
+}
+
+fn tcp_comes_back(_: &Test) {
+	for app in [PROXIED, DIRECT] {
+		for &ip in *FAMILIES {
+			for n in [0, 1, 1000, 8940, 8941, 70_000, 3_000_000] {
+				echo(tcp(app, at(ip, ECHO)).unwrap(), &bytes(n));
+			}
+		}
+	}
+}
+
+fn the_other_side_may_speak_first(_: &Test) {
+	for app in [PROXIED, DIRECT] {
+		let mut s = tcp(app, at(V4, GREETS)).unwrap();
+		let mut b = [0; 21];
+		s.read_exact(&mut b).unwrap();
+		assert_eq!(&b, b"hello, who is there?\n");
+		echo(s, b"it is me");
+	}
+}
+
+fn each_side_closes_for_itself(t: &Test) {
+	for app in [PROXIED, DIRECT] {
+		// the app has finished, and the answer comes after that
+		let mut s = tcp(app, at(V4, SINK)).unwrap();
+		s.write_all(&bytes(5_000_000)).unwrap();
+		s.shutdown(Shutdown::Write).unwrap();
+		let mut b = String::new();
+		s.read_to_string(&mut b).unwrap();
+		assert_eq!((b.as_str(), t.places.sunk.load(SeqCst)), ("done", 5_000_000));
+		// the place closes, and the app learns of it
+		let mut s = tcp(app, at(V4, SOURCE)).unwrap();
+		s.write_all(&[2]).unwrap();
+		let mut b = Vec::new();
+		s.read_to_end(&mut b).unwrap();
+		assert_eq!(b.len(), 2 << 20);
+	}
+}
+
+fn an_app_that_reads_slowly_gets_everything(_: &Test) {
+	let mut s = tcp(PROXIED, at(V4, SOURCE)).unwrap();
+	s.write_all(&[8]).unwrap();
+	let part = bytes(1 << 20);
+	let mut b = vec![0; 1 << 20];
+	for i in 0..8 {
+		if i < 3 {
+			sleep(Duration::from_millis(400));
+		}
+		s.read_exact(&mut b).unwrap();
+		assert!(b == part);
+	}
+}
+
+fn many_at_once(_: &Test) {
+	let all: Vec<_> = (0..300).map(|i| (i, tcp(if i % 3 == 0 { DIRECT } else { PROXIED }, at(FAMILIES[i % FAMILIES.len()], ECHO)).unwrap())).collect();
+	std::thread::scope(|scope| {
+		for (i, s) in all {
+			scope.spawn(move || echo(s, &bytes(1000 + i * 100)));
+		}
+	});
+}
+
+fn a_refused_app_knows_at_once(t: &Test) {
+	for app in [BLOCKED, NOBODY] {
+		for &ip in *FAMILIES {
+			let began = Instant::now();
+			assert_eq!(tcp(app, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+			let s = udp(app, at(ip, ECHO));
+			s.send(b"x").unwrap();
+			assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+			assert!(began.elapsed() < Duration::from_secs(1));
+		}
+	}
+	let refused: Vec<_> = t.lines().into_iter().filter(|l| l["t"] == "refused").collect();
+	assert_eq!(refused.len(), 4 * FAMILIES.len());
+	assert_eq!((&refused[0]["uid"], &refused[0]["rule"], &refused[0]["gen"]), (&10022.into(), &1.into(), &5.into()));
+	let nobody = &refused[2 * FAMILIES.len()];
+	assert_eq!((&nobody["uid"], &nobody["rule"], &nobody["gen"]), (&(-1).into(), &Value::Null, &Value::Null));
+}
+
+fn a_closed_port_is_no_connection(t: &Test) {
+	assert_eq!(tcp(DIRECT, at(V4, CLOSED)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	// the server does not say why it ends a connection
+	let mut s = tcp(PROXIED, at(V4, CLOSED)).unwrap();
+	s.write_all(b"x").unwrap();
+	assert!(!matches!(s.read(&mut [0; 9]), Ok(1..)));
+	assert_ne!(t.state()["server"], "unreachable");
+}
+
+fn an_app_that_goes_takes_its_connection_along(t: &Test) {
+	let before = t.places.silent.load(SeqCst);
+	for app in [PROXIED, DIRECT] {
+		let mut s = tcp(app, at(V4, SILENT)).unwrap();
+		s.write_all(b"x").unwrap();
+		wait(|| t.places.silent.load(SeqCst) == before + 1);
+		// a reset instead of a FIN
+		let l = libc::linger { l_onoff: 1, l_linger: 0 };
+		unsafe { check(libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const l).cast(), 8)) };
+		drop(s);
+		wait(|| t.places.silent.load(SeqCst) == before);
+	}
+}
+
+fn wait(ok: impl Fn() -> bool) {
+	let until = Instant::now() + Duration::from_secs(10);
+	while !ok() {
+		assert!(Instant::now() < until, "it did not happen");
+		sleep(Duration::from_millis(5));
+	}
+}
+
+fn udp_comes_back(_: &Test) {
+	for app in [PROXIED, DIRECT] {
+		for &ip in *FAMILIES {
+			let s = udp(app, at(ip, ECHO));
+			let mut b = vec![0; 65536];
+			// shadowsocks-rust drops empty ones at the server
+			for n in [if app == DIRECT { 0 } else { 2 }, 1, 512, 1200, 1452, 4000, 8950] {
+				s.send(&bytes(n)).unwrap();
+				assert_eq!(s.recv(&mut b).unwrap_or_else(|e| panic!("{app} {n}: {e}")), n);
+				assert!(b[..n] == bytes(n));
+			}
+		}
+	}
+}
+
+fn anybody_can_answer_over_udp(_: &Test) {
+	for app in [PROXIED, DIRECT] {
+		let s = udp(app, at(V4, ECHO));
+		unsafe {
+			let none: libc::sockaddr = zeroed();
+			check(libc::connect(s.as_raw_fd(), &none, 16));
+		}
+		s.send_to(b"others", at(V4, ECHO)).unwrap();
+		let mut b = [0; 100];
+		let (n, from) = s.recv_from(&mut b).unwrap();
+		assert_eq!((&b[..n], from), (&b"from another"[..], at("203.0.113.2", 4000)));
+	}
+}
+
+fn a_session_goes_on_in_another_network(t: &Test) {
+	let s = udp(PROXIED, at(V4, ECHO));
+	let from = || {
+		s.send(b"from?").unwrap();
+		let mut b = [0; 100];
+		let n = s.recv(&mut b).unwrap();
+		String::from_utf8(b[..n].to_vec()).unwrap()
+	};
+	let before = from();
+	t.engine.network_changed();
+	assert_eq!(from(), before, "the place sees the same port of the server");
+	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"and TCP connects");
+}
+
+fn names_come_by_the_route_of_the_app(t: &Test) {
+	let a = t.ask(PROXIED, "example.com").unwrap();
+	assert_eq!(a[a.len() - 4..], [192, 0, 2, 1]);
+	assert_eq!(a[a.len() - 10..a.len() - 6], [0; 4], "the TTL");
+	let a = t.ask(DIRECT, "example.com").unwrap();
+	assert_eq!(a[a.len() - 4..], [192, 0, 2, 2]);
+	let asked = t.places.asked.load(SeqCst);
+	assert!(t.ask(PROXIED_TOO, "example.com").is_some());
+	assert_eq!(t.places.asked.load(SeqCst), asked, "it is still known");
+	for app in [BLOCKED, NOBODY] {
+		assert_eq!(t.ask(app, "example.com").unwrap()[3] & 15, 5, "refused");
+	}
+	// the name is shown with the connection, but only for whom it was looked up
+	let connect = |app| _ = udp(app, at("192.0.2.1", 9)).send(b"x");
+	connect(PROXIED);
+	sleep(Duration::from_millis(100));
+	connect(DIRECT);
+	sleep(Duration::from_millis(100));
+	let names: Vec<_> = t.lines().into_iter().filter(|l| l["dport"] == 9).map(|l| l["name"].clone()).collect();
+	assert_eq!(names, [Value::from("example.com"), Value::Null]);
+}
+
+fn long_answers_come_by_tcp(t: &Test) {
+	for app in [PROXIED, DIRECT] {
+		if app == PROXIED {
+			let a = t.ask(app, "big.example.com").unwrap();
+			assert!(a[2] & 2 != 0, "it does not fit");
+		}
+		let mut s = tcp(app, RESOLVER).unwrap();
+		for id in 0..2 {
+			let q = query(id, "big.example.com");
+			s.write_all(&[&(q.len() as u16).to_be_bytes(), &q[..]].concat()).unwrap();
+			let mut n = [0; 2];
+			s.read_exact(&mut n).unwrap();
+			let mut m = vec![0; u16::from_be_bytes(n) as usize];
+			s.read_exact(&mut m).unwrap();
+			assert_eq!(m[..2], id.to_be_bytes());
+			if app == PROXIED {
+				assert_eq!(m[7], 100);
+			}
+		}
+	}
+}
+
+fn a_server_without_udp_still_answers_for_names(t: &Test) {
+	t.server(TCP_ONLY, KEY);
+	let a = t.ask(PROXIED, "without-udp.example.com").unwrap();
+	assert_eq!(a[a.len() - 4..], [192, 0, 2, 1]);
+	assert_eq!(t.state()["server"], "ok");
+	t.server(SERVER, KEY);
+}
+
+fn dns_over_tls_is_refused_by_the_resolver_alone(_: &Test) {
+	assert_eq!(tcp(PROXIED, (RESOLVER.ip(), 853).into()).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+}
+
+fn a_ping_is_refused(_: &Test) {
+	unsafe {
+		let fd = OwnedFd::from_raw_fd(check(libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP)));
+		let t = libc::timeval { tv_sec: 5, tv_usec: 0 };
+		check(libc::setsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVTIMEO, (&raw const t).cast(), size_of::<libc::timeval>() as _));
+		let (a, len) = sockaddr(at(V4, 0));
+		let ping = [8u8, 0, 0xf7, 0xfe, 0, 1, 0, 0];
+		check(libc::sendto(fd.as_raw_fd(), ping.as_ptr().cast(), 8, 0, (&raw const a).cast(), len) as _);
+		let mut b = [0u8; 1500];
+		loop {
+			check(libc::recv(fd.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) as _);
+			// not one that an earlier test left
+			if b[37] == 1 {
+				break;
+			}
+		}
+		assert_eq!(b[20..22], [3, 13]);
+	}
+}
+
+fn only_what_changes_is_cut(t: &Test) {
+	let mut a = tcp(PROXIED, at(V4, GREETS)).unwrap();
+	let mut b = tcp(PROXIED_TOO, at(V4, GREETS)).unwrap();
+	let mut c = tcp(DIRECT, at(V4, GREETS)).unwrap();
+	let u = udp(PROXIED, at(V4, ECHO));
+	u.send(b"x").unwrap();
+	u.recv(&mut [0; 9]).unwrap();
+	let mut greeting = [0; 21];
+	for s in [&mut a, &mut b, &mut c] {
+		s.read_exact(&mut greeting).unwrap();
+	}
+	t.engine.set_policy(Policy::parse(r#"{"gen":6,"default":["proxy",9],"apps":{"10020":["reject",1],"10021":["direct",2]}}"#).unwrap());
+	assert_eq!(a.read(&mut greeting).unwrap_err().kind(), ErrorKind::ConnectionReset);
+	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	u.send(b"x").unwrap();
+	assert_eq!(u.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	echo(b, b"still there");
+	t.engine.set_policy(Policy::parse(POLICY).unwrap());
+	t.server(SERVER, KEY);
+	echo(c, b"and this one does not use the server");
+	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"again");
+}
+
+fn a_server_that_is_not_there(t: &Test) {
+	t.server(CLOSED, KEY);
+	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	assert_eq!(t.state()["server"], "unreachable");
+	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"this one does not need it");
+	let s = Server::new("no-such-name.invalid", SERVER, KEY, None);
+	t.engine.set_server(s);
+	assert!(tcp(PROXIED, at(V4, ECHO)).is_err());
+	assert_eq!(t.state()["server"], "unresolved");
+	t.engine.set_server(None);
+	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	t.server(SERVER, KEY);
+	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"back");
+	t.wait_for("it answers", |s| s["server"] == "ok");
+}
+
+fn a_server_that_does_not_answer(t: &Test) {
+	for (port, key) in [(MUTE, KEY), (SERVER, OTHER_KEY)] {
+		t.server(port, key);
+		let mut s = tcp(PROXIED, at(V4, ECHO)).unwrap();
+		_ = s.write_all(b"x");
+		s.shutdown(Shutdown::Write).unwrap();
+		if port == MUTE {
+			// after 10 seconds without an answer
+			t.wait_for("silent", |s| s["server"] == "silent");
+		} else {
+			_ = s.read(&mut [0; 9]);
+			t.wait_for("another key", |s| s["server"] == "silent");
+		}
+	}
+	t.server(SERVER, KEY);
+}
+
+fn an_app_whose_places_do_not_answer(t: &Test) {
+	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"the server works");
+	for ip in [V4, "203.0.113.3", V4] {
+		let mut s = tcp(PROXIED_TOO, at(ip, SILENT)).unwrap();
+		s.write_all(b"x").unwrap();
+		s.shutdown(Shutdown::Write).unwrap();
+		assert_eq!(s.read(&mut [0; 9]).unwrap(), 0);
+	}
+	t.wait_for("trouble", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
+	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"now it does");
+	t.wait_for("no trouble", |s| s["troubles"].as_array().unwrap().is_empty());
+}
+
+fn the_trial_tells_what_is_wrong(t: &Test) {
+	let trial = |host: &str, port, key| {
+		let s = Server::new(host, port, key, None).unwrap();
+		let trial = t.runtime.spawn(async move { format!("{:?}", s.trial(0).await.map(|_| ())) });
+		t.runtime.block_on(trial).unwrap()
+	};
+	assert_eq!(trial("127.0.0.1", SERVER, KEY), "Ok(())");
+	assert_eq!(trial("127.0.0.1", SERVER, OTHER_KEY), "Err(Silent)");
+	assert_eq!(trial("127.0.0.1", CLOSED, KEY), "Err(Unreachable)");
+	assert_eq!(trial("no-such-name.invalid", SERVER, KEY), "Err(Unresolved)");
+}
+
+fn the_user_may_choose_who_knows_the_server(t: &Test) {
+	let trial = |resolver: &str, name| {
+		let s = Server::new(name, SERVER, KEY, Some(resolver.parse().unwrap())).unwrap();
+		let trial = t.runtime.spawn(async move { format!("{:?}", s.trial(0).await.map(|_| ())) });
+		t.runtime.block_on(trial).unwrap()
+	};
+	assert_eq!(trial("203.0.113.10", "vpn.example.com"), "Ok(())");
+	assert_eq!(trial("203.0.113.10", "big.vpn.example.com"), "Ok(())", "by TCP");
+	let began = Instant::now();
+	assert_eq!(trial("203.0.113.11", "vpn.example.com"), "Err(Unresolved)", "and nobody else is asked");
+	assert!(began.elapsed() < Duration::from_secs(6));
+}
+
+fn nothing_is_left(t: &Test) {
+	t.engine.stop();
+	sleep(Duration::from_millis(200));
+	// the interface goes when nobody has it open any more
+	wait(|| tcp(PROXIED, at(V4, ECHO)).is_err_and(|e| e.kind() == ErrorKind::NetworkUnreachable));
+	let _guard = t.runtime.enter();
+	t.engine.start(new_interface()).unwrap();
+	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"another interface");
+}
+
+fn it_is_fast(_: &Test) {
+	for (name, app) in [("proxy", PROXIED), ("direct", DIRECT)] {
+		let began = Instant::now();
+		let mut s = tcp(app, at(V4, SOURCE)).unwrap();
+		s.write_all(&[200]).unwrap();
+		let mut b = vec![0; 1 << 20];
+		let mut all = 0;
+		while let Ok(n @ 1..) = s.read(&mut b) {
+			all += n;
+		}
+		assert_eq!(all, 200 << 20);
+		let down = all as f64 / began.elapsed().as_secs_f64() / 1e6;
+		let began = Instant::now();
+		let mut s = tcp(app, at(V4, SINK)).unwrap();
+		for _ in 0..200 {
+			s.write_all(&b).unwrap();
+		}
+		s.shutdown(Shutdown::Write).unwrap();
+		s.read_exact(&mut [0; 4]).unwrap();
+		println!("    {name}: {down:.0} MB/s down, {:.0} MB/s up", all as f64 / began.elapsed().as_secs_f64() / 1e6);
+	}
+}
+
+macro_rules! tests {
+	($($name:ident),* $(,)?) => { [$((stringify!($name), $name as fn(&Test))),*] };
+}
+
+fn main() {
+	unsafe {
+		check(libc::unshare(libc::CLONE_NEWNET | libc::CLONE_NEWNS));
+		check(libc::mount(c"none".as_ptr(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()));
+		// the server looks up what a trial asks for
+		let hosts = std::env::temp_dir().join(format!("hosts.{}", std::process::id()));
+		std::fs::write(&hosts, format!("{V4} connectivitycheck.gstatic.com\n")).unwrap();
+		let hosts = std::ffi::CString::new(hosts.into_os_string().into_encoded_bytes()).unwrap();
+		check(libc::mount(hosts.as_ptr(), c"/etc/hosts".as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()));
+		check(libc::unlink(hosts.as_ptr()));
+		let mut l: libc::rlimit = zeroed();
+		check(libc::getrlimit(libc::RLIMIT_NOFILE, &mut l));
+		l.rlim_cur = l.rlim_max;
+		check(libc::setrlimit(libc::RLIMIT_NOFILE, &l));
+	}
+	configure("lo", &[("127.0.0.1", 8), ("203.0.113.1", 24), ("1.1.1.1", 32)], &[V6], false);
+	_ = engine::dns::NETWORK.set("203.0.113.9:53".parse().unwrap());
+	let places = places();
+	let mute = TcpListener::bind(("127.0.0.1", MUTE)).unwrap();
+	spawn(move || {
+		let mut all = Vec::new();
+		for s in mute.incoming() {
+			all.push(s);
+		}
+	});
+	let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+	let there = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+	there.spawn(shadowsocks());
+	let engine = Engine::new(Arc::new(Ports));
+	engine.set_policy(Policy::parse(POLICY).unwrap());
+	let test = Test { engine, runtime, places };
+	test.server(SERVER, KEY);
+	wait(|| TcpStream::connect(("127.0.0.1", SERVER)).is_ok());
+
+	let only = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
+	let apps = std::thread::Builder::new()
+		.name("apps".into())
+		.spawn(move || {
+			check(unsafe { libc::unshare(libc::CLONE_NEWNET) });
+			{
+				let _guard = test.runtime.enter();
+				test.engine.start(new_interface()).unwrap();
+			}
+			let mut failed = 0;
+			for (name, run) in tests![
+				tcp_comes_back,
+				the_other_side_may_speak_first,
+				each_side_closes_for_itself,
+				an_app_that_reads_slowly_gets_everything,
+				many_at_once,
+				a_refused_app_knows_at_once,
+				a_closed_port_is_no_connection,
+				an_app_that_goes_takes_its_connection_along,
+				udp_comes_back,
+				anybody_can_answer_over_udp,
+				a_session_goes_on_in_another_network,
+				names_come_by_the_route_of_the_app,
+				long_answers_come_by_tcp,
+				a_server_without_udp_still_answers_for_names,
+				dns_over_tls_is_refused_by_the_resolver_alone,
+				a_ping_is_refused,
+				only_what_changes_is_cut,
+				a_server_that_is_not_there,
+				a_server_that_does_not_answer,
+				an_app_whose_places_do_not_answer,
+				the_trial_tells_what_is_wrong,
+				the_user_may_choose_who_knows_the_server,
+				nothing_is_left,
+				it_is_fast,
+			] {
+				if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+					continue;
+				}
+				test.engine.journal.clear();
+				let began = Instant::now();
+				let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&test))).is_ok();
+				println!("{} {name} ({:.1} s)", if ok { "ok  " } else { "FAIL" }, began.elapsed().as_secs_f32());
+				failed += !ok as usize;
+			}
+			// it is all in this process
+			std::process::exit(failed.min(1) as i32);
+		})
+		.unwrap();
+	_ = apps.join();
+	std::process::exit(1);
+}

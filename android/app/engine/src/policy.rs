@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Where the traffic of each app goes, as the app hands it over.
+
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Route {
+	Direct,
+	Proxy,
+	Reject,
+}
+
+impl Route {
+	/// Its number in what `hello` lists.
+	pub fn out(self) -> u8 {
+		match self {
+			Route::Direct => 0,
+			Route::Proxy => 1,
+			Route::Reject => 254,
+		}
+	}
+
+	fn of(word: &str) -> Option<Route> {
+		Some(match word {
+			"direct" => Route::Direct,
+			"proxy" => Route::Proxy,
+			"reject" => Route::Reject,
+			_ => return None,
+		})
+	}
+}
+
+/// A route, and the number of the rule that it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verdict {
+	pub route: Route,
+	pub rule: Option<u32>,
+}
+
+#[derive(Debug)]
+pub struct Policy {
+	pub generation: u32,
+	other: Verdict,
+	apps: HashMap<i32, Verdict>,
+}
+
+impl Policy {
+	/// Nothing gets through before the app has said what may.
+	pub fn closed() -> Policy {
+		Policy { generation: 0, other: Verdict { route: Route::Reject, rule: None }, apps: HashMap::new() }
+	}
+
+	/// `{"gen":1,"default":["proxy",3],"apps":{"10123":["reject",1]}}`
+	pub fn parse(text: &str) -> Option<Policy> {
+		let v: Value = serde_json::from_str(text).ok()?;
+		let verdict = |v: &Value| Some(Verdict { route: Route::of(v.get(0)?.as_str()?)?, rule: Some(v.get(1)?.as_u64()?.try_into().ok()?) });
+		Some(Policy {
+			generation: v.get("gen")?.as_u64()?.try_into().ok()?,
+			other: verdict(v.get("default")?)?,
+			apps: v.get("apps")?.as_object()?.iter().map(|(uid, v)| Some((uid.parse().ok()?, verdict(v)?))).collect::<Option<_>>()?,
+		})
+	}
+
+	/// What belongs to nobody that is known is not let through: it could be from an app that may not connect.
+	pub fn of(&self, uid: i32) -> Verdict {
+		match uid {
+			0.. => *self.apps.get(&uid).unwrap_or(&self.other),
+			_ => Verdict { route: Route::Reject, rule: None },
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn an_app_without_a_rule_has_the_default() {
+		let p = Policy::parse(r#"{"gen":7,"default":["proxy",3],"apps":{"10123":["reject",1],"10124":["direct",2]}}"#).unwrap();
+		let of = |uid| (p.of(uid).route, p.of(uid).rule);
+		assert_eq!(of(10123), (Route::Reject, Some(1)));
+		assert_eq!(of(10124), (Route::Direct, Some(2)));
+		assert_eq!(of(0), (Route::Proxy, Some(3)));
+		assert_eq!(of(-1), (Route::Reject, None));
+	}
+
+	#[test]
+	fn a_broken_policy_is_none() {
+		for text in ["", "{}", r#"{"gen":1,"default":["nowhere",3],"apps":{}}"#, r#"{"gen":1,"default":["proxy",3],"apps":{"x":["proxy",1]}}"#] {
+			assert!(Policy::parse(text).is_none());
+		}
+		assert_eq!(Policy::closed().of(10123).route, Route::Reject);
+	}
+}
