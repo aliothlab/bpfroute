@@ -1,4 +1,4 @@
-/* Appended to the page by check.py: presses its buttons and reads back what stands there. */
+/* Appended to the page by check.py: operates the controls and reads the text. */
 (async () => {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const text = el => el ? el.innerText.replace(/\s+/g, ' ').trim() : '';
@@ -9,7 +9,7 @@
   es.addEventListener('message', m => { last = Date.now(); hellos += JSON.parse(m.data).t === 'hello'; });
 
   const heads = () => all('th [data-sort]').map(b => b.dataset.sort);
-  /* each source: its name, what stands beside it, whether it is a process of this host, the number, whether it is open, and its columns */
+  /* Name, secondary text, whether it is a local process, count, whether it is expanded, and columns of each source. */
   const beside = (name, small) => small ? name.slice(0, -small.length).trim() : name;
   function sources() {
     return all('tbody:not(.more)').flatMap(b => all('.m, .s', b).map(tr => {
@@ -18,7 +18,8 @@
         out: all('.route', tr).map(text).join(' ') || cells.out};
     }));
   }
-  /* each row that is open, by the names of its columns, under the names of its machine and its source; what is small in a cell is under the name with _ */
+  /* The visible rows by column, with the names of their machine and source. Secondary text of a cell uses the column name
+     followed by _. */
   function table() {
     const names = heads(), got = [];
     let machine, small, source;
@@ -35,7 +36,7 @@
     }
     return got;
   }
-  /* with every source open and nothing left out */
+  /* Expand all sources and show all rows. */
   async function everything() {
     for (let b; b = document.querySelector('[data-more]') || document.querySelector('.s:not(.open)');) act(b);
     await wait(20);
@@ -51,14 +52,14 @@
     open: async name => { await press(source(name)); return table(); },
     rows: table,
     order: () => all('th[aria-sort] button').map(b => b.dataset.sort),
-    /* a finger on a source: put down and lifted, or put down and moved to scroll */
+    /* tap a source, or touch it and scroll */
     touch: async (name, lifted) => {
       const el = source(name).querySelector('.p'), r = el.getBoundingClientRect(), at = {bubbles: true, button: 0, pointerType: 'touch', clientX: r.left + 2, clientY: r.top + 2};
       el.dispatchEvent(new PointerEvent('pointerdown', at)); await wait(20);
       el.dispatchEvent(new PointerEvent(lifted ? 'pointerup' : 'pointercancel', at)); await wait(20);
       return sources();
     },
-    /* the keyboard: what has the focus keeps it when the page is drawn anew */
+    /* keyboard focus is kept when the page is redrawn */
     keys: async name => { source(name).querySelector('button').focus(); document.activeElement.click(); await wait(20); return [text(document.activeElement), table()]; },
     sort: async by => { await press(document.querySelector(`[data-sort=${by}]`)); return table(); },
     press: async (column, words) => { await press(all('.c button').find(b => text(b) === words && b.matches({out: '.route', rule: '.rule'}[column]))); return everything(); },
@@ -72,19 +73,19 @@
     look: async words => { const q = document.getElementById('q'); q.value = words; q.dispatchEvent(new Event('input')); await wait(20); return table(); },
     filter: async words => { await does.look(words); return everything(); },
     forget: () => { forget(); paint(); },
-    /* how many devices, addresses, names of machines and owners of addresses it holds */
+    /* number of devices, addresses, machine names and address owners in memory */
     held: () => [devices.size, byAddr.size, machines.size, whose.size],
-    /* what each open row says to one who points at its name */
+    /* tooltip of the name in each visible row */
     hints: () => all('.c .name').map(td => td.title.split('\n')),
-    /* the same of each column of a source */
+    /* tooltips of a source by column */
     says: name => Object.fromEntries(heads().map((k, i) => [k, source(name).cells[i].title.split('\n')])),
-    /* the button that opens and closes all */
+    /* the button that expands or collapses all */
     all: async () => { await press(document.querySelector('[data-all]')); return [sources().filter(r => r.open).map(r => r.name), document.querySelector('[data-all]').title]; },
-    /* what the monitor tells now */
+    /* deliver events from the monitor */
     tell: async (...events) => { for (const e of events) onMessage({data: JSON.stringify(e.t === 'begin' ? {...e, ts: now()} : e)}); paint(); await wait(20); },
-    /* the window is made as wide as that */
+    /* set the width of the window */
     resize: async px => { frameElement.style.width = px + 'px'; await wait(200); },
-    /* the columns that there are, with how wide each is; whether every row has the same; those in which something is not written out; whether it scrolls sideways */
+    /* width of each column, whether all rows share them, columns with truncated text, whether the page scrolls horizontally */
     columns: () => {
       const seen = el => el.getBoundingClientRect().width > 0, of = tr => getComputedStyle(tr).gridTemplateColumns, page = document.getElementById('scroll');
       const short = all('td').filter(td => seen(td) && [td, ...all('.rule, .ans, .p, .route', td)].some(el => getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1));
@@ -92,9 +93,9 @@
         same: new Set(all('tr:not(.rest)').map(of).map(s => s.split(' ').map(x => Math.round(parseFloat(x))).join())).size === 1,
         short: [...new Set(short.map(td => heads()[td.cellIndex]))].sort(), sideways: page.scrollWidth > page.clientWidth};
     },
-    /* what each icon says to one who cannot see it, and to one who points at its source */
+    /* accessible label of each icon, and tooltip of its source */
     icons: () => all('.kind').map(k => [text(k.parentNode.querySelector('.p')), k.getAttribute('aria-label'), k.parentNode.title]),
-    /* every text in the table and the bar: whether it is in mono, and its contrast to what is behind it (WCAG 2.2, 1.4.3) */
+    /* font and contrast of every text in the table and the bar (WCAG 2.2, 1.4.3) */
     texts: () => {
       const light = c => c.slice(0, 3).map(x => x / 255).map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0);
       const color = s => s.match(/[\d.]+/g).map(Number), behind = el => { const c = color(getComputedStyle(el).backgroundColor); return c.length === 3 ? c : behind(el.parentNode); };
@@ -107,10 +108,10 @@
       }
       return {got, loaded: document.fonts.check('14px GSC') && [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replaceAll('"', '')).sort()};
     },
-    /* the terms of each language, and of what kind each is */
+    /* the strings of each language and their types */
     terms: () => Object.fromEntries(Object.entries(T).map(([l, terms]) => [l, Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.trim() && 'text' : typeof v]))])),
-    /* what of the head, the outbounds, the numbers and the times reaches out of its cell, or has text that reaches out of it; the bar;
-       and of the head, sorted by any of it, what reaches into the next with its arrow */
+    /* Elements of the header, bar, outbounds, numbers and times that overflow their cell, and column headers that overlap the
+       next one when they show the sort arrow. */
     cut: () => {
       const seen = el => el.getBoundingClientRect().width > 0;
       const out = all('.bar, #version, th button, td .route, td.num, td.time').filter(seen).filter(el => {

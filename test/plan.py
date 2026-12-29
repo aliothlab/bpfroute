@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
-"""plan.py [KERNEL-SOURCE]: doc/test-plan.md and the tests say the same.
+"""plan.py [KERNEL-SOURCE]: check that the documentation matches the source.
 
-Every case of the plan is in a test and every case of a test is in the plan.
-With the source of the kernel at hand, every function the plan rests on is
-where the plan says.
-
-doc/stat.md explains every counter of src/bpf/stats_list.h, in the same order.
-
-doc/monitor.md has the fields that the tests hold every event against.
-
-doc/architecture.md has every file of the daemon in a layer, and every
-#include is one that the layers allow.
-
-doc/configuration.md has every key of the configuration.
-
-doc/log.md and the source say the same: every line that the program can log
-and every reason that it can give has an example there, with its level, and
-every example has a place in the source.
+  doc/test-plan.md      every case has a test, and every test a case; with
+                        KERNEL-SOURCE, every kernel function cited exists
+  doc/stat.md           every counter in src/bpf/stats_list.h, in that order
+  doc/monitor.md        the event fields that the tests check
+  doc/architecture.md   every source file has a layer, and every #include is
+                        allowed by the layers
+  doc/configuration.md  every configuration key
+  doc/log.md            every message and reason that can be logged, with its
+                        level, and nothing else
 """
 import itertools, pathlib, re, sys
 
@@ -59,7 +52,7 @@ def ticked(text):
 
 
 def circular(edges):
-    """What comes back to itself along these."""
+    """Return the nodes that are part of a cycle."""
     while leaves := {b for _, b in edges} - {a for a, _ in edges}:
         edges = {(a, b) for a, b in edges if b not in leaves}
     while roots := {a for a, _ in edges} - {b for _, b in edges}:
@@ -68,7 +61,8 @@ def circular(edges):
 
 
 def layering():
-    """What the table of the layers does not allow, and what it has that is not so."""
+    """Return the includes that the layer table does not allow, and stale
+    entries of the table."""
     text = (root / "doc/architecture.md").read_text()
     rows = [(int(n), ticked(files), same) for n, files, same in re.findall(r"^\| (\d) \| ([^|]+) \|[^|]+\|([^|]*)\|$", text, re.M)]
     layer = {name: n for n, files, _ in rows for name in files}
@@ -112,7 +106,7 @@ LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "
 
 
 def arguments(text):
-    """What stands between the parentheses that text begins with, cut at the commas."""
+    """Split the parenthesised argument list at the start of text."""
     depth, args = 0, [""]
     for token in re.findall(r'"(?:[^"\\]|\\.)*"|.', text, re.S):
         depth += (token == "(") - (token == ")")
@@ -125,7 +119,8 @@ def arguments(text):
 
 
 def pattern(literal):
-    """What a format, with macros in it, can come to."""
+    """Return a regular expression for the output of a format string with
+    macros."""
     out = ""
     for string, macro in re.findall(r'"([^"]*)"|(\w+)', literal):
         for part in re.findall(r"%[-.*#0-9]*(?:zu|[a-z])|[^%]+", string) if not macro else [macro]:
@@ -134,7 +129,7 @@ def pattern(literal):
 
 
 sources = [path for sub in ("src", "src/lib", "src/ss") for path in sorted((root / sub).glob("*.[ch]"))]
-# server_log() and the like: what they put before the format
+# server_log() and similar macros, and the prefix they add to the format
 objects = {name: (named, before + "%s: ") for path in sources
            for name, named, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*?(pr_fmt\()?"([^"]*)"\)?, ', path.read_text(), re.M)}
 calls = re.compile(rf"^\t+(?:if \(!)?(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
@@ -146,14 +141,14 @@ for path in sources:
     for call in calls.finditer(text) if path.suffix == ".c" else ():
         args = arguments(text[call.end():])
         literal = next((a.strip() for a in args if '"' in a), None)
-        if not literal:     # the module itself
+        if not literal:     # definition of the logging functions
             continue
         level = next((m[1].lower() for a in args[:2] if (m := re.fullmatch(r"\s*\(?\s*LOG_(\w+)\s*", a))), None)
         named, before = objects.get(call[2], (call[1] or literal.startswith("pr_fmt("), ""))
         before = (prefix if named else "") + before
         said.append((level or LEVELS.get(call[1]), re.compile(own + pattern(f'"{before}"') + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
-    # the tables of reasons
+    # tables of error reasons
     for level, reason in re.findall(r'^(?:REFUSAL|DNS_ERROR)\(\w+,(?:\s*LOG_(\w+),)?\s*"([^"]*)"\)', text, re.M):
         said.append((level.lower() or None, re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)

@@ -1,4 +1,4 @@
-"""What doc/monitor.md says of GET /events, as something to hold an event against."""
+"""The event format of GET /events as documented in doc/monitor.md."""
 import pathlib, re
 
 NULL = type(None)
@@ -17,7 +17,7 @@ FIELDS = {
 
 
 def documented():
-    """The fields that doc/monitor.md has for each type."""
+    """Return the documented fields of each event type."""
     text = (pathlib.Path(__file__).resolve().parent.parent / "doc/monitor.md").read_text()
     out = {}
     for part in re.split(r"^### `", text, flags=re.M)[1:]:
@@ -29,7 +29,7 @@ def documented():
 
 
 def wrong(e):
-    """What is wrong with an event."""
+    """Return the problems found in an event."""
     want = FIELDS.get(e.get("t"))
     if not want:
         return [f"type {e.get('t')}"]
@@ -62,7 +62,7 @@ def wrong(e):
 
 
 class Book:
-    """What is open; nothing begins or ends twice."""
+    """Track open connections, to detect duplicate begin and end events."""
     def __init__(self):
         self.open, self.begun, self.ended, self.wrong = {}, set(), set(), []
 

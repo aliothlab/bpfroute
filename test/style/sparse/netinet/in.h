@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* <netinet/in.h> for sparse: the same structures out of the headers of the
- * kernel, which say what is in network byte order.
+/* <netinet/in.h> for sparse. Uses the structures of the kernel headers, which are
+ * annotated with the byte order.
  */
 #ifndef SPARSE_NETINET_IN_H
 #define SPARSE_NETINET_IN_H

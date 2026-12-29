@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""check.py: what the kernel's own checks say of the source: checkpatch.pl
---strict, sparse, the compilers with the warnings of W=1 and W=2, the clang-tidy
-checks for the kernel and those of `make clang-analyzer`, the length of functions
-and the format. Fails on anything that the file exceptions does not have, and on an
-exception that nothing needs any more.
+"""check.py [KERNEL]: run the static checks of the kernel on the source.
 
-check.py [KERNEL]: the kernel's build directory, else the installed one's. It has
-scripts/checkpatch.pl and scripts/Makefile.warn; on Arch Linux linux-headers does.
-With git, the commits that are not in the branch's upstream are checked as well.
+This covers checkpatch.pl --strict, sparse, compiler warnings of W=1 and W=2,
+the clang-tidy checks for the kernel and `make clang-analyzer`, function size
+and formatting. Fails on every finding that is not in the file exceptions, and
+on every unused exception.
+
+KERNEL is a kernel build directory with scripts/checkpatch.pl and
+scripts/Makefile.warn, by default that of the running kernel (linux-headers on
+Arch Linux). In a git repository, commits that are not in the upstream branch
+are checked as well.
 """
 import concurrent.futures, fnmatch, os, pathlib, re, subprocess, sys
 
@@ -49,9 +51,9 @@ def is_bpf(path):
 
 
 def messages(tool, output, name=None):
-    """The messages of a compiler: (tool, path, line, check, text). The notes of
-    clang-tidy on the size of a function belong to the message before them; the
-    do { } while (0) of a macro is no level of the function that uses it."""
+    """Parse compiler output into (tool, path, line, check, text). Notes of
+    clang-tidy about function size are joined with the preceding message. The
+    nesting level added by do { } while (0) in macros is not counted."""
     found, last = [], None
     for line in output.splitlines():
         if m := FORMAT.match(line):
@@ -86,7 +88,7 @@ def check_format(path):
 
 
 def check_sparse(path):
-    # it has no #embed and names what it reads from a pipe -
+    # sparse does not support #embed, and reports standard input as -
     text = re.sub(r"^#embed .*", "0", (root / path).read_text(), flags=re.M)
     target = ["-D__TARGET_ARCH_x86", "-D__bpf__", "-Wno-decl"] if is_bpf(path) else []
     output = run("sparse", "-gcc-base-dir", gcc_dir, "-std=gnu17", "-I", here / "sparse", "-I", os.path.dirname(path),
@@ -111,8 +113,8 @@ def check_tidy(path):
 
 
 def check_commit(commit):
-    """submitting-patches.rst, as doc/conventions.md has it, and what checkpatch.pl
-    says of the message."""
+    """Check the commit message against submitting-patches.rst, as described in
+    doc/conventions.md, and with checkpatch.pl."""
     name, _, message = run("git", "show", "-s", "--format=%h%n%B", commit).partition("\n")
     lines = message.rstrip().splitlines()
     found = []
@@ -156,7 +158,8 @@ class Exception_:
 
 
 def read_exceptions():
-    """TOOL PATH CHECK [REGEXP of the source line], after a comment with the reason"""
+    """TOOL PATH CHECK [REGEXP of the source line], preceded by a comment with
+    the reason"""
     found, reason = [], False
     for number, line in enumerate((here / "exceptions").read_text().splitlines(), 1):
         if not line.strip():

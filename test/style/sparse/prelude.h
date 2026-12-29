@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What sparse reads before each file, see test/style/check.py: the words of C23 that
- * it does not have, and htons() and the like with the types of the kernel, so
- * that it can tell the two byte orders apart. The headers of glibc and libbpf do
- * not say which one they mean.
+/* Included by sparse before each file, see test/style/check.py. Defines missing C23
+ * keywords, and htons() etc. with the kernel types for byte order, which the
+ * headers of glibc and libbpf do not use.
  */
 #ifdef __CHECKER__
 #define _GNU_SOURCE
@@ -46,7 +45,7 @@ static inline __u32 sparse_ntohl(__be32 x)
 #define bpf_htonl sparse_htonl
 #define bpf_ntohl sparse_ntohl
 #else
-/* "enum name : int64_t" is C23 */
+/* avoid "enum name : int64_t", which is C23 */
 #include <systemd/sd-bus-protocol.h>
 #undef _SD_ENUM_TYPE_S64
 #define _SD_ENUM_TYPE_S64(id) id

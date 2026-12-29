@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""check.py [-v] [BROWSER]: what the page makes of what it is told.
+"""check.py [-v] [BROWSER]: test the monitor page in a browser.
 
-The page of src/monitor.html, in a real browser, is given events in the form of
-doc/monitor.md instead of the monitor's: recorded.jsonl, which the monitor sent
-in the network tests, and what the cases here make up. driver.js presses the
-buttons and reads the text; it is held against what doc/monitor.md says.
+Serves src/monitor.html with recorded or generated events in the format of
+doc/monitor.md. recorded.jsonl was captured from the monitor during the network
+tests. driver.js operates the page and reads its text, which is compared with
+the behaviour described in doc/monitor.md.
 """
 import collections, http.server, json, pathlib, queue, re, shutil, subprocess, sys, tempfile, threading, time
 
@@ -28,7 +28,8 @@ results = []
 
 
 class Server(http.server.ThreadingHTTPServer):
-    """Serves one page; every connection to /events gets the next of the streams, the last stays open."""
+    """Serve one page. Each connection to /events receives the next stream, the
+    last one stays open."""
     daemon_threads = True
 
     def __init__(self, streams, steps):
@@ -65,7 +66,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def show(streams, *steps, path="", dark=False):
-    """What the driver reads after each of the steps, in a browser that is told these streams one after the other."""
+    """Return what the driver reads after each step, for a page that receives
+    these streams in turn."""
     streams = [streams] if isinstance(streams[0], dict) else streams
     later = time.time() - max(e["ts"] for s in streams for e in s if "ts" in e)
     shifted = [[{**e, "ts": e["ts"] + later} if "ts" in e else e for e in s] for s in streams]
@@ -95,7 +97,7 @@ def check(what, ok, got=""):
 
 
 class Told:
-    """Events as the monitor would tell them."""
+    """Generator of monitor events."""
     def __init__(self):
         self.list, self.ids, self.now = [dict(HELLO)], 0, 1000.0
 
@@ -124,7 +126,8 @@ class Told:
 
 
 def numbered(e):
-    """What has a MAC is that device; a LAN host comes in over an interface of lan, and unless told so nobody else does."""
+    """A MAC address identifies the device. LAN devices use an interface in
+    lan, other sources do not, unless specified."""
     return {**e, "device": e["device"] or e["mac"], "if_lan": None if e["if"] is None else e.get("if_lan", e["dir"] == "lan")}
 
 
@@ -136,7 +139,8 @@ def label(stream, out):
 
 
 def expected(stream):
-    """The tables that doc/monitor.md describes, worked out a second time: {tab: {row: connections}}."""
+    """Independent implementation of the tables in doc/monitor.md: {tab: {row:
+    connections}}."""
     host = stream[0]["host"]
     here, over = host, {e["id"] for e in stream if e["t"] == "end"}
     device, owner, machine = {}, {}, {}
@@ -170,7 +174,7 @@ def expected(stream):
 
 
 def flows(rows):
-    """What the table says, in the form of expected()."""
+    """Return the contents of the table in the format of expected()."""
     got = collections.Counter()
     for r in rows:
         got[(r["source"], r["source_"], plain(r["name"]), r["service"], r["rule"], r["out"])] += int(r["conns"])

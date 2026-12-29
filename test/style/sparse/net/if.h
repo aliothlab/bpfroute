@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* <net/if.h> for sparse: glibc's does not go with the headers of the kernel that
- * <netinet/in.h> beside it takes.
+/* <net/if.h> for sparse. That of glibc conflicts with the kernel headers used by
+ * the replacement of <netinet/in.h>.
  */
 #ifndef SPARSE_NET_IF_H
 #define SPARSE_NET_IF_H
