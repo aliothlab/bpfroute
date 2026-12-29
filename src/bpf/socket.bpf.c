@@ -227,7 +227,7 @@ struct source {
 	bool undecided;
 };
 
-static __always_inline int unreachable(void)
+static __always_inline int net_unreachable(void)
 {
 	return cannot(-ENETUNREACH);
 }
@@ -288,10 +288,10 @@ static __noinline int by_exit(struct bpf_sock_addr *ctx,
 	from->ip = v4 ? now.v4 : now.v6;
 	if (!now.ifindex || is_zero(&from->ip)) {
 		count(STAT_OIF_DOWN);
-		return unreachable();
+		return net_unreachable();
 	}
 	if (sk->bound_dev_if && sk->bound_dev_if != now.ifindex)
-		return unreachable();
+		return net_unreachable();
 	if (!connecting) {
 		if (info->marked && info->marked != mark)
 			return other_mark(ctx, info,
@@ -302,7 +302,7 @@ static __noinline int by_exit(struct bpf_sock_addr *ctx,
 	sock_address(sk, &at);
 	if (!is_zero(&at) && !(is_v4(&at) && !at.a[3]) &&
 	    !same_ip(&at, &from->ip))
-		return unreachable();
+		return net_unreachable();
 	return set_mark(ctx, info, mark) ? 1 : refuse();
 }
 
@@ -658,7 +658,7 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 	if (ctx->msg_src_ip4) {
 		map4(&from, ctx->msg_src_ip4);
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
-			return unreachable();
+			return net_unreachable();
 		if (stuck_on_loopback(ctx, &from, &to))
 			ctx->msg_src_ip4 = 0;
 		return 1;
@@ -688,7 +688,7 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 	from.a[3] = ctx->msg_src_ip6[3];
 	if (!is_zero(&from)) {
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
-			return unreachable();
+			return net_unreachable();
 		if (!stuck_on_loopback(ctx, &from, &to))
 			return 1;
 		__builtin_memset(&from, 0, sizeof(from));
@@ -826,10 +826,14 @@ static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 	    !is_proxy(bpf_get_current_uid_gid()) ||
 	    bpf_get_netns_cookie(ctx) != cfg.netns)
 		return false;
-	key.ip.a[0] = t.ipv6.daddr[0] = sk->dst_ip6[0];
-	key.ip.a[1] = t.ipv6.daddr[1] = sk->dst_ip6[1];
-	key.ip.a[2] = t.ipv6.daddr[2] = sk->dst_ip6[2];
-	key.ip.a[3] = t.ipv6.daddr[3] = sk->dst_ip6[3];
+	t.ipv6.daddr[0] = sk->dst_ip6[0];
+	key.ip.a[0] = t.ipv6.daddr[0];
+	t.ipv6.daddr[1] = sk->dst_ip6[1];
+	key.ip.a[1] = t.ipv6.daddr[1];
+	t.ipv6.daddr[2] = sk->dst_ip6[2];
+	key.ip.a[2] = t.ipv6.daddr[2];
+	t.ipv6.daddr[3] = sk->dst_ip6[3];
+	key.ip.a[3] = t.ipv6.daddr[3];
 	t.ipv6.saddr[0] = sk->src_ip6[0];
 	t.ipv6.saddr[1] = sk->src_ip6[1];
 	t.ipv6.saddr[2] = sk->src_ip6[2];

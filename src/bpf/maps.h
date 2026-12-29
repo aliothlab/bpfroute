@@ -78,7 +78,7 @@ struct {
 	__type(value, PUBLISHED(struct record));
 } records __weak SEC(".maps");
 
-/* the names and the programs in the records, by STRING_KEY() */
+/* the names and the programs in the records, by string_key() */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);

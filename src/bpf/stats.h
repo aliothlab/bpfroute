@@ -15,8 +15,7 @@ enum {
 	STAT_MAX
 };
 
-_Static_assert(STAT_RELAY <= STAT_SLOTS, "more counters than places");
-_Static_assert(STAT_MAX - STAT_RELAY <= STAT_SLOTS,
-	       "more counters than places");
+static_assert(STAT_RELAY <= STAT_SLOTS, "more counters than places");
+static_assert(STAT_MAX - STAT_RELAY <= STAT_SLOTS, "more counters than places");
 
 #endif

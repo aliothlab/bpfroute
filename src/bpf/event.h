@@ -25,7 +25,7 @@ enum {
  * has not chosen yet is zero. ifindex: the interface that what came in for this
  * host did so on, one of lan if EVENT_FROM_LAN; 0 if there is none to tell of.
  */
-#define EVENT_RING (1 << 18)
+#define EVENT_RING (256 * 1024)
 #define EVENT_WAKE_NS 20000000
 
 struct flow_event {

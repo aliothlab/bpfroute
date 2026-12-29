@@ -7,6 +7,7 @@
 
 #include <linux/types.h>
 #include <linux/bpf.h>
+#include <linux/const.h>
 #include "origin.h"
 
 #define ABI 24
@@ -84,7 +85,7 @@ struct program {
  * 16 bits tell which: 0, 1, or those of an IPv6 address, which are neither for
  * any that is routed.
  */
-#define DEVICE_V4 (1ull << 48)
+#define DEVICE_V4 _BITULL(48)
 #define DEVICE_IS_MAC(number) (!((number) >> 48))
 #define DEVICE_IS_V4(number) ((number) >> 48 == 1)
 
@@ -184,7 +185,7 @@ struct dev_addrs {
 	struct ip link;
 };
 
-/* not of eight bytes, for what is said at STRING_KEY(): those of one maker begin
+/* not of eight bytes, for what is said at string_key(): those of one maker begin
  * alike
  */
 struct mac {
@@ -252,9 +253,16 @@ struct record {
  * bottom.
  */
 #define STRING_PART 40
-#define STRING_KEY(number, part) \
-	((__u64)(number) >> 32 << 40 | (__u64)(part) << 32 | (__u32)(number))
-#define STRING_NUMBER(key) ((__u64)(key) >> 40 << 32 | (__u32)(key))
+
+static inline __u64 string_key(__u64 number, __u32 part)
+{
+	return number >> 32 << 40 | (__u64)part << 32 | (__u32)number;
+}
+
+static inline __u64 string_number(__u64 key)
+{
+	return key >> 40 << 32 | (__u32)key;
+}
 
 struct string_part {
 	char s[STRING_PART];

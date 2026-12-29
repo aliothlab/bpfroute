@@ -179,8 +179,9 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
  * first cut down to its IP header: that drops a checksum left to the device,
  * which would otherwise be written into the quote later.
  */
-static __always_inline int
-unreachable(struct __sk_buff *skb, const struct pkt *p, const struct mac *mac)
+static __always_inline int port_unreachable(struct __sk_buff *skb,
+					    const struct pkt *p,
+					    const struct mac *mac)
 {
 	__u32 ifindex = skb->ifindex, zero = 0, head, quote, whole;
 	struct dev_addrs dev;
@@ -263,7 +264,7 @@ __noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 	if (p->key.proto == IPPROTO_TCP && kind == PKT_WHOLE &&
 	    p->l4 - p->l3 == plain)
 		return reset(skb, p, mac);
-	return unreachable(skb, p, mac);
+	return port_unreachable(skb, p, mac);
 }
 
 #endif

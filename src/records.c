@@ -300,7 +300,7 @@ static void text_put(struct text *t)
 	if (t->program)
 		unpublish(maps.programs, t->s);
 	for (i = 0; i < STRING_PARTS(t->size); i++) {
-		key = STRING_KEY(t->number, i);
+		key = string_key(t->number, i);
 		unpublish(maps.strings, &key);
 	}
 	pool_del(&texts, &t->by_text);
@@ -316,7 +316,7 @@ static bool text_publish(const struct text *t)
 
 	for (i = 0; i < STRING_PARTS(t->size); i++) {
 		n = t->size - i * STRING_PART;
-		key = STRING_KEY(t->number, i);
+		key = string_key(t->number, i);
 		part = (struct string_part){};
 		memcpy(part.s, t->s + i * STRING_PART,
 		       n < STRING_PART ? n : STRING_PART);
@@ -354,7 +354,7 @@ static bool read_name(int strings, __u64 n, char name[DNS_NAME])
 	__u64 key;
 
 	for (i = 0; i < STRING_PARTS(DNS_NAME); i++) {
-		key = STRING_KEY(n, i);
+		key = string_key(n, i);
 		if (bpf_map_lookup_elem(strings, &key, &part))
 			return false;
 		len = strnlen(part.s, STRING_PART);
@@ -375,7 +375,7 @@ static bool read_program(int strings, __u64 n, struct program *program)
 	__u64 key;
 
 	for (i = 0; i < STRING_PARTS(sizeof(*program)); i++) {
-		key = STRING_KEY(n, i);
+		key = string_key(n, i);
 		if (bpf_map_lookup_elem(strings, &key, &parts[i]))
 			return false;
 	}
@@ -802,7 +802,8 @@ static void load_record(__u32 place)
 	key.kind = r.kind;
 	enter(e, &key, name, domain_bits(conf, name->s));
 	e->program = program;
-	e->order = last = r.order;
+	e->order = r.order;
+	last = r.order;
 	own(e);
 	if (e->next != r.next && !write_record(e))
 		die("map records: %s", strerror(errno));
@@ -839,7 +840,7 @@ static bool in_use(__u64 n)
 static void each_string(void *ctx, const void *key, const void *value)
 {
 	(void)value;
-	if (!in_use(STRING_NUMBER(*(const __u64 *)key)))
+	if (!in_use(string_number(*(const __u64 *)key)))
 		left_add(ctx, key);
 }
 

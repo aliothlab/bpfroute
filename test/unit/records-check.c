@@ -37,6 +37,7 @@ static struct {
 	[NUMBERED] = { .key = sizeof(__u32), .value = sizeof(__u64) },
 	[FLUSHES] = { .key = sizeof(__u32), .value = sizeof(__u32) },
 };
+
 static __u32 places, flushes;
 static bool refuse;
 
@@ -632,7 +633,7 @@ static bool strings_agree(void)
 			seen[n++] = numbers[k];
 			programs += k;
 			for (j = 0; j < (k ? 2 : 7); j++, parts++) {
-				key = STRING_KEY(numbers[k], j);
+				key = string_key(numbers[k], j);
 				part = find(STRINGS, &key);
 				if (!part)
 					return false;

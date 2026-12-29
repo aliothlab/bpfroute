@@ -233,7 +233,7 @@ static void add_proc(const char *v, __u64 bit)
 	proc->bits = bit;
 }
 
-_Static_assert(WORD_MAX <= UNIT_NAME, "a word fits the name of a unit");
+static_assert(WORD_MAX <= UNIT_NAME, "a word fits the name of a unit");
 
 static bool unit_name(const char *v)
 {
