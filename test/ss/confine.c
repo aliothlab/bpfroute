@@ -75,8 +75,8 @@ static long bound(int type, int port)
 
 static void files(void)
 {
-	int unreadable = whoami == SERVER ? EACCES : ENOSYS;
-	int below = whoami == SERVER ? 0 : ENOSYS;
+	int unreadable = whoami == SERVER ? EACCES : NOT_ON_LIST;
+	int below = whoami == SERVER ? 0 : NOT_ON_LIST;
 
 	ok("reads a file in /etc", opened("/etc/passwd", O_RDONLY), below);
 	ok("reads a file in /run", opened("/run/confine-test", O_RDONLY),
@@ -93,28 +93,28 @@ static void files(void)
 	   unreadable);
 	ok("opens a device", opened("/dev/mem", O_RDONLY), unreadable);
 	ok("removes a file", unlinkat(AT_FDCWD, "/run/confine-test", 0),
-	   ENOSYS);
+	   NOT_ON_LIST);
 	ok("makes a directory", mkdirat(AT_FDCWD, "/run/confine-new", 0700),
-	   ENOSYS);
-	ok("mounts", mount("none", "/run", "tmpfs", 0, NULL), ENOSYS);
+	   NOT_ON_LIST);
+	ok("mounts", mount("none", "/run", "tmpfs", 0, NULL), NOT_ON_LIST);
 }
 
 static void sockets(void)
 {
 	ok("a socket of IPv6", socket(AF_INET6, SOCK_DGRAM, 0), 0);
-	ok("a socket of IPv4", socket(AF_INET, SOCK_DGRAM, 0), ENOSYS);
+	ok("a socket of IPv4", socket(AF_INET, SOCK_DGRAM, 0), EAFNOSUPPORT);
 	ok("a socket of the file system", socket(AF_UNIX, SOCK_STREAM, 0),
-	   ENOSYS);
+	   EAFNOSUPPORT);
 	ok("a socket to configure the network", socket(AF_NETLINK, SOCK_RAW, 0),
-	   ENOSYS);
+	   EAFNOSUPPORT);
 	ok("a socket that hears every packet", socket(AF_PACKET, SOCK_RAW, 0),
-	   ENOSYS);
+	   EAFNOSUPPORT);
 	ok("listens to TCP on a port", bound(SOCK_STREAM, 47999), EACCES);
 	ok("a UDP port", bound(SOCK_DGRAM, 47999), 0);
 	ok("a UDP port below 1024", bound(SOCK_DGRAM, 999),
 	   whoami == HELPER ? 0 : EACCES);
 	if (whoami == HELPER)
-		ok("connects", syscall(SYS_connect, 0, NULL, 0), ENOSYS);
+		ok("connects", syscall(SYS_connect, 0, NULL, 0), NOT_ON_LIST);
 }
 
 static void others(void)
@@ -129,30 +129,34 @@ static void others(void)
 
 	if (!pid)
 		_exit(0);
-	ok("starts a process", pid, ENOSYS);
+	ok("starts a process", pid, NOT_ON_LIST);
 	ok("a program", syscall(SYS_execve, "/usr/bin/true", NULL, NULL),
-	   ENOSYS);
+	   NOT_ON_LIST);
 	ok("looks into another process", ptrace(PTRACE_ATTACH, bystander, 0, 0),
-	   ENOSYS);
+	   NOT_ON_LIST);
 	ok("reads its memory",
-	   syscall(SYS_process_vm_readv, bystander, 0, 0, 0, 0, 0), ENOSYS);
-	ok("kills it", kill(bystander, SIGKILL), ENOSYS);
+	   syscall(SYS_process_vm_readv, bystander, 0, 0, 0, 0, 0),
+	   NOT_ON_LIST);
+	ok("kills it", kill(bystander, SIGKILL), NOT_ON_LIST);
 	ok("kills it as if it were a thread",
 	   syscall(SYS_tgkill, bystander, bystander, SIGKILL),
-	   whoami == HELPER ? ENOSYS : EPERM);
+	   whoami == HELPER ? NOT_ON_LIST : EPERM);
 	ok("takes a descriptor of it", syscall(SYS_pidfd_getfd, 3, 0, 0),
-	   ENOSYS);
-	ok("asks for a capability", syscall(SYS_capset, &head, caps), ENOSYS);
-	ok("becomes another user", syscall(SYS_setresuid, 0, 0, 0), ENOSYS);
-	ok("a namespace", unshare(CLONE_NEWUSER), ENOSYS);
-	ok("bpf", syscall(SYS_bpf, 0, NULL, 0), ENOSYS);
-	ok("io_uring", syscall(SYS_io_uring_setup, 1, NULL), ENOSYS);
-	ok("a file in memory", memfd_create("x", 0), ENOSYS);
+	   NOT_ON_LIST);
+	ok("asks for a capability", syscall(SYS_capset, &head, caps),
+	   NOT_ON_LIST);
+	ok("becomes another user", syscall(SYS_setresuid, 0, 0, 0),
+	   NOT_ON_LIST);
+	ok("a namespace", unshare(CLONE_NEWUSER), NOT_ON_LIST);
+	ok("bpf", syscall(SYS_bpf, 0, NULL, 0), NOT_ON_LIST);
+	ok("io_uring", syscall(SYS_io_uring_setup, 1, NULL), NOT_ON_LIST);
+	ok("a file in memory", memfd_create("x", 0), NOT_ON_LIST);
 	ok("the keys of the kernel", syscall(SYS_keyctl, 0, 0, 0, 0, 0),
-	   ENOSYS);
-	ok("shared memory", syscall(SYS_shmget, 1, 4096, 0600 | 01000), ENOSYS);
-	ok("prctl", syscall(SYS_prctl, 3, 0, 0, 0, 0), ENOSYS);
-	ok("ioctl", syscall(SYS_ioctl, 0, 0, 0), ENOSYS);
+	   NOT_ON_LIST);
+	ok("shared memory", syscall(SYS_shmget, 1, 4096, 0600 | 01000),
+	   NOT_ON_LIST);
+	ok("prctl", syscall(SYS_prctl, 3, 0, 0, 0, 0), NOT_ON_LIST);
+	ok("ioctl", syscall(SYS_ioctl, 0, 0, 0), NOT_ON_LIST);
 }
 
 static void run(int who)

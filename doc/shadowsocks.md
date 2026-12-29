@@ -65,7 +65,7 @@ DNS 被劫持时，对方能让代理断线，也看得见有人在连哪个域�
 | | 服务端 | 客户端 | 客户端的辅助进程 |
 | --- | --- | --- | --- |
 | 特权 | 没有 | 没有 | `CAP_NET_RAW` `CAP_NET_BIND_SERVICE` |
-| 系统调用（seccomp），别的都是 `ENOSYS` | 收发、epoll、内存这些约四十个，和读文件的 | 同左，没有读文件的 | 七个和 `socket()` |
+| 系统调用（seccomp），别的都是 `ENOSYS`，IPv6 以外的 `socket()` 是 `EAFNOSUPPORT` | 收发、epoll、内存这些约四十个，和读文件的 | 同左，没有读文件的 | 七个和 `socket()` |
 | 套接字的种类 | 只有 `AF_INET6` | 只有 `AF_INET6` | 只有 `AF_INET6` |
 | 文件（Landlock） | 只能读 `/etc`、`/run` 下面的，为了 `resolv.conf` | 没有 | 没有 |
 | 再监听 TCP、向别的进程发信号、连接抽象的 Unix 套接字（Landlock） | 不能 | 不能 | 不能 |

@@ -48,12 +48,10 @@ static const int helper_calls[] = { SYS_read,	   SYS_write,	   SYS_sendmsg,
 				    SYS_bind,	   SYS_setsockopt, SYS_close,
 				    SYS_exit_group };
 
-/* Another call fails as in a kernel that does not have it: libraries are
- * prepared for that. Sockets are those of IPv6, which take IPv4 too.
- */
+/* Sockets are those of IPv6, which take IPv4 too. */
 static void filter_calls(const int *call, size_t n)
 {
-	struct sock_filter f[ARRAY_SIZE(calls) + 9] = {
+	struct sock_filter f[ARRAY_SIZE(calls) + 10] = {
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, arch)),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ARCH, 1, 0),
@@ -62,11 +60,12 @@ static void filter_calls(const int *call, size_t n)
 			 offsetof(struct seccomp_data, nr)),
 	};
 	const struct sock_filter end[] = {
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 2),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | NOT_ON_LIST),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			 offsetof(struct seccomp_data, args)),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 1, 0),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EAFNOSUPPORT),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 	};
 	struct sock_fprog prog = { 4 + n + ARRAY_SIZE(end), f };
