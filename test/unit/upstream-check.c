@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* upstream-check: which message is the answer to a question, which resolvers have
- * a cache of their own, and which one is asked when others do not answer.
+/* upstream-check: matching of responses to queries, detection of resolvers that
+ * cache, and selection of a resolver when others do not respond.
  */
 #include "../../src/upstream.c"
 #include "../../src/lib/compiler.h"
@@ -26,7 +26,7 @@ static size_t bytes(size_t at, const void *data, size_t n)
 	return at + n;
 }
 
-/* a query with one question for the name of labels that were put at 12 */
+/* finish a query with one question, whose labels were written at offset 12 */
 static size_t ends(size_t at)
 {
 	static const __u8 tail[] = { 0, 0, 1, 0, 1 };
@@ -98,7 +98,7 @@ static void test_own_caches(void)
 	}
 }
 
-/* no program is attached that would need to know */
+/* stub, no BPF program is attached */
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
 	(void)fd;
@@ -108,7 +108,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 	return 0;
 }
 
-/* A resolver of outbound 0, on a port of its own. */
+/* A resolver of outbound 0 on its own port. */
 static int resolver_at(int at, int type)
 {
 	struct sockaddr_in a = { .sin_family = AF_INET,
@@ -158,7 +158,7 @@ static bool ask(struct question *q, char letter)
 	return upstream_ask(q, 0, m, n, n);
 }
 
-/* what this resolver was asked, sent back as an answer */
+/* return each query received by this resolver as a response */
 static int answer_all(int fd)
 {
 	struct sockaddr_in from;

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* message-check: what is read in a DNS message; then random bytes, which must do
- * no harm.
- */
+/* message-check: parsing of DNS messages, including random bytes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +33,7 @@ static size_t label(size_t at, char c, int n)
 	return at + n;
 }
 
-/* a query with one question for the name of labels that were put at 12 */
+/* finish a query with one question, whose labels were written at offset 12 */
 static size_t ends(size_t at)
 {
 	static const __u8 tail[] = { 0, 0, 1, 0, 1 };
@@ -212,7 +210,7 @@ static void test_noise(void)
 		for (i = random() % 6; i; i--)
 			m[random() % n] = random();
 		len = random() % 2 ? n : (size_t)(random() % (n + 1));
-		/* a block of just this size, so that a byte too far shows */
+		/* exact size, to detect reads out of bounds */
 		exact = malloc(len ? len : 1);
 		if (!exact)
 			abort();

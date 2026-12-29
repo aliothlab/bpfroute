@@ -10,8 +10,8 @@
 #include "../../src/hosts.h"
 #include "../../src/lib/log.h"
 
-/* In place of the one of libc: the users of the children may not be there
- * where this is built.
+/* Replaces the libc function: the users of the child processes may not exist on
+ * the build machine.
  */
 struct passwd *getpwnam(const char *name)
 {
@@ -25,15 +25,15 @@ struct passwd *getpwnam(const char *name)
 	return pw.pw_uid || !strcmp(name, "root") ? &pw : NULL;
 }
 
-/* In place of /etc/hosts, of which nobody knows what is in it here. */
+/* Replaces the lookup in /etc/hosts, whose contents are unknown here. */
 bool hosts_find(const char *path, const char *name, struct ip *ip)
 {
 	return !strcmp(path, HOSTS_PATH) && !strcmp(name, "vps-main") &&
 	       ip_parse("2001:db8::7", ip);
 }
 
-/* The rule for a connection to a port of an address that these names were asked
- * for, the last one last.
+/* The rule for a connection to an address and port, after these names were
+ * resolved to the address in the given order.
  */
 static const char *rule_of(const struct conf *c, char *names, int port)
 {
@@ -63,7 +63,9 @@ int main(int argc, char **argv)
 	if (argc < 2)
 		return 2;
 	log_init("bpfroute", false, LOG_WARNING);
-	/* as the daemon asks before it reads the file, whatever is wrong with it */
+	/* the daemon reads these before parsing the file, regardless of errors
+	 * in it
+	 */
 	printf("ahead %d %d\n", conf_log_level(argv[1]),
 	       conf_not_ready_reject(argv[1]));
 	conf_read(argv[1], &c);

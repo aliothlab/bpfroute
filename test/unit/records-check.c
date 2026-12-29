@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* records-check: who asked for what, against tables of this program's own in
- * place of the kernel's. It runs without privileges.
+/* records-check: records of DNS queries, using tables in memory in place of the
+ * BPF maps. Runs without privileges.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -16,7 +16,7 @@
 #include "../../src/publish.h"
 
 #define PLACES 512
-/* what a table of the kernel's has at most here */
+/* maximum number of entries in a table */
 #define ENTRIES (PLACES * 9)
 #define KEY 72
 #define VALUE 64
@@ -42,7 +42,7 @@ static struct {
 static __u32 places, flushes;
 static bool refuse;
 
-/* how many writes are left until the daemon is killed, if at all */
+/* number of writes before the daemon is killed, -1 for never */
 static int left = -1;
 static jmp_buf killed;
 
@@ -159,7 +159,7 @@ static int fake_update(int fd, const void *key, const void *value, __u64 flags)
 	return 0;
 }
 
-/* What a process has goes with it. */
+/* Memory owned by the process, freed when it is killed. */
 static void *memory[4096];
 
 static void **place_in_memory(const void *p)
@@ -236,7 +236,9 @@ bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 	return true;
 }
 
-/* The configuration under test: the length of a name says what it meets. */
+/* The configuration under test: the length of a name determines the conditions
+ * it matches.
+ */
 static __u64 meets[DNS_NAME];
 
 __u64 domain_bits(const struct conf *c, const char *name)
@@ -257,7 +259,7 @@ static void configure(__u64 factor, __u64 must)
 static const struct record_maps fds = { DOMAINS,  RECORDS,  STRINGS,
 					PROGRAMS, NUMBERED, FLUSHES };
 
-/* The daemon starts, with a configuration of its own. */
+/* Start the daemon with a new configuration. */
 static void start(void)
 {
 	size_t i;
@@ -310,7 +312,7 @@ static bool answer(const struct dns_query_src *q, __u32 addr, const char *name)
 	return records_put(q, &ip, name, other);
 }
 
-/* It is a conflict, and with this name. */
+/* Whether there is a conflict with this name. */
 static bool conflicts(const struct dns_query_src *q, __u32 addr,
 		      const char *name, const char *with)
 {
@@ -333,7 +335,7 @@ static struct domain_key key_by(int kind, const struct dns_query_src *q,
 	return key;
 }
 
-/* what the programs find, -1 for nothing */
+/* the bits found by the BPF programs, -1 for none */
 static long long bits_of(int kind, const struct dns_query_src *q, __u32 addr)
 {
 	struct domain_key key = key_by(kind, q, addr);
@@ -376,7 +378,9 @@ static void who_asked(void)
 	      BY(PROCESS, &none, 1) == 4 && BY(PROGRAM, &none, 1) == -1);
 }
 
-/* One asks for ever more; who asked for less than its share loses nothing. */
+/* A client that makes ever more queries must not evict entries of clients below
+ * their share.
+ */
 static void fair(void)
 {
 	struct dns_query_src few = process(1, 10, "few"),
@@ -415,7 +419,9 @@ static void fair(void)
 	check("no more than has to", names_kept() == places);
 }
 
-/* Somebody with any number of names against everybody else. */
+/* LAN devices with any number of names must not evict entries of local
+ * programs.
+ */
 static void sides(void)
 {
 	struct dns_query_src here = process(1, 10, "here"), another;
@@ -490,13 +496,14 @@ static void flushed_all(void)
 		      !tables[PROGRAMS].n);
 }
 
-/* a bit for every length that a name has here */
+/* a bit for each length of a name used here */
 static __u32 bit_of(size_t length)
 {
 	return 1u << (length < 10 ? length : 9 + length / 10);
 }
 
-/* The names with must that a program would find from this entry on, by length. */
+/* Lengths of the names with must that a BPF program finds from this entry on.
+ */
 static __u32 must_names(const struct domain_key *key)
 {
 	const struct known_domain *known = find(DOMAINS, key);
@@ -512,7 +519,7 @@ static __u32 must_names(const struct domain_key *key)
 	return seen;
 }
 
-/* Who is pushed out counts no longer, whoever stays does. */
+/* Evicted entries no longer count, the remaining ones do. */
 static void pushed_out(void)
 {
 	static const char must1[] = "x", must2[] = "xy", plain[] = "xyzw";
@@ -563,8 +570,8 @@ static void pushed_out(void)
 	      BY(PROCESS, &a, 1) == 1);
 }
 
-/* The plain way to say it: what was asked, one after the other. The names are of
- * one to three parts.
+/* Reference model: a list of all queries in order. Names have one to three
+ * labels.
  */
 #define ASKS_MAX 4096
 #define ADDRESSES 2
@@ -583,7 +590,7 @@ struct model {
 	struct ask asks[ASKS_MAX];
 };
 
-/* whether to the programs these two are of the same */
+/* whether the BPF programs treat both as the same source */
 static bool same_who(const struct ask *a, const struct ask *b)
 {
 	return a->kind == b->kind && a->addr == b->addr &&
@@ -611,7 +618,7 @@ static void model_ask(struct model *m, int kind, const struct dns_query_src *q,
 	m->asks[m->n++] = ask;
 }
 
-/* Every record has its strings, and no other string is there. */
+/* Every record has its strings, and there are no others. */
 static bool strings_agree(void)
 {
 	static __u64 seen[2 * PLACES];
@@ -647,7 +654,7 @@ static bool strings_agree(void)
 	return parts == tables[STRINGS].n && programs == tables[PROGRAMS].n;
 }
 
-/* Whether the tables are what follows from the asks, and nothing besides. */
+/* Whether the tables contain exactly what follows from the queries. */
 static bool agrees(const struct model *m)
 {
 	const struct known_domain *known;
@@ -697,7 +704,7 @@ static bool agrees(const struct model *m)
 	return keys == tables[DOMAINS].n;
 }
 
-/* Another configuration: which names meet what, and which of it stays. */
+/* Reload with a configuration in which the names match other conditions. */
 static void reconfigure(void)
 {
 	int i;
@@ -707,7 +714,7 @@ static void reconfigure(void)
 	given.must = random() & random() & 0xff;
 }
 
-/* It may be killed while it starts, any number of times. */
+/* The daemon may be killed repeatedly during startup. */
 static void restart(void)
 {
 	setjmp(killed);

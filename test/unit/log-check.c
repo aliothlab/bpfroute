@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* log-check: what reaches stderr, in the journal and elsewhere. */
+/* log-check: output on stderr, connected to the journal and to anything else.
+ */
 #include <time.h>
 #include <stdio.h>
 
@@ -226,7 +227,7 @@ static void __printf(1, 2) library(const char *fmt, ...)
 	va_end(ap);
 }
 
-/* What a peer has put into a name. */
+/* Names received from a peer. */
 static void foreign(void)
 {
 	static const int lengths[] = { 1023, 1024, 5000 };

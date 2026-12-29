@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* answers-check: which addresses are worth a record, and what the monitor hears
- * of an answer.
+/* answers-check: which addresses are recorded, and what is reported to the
+ * monitor.
  */
 #include "../../src/answers.c"
 #include "../../src/conf.h"
@@ -57,7 +57,8 @@ static void test_worth(void)
 	}
 }
 
-/* what the monitor hears of n addresses that begin with the one at from */
+/* the note sent to the monitor for n consecutive addresses starting with from
+ */
 static struct dns_note note_told(int n, int from)
 {
 	struct answer a = { .n = n, .name = "www.example.com" };

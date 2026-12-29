@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* prog: every program goes through the verifier, then BPF_PROG_TEST_RUN gives
- * the ones that judge a packet by itself one packet after another. Output is
- * KTAP; the names in brackets are those of doc/test-plan.md.
+/* prog: load all programs through the verifier, then run the packet programs
+ * with BPF_PROG_TEST_RUN. The output is KTAP, the names in brackets refer to
+ * doc/test-plan.md.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -61,7 +61,7 @@
 #define CGROUP "/sys/fs/cgroup"
 #define REDIRECT TCX_REDIRECT
 
-/* the conditions of the rules below, one bit each */
+/* conditions of the rules below, one bit each */
 enum {
 	B_TCP = 1 << 0,
 	B_UDP = 1 << 1,
@@ -161,7 +161,7 @@ static void put(struct bpf_map *map, const void *key, const void *value)
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
 }
 
-/* for the tables that are the daemon's */
+/* for maps written by the daemon */
 #define put_data(map, key, ...)                                   \
 	do {                                                      \
 		if (!publish(bpf_map__fd(map), key, __VA_ARGS__)) \
@@ -190,19 +190,19 @@ struct pkt {
 	__u16 size;
 	const __u8 *smac;
 	const __u8 *dmac;
-	/* IPv4: words of options; both: offset in 8 bytes, more to come, ID */
+	/* IPv4: words of options. Both: offset in units of 8 bytes, MF, ID */
 	__u8 options;
 	__u16 frag;
 	bool more;
 	bool fragment;
 	__u32 id;
-	/* the IPv6 headers before the fragment header and after it */
+	/* IPv6 headers before and after the fragment header */
 	const __u8 *before;
 	const __u8 *after;
 	__u16 tag;
 	int cut;
-	/* what it carries, instead of size letters; of the first fragment of a
-	 * datagram, how much the whole one carries
+	/* payload, instead of size letters. whole is the payload size of the
+	 * complete datagram, for its first fragment.
 	 */
 	const __u8 *data;
 	__u16 whole;
@@ -420,7 +420,7 @@ static struct result from_lan(const struct pkt *p)
 	return run(skel->progs.lan_ingress, p, lan);
 }
 
-/* the checksums of what came back */
+/* verify the checksums of the returned packet */
 static bool sums_hold(const struct result *r, struct ip *s, struct ip *d)
 {
 	const __u8 *l3 = r->f + ETH_HLEN;
@@ -501,7 +501,7 @@ static void forget_flows(void)
 	empty(skel->maps.frag_verdicts);
 }
 
-/* ---- the policy that all of this runs under */
+/* ---- policy used by all tests */
 
 static void rule(struct rule *r, __u64 match, __u8 out)
 {
@@ -580,7 +580,7 @@ static void lan_answered(const __u8 *mac, const char *dst, __u64 bits)
 	answered(&key, bits);
 }
 
-/* The number of a program is that of its place in this list. */
+/* The ID of a program is its position in this list. */
 static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 			     __u64 bits)
 {
@@ -600,8 +600,7 @@ static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 	answered(&key, bits);
 }
 
-/* What /proc has is in hundredths of a second, so that several ids are possible
- * for one process.
+/* /proc has a resolution of 10 ms, so a process may have several possible IDs.
  */
 static void process_answered(const char *dst, __u64 bits)
 {
@@ -740,7 +739,7 @@ static int route_to(const char *dst, __u16 port, __u64 bits, bool stun)
 	return opts.retval;
 }
 
-/* What becomes of a connection of this process, by its cgroup's programs. */
+/* Connect from this process, through the programs of its cgroup. */
 static int connects_to(const char *dst)
 {
 	struct ip to = ip(dst);
@@ -757,7 +756,7 @@ static int connects_to(const char *dst)
 	memcpy(&a6.sin6_addr, &to, sizeof(to));
 	if (fd < 0)
 		die("socket: %s", strerror(errno));
-	/* The program decides before the kernel looks for a route. */
+	/* the program decides before the route lookup */
 	(void)connect(fd, v4 ? (void *)&a4 : (void *)&a6,
 		      v4 ? sizeof(a4) : sizeof(a6));
 	if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.sock_info), &fd, &info))
@@ -766,7 +765,9 @@ static int connects_to(const char *dst)
 	return info.out;
 }
 
-/* Two domains with the same address: each source by what it was told last. */
+/* Two domains with the same address: each client matches the name it resolved
+ * last.
+ */
 static void test_who_asked(void)
 {
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
@@ -1639,9 +1640,9 @@ static void test_headers(void)
 	check(r.verdict == TCX_DROP, "802.1ad: %d", r.verdict);
 }
 
-/* ---- the first datagram of a flow is STUN */
+/* ---- STUN in the first datagram of a flow */
 
-/* what follows the type and the length, two bytes each */
+/* follows the type and the length */
 #define COOKIE "\x21\x12\xa4\x42"
 #define ID "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c"
 
@@ -1674,8 +1675,8 @@ static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 	return r;
 }
 
-/* Whether the flow to CN addresses that this packet begins is taken for one that
- * begins with STUN, which is refused, or for any other, which goes directly.
+/* Whether this packet to a CN address starts a flow that is classified as STUN,
+ * which is rejected, or any other flow, which is sent direct.
  */
 static void taken_for(bool stun, struct result r, const char *side,
 		      const char *what)
@@ -2018,7 +2019,7 @@ static void test_uplinks(void)
 	skel->bss->cfg.mark_tproxy = MARK_TPROXY;
 }
 
-/* DIRECT has an interface for itself, as the daemon says it: this one, or none */
+/* Set the interface of the outbound direct as the daemon does, 0 for none. */
 static void leaves_by(__u32 ifindex)
 {
 	struct outbound o = { .gen = 1, .mark = MARK_EXIT };
@@ -2039,7 +2040,7 @@ static void leaves_by_any(void)
 	set_gen(DIRECT, 0, 1);
 }
 
-/* syn: from another address of this host */
+/* syn is sent from another address of this host */
 static void leaves_by_address(const struct side *s, const struct pkt *syn)
 {
 	const char *addr = s == sides ? "10.2.0.2" : "2a07:b944::2:2";
@@ -2229,7 +2230,7 @@ static void test_kept_blocked(void)
 	check(r.verdict == 1, "within this host: %d", r.verdict);
 }
 
-/* ---- the lookup of the proxies' sockets */
+/* ---- socket lookup for proxies */
 
 static int listener(int type, __u16 port, __u64 *cookie)
 {
@@ -2248,8 +2249,8 @@ static int listener(int type, __u16 port, __u64 *cookie)
 	return fd;
 }
 
-/* BPF_PROG_TEST_RUN takes no interface for a lookup: this is what comes in from
- * the internet.
+/* BPF_PROG_TEST_RUN does not support setting the ingress interface of a lookup,
+ * so this only covers packets from the uplink.
  */
 static int look(__u8 proto, const char *src, __u16 sport, const char *dst,
 		__u16 dport, __u64 *cookie)
@@ -2294,8 +2295,8 @@ static struct sockaddr_in6 name_of(const char *addr, __u16 port, socklen_t *len)
 	return a;
 }
 
-/* Sends what p says from this host with the proxy's mark, or as a LAN host, and
- * tells which of the sockets got it; -1 when none did.
+/* Send p from this host with the mark of the proxy, or as a LAN device. Returns
+ * the index of the socket that received it, or -1.
  */
 static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 {
@@ -2324,7 +2325,7 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 		if (setsockopt(fd, SOL_SOCKET, SO_MARK, &on, sizeof(on)) ||
 		    bind(fd, (struct sockaddr *)&from, len))
 			die("%s:%u: %s", p->src, p->sport, strerror(errno));
-		/* Nobody has to answer. */
+		/* a response is not required */
 		(void)connect(fd, (struct sockaddr *)&to, len);
 		if (p->proto == 17)
 			send(fd, "q", 1, 0);
@@ -2496,7 +2497,7 @@ static void test_delivered(void)
 	close(ns);
 }
 
-/* ---- packets nobody meant, and policy that changes under them */
+/* ---- malformed packets and concurrent policy changes */
 
 static __u32 seed = 1;
 
@@ -2614,9 +2615,9 @@ static void test_races(void)
 	forget_domains();
 }
 
-/* Two LAN hosts are refused on the same CPU, and the one's packet comes while
- * the other's is being answered. An answer that quotes somebody else's packet
- * would hand it to a stranger.
+/* Two LAN devices are rejected on the same CPU, and the packet of one arrives
+ * while the response to the other is being built. Quoting the wrong packet
+ * would disclose it to the other device.
  */
 #define INTRUDER_PRIO 10
 
@@ -2689,11 +2690,11 @@ static void test_interrupted(void)
 	forget_flows();
 }
 
-/* ---- what is counted */
+/* ---- counters */
 
 static __u64 before[STAT_MAX];
 
-/* Since the last call only this counter went up, by so many. */
+/* Check that since the last call only this counter increased, by n. */
 static void raised(const char *what, __u32 which, __u64 n)
 {
 	int fd = bpf_map__fd(skel->maps.stats);
@@ -2830,13 +2831,13 @@ static void test_counted(void)
 	ring_buffer__free(ring);
 }
 
-/* ---- the tables */
+/* ---- maps */
 
 static struct race_bpf *race;
 
 static int nraces;
 
-/* The packet says which of the threads it is. */
+/* The packet contains the index of the thread. */
 static void *run_race(void *prog)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -2863,7 +2864,7 @@ static void load_race(void)
 		die("race: %s", strerror(errno));
 }
 
-/* n threads run these programs, one after the other, for so many seconds */
+/* run these programs in turn on n threads for secs seconds */
 static void run_races(struct bpf_program *const progs[], int nprogs, int n,
 		      int secs)
 {
@@ -2903,7 +2904,7 @@ static void test_replaced(void)
 
 #define KEYS 64
 
-/* One key is always there while others come and go around it. */
+/* One key always exists while others are added and removed around it. */
 static void *write_tables(void *unused)
 {
 	int fd = bpf_map__fd(race->maps.published_words);
@@ -2946,7 +2947,7 @@ static void test_published_reads(void)
 	race_bpf__destroy(race);
 }
 
-/* what the kernel says a table takes, but for its buckets */
+/* memory usage reported by the kernel, without the buckets */
 static long map_memlock(const struct bpf_map *map)
 {
 	char path[64], line[128];
@@ -2963,7 +2964,7 @@ static long map_memlock(const struct bpf_map *map)
 	return bytes;
 }
 
-/* some of the steps, by one, once */
+/* run some of the steps once, on a single thread */
 static void grow_once(__u32 first, __u32 last)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -2977,8 +2978,8 @@ static void grow_once(__u32 first, __u32 last)
 		check(false, "growing: %s", strerror(errno));
 }
 
-/* Every thread puts in and takes out its own share of the table, again and again,
- * while the kernel gives it more and fewer buckets.
+/* Every thread repeatedly adds and removes its own share of the entries, while
+ * the kernel grows and shrinks the table.
  */
 static void test_grown(void)
 {
@@ -3000,7 +3001,7 @@ static void test_grown(void)
 	      race->bss->nlost);
 	check(!race->bss->nforeign, "%llu entries were somebody else's",
 	      race->bss->nforeign);
-	/* what a CPU has at hand is made up for by a thread there */
+	/* a kernel thread refills the per-CPU cache of the allocator */
 	check(race->bss->nrefused < race->bss->ngrown / 100 ||
 		      !access("/sys/kernel/realtime", F_OK),
 	      "%llu entries were refused", race->bss->nrefused);
@@ -3071,8 +3072,8 @@ static void test_filled(void)
 	forget_flows();
 }
 
-/* A program that is told of a full table every 10 ms, and a daemon that stands
- * still: one entry of the ring is 16 bytes.
+/* The program reports a full table every 10 ms while the daemon does not read.
+ * A ring buffer entry takes 16 bytes.
  */
 static void test_woken(void)
 {
@@ -3124,7 +3125,8 @@ static bool take_out(__u32 table, const void *key, size_t size, __u64 state)
 	return opts.retval;
 }
 
-/* As many as may be asked for in one go, every other of use since. */
+/* The maximum number of entries in one call, half of them used in the meantime.
+ */
 static void expired_at_once(void)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -3206,8 +3208,7 @@ static void test_expired(void)
 	expired_at_once();
 }
 
-/* The kernel is asked about a LAN host's connection, seen in this state: the
- * neighbour that it says to ask.
+/* Query the state of a LAN device's connection. Returns the neighbour to probe.
  */
 static struct neighbour hushed(const struct pkt *p, __u64 state)
 {
@@ -3269,8 +3270,9 @@ static void hushed_at_once(void)
 	forget_flows();
 }
 
-/* 10 is there, 11 may be, 12 is not, 13 is not known, the address of 14 is
- * another device's, 192.168.60.1 is behind 11 and 192.168.61.1 behind 12
+/* Neighbour states: 10 is reachable, 11 stale, 12 failed, 13 unknown, and the
+ * address of 14 belongs to another device. 192.168.60.1 is routed via 11,
+ * 192.168.61.1 via 12.
  */
 static void test_silenced(void)
 {
@@ -3411,8 +3413,8 @@ static void place(void)
 	close(fd);
 }
 
-/* Every function of the kernel that an object calls by name, a kfunc, is in this
- * section of its BTF. They may change with any release.
+/* Kernel functions called by name (kfuncs) are listed in this section of the
+ * BTF of an object. They have no stable API.
  */
 static void test_only_helpers(void)
 {

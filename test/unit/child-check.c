@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* child-check: which processes are started again, and when. The clock is this
- * program's own.
+/* child-check: which processes are restarted, and when. Uses a simulated clock.
  */
 #define _GNU_SOURCE
 #include <signal.h>
@@ -97,7 +96,7 @@ static void end(struct supervised *s)
 	nended++;
 }
 
-/* It has run for this long when it is killed. */
+/* Kill the process after it has run for this long. */
 static void die_after(struct supervised *s, int64_t ms)
 {
 	pid_t pid = s->child.pid;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* rule-check: random routes with blocks, &&, ||, parentheses and final. Where
- * each leads, whichever of the conditions hold, compared with reading it line
- * by line.
+/* rule-check: random routes with blocks, &&, ||, parentheses and final.
+ * Compares the outbound for every combination of conditions with a line-by-line
+ * evaluation.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include "../../src/parse.h"
 
-/* so that there are as many ways for them to hold as a __u64 has bits */
+/* limited so that a __u64 has a bit for every combination */
 #define CONDITIONS 6
 #define ROUNDS 3000
 #define OUTS 3
@@ -31,7 +31,9 @@ static void __printf(1, 2) put(const char *fmt, ...)
 		abort();
 }
 
-/* Conditions: where they hold, and how many rules they make at most. */
+/* Conditions: the combinations they match, and the maximum number of rules they
+ * expand to.
+ */
 struct expression {
 	__u64 holds;
 	int rules;
@@ -77,7 +79,9 @@ static struct expression expression(bool inside)
 	}
 }
 
-/* Writes a route and notes where it leads; false if it has too many rules. */
+/* Write a route and store its outbounds in leads. Returns false if it has too
+ * many rules.
+ */
 static bool random_route(int leads[1 << CONDITIONS])
 {
 	int statements = 1 + random() % 5, lines, rules = 3, out, truth, i;
@@ -87,7 +91,7 @@ static bool random_route(int leads[1 << CONDITIONS])
 	len = 0;
 	put("outbound {\n\tone {\n\t\ttype = direct\n\t\tdns = none\n\t}\n"
 	    "\ttwo {\n\t\ttype = direct\n\t\tdns = none\n\t}\n}\nroute {\n"
-	    /* so that both are used */
+	    /* use both outbounds */
 	    "\tdport(7) -> one\n\tdport(7) -> two\n");
 	while (statements--) {
 		put("\t");

@@ -1,7 +1,7 @@
 #!/bin/bash
-# conf.sh COMMAND...: the command accepts every conf/ok-*.conf, and refuses every
-# case of bad.conf with the message and the line that are written there. V=1
-# shows what it says of each.
+# conf.sh COMMAND...: check that COMMAND accepts every conf/ok-*.conf, and rejects
+# every case in bad.conf with the message and line given there. With V=1, print the
+# output for each.
 D=$(cd "$(dirname "$0")/conf" && pwd)
 T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
@@ -12,7 +12,7 @@ cp "$T/good" "$T/open"; chmod 640 "$T/open"
 printf '%s\n\n' $key > "$T/two-lines"; echo $key:$key > "$T/two-keys"; : > "$T/empty"
 echo ${key%8=}9= > "$T/more-bits"; echo AAECAwQFBgcICQoLDA0ODw== > "$T/short"
 
-# every bad.conf/N, and in bad.list: N PLAN NAME LINE MESSAGE
+# split bad.conf into bad/N, and list them in bad.list: N PLAN NAME LINE MESSAGE
 mkdir "$T/bad"
 awk -v T="$T" '
 function begin() { file = T "/bad/" ++n; line = 0; outbound = route = 0; want = "" }
@@ -68,7 +68,7 @@ done
 out=$("$@" "$T/many.conf" 2>&1)
 [ $? = 1 ] && grep -q "more than 64" <<<"$out" && ok=1 || ok=0
 judge "[CONF-01]" "65 conditions" $ok "$out"
-# or-by-line.conf says the same without || and without final in blocks
+# or-by-line.conf is equivalent, without || and without final in blocks
 rules() { "$@" | sed -nE 's/^((route|dns|joined) [^ ]+ -> [^ ]+).*/\1/p'; }
 want=$(rules "$@" "$D/or-by-line.conf") got=$(rules "$@" "$D/ok-or.conf")
 [ "$want" ] && [ "$got" = "$want" ] && ok=1 || ok=0
@@ -92,8 +92,8 @@ rest='outbound {
 route {
 	final -> direct
 }'
-# ahead LEVEL NOT-READY READ TEXT: what holds before the file is read; then it is
-# read and says the same, or it has a mistake
+# ahead LEVEL NOT-READY RESULT TEXT: the settings read before parsing the file, and
+# whether parsing gives the same ones or fails
 ahead() {
 	printf '%b\n%s\n' "$4" "$rest" > "$T/ahead.conf"
 	got=$("${check[@]}" "$T/ahead.conf" 2>/dev/null | grep -E '^(ahead|log-level) ')

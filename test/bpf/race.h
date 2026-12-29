@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-/* what is done to a table that grows, in this order */
+/* steps performed on a growing table, in this order */
 enum { PUT, FIND, TAKE };
 
 #define WORDS 14

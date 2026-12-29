@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* hosts-check: which address a file as hosts(5) has it gives to a name. */
+/* hosts-check: address lookup by name in files in hosts(5) format. */
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +21,7 @@ static void write_file(const char *text, size_t n)
 		abort();
 }
 
-/* want: NULL is not found */
+/* want is NULL if the name must not be found */
 static void check(const char *what, const char *text, const char *name,
 		  const char *want)
 {
@@ -77,7 +77,7 @@ int main(void)
 	      "192.0.2.1");
 	check("an empty file", "", "vps", NULL);
 
-	/* a line longer than any buffer, the name at its end */
+	/* a line longer than any buffer, with the name at the end */
 	line = malloc(1 << 20);
 	if (!line)
 		return 2;
@@ -94,7 +94,7 @@ int main(void)
 			"\n",	     "\r",  "#",   ".",	  "\377", "1", "",
 		};
 
-		/* an empty word stands for a byte of zero */
+		/* an empty word stands for a NUL byte */
 		for (n = 0; n < sizeof(noise) - 16 && random() % 40;) {
 			k = random() % ARRAY_SIZE(words);
 			strscpy(noise + n, words[k], sizeof(noise) - n);

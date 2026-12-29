@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* cache-check: what the relay's cache keeps, for how long, and what it gives
- * back; then random bytes, which must do no harm.
+/* cache-check: what the DNS cache stores, for how long, and what it returns.
+ * Also feeds it random bytes.
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -53,11 +53,11 @@ static size_t put_name(__u8 *m, size_t at, const char *name)
 struct question {
 	const char *name;
 	unsigned int type;
-	unsigned int edns; /* 0: none, else the size it takes */
-	unsigned int options; /* bytes of options */
+	unsigned int edns; /* maximum UDP size, 0 without EDNS */
+	unsigned int options; /* size of the options in bytes */
 };
 
-/* A query with the id 1, and where its question ends. */
+/* Build a query with ID 1 and store the end of its question in end. */
 static size_t query(__u8 *m, const struct question *what, size_t *end)
 {
 	size_t at = 12;
@@ -111,12 +111,12 @@ static size_t soa(__u8 *m, size_t at, __u32 ttl, __u32 minimum)
 struct sections {
 	unsigned int rcode;
 	int nan;
-	const __u32 *ttls; /* of the records in the first */
-	int soa_ttl; /* -1: no SOA in the second */
+	const __u32 *ttls; /* TTLs of the records in the first section */
+	int soa_ttl; /* -1: no SOA in the second section */
 	__u32 soa_min;
 };
 
-/* the answer to the query in q */
+/* response to the query in q */
 static size_t answer(__u8 *m, size_t end, const struct sections *s)
 {
 	static const __u8 ip[4] = { 192, 0, 2, 1 };
@@ -161,7 +161,7 @@ static size_t get(const struct asked *k, time_t now)
 	return cache_get(&k->key, q, now, got);
 }
 
-/* want: for how long it is kept */
+/* want is the expected lifetime in the cache */
 static void kept(const char *what, const struct sections *s, int want)
 {
 	struct asked k = ask(what, 1, 0);
@@ -262,7 +262,7 @@ static void test_times(void)
 		kept(cases[i].name, &cases[i].sections, cases[i].want);
 }
 
-/* Whether the n bytes of a are kept for k. */
+/* Whether the n-byte response is cached for k. */
 static bool keeps(const struct asked *k, size_t n)
 {
 	cache_put(&k->key, a, n, 1000);
@@ -291,7 +291,7 @@ static void test_damaged(void)
 	check("the same answer as it should be: kept", keeps(&k, n));
 }
 
-/* an answer larger than the asker takes is not given to it */
+/* responses larger than the client accepts are not returned */
 static void test_size(void)
 {
 	static __u32 many[40];
@@ -312,7 +312,7 @@ static void test_size(void)
 	      !keeps(&k, CACHE_ANSWER + 1));
 }
 
-/* room for four: the one not asked for longest goes */
+/* room for four entries, the least recently used one is evicted */
 static void test_room(void)
 {
 	struct asked k, first;

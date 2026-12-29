@@ -1,8 +1,7 @@
 #!/bin/bash
-# ifname.sh COMMAND...: what the command says of the names of interfaces. Each
-# line below is one good configuration with these names in it: lan, oifname, the
-# condition iifname() of a rule and of a block; then the message that it is
-# refused with, or nothing if it is accepted.
+# ifname.sh COMMAND...: test interface names in the configuration. Each line below
+# contains the names for lan, oifname and iifname() in a rule and a block, and the
+# expected error message, empty if they are valid.
 T=$(mktemp -d)
 trap 'rm -rf $T' EXIT
 bad=0
@@ -41,7 +40,7 @@ config() { # LAN OIFNAME IIFNAME
 	C
 }
 
-cases() { # [ID] COMMAND..., the lines on standard input
+cases() { # [ID] COMMAND..., reads the lines from standard input
 	local id=$1 pass=0 fail=0 lan oifname iifname want out rc
 
 	shift

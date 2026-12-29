@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* sweep-check: what is taken out of a table, how old it has to be, and who gives
- * way when there is no room, against a table of this program's own in place of
- * the kernel's. It runs without privileges.
+/* sweep-check: which entries are removed from a table, after what time, and
+ * which are evicted when it is full. Uses tables in memory in place of the BPF
+ * maps and runs without privileges.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ static struct {
 	bool gone;
 } rows[NOTED_MAX];
 static int nentries;
-/* the table that the entries stand in, all others are empty */
+/* the table that contains the entries, all others are empty */
 static __u32 filled;
 static int failed;
 
@@ -44,7 +44,7 @@ static int fake_close(int fd)
 	return 0;
 }
 
-/* this host's addresses: those that begin with LOCAL */
+/* addresses of this host start with LOCAL */
 static int fake_lookup(int fd, const void *key, void *value)
 {
 	(void)fd;
@@ -54,8 +54,8 @@ static int fake_lookup(int fd, const void *key, void *value)
 
 static __u32 asked;
 static bool reading;
-/* the entries that the kernel was asked to judge, and the neighbours it was made
- * to ask; those of an odd number are not worth it
+/* number of checks per entry and of probes per neighbour. Entries with an odd
+ * number do not need a probe.
  */
 static int judged[NOTED_MAX];
 static int neighbours[NOTED_MAX];
@@ -211,7 +211,7 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 	return i;
 }
 
-/* how many of these are left */
+/* number of remaining entries of this source */
 static int left_of(__u64 source)
 {
 	int i, n = 0;
@@ -314,8 +314,8 @@ static void test_silent(void)
 		      judged[0] == t[i].judged && neighbours[1] == t[i].judged);
 	}
 
-	/* 700 LAN hosts with three each; of every other one the kernel says
-	 * that it is not worth asking, two of three times
+	/* 700 LAN devices with three connections each. For every other
+	 * connection the kernel reports that no probe is needed.
 	 */
 	begin(NOTED_LAN_FLOWS);
 	for (k = 0; k < 2100; k++)
@@ -337,7 +337,7 @@ static void test_silent(void)
 	check("no more than the kernel can know of", once == 1024);
 }
 
-/* the newest of a source are the ones that stay */
+/* the most recent entries of a source are kept */
 static bool oldest_went(__u64 source)
 {
 	__u32 newest_gone = 0, oldest_left = -1, seen;

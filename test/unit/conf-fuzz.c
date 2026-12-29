@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* conf-fuzz DIR ROUNDS: the texts of DIR, changed at random: each is taken, or
- * refused with the line that is wrong.
+/* conf-fuzz DIR ROUNDS: mutate the files in DIR at random. Each result has to
+ * be accepted, or rejected with a line number.
  */
 #include <dirent.h>
 #include <stdio.h>
