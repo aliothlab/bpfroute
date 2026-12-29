@@ -121,7 +121,8 @@ impl Parts {
 		}
 		let mut whole = whole.filter(|w| w.packet.len() - w.header == offset)?;
 		whole.packet.extend_from_slice(p.get(at..end)?);
-		if whole.packet.len() > u16::MAX as usize {
+		// the length in the header of IPv6 is without that header
+		if whole.packet.len() > u16::MAX as usize + if whole.src.is_ipv4() { 0 } else { 40 } {
 			return None;
 		}
 		if !more {
@@ -487,6 +488,10 @@ mod tests {
 				assert_eq!(all.join(parts(&p, 8976, id)[0].clone()), None);
 			}
 			assert_eq!(all.0.len(), Parts::MOST);
+			// the largest that there is
+			let data = vec![7; if ends == V4 { 65_507 } else { 65_527 }];
+			let mut largest = parts(&datagram(src, dst, &data), 8976, 9).into_iter().filter_map(|p| all.join(p));
+			whole(&data, largest.next().unwrap());
 			// longer than a packet can be
 			for i in 0..9usize {
 				let mut p = if i == 0 { a[0].to_vec() } else { a[1].to_vec() };

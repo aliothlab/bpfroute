@@ -609,6 +609,13 @@ fn udp_comes_back(_: &Test) {
 				assert_eq!(s.recv(&mut b).unwrap_or_else(|e| panic!("{app} {n}: {e}")), n);
 				assert!(b[..n] == bytes(n));
 			}
+			// The largest that there is does not fit into another one that is encrypted.
+			let most = if ip.contains(':') { 65_527 } else { 65_507 };
+			s.send(&bytes(most)).unwrap();
+			match app {
+				DIRECT => assert_eq!(s.recv(&mut b).unwrap(), most),
+				_ => assert_eq!(s.recv(&mut b).unwrap_err().kind(), ErrorKind::ConnectionRefused),
+			}
 		}
 	}
 }
