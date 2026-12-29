@@ -53,9 +53,10 @@ jobs:
             echo "JAVA_HOME=$JAVA_HOME_21_X64"
           } >> "$GITHUB_ENV"
 
+      # What a run has built or fetched is kept even when a later step fails.
       - name: Libraries built before
         id: deps
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/deps
           key: deps-${{ env.NDK_VERSION }}-${{ hashFiles('android/deps.sh') }}
@@ -64,8 +65,16 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: android/deps.sh "$NDK" aarch64 "$RUNNER_TEMP/sources" "$DEPS"
 
+      - name: Keep the libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/deps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
       - name: Packages fetched before
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -78,10 +87,23 @@ jobs:
         run: make -C android -j"$(nproc)" NDK="$NDK" DEPS="$DEPS" module
 
       - name: App
+        id: app
         run: |
           gradle --console=plain -p android/app testDebugUnitTest lintRelease assembleRelease
           mv android/app/build/outputs/apk/release/approuting-release-unsigned.apk \
             "approuting-$(git describe --tags)-unsigned.apk"
+
+      # A key can be written once. When not all could be fetched it is one of this run,
+      # which the next one begins with.
+      - name: Keep the packages
+        if: ${{ !cancelled() && steps.app.outcome != 'skipped' && steps.packages.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cargo/registry
+            ~/.m2/repository
+          key: ${{ steps.packages.outputs.cache-primary-key }}${{ steps.app.outcome == 'failure' && format('-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

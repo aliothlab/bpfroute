@@ -63,8 +63,12 @@ android {
 	testOptions {
 		unitTests {
 			isIncludeAndroidResources = true
-			// Lets a test draw the screen the way a device does.
-			all { it.systemProperty("robolectric.pixelCopyRenderMode", "hardware") }
+			all {
+				// Lets a test draw the screen the way a device does.
+				it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+				// It fetches the image of Android itself.
+				it.systemProperty("robolectric.dependency.repo.url", providers.gradleProperty("mavenMirror").get())
+			}
 		}
 	}
 }
