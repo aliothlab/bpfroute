@@ -524,8 +524,8 @@ def main():
     check("a process of this host has none, the kinds keep their order", all(not r["icon"] for r in sources if r["proc"]) and
           [{"isVia": "isLan", "isNone": "isUp"}.get(r["icon"], r["icon"]) for r in sources if not r["proc"]] == ["isHere", *["isBox"] * 2, *["isLan"] * 3, *["isUp"] * 5], sources)
     said = lambda icons: {label for _, label, title in icons if label in title.split("\n")}
-    check("in words too, for one who cannot see it or points at it, in both languages", said(icons) == {"本机", "容器或虚拟机", "局域网设备", "代理客户端", "从上联进来", "网卡未知"} and
-          said(english) == {"This host", "Container or VM", "LAN device", "Proxy client", "In from an uplink", "Interface unknown"}, (icons, english))
+    check("in words too, for one who cannot see it or points at it, in both languages", said(icons) == {"本机", "容器或虚拟机", "局域网设备", "代理客户端", "外部主机", "网卡未知"} and
+          said(english) == {"This host", "Container or VM", "LAN device", "Proxy client", "External host", "Interface unknown"}, (icons, english))
     t = Told()
     t.begin("lan", src="10.0.5.2", sport=1, **inside); plain_ = list(t.list); t.begin("in", src="10.0.5.2", **lan("vz-nspawn", machine="late"))
     got = [[(r["name"], r["icon"], r["count"]) for r in show(s, "sources")[0]] for s in (plain_, t.list)]
