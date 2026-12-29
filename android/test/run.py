@@ -2745,7 +2745,7 @@ def activity():
         app(10126, tcp, WEB[4])
     app(10126, asks, WEB[4])
     again = of_refused(uid=10126, count=301)
-    ok("G8", "the same again and again is one, which counts", again and again["id"] == l["id"] and again["ts"] == l["ts"] and again["last"] >= l["last"] and len([x for x in follow.lines if x["t"] == "refused" and x["dport"] == 443 and x["proto"] == "tcp"]) < 20, (again, follow.lines[-3:]))
+    ok("G8", "the same again and again is one, which counts", again and again["id"] == l["id"] and again["ts"] == l["ts"] and again["last"] >= l["last"] and len([x for x in follow.lines if x["t"] == "refused" and x["dport"] == 443 and x["proto"] == "tcp"]) <= 2 * (again["last"] - again["ts"] + 2), (again, follow.lines[-3:]))
     ok("G8", "a datagram is another one", of_refused(uid=10126, proto="udp", count=1), follow.lines[-3:])
     ok("G8", "nothing of it is a flow", not new(uid=10126))
     before.s.close()

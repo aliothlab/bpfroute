@@ -136,9 +136,28 @@ static void add_cookie(void *ctx, __u64 cookie)
 	cookies->c[cookies->n++] = cookie;
 }
 
+/* What the clock showed when the phone started, in milliseconds. The two clocks do
+ * not go on at the same moment, so it is kept until the clock is set: what is told
+ * twice has the same time both times.
+ */
+static long long started(void)
+{
+	struct timespec clock, up;
+	static long long kept;
+	long long ms;
+
+	clock_gettime(CLOCK_REALTIME, &clock);
+	clock_gettime(CLOCK_BOOTTIME, &up);
+	ms = (clock.tv_sec - up.tv_sec) * 1000LL +
+	     (clock.tv_nsec - up.tv_nsec) / 1000000;
+	if (llabs(ms - kept) > 500)
+		kept = ms;
+	return kept;
+}
+
 long long app_clock(__u32 seconds)
 {
-	return (long long)time(NULL) - since_start() + seconds;
+	return started() / 1000 + seconds;
 }
 
 static bool is_over(const struct told *t, const struct cookies *open)
