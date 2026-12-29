@@ -126,6 +126,16 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 
 	override suspend fun test(server: Server) = one("server test", "test", server.text()).getInt("ms")
 
+	/** An old module has none. */
+	override suspend fun settings() = try {
+		val o = one("options", "options")
+		Setting.entries.filterNot { o.isNull(it.word) }.associateWith { o.getBoolean(it.word) }
+	} catch (_: BackendException) {
+		emptyMap()
+	}
+
+	override suspend fun set(setting: Setting, on: Boolean) = ask("options set", "${setting.word} ${if (on) "on" else "off"}\nend\n").let {}
+
 	/** Returns early when something else stops it meanwhile, which is not a failure. */
 	override suspend fun start() {
 		try {

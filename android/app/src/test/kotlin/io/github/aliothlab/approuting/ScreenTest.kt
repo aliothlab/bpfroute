@@ -35,6 +35,7 @@ import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -762,6 +763,38 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `what the module lets one turn on and off`() {
+		ready()
+		button("设置").performClick()
+		screen.waitForIdle()
+		val (lan, check) = listOf("绕过局域网", "网络连通性检测").map { screen.onNode(hasText(it) and isToggleable()) }
+		lan.assertIsOff()
+		check.assertIsOn()
+		screen.shoot("settings-bpf")
+		lan.performClick()
+		screen.waitForIdle()
+		lan.assertIsOn()
+		assertEquals("lan on\nend\n", module.asked.last { it.first == "app options set" }.second)
+		module.errors["app options set"] = "other"
+		check.performClick()
+		screen.waitForIdle()
+		check.assertIsOn()
+		text("保存失败").assertIsDisplayed()
+		// the system did not answer
+		module.errors.clear()
+		module.options = mapOf("lan" to true, "network-check" to null)
+		screen.runOnIdle { app.store.retry() }
+		screen.waitForIdle()
+		lan.assertIsOn()
+		gone("网络连通性检测")
+		// an old module
+		module.options = null
+		screen.runOnIdle { app.store.retry() }
+		screen.waitForIdle()
+		gone("绕过局域网")
+	}
+
+	@Test
 	fun `licenses`() {
 		ready()
 		button("设置").performClick()
@@ -872,6 +905,7 @@ class ScreenTest {
 		button("设置").performClick()
 		screen.waitForIdle()
 		gone("始终开启的 VPN")
+		text("绕过局域网").assertIsDisplayed()
 		tap("运行模式")
 		screen.shoot("modes")
 		module.asked.clear()
@@ -882,6 +916,7 @@ class ScreenTest {
 		assertEquals(FakeModule.KEY, app.tunnel.server!!.key)
 		assertEquals(module.routes.size, app.tunnel.routes.apps.size)
 		text("未开启").assertIsDisplayed()
+		gone("绕过局域网")
 		screen.shoot("settings-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
 		text("已开启，但未屏蔽未使用 VPN 的连接").assertIsDisplayed()

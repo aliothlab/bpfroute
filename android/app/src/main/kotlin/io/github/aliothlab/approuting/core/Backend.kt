@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.Flow
 
 enum class Mode { VPN, BPF }
 
+/** What the module lets the user turn on and off besides the routes, by its name for it. */
+enum class Setting(val word: String) { LAN("lan"), NETWORK_CHECK("network-check") }
+
 /** What does the routing: the module, or this app as a VPN. Whatever fails throws a [BackendException]. */
 interface Backend {
 	suspend fun state(): Status
@@ -32,6 +35,11 @@ interface Backend {
 
 	/** Milliseconds for one real request through [server]. */
 	suspend fun test(server: Server): Int
+
+	/** Only those that can be changed. */
+	suspend fun settings(): Map<Setting, Boolean> = emptyMap()
+
+	suspend fun set(setting: Setting, on: Boolean) {}
 
 	/** What the user has to answer before [start], or null. Asking for it ends the VPN of another app. */
 	fun consent(): Intent? = null

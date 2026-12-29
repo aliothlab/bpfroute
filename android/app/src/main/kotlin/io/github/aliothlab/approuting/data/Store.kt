@@ -27,6 +27,7 @@ import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Sort
+import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.Step
 import io.github.aliothlab.approuting.core.home
@@ -80,6 +81,8 @@ class Store(
 	var configured by mutableStateOf<Configured?>(null)
 		private set
 	var routes by mutableStateOf(Routes())
+		private set
+	var settings by mutableStateOf(emptyMap<Setting, Boolean>())
 		private set
 	var apps by mutableStateOf<List<App>?>(null)
 		private set
@@ -136,6 +139,7 @@ class Store(
 			show(backend.state())
 			configured = backend.server()
 			routes = backend.routes()
+			settings = backend.settings()
 			if (preset) unset()
 		}
 		asks = false
@@ -161,6 +165,7 @@ class Store(
 			show(if (old == null) now else next.state())
 			configured = next.server()
 			routes = next.routes()
+			settings = next.settings()
 		}
 		changing = false
 		if (failure != null) return failure
@@ -226,6 +231,13 @@ class Store(
 		val old = routes
 		routes = new
 		attempt { backend.setRoutes(new) }.also { if (it != null) routes = old }
+	}
+
+	/** As [setRoutes]. */
+	suspend fun set(setting: Setting, on: Boolean): Problem? = writing.withLock {
+		val old = settings
+		settings = old + (setting to on)
+		attempt { backend.set(setting, on) }.also { if (it != null) settings = old }
 	}
 
 	suspend fun setServer(server: Server): Problem? = attempt {

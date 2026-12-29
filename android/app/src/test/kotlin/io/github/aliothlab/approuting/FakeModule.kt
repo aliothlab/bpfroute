@@ -38,6 +38,8 @@ class FakeModule(var keyFile: File? = null) : Shell {
 
 	/** What a command answers with instead, by its name. */
 	val errors = mutableMapOf<String, String>()
+	/** Null for an old module. */
+	var options: Map<String, Boolean?>? = mapOf("lan" to false, "network-check" to true)
 	var rules = listOf("""{"t":"rules","gen":7}""")
 	var flows = listOf(HELLO, NOW)
 	var packages = emptyList<Installed>()
@@ -81,6 +83,12 @@ class FakeModule(var keyFile: File? = null) : Shell {
 			}
 			"app server adopt" -> emptyList<String>().also { mine = true }
 			"app server test" -> listOf("""{"t":"test","ok":true,"ms":86}""")
+			"app options" -> options?.let { listOf("""{"t":"options","lan":${it["lan"]},"network-check":${it["network-check"]}}""") }
+				?: return listOf("""{"t":"error","code":"usage","message":""}""") to 1
+			"app options set" -> emptyList<String>().also {
+				check(input.endsWith("\nend\n"))
+				options = options!! + words.associate { it[0] to (it[1] == "on") }
+			}
 			"app start" -> {
 				val stop = CompletableDeferred<Unit>().also { stopped = it }
 				val done = select {

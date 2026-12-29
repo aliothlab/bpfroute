@@ -19,6 +19,7 @@ import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
+import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.critical
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
@@ -111,6 +112,10 @@ class Ui(
 		val critical = store.apps.orEmpty().critical(old, new)
 		overlay = if (critical.isNotEmpty() && !sure) Overlay.Confirm(uids, route, critical.mapTo(HashSet(), App::uid)) else null
 		if (overlay == null && new != old) scope.launch { apply(old, new, uids) }
+	}
+
+	fun set(setting: Setting, on: Boolean) {
+		scope.launch { store.set(setting, on)?.let(::refuse) }
 	}
 
 	private suspend fun apply(old: Routes, new: Routes, uids: Set<Int>) {

@@ -178,6 +178,10 @@
 	<string name="cancel">取消</string>
 	<string name="root_needed">更改设置需要 root 权限</string>
 	<string name="change_failed">保存失败</string>
+	<string name="bypass_lan">绕过局域网</string>
+	<string name="bypass_lan_summary">走代理的应用可直连局域网</string>
+	<string name="network_check">网络连通性检测</string>
+	<string name="network_check_summary">由系统直连检测。关闭后不再提示登录公共 WLAN。</string>
 	<string name="language">语言</string>
 	<string name="system_default">跟随系统</string>
 	<string name="add_tile">添加到“快捷设置”</string>

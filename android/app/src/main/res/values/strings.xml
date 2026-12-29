@@ -188,6 +188,10 @@
 	<string name="cancel">Cancel</string>
 	<string name="root_needed">Root access is required to change settings</string>
 	<string name="change_failed">Couldn’t save</string>
+	<string name="bypass_lan">Bypass LAN</string>
+	<string name="bypass_lan_summary">Proxied apps reach the LAN directly</string>
+	<string name="network_check">Connectivity check</string>
+	<string name="network_check_summary">Sent directly by the system. Without it, public Wi‑Fi sign-in prompts won’t appear.</string>
 	<string name="language">Language</string>
 	<string name="system_default">System default</string>
 	<string name="add_tile">Add to Quick Settings</string>

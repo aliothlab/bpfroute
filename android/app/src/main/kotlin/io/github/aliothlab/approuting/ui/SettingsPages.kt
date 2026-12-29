@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +29,7 @@ import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.Tile
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Mode
+import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,6 +71,14 @@ fun SettingsPage(ui: Ui) {
 					},
 				) { Text(stringResource(R.string.always_on_vpn)) }
 			}
+			val settings = ui.store.settings.toList()
+			if (settings.isNotEmpty()) item(key = "settings gap") { Spacer(Modifier.height(12.dp)) }
+			itemsIndexed(settings, { _, (setting) -> setting }) { i, (setting, on) ->
+				SegmentedListItem(
+					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(i, settings.size).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
+					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary)) },
+				) { Text(stringResource(setting.title)) }
+			}
 			item(key = "mode gap") { Spacer(Modifier.height(12.dp)) }
 		}
 		val count = if (ui.store.tile) 1 else 2
@@ -94,6 +104,24 @@ fun SettingsPage(ui: Ui) {
 		}
 	}
 }
+
+/** The switch says it already. */
+@Composable
+private fun switchColors() = rowColors().let {
+	it.copy(selectedContainerColor = it.containerColor, selectedContentColor = it.contentColor, selectedSupportingContentColor = it.supportingContentColor)
+}
+
+private val Setting.title
+	get() = when (this) {
+		Setting.LAN -> R.string.bypass_lan
+		Setting.NETWORK_CHECK -> R.string.network_check
+	}
+
+private val Setting.summary
+	get() = when (this) {
+		Setting.LAN -> R.string.bypass_lan_summary
+		Setting.NETWORK_CHECK -> R.string.network_check_summary
+	}
 
 /** Something built into the app. [text] is null for the Apache license. */
 private class Library(val name: String, val license: String, val text: String?)
