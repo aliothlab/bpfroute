@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     env:
-      BPFTOOL: v7.8.1
+      BPFTOOL_VERSION: v7.8.1
       BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
     steps:
       # The version is how many commits there are since which tag.
@@ -41,7 +41,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 5 -o bpftool.tar.gz \
-            "https://github.com/libbpf/bpftool/releases/download/$BPFTOOL/bpftool-$BPFTOOL-amd64.tar.gz"
+            "https://github.com/libbpf/bpftool/releases/download/$BPFTOOL_VERSION/bpftool-$BPFTOOL_VERSION-amd64.tar.gz"
           echo "$BPFTOOL_SHA256  bpftool.tar.gz" | sha256sum -c
           tar xzf bpftool.tar.gz -C bin
           chmod +x bin/bpftool
