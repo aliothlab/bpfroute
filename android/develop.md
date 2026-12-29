@@ -102,6 +102,25 @@ git diff --stat $(git merge-base main android) android -- src
 | `KEYSTORE_PASSWORD` | secret | 它的密码 |
 | `LINEAGE` | variable，可以没有 | `apksigner rotate` 的输出，base64。旧密钥在里面声明由新密钥接替，装着旧签名的手机才能直接更新 |
 
+密钥只要生成一次：
+
+```bash
+(umask 077 && mkdir ~/approuting-key && cd ~/approuting-key &&
+	openssl rand -hex 32 > password &&
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -days 36500 \
+		-subj '/CN=App Routing' -noenc -keyout key.pem -out cert.pem &&
+	openssl pkcs12 -export -name approuting -inkey key.pem -in cert.pem \
+		-passout file:password -out key.p12 &&
+	rm key.pem)
+```
+
+然后在 GitHub 仓库的网页上设置：
+
+1. Settings → Environments → New environment，名称 `signing`。
+2. Deployment branches and tags 选 Selected branches and tags，Add deployment branch or tag rule，填 `android`。
+3. Environment secrets → Add environment secret，加两个：`KEYSTORE` 填 `base64 -w0 ~/approuting-key/key.p12` 的输出，`KEYSTORE_PASSWORD` 填 `cat ~/approuting-key/password` 的输出。
+4. 换密钥时，在 Environment variables → Add environment variable 加 `LINEAGE`，填 `base64 -w0` 对 lineage 文件的输出。
+
 没有密钥时签名的任务报错，不会给出装不上的 APK。密钥丢了，装着的 App 就不能再更新，只能卸载重装：在 GitHub 以外另存一份，GitHub 里的读不出来。
 
 ## 改给 App 的接口
