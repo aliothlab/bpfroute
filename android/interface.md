@@ -14,7 +14,7 @@ App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入�
 `bpfroute app state`，一次；`bpfroute app state --follow`，先给现在的，之后每次变化给一行，标准输入关闭时退出。
 
 ```json
-{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","key":"ok","since":1798460000}
+{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","reason":null,"key":"ok","since":1798460000}
 ```
 
 | 字段 | 值 |
@@ -77,23 +77,27 @@ end
 
 ## 选项
 
-`bpfroute app options` → `{"t":"options","lan":false,"network-check":true}`
+`bpfroute app options` → `{"t":"options","lan":false,"network-check":true,"proxy-dns":"1.1.1.1"}`
 
 `bpfroute app options set`，标准输入每行一项，没有写到的不变：
 
 ```
 lan on
 network-check off
+proxy-dns 1.1.1.1
 end
 ```
 
 - `lan`：走代理的应用能不能访问局域网，包括多播和广播。默认 `off`：去局域网的走代理，等于访问不到。直连和仅局域网的应用不受影响。打开时，`rules` 里多一条 `kind` 为 `lan` 的规则。
 - `network-check`：系统检查网络能不能用、是否需要登录。它不走代理：登录之前代理不可能通。关闭就是系统设置 `captive_portal_mode 0`，下次连接网络时起生效，之后系统不再提示登录公共 WLAN。系统没有回答时为 `null`。
-- 没有服务器时也可以写，设置服务器以后用它。手写的配置：改 `lan` 时 `code` 为 `custom`。
+- `proxy-dns`：走代理的应用的查询经代理问它，默认 `1.1.1.1`，没有备用。写法同 `server` 的 `dns`，写错时 `code` 为 `syntax`。改了以后清空 DNS 缓存，走代理的连接重连一次，直连的不断。手写的配置里有几个时读出第一个，`dns = none` 时为 `null`；写入一个就代替全部。
+- 没有服务器时也可以写，设置服务器以后用它。手写的配置：改 `lan` 或 `proxy-dns` 时 `code` 为 `custom`。
 
 ## 服务器
 
 `bpfroute app server` → `{"t":"server","host":"…","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module","dns":null}`；没有时 `host` 为 `null`。`key` 是 `module`（在 /data/adb）或 `app`（在 App 的目录）。`dns` 是解析 `host` 时问的 DNS，`null` 是当时网络的；`host` 是 IP 地址时总是 `null`。没有 `dns` 这个字段的模块不支持指定。
+
+`dns-resolver`：`dns` 是用域名写的 `tls://` 或 `https://` 时，解析那个域名的 DNS，`null` 是当时网络的。
 
 `bpfroute app server set`，标准输入：
 
@@ -107,6 +111,38 @@ end
 
 `dns` 这一行可以没有，没有就是当时网络的。只能是一个 IPv4 或 IPv6 地址，不带端口；不能是回环、多播、全 0、链路本地地址，写错时 `code` 为 `syntax`。`host` 是 IP 地址时忽略它。用普通的 DNS 查询直连问它，它没有回应时不改问别的，`server` 为 `unresolved`。
 
+`dns` 还可以是：
+
+```
+dns tls://HOST[:PORT]
+dns https://HOST[:PORT]/PATH
+dns-resolver 223.5.5.5
+```
+
+- `tls://` 是 DoT，默认端口 853；`https://` 是 DoH，默认端口 443，路径必须写。只有小写。`HOST` 是域名、IPv4 地址，或带方括号的 IPv6 地址。整个地址最长 255 个字节。
+- `dns-resolver` 只在 `HOST` 是域名时有用，写法同原来的 `dns`：一个 IP 地址，不带端口。没有这一行就问当时网络的。
+- 两个都是直连。加密的 DNS 没有回应、证书不对时，不改用不加密的，也不改问别的。
+- 写错时 `code` 为 `syntax`，什么都不改。
+
+### 域名解析不到的原因
+
+`app state` 的 `server` 为 `unresolved` 时，`reason` 是下面的一个词，否则为 `null`；`app server test` 出错时也带它：`{"t":"error","code":"unresolved","reason":"certificate"}`。开头是 `bootstrap.` 的，是解析 `dns` 里那个域名时出的问题，后面的词相同。
+
+| `reason` | 意思 |
+|---|---|
+| `unreachable` | 连不上 DNS |
+| `silent` | 连上了或发出去了，没有回应 |
+| `tls` | TLS 握手失败 |
+| `certificate` | 证书不受信任 |
+| `certificate-name` | 证书不是给这个名字的 |
+| `certificate-expired`、`certificate-early` | 证书过期、还没有生效；手机的时间不对也是这样 |
+| `http` | 不是 HTTP/2，或者返回的不是 200 |
+| `refused` | DNS 拒绝回答 |
+| `malformed` | 回答的格式不对 |
+| `no-name` | 没有这个域名 |
+| `no-address` | 域名没有 A 和 AAAA 记录 |
+| `unresolved` | 没有得到原因 |
+
 密钥由模块写进 App 解锁后才能读的目录 `/data/user/0/io.github.aliothlab.approuting/no_backup/server.key`，属主是 App 的 uid，权限 0600，带正确的 SELinux 标签；配置里只写路径，`/data/adb` 里原来的密钥文件在切换成功后删除。App 从自己的目录读它来显示和修改。属主和标签照抄 `no_backup` 目录的，所以这个目录要先由 App 建好（`getNoBackupFilesDir()` 会建）；没有时 `code` 为 `no-app`，首次解锁前为 `locked`。
 
 `bpfroute app server adopt`：地址不变，只把现在 `/data/adb` 里的密钥搬到上面的目录。首次选择 BPF、模块里已有配置时执行一次。
@@ -115,7 +151,7 @@ end
 - 手写配置里还有别的规则（按域名、IP 等）时不改，`code` 为 `custom`：这种配置由用户照 README 自己改一次，之后 App 就能管。
 - 已经是固定的样子、密钥也已经在 App 的目录时，什么都不做，退出 0。所以每次选择 BPF 时都可以执行。
 
-`bpfroute app server test`，标准输入同 `set`，用输入里的 `dns` 解析，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 10 秒。
+`bpfroute app server test`，标准输入同 `set`，用输入里的 `dns` 解析，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 17 秒：解析至多 8 秒（系统 5 秒后才问网络的第二个 DNS），连接 3 秒，等回应 5.5 秒。0.1.0-187 以前的模块解析只等 4 秒。
 
 ## 开关
 
@@ -133,6 +169,8 @@ end
 {"t":"rules","gen":305419896}
 {"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
 ```
+
+`dns` 的 `text`是 `private-dns(automatic) && dport(853, 443) -> reject`：“专用 DNS”没有填主机名时，拒绝系统试探的加密查询。填了主机名时这一条不成立，这些查询走默认出站，看不出是哪个应用的，禁止联网的应用仍能解析域名；App 用 `LinkProperties.getPrivateDnsServerName()` 判断并提示。以前的模块写的是 `uid(1051) && dport(853, 443) -> reject`，更新时自动改写。
 
 `kind`：`app` 由出站生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
 

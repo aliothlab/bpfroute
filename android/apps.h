@@ -14,6 +14,8 @@ void apps_start(void);
  * then what holds stays.
  */
 bool apps_changed(void);
+/* What else decides on the conditions of a number has changed: settings.h. */
+void apps_again(void);
 /* Each app of a list. False and errno if it cannot be read; one that is not
  * there is empty.
  */

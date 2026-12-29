@@ -23,8 +23,12 @@
 const char *const list_words[LISTS] = { "block", "lan-only", "direct",
 					"proxy" };
 
-/* AID_DNS, as netd: it tries encrypted queries first, see README.md */
-#define DNS_REJECT_TEXT "uid(1051) && dport(853, 443) -> reject"
+/* The system tries encrypted queries first, see README.md. If the user has named who
+ * is asked so, they go as what the system sends itself.
+ */
+#define DNS_REJECT_TEXT "private-dns(automatic) && dport(853, 443) -> reject"
+/* until v0.1.0-197, whatever the user has set */
+#define DNS_BEFORE_TEXT "uid(1051) && dport(853, 443) -> reject"
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
 /* only if the user wants it */
 #define LAN_TEXT "daddr(@lan) -> " OUT_DIRECT
@@ -44,12 +48,18 @@ static const char *const shape[] = {
 	PROXY_TEXT, NULL
 };
 
+static const char *const shape_197[] = {
+	BLOCK_TEXT, LAN_ONLY_TEXT, DNS_BEFORE_TEXT, EXEMPT_TEXT, DIRECT_TEXT,
+	PROXY_TEXT, NULL
+};
+
 static const char *const shape_180[] = { BLOCK_TEXT,	  LAN_ONLY_TEXT,
-					 DNS_REJECT_TEXT, EXEMPT_TEXT,
+					 DNS_BEFORE_TEXT, EXEMPT_TEXT,
 					 LAN_BEFORE_TEXT, DIRECT_TEXT,
 					 PROXY_TEXT,	  NULL };
+
 static const char *const shape_171[] = { BLOCK_TEXT,	  LAN_ONLY_TEXT,
-					 DNS_REJECT_TEXT, LAN_BEFORE_TEXT,
+					 DNS_BEFORE_TEXT, LAN_BEFORE_TEXT,
 					 DIRECT_TEXT,	  PROXY_TEXT,
 					 SYSTEM_TEXT,	  NULL };
 
@@ -57,9 +67,8 @@ static const struct {
 	const char *text;
 	int kind;
 } kinds[] = {
-	{ DNS_REJECT_TEXT, RULE_DNS },
-	{ EXEMPT_TEXT, RULE_EXEMPT },
-	{ LAN_TEXT, RULE_LAN },
+	{ DNS_REJECT_TEXT, RULE_DNS }, { DNS_BEFORE_TEXT, RULE_DNS },
+	{ EXEMPT_TEXT, RULE_EXEMPT },  { LAN_TEXT, RULE_LAN },
 	{ LAN_BEFORE_TEXT, RULE_LAN },
 };
 
@@ -200,7 +209,7 @@ static bool has(const char *text, const char *what, const char *part)
 
 bool managed_before(const struct conf *c, const char *text)
 {
-	return shaped(c, shape_171) ||
+	return shaped(c, shape_171) || shaped(c, shape_197) ||
 	       (shaped(c, shape_180) && !has(text, FORMAT, NULL));
 }
 
@@ -692,7 +701,7 @@ static char *rewritten(const char *text, bool renew, bool lan)
 		fwrite(from, 1, text - from, f);
 		if (is_line(line, "set {") && set && !has_set)
 			fputs("\t" LAN_SET "\n", f);
-		if (is_line(line, DNS_REJECT_TEXT) && !has_exempt)
+		if (is_line(line, DNS_BEFORE_TEXT) && !has_exempt)
 			fputs("\t" EXEMPT_TEXT "\n", f);
 		if (is_line(line, EXEMPT_TEXT) && lan)
 			fputs("\t" LAN_TEXT "\n", f);
@@ -704,7 +713,25 @@ static char *rewritten(const char *text, bool renew, bool lan)
 
 char *managed_renewed(const char *text)
 {
-	return rewritten(text, true, false);
+	char *former = has(text, FORMAT, NULL) ? NULL :
+						 rewritten(text, true, false);
+	const char *rest = former ?: text, *from;
+	char *with = NULL, *line = NULL;
+	size_t size;
+	FILE *f = open_memstream(&with, &size);
+
+	if (!f)
+		die("out of memory");
+	while (each_line(&rest, &from, &line)) {
+		if (is_line(line, DNS_BEFORE_TEXT))
+			fputs("\t" DNS_REJECT_TEXT "\n", f);
+		else
+			fwrite(from, 1, rest - from, f);
+	}
+	if (fclose(f))
+		die("out of memory");
+	free(former);
+	return with;
 }
 
 char *managed_with_lan(char *text, bool lan)

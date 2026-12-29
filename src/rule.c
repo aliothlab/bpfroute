@@ -499,6 +499,14 @@ static void add_system(const char *v, __u64 bit)
 	into->essential |= bit;
 }
 
+/* the resolver of the system, while it is free to ask without encryption */
+static void add_private_dns(const char *v, __u64 bit)
+{
+	if (strcmp(v, "automatic"))
+		lex_fail("%s: private-dns() takes automatic", v);
+	into->private_dns |= bit;
+}
+
 /* A rule is about a program of this host or about a device, not about both. */
 enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 
@@ -519,6 +527,7 @@ enum {
 	DOMAIN,
 	UNIX,
 	SYSTEM,
+	PRIVATE_DNS,
 	NKINDS
 };
 
@@ -544,6 +553,7 @@ static const struct kind {
 	[DOMAIN] = { "domain", A_NAME, add_domain },
 	[UNIX] = { "unix", A_PROGRAM, add_unix },
 	[SYSTEM] = { "system", A_PROGRAM, add_system },
+	[PRIVATE_DNS] = { "private-dns", A_PROGRAM, add_private_dns },
 };
 
 static void add_essential(__u64 bit)

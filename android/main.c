@@ -180,7 +180,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	start_client(held);
 	if (conf->key_missing)
 		unlocked_wait();
-	settings_check();
+	settings_start();
 	mallopt(M_PURGE, 0);
 	say_ready(held, background);
 	loop_run();

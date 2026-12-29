@@ -620,6 +620,20 @@ static __noinline bool other_end_here(struct __sk_buff *skb,
 	return here;
 }
 
+#define PORT_DOT 853
+
+/* The first packet to a server for DNS over TLS that is to be refused. The user may
+ * just have named one in Private DNS, which is known here a moment later. If it was
+ * refused at once the system would leave that one alone for a minute, and find no
+ * name meanwhile: PrivateDnsConfiguration.cpp. So the second one decides, after a
+ * second. Nothing waits for it if none is named.
+ */
+static __always_inline bool tries_encrypted(const struct flow_key *key,
+					    __u32 uid)
+{
+	return uid == UID_DNS && key->dport == bpf_htons(PORT_DOT);
+}
+
 static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 			       struct bpf_sock *sk, __u32 uid)
 {
@@ -627,6 +641,7 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 	struct flow_choice f = { .cookie = bpf_get_socket_cookie(skb),
 				 .uid = uid };
 	__u64 more = 0;
+	bool early;
 	__u8 out;
 	int is;
 
@@ -662,7 +677,8 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 		count(STAT_NO_STORAGE);
 		return TCX_DROP;
 	}
-	if (!note(&p->key, &f))
+	early = out == OUT_REJECT && !there && tries_encrypted(&p->key, uid);
+	if (!note(&p->key, &f) || early)
 		return TCX_DROP;
 	return send(skb, p, PKT_WHOLE, out);
 }
@@ -1295,7 +1311,9 @@ int settle_apps(struct bpf_iter__tcp *ctx)
 			end_closed(skc, &key, uid);
 		return 0;
 	}
-	if (was->forced || was->out == OUT_RELAY)
+	/* of one that has only been refused so far the next packet is judged */
+	if (was->forced || was->out == OUT_RELAY ||
+	    (was->out == OUT_REJECT && skc->skc_state == TCP_SYN_SENT))
 		return 0;
 	judge(&key, uid, for_uid, essential_sock(sk, uid, was), &out);
 	if (out != was->out)

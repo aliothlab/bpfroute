@@ -3,10 +3,12 @@
 """What the phone does, by the numbers of android/test-plan.md, on the kernel of
 a phone. The output is KTAP. run.py wlan0|rmnet_data0 [TEST...]. module.zip and
 the installer.sh of KernelSU (userspace/ksud/src/) are beside it."""
-import hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback, zipfile
+import concurrent.futures, hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import world
 from world import *
+
+SETTINGS = "/data/system/users/0/settings_global.xml"
 
 UP = sys.argv[1]
 OTHER = "rmnet_data0" if UP == "wlan0" else "wlan0"
@@ -43,7 +45,7 @@ dns {
 	dport(53) -> hijack
 }
 route {
-	uid(1051) && dport(853, 443) -> reject
+	private-dns(automatic) && dport(853, 443) -> reject
 	system(essential) -> direct
 	app(com.tencent.mm@0) -> direct
 	app(com.example.refused) -> reject
@@ -685,12 +687,24 @@ def link_local():
     usable()
 
 
+def private_dns(mode):
+    """The user sets it: SettingsProvider answers at once, and writes its file a little later."""
+    write("/run/private_dns_mode", mode + "\n")
+    write("/system/bin/cmd", "#!/bin/busybox sh\n[ \"$*\" = \"settings get global private_dns_mode\" ] && [ -c /proc/self/fd/2 ] && exec busybox cat /run/private_dns_mode\n", 0o755)
+    time.sleep(0.3)
+    write(SETTINGS + ".new", mode)
+    os.rename(SETTINGS + ".new", SETTINGS)
+
+
 @case("D5")
 def private():
-    for port in (853, 443):
+    """netd tries on a thread of its own: DnsTlsTransport::validate()."""
+    for port, least, most in ((853, 0.9, 2.5), (443, 0, 1)):
         t = time.time()
         got = app(1051, tcp, NETS[UP]["gw"][4], port)
-        ok("D5", f"port {port}: refused at once", got == "error ECONNREFUSED" and time.time() - t < 2, got)
+        ok("D5", f"port {port}: refused {'the second time, after a second' if least else 'at once'}", got == "error ECONNREFUSED" and least <= time.time() - t < most, (got, time.time() - t))
+    t = time.time()
+    ok("D5", "another app is refused by its own rules alone", by_proxy(4, app(PROXIED, tcp, WEB[4], 853)) and time.time() - t < 1)
 
 
 @case("D7")
@@ -1473,10 +1487,34 @@ def over_ipv6():
 
 @case("D6")
 def private_name():
-    write("/system/bin/cmd", "#!/bin/busybox sh\n[ \"$*\" = \"settings get global private_dns_mode\" ] && [ -c /proc/self/fd/2 ] && echo hostname\n", 0o755)
+    """A host name in Private DNS: PrivateDnsConfiguration.cpp tries it at once, and after a failure not for a minute."""
+    dot = lambda uid=1051: app(uid, tcp, WEB[4], 853)
+    private_dns("off")
     reload(CONF)
-    ok("D6", "a host name in Private DNS is told of", wait_for("the line", lambda: "Private DNS has a host name" in log(), 5), log()[-800:])
+    ok("D6", "off: nothing is said of it", usable() and "Private DNS" not in log(), log()[-800:])
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        first = pool.submit(dot)
+        private_dns("hostname")
+        ok("D6", "a host name: the first try already gets through, by the rules", by_proxy(4, first.result()), first.result())
+    ok("D6", "that is told of", wait_for("the line", lambda: "Private DNS has a host name" in log(), 5), log()[-800:])
+    ok("D6", "it stays so", by_proxy(4, dot()) and by_proxy(6, app(1051, tcp, WEB[6], 853)) and by_proxy(4, app(1051, udp, WEB[4], 443)))
+    ok("D6", "a name is still found by who asks without encryption", isinstance(query(PROXIED, "web.example", net=UP), bytes))
+    stays, mine = Held(1051, WEB[4], 853), Held(PROXIED, WEB[4], 853)
+    t = time.time()
+    private_dns("opportunistic")
+    ok("D6", "automatic again: what was encrypted ends, nothing else", wait_for("the end", lambda: not stays.alive(), 5) and mine.alive(), time.time() - t)
+    ok("D6", "and is refused", dot() == "error ECONNREFUSED")
+    ok("D6", "that is told of", "Private DNS has no host name any more" in log(), log()[-800:])
+    private_dns("hostname")
+    reload(CONF)
+    ok("D6", "known after a new start as well", wait_for("it", lambda: by_proxy(4, dot()), 8), log()[-800:])
+    reload(CONF.replace("private-dns(automatic)", "uid(1051)"))
+    ok("D6", "a rule for the number alone holds always, and it is said what to do", wait_for("the line", lambda: "set it to Automatic or Off" in log(), 5) and dot() == "error ECONNREFUSED", log()[-800:])
+    write("/run/private_dns_mode", "")
+    reload(CONF)
+    ok("D6", "it cannot be read: as if it were automatic, and that is said", wait_for("the line", lambda: "Private DNS is not known" in log(), 5) and dot() == "error ECONNREFUSED", log()[-800:])
     os.unlink("/system/bin/cmd")
+    reload(CONF)
     usable()
 
 
@@ -1864,15 +1902,16 @@ APP_UID = 10140
 APP_DIR = "/data/user/0/io.github.aliothlab.approuting/no_backup"
 APP_KEY = APP_DIR + "/server.key"
 LABEL = b"u:object_r:app_data_file:s0:c140,c256,c512,c768\0"
-FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "uid(1051) && dport(853, 443) -> reject", "system(essential) -> direct",
+FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "private-dns(automatic) && dport(853, 443) -> reject", "system(essential) -> direct",
          "app(@direct) -> direct", "app(@proxy) -> proxy"]
 LAN_OPEN = "daddr(@lan) -> direct"
 LAN_SET = "	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }\n"
 FORMAT = "# Format 2, by the app of the phone. It can be changed by hand: it needs\n"
 FORMAT_BEFORE = "# The app of the phone changes this file, and it can be changed by hand: it needs\n"
 PRIVATE_SET = "	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }\n"
-# as it was until v0.1.0-180, and until v0.1.0-171
-FIXED_180 = FIXED[:4] + ["daddr(@private) -> direct"] + FIXED[4:]
+# as it was until v0.1.0-197, until v0.1.0-180, and until v0.1.0-171
+FIXED_197 = FIXED[:2] + ["uid(1051) && dport(853, 443) -> reject"] + FIXED[3:]
+FIXED_180 = FIXED_197[:4] + ["daddr(@private) -> direct"] + FIXED_197[4:]
 FIXED_171 = FIXED_180[:3] + FIXED_180[4:] + ["uid(0-9999) -> direct"]
 
 
@@ -2050,6 +2089,22 @@ def renewed_180():
 
 
 @case("G10")
+def renewed_197():
+    """A file that this program wrote until v0.1.0-197: the encrypted queries of the system were refused whatever the user had set."""
+    for lan in ("", f"	{LAN_OPEN}\n", "	daddr(@private) -> direct\n"):
+        ok("G10", "it runs", managed())
+        text = open(HOME + "/bpfroute.conf").read().replace(f"	{FIXED[3]}\n", f"	{FIXED[3]}\n	# mine\n" + lan)
+        if lan:
+            text = text.replace("\nset {\n", "\nset {\n" + (LAN_SET if "@lan" in lan else PRIVATE_SET))
+        asked("stop")
+        os.unlink(HOME + "/wanted")
+        write(HOME + "/bpfroute.conf", text.replace(FIXED[2], FIXED_197[2]))
+        subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
+        now = open(HOME + "/bpfroute.conf").read()
+        ok("G10", f"only that rule has changed, {lan.strip() or 'no rule for the LAN'}", now == text and usable(), now)
+
+
+@case("G10")
 def renewed():
     """A file that this program wrote until v0.1.0-171, with what it had put on the list itself."""
     ok("G10", "it runs", managed())
@@ -2065,7 +2120,7 @@ def renewed():
         subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
         now = open(HOME + "/bpfroute.conf").read()
         at = [now.find("\t" + l + "\n") for l in FIXED]
-        ok("G10", f"{done}: the rules are those of now, what somebody has added is there", -1 not in at and at == sorted(at) and "uid(0-9999)" not in now and "\t# mine\n\tdport(9999) -> reject\n" in now and "private" not in now and now[:route] == text[:route], now)
+        ok("G10", f"{done}: the rules are those of now, what somebody has added is there", -1 not in at and at == sorted(at) and "uid(0-9999)" not in now and "\t# mine\n\tdport(9999) -> reject\n" in now and "ipset private" not in now and "@private" not in now and now[:route] == text[:route], now)
         got = asked("routes")[1][0]["apps"]
         ok("G10", f"{done}: of the apps those are left that somebody has chosen", sorted((a["app"], a["route"]) for a in got) == [("com.android.captiveportallogin@0", "direct")] * i + [("com.example.refused@0", "block"), ("com.example.second@0", "direct"), ("com.tencent.mm@0", "direct")], got)
         ok("G10", f"{done}: it runs with them", usable() and by_proxy(4, app(ITSELF, tcp, WEB[4])) and direct(4, app(WECHAT, tcp, WEB[4])), log()[-1500:])
@@ -2956,7 +3011,7 @@ def main():
     os.makedirs("/run/bb")
     for name in subprocess.run(["busybox", "--list"], capture_output=True, text=True).stdout.split():
         os.symlink(shutil.which("busybox"), "/run/bb/" + name)
-    os.makedirs("/data/system", exist_ok=True)
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
     write(PACKAGES, LIST, 0o640)
     write(HOME + "/vps.key", KEY + "\n")
     write("/run/server.conf", f"server a {{\nlisten = 8443\nkey = {KEY}\n}}\n")

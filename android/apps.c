@@ -7,22 +7,20 @@
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
 #include <pwd.h>
-#include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/inotify.h>
 #include "apps.h"
 #include "connections.h"
 #include "map.h"
 #include "publish.h"
 #include "remove.h"
+#include "settings.h"
 #include "value.h"
+#include "written.h"
 #include "bpf/android.h"
-#include "lib/compiler.h"
 #include "lib/log.h"
-#include "lib/loop.h"
 
 #ifndef PACKAGES_DIR
 #define PACKAGES_DIR "/data/system"
@@ -233,6 +231,8 @@ static void read_packages(void)
 	/* those that the configuration names by their number stay */
 	for (i = 0; i < conf->nuids; i++)
 		add(&now, conf->uids[i].id, false, conf->uids[i].bits);
+	if (conf->private_dns && settings_private_dns_automatic())
+		add(&now, UID_DNS, false, conf->private_dns);
 	if (conf->napps + nlisted && !apps_installed(add_package, &now)) {
 		pr_ratelimited(LOG_WARNING,
 			       PACKAGES_DIR "/" PACKAGES
@@ -275,40 +275,27 @@ bool apps_changed(void)
 	return true;
 }
 
-static void on_packages(struct watch *w, uint32_t events)
+void apps_again(void)
 {
-	char buf[4096] __aligned(alignof(struct inotify_event));
-	const struct inotify_event *e;
-	bool changed = false;
-	ssize_t n, i;
+	read_packages();
+}
 
-	(void)events;
-	while ((n = read(w->fd, buf, sizeof(buf))) > 0)
-		for (i = 0; i < n; i += sizeof(*e) + e->len) {
-			e = (const void *)(buf + i);
-			changed |= e->mask & IN_Q_OVERFLOW ||
-				   (e->len && !strcmp(e->name, PACKAGES));
-		}
-	if (!changed)
-		return;
+static void on_packages(void)
+{
 	read_packages();
 	remove_look();
 }
 
 void apps_start(void)
 {
-	static struct watch packages = { .fd = -1, .ready = on_packages };
+	static struct written packages = { .name = PACKAGES,
+					   .again = on_packages };
 
 	if (!read_lists())
 		die("failed to read the lists of apps");
-	packages.fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-	if (packages.fd < 0 ||
-	    inotify_add_watch(packages.fd, PACKAGES_DIR,
-			      IN_CLOSE_WRITE | IN_MOVED_TO) < 0 ||
-	    !watch_set(&packages, EPOLLIN))
+	if (!written_watch(&packages, PACKAGES_DIR))
 		die("inotify: " PACKAGES_DIR ": %s", strerror(errno));
-	read_packages();
-	remove_look();
+	on_packages();
 }
 
 /* The packages that have the number of one, among all. */

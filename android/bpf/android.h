@@ -59,6 +59,8 @@
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
 #define UID_RADIO 1001
+/* the resolver of the system, when it asks for itself: AID_DNS */
+#define UID_DNS 1051
 #define MEDIA 1013
 struct tag {
 	__u32 uid;
