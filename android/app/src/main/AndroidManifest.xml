@@ -76,5 +76,13 @@
 				<action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
 			</intent-filter>
 		</receiver>
+		<receiver
+			android:name=".vpn.Removals"
+			android:exported="false">
+			<intent-filter>
+				<action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+				<data android:scheme="package" />
+			</intent-filter>
+		</receiver>
 	</application>
 </manifest>

@@ -132,12 +132,13 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			val name = intent.data!!.schemeSpecificPart
 			val uid = intent.getIntExtra(Intent.EXTRA_UID, Process.INVALID_UID)
 			val added = intent.action == Intent.ACTION_PACKAGE_ADDED
-			if (!added && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-			scope.launch {
-				if ("$name@${Plan.user(uid)}" in routes().apps) known.moved(name, uid.takeIf { added })
-				apply()
-			}
+			if (added || !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) moved(name, uid, added)
 		}
+	}
+
+	fun moved(name: String, uid: Int, added: Boolean) = scope.launch {
+		if ("$name@${Plan.user(uid)}" in routes().apps) known.moved(name, uid.takeIf { added })
+		apply()
 	}
 
 	override fun consent(): Intent? = VpnService.prepare(context)

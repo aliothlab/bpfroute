@@ -8,8 +8,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.InetAddresses
 import android.net.IpPrefix
+import android.net.Uri
+import android.os.Looper
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Kind
@@ -19,6 +22,7 @@ import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
+import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.data.Packages
@@ -26,6 +30,7 @@ import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.data.Su
 import io.github.aliothlab.approuting.vpn.Known
 import io.github.aliothlab.approuting.vpn.Place
+import io.github.aliothlab.approuting.vpn.Removals
 import io.github.aliothlab.approuting.vpn.Way
 import io.github.aliothlab.approuting.vpn.links
 import java.io.ByteArrayOutputStream
@@ -309,6 +314,23 @@ class DataTest {
 		assertEquals(Place(10_100), known().find("other"))
 	}
 
+	@Test
+	fun `an app that is uninstalled while the VPN is off is not one that cannot be seen`() = runBlocking {
+		val context = RuntimeEnvironment.getApplication()
+		val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
+		install("browser", 10_100, "浏览器", icon = true)
+		context.app.vpn.setRoutes(Routes(Route.DIRECT, mapOf("browser@0" to Route.PROXY)))
+		fun known() = Known(context.packageManager, prefs, 0)
+		context.app.vpn.rules()
+		shadowOf(context.packageManager).removePackage("browser")
+		assertEquals(Place(10_100, seen = false), known().find("browser"))
+		// The system starts the app for this.
+		val gone = Intent(Intent.ACTION_PACKAGE_FULLY_REMOVED, Uri.parse("package:browser"))
+		assertEquals(listOf(Removals::class.java.name), context.packageManager.queryBroadcastReceivers(gone, PackageManager.ResolveInfoFlags.of(0)).map { it.activityInfo.name })
+		context.app.vpn.moved("browser", 10_100, added = false)
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(known().find("browser"))
+	}
 
 	private fun store(scope: CoroutineScope, fake: FakeModule) =
 		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
