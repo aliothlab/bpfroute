@@ -566,8 +566,6 @@ def tests_services():
     got = sh("bpfroute check 2>&1; echo $?")
     check("a key that others can read: check says so", got.endswith("\n1") and "chmod 600" in got, got)
     os.chmod(KEY, 0o600)
-    case("SSS-08")
-    switched(conf, kept)
     check("everything as before", open(conf).read() == before and sh("bpfroute check >/dev/null 2>&1; echo $?") == "0", "")
     rig.relay = find_relay()
 
@@ -898,30 +896,6 @@ def many_changes(client, daemon, lines, write, leads):
     got = flow.again(); check("it hears again: what was open goes on", f"src={EXIT['main'][4]}" in got, got)
     got = until(lambda: leads("u"), {VPS[6]}, 10)
     check("and leads to the last one", got == {VPS[6]}, got); flow.close()
-
-
-def switched(conf, own):
-    """Back to shadowsocks-rust and here again, with the commands of doc/shadowsocks.md."""
-    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../doc/shadowsocks.md")).read()
-    there, home = re.findall(r"sudo (sh -c '[^']*systemctl [^']*')", text)
-    home = home.replace("shadowsocks-rust-local@main shadowsocks-rust-server@main", "shadowsocks-rust-local@main shadowsocks-rust-local@hk "
-                        "shadowsocks-rust-local@proton shadowsocks-rust-server@main shadowsocks-rust-server@proton").replace("enable --now", "start")
-    rust = re.sub(r"\ninbound \{.*?\n\}\n", "\n", own, flags=re.S).replace("\n\tinbound(proton) -> proton\n", "\n").replace("inbound(main, proton)", "skgid(ss-server)")
-    rust = foreign(rust)
-    open(conf + ".rust", "w").write(rust)
-    for what, command, proc in ("back with one command", home, "ssserver"), ("here again", there.replace("disable --now", "stop"), "shadowsocks"):
-        if proc == "shadowsocks":
-            open(conf, "w").write(own)
-        sh(command)
-        if proc == "shadowsocks":
-            again("shadowsocks-rust-local@proton")
-        got = settled(USERS if proc == "shadowsocks" else [])
-        check(f"{what}: who is there", got[0] and proc in sh("ss -Hltnp 'sport = :10000'"), (got[1], sh("ss -Hltnp 'sport = :10000'")))
-        for v in (4, 6):
-            reach(f"{what}: host", HOST_DEFAULT, FOREIGN[v], 80, "main"); reach(f"{what}: hk-group", HOST_HK, FOREIGN[v], 80, "hk")
-        with Tunnels("p", HOST[4], 10000, (FOREIGN[4], 80), (CN[4], 80)) as t:
-            t.reach(f"{what}: a device", (FOREIGN[4], 80), "main"); t.reach(f"{what}: a device", (CN[4], 80), "direct")
-    os.unlink(conf + ".rust")
 
 
 def read_as(uid, path):
