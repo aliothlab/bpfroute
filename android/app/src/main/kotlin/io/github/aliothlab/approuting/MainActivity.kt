@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.aliothlab.approuting
 
+import android.app.ActivityManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -21,6 +23,13 @@ class MainActivity : ComponentActivity() {
 		window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
 		setContent { Root(rememberUi(app.store), app.icons) }
 		waitForModule()
+	}
+
+	/** The page follows by itself. The window, and the card among the recent apps, only had the colors to begin with. */
+	override fun onConfigurationChanged(newConfig: Configuration) {
+		super.onConfigurationChanged(newConfig)
+		window.setBackgroundDrawableResource(R.color.page)
+		setTaskDescription(ActivityManager.TaskDescription.Builder().setBackgroundColor(getColor(R.color.page)).build())
 	}
 
 	/** Keeps the splash screen until the state is known, so that a wrong one never shows. */

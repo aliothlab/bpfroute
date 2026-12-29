@@ -26,6 +26,7 @@
 		android:theme="@style/Theme">
 		<activity
 			android:name=".MainActivity"
+			android:configChanges="allKnown"
 			android:exported="true"
 			android:windowSoftInputMode="adjustResize">
 			<intent-filter>

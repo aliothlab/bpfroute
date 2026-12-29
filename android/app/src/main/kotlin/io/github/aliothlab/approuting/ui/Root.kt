@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
@@ -60,7 +61,7 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 	// Nothing runs while the app is not on the screen.
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
 	LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.follow() } }
-	LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
+	LaunchedEffect(LocalLocale.current) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
 	if (watching) LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() } }
 
 	CompositionLocalProvider(LocalIcons provides icons) {

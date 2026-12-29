@@ -5,15 +5,22 @@ import android.app.LocaleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.LinkProperties
+import android.os.LocaleList
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -47,6 +54,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -71,6 +79,7 @@ import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.ui.AppIcon
 import io.github.aliothlab.approuting.ui.LocalIcons
+import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -987,6 +996,49 @@ class ScreenTest {
 		tap("tokio")
 		screen.waitUntil { screen.onAllNodesWithText("Permission is hereby granted", substring = true).fetchSemanticsNodes().isNotEmpty() }
 		screen.shoot("license")
+	}
+
+	/** The system changes something about the phone, and does not build the screen anew if the manifest has [what]. */
+	private fun phone(what: Int, change: Configuration.() -> Unit) {
+		val all = app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())).activities!!
+		assertEquals(what, all.first { it.name == MainActivity::class.java.name }.configChanges and what)
+		screen.runOnUiThread {
+			val new = Configuration(screen.activity.resources.configuration).apply(change)
+			Locale.setDefault(new.locales[0])
+			@Suppress("DEPRECATION") screen.activity.resources.updateConfiguration(new, null)
+			screen.activity.onConfigurationChanged(new)
+			screen.activity.window.decorView.dispatchConfigurationChanged(new)
+		}
+		screen.waitForIdle()
+	}
+
+	@Test
+	fun `another language changes the words where they stand`() {
+		apps()
+		tap("微博")
+		app.apps = app.apps.map { if (it.uid == 10_107) it.copy(label = "Weibo") else it }
+		phone(ActivityInfo.CONFIG_LOCALE or ActivityInfo.CONFIG_LAYOUT_DIRECTION) { setLocales(LocaleList.forLanguageTags("en")) }
+		text("No network access, including LAN").assertIsDisplayed()
+		text("Weibo").assertIsDisplayed()
+	}
+
+	@Test
+	fun `dark, large and bold do not build the screen anew`() {
+		ready()
+		button("设置").performClick()
+		screen.waitForIdle()
+		fun corner() = screen.onRoot().captureToImage().toPixelMap()[2, 2].luminance()
+		assertTrue(corner() > .5f)
+		phone(ActivityInfo.CONFIG_UI_MODE) { uiMode = Configuration.UI_MODE_NIGHT_YES or Configuration.UI_MODE_TYPE_NORMAL }
+		assertTrue(corner() < .5f)
+		assertTrue("behind the page", Color((screen.activity.window.decorView.background as ColorDrawable).color).luminance() < .5f)
+		val height = text("语言").getUnclippedBoundsInRoot().run { bottom - top }
+		phone(ActivityInfo.CONFIG_FONT_SCALE) { fontScale = 1.5f }
+		assertTrue(text("语言").getUnclippedBoundsInRoot().run { bottom - top } > height)
+		phone(ActivityInfo.CONFIG_FONT_WEIGHT_ADJUSTMENT) { fontWeightAdjustment = 300 }
+		phone(ActivityInfo.CONFIG_DENSITY) { densityDpi = 480 }
+		phone(ActivityInfo.CONFIG_ORIENTATION) { orientation = Configuration.ORIENTATION_LANDSCAPE }
+		text("运行模式").assertIsDisplayed()
 	}
 
 	@Test

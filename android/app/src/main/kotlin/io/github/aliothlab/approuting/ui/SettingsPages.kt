@@ -20,7 +20,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -38,7 +40,8 @@ import org.json.JSONArray
 @Composable
 fun SettingsPage(ui: Ui) {
 	val context = LocalContext.current
-	val locales = context.getSystemService(LocaleManager::class.java).applicationLocales
+	// The language of the system can also be chosen, after which nothing else changes.
+	val locales = remember(ui.overlay, LocalConfiguration.current) { context.getSystemService(LocaleManager::class.java).applicationLocales }
 	val language = LANGUAGES.find { !locales.isEmpty && it.first.startsWith(locales.get(0).language) }?.second ?: stringResource(R.string.system_default)
 	val name = stringResource(R.string.app_name)
 	fun addTile() = context.getSystemService(StatusBarManager::class.java).requestAddTileService(
