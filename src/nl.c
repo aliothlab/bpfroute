@@ -21,14 +21,17 @@ int nl_open(int protocol, __u32 groups)
 	return fd;
 }
 
-void nl_put(struct nlmsghdr *h, int type, const void *data, size_t len)
+void nl_put(struct nl_req *req, int type, const void *data, size_t len)
 {
-	struct rtattr *a = (void *)((char *)h + NLMSG_ALIGN(h->nlmsg_len));
+	size_t at = NLMSG_ALIGN(req->h.nlmsg_len);
+	struct rtattr *a = (void *)((char *)req + at);
 
+	if (at + RTA_SPACE(len) > sizeof(*req))
+		die("netlink: no room for attribute %d", type);
 	a->rta_type = type;
 	a->rta_len = RTA_LENGTH(len);
 	memcpy(RTA_DATA(a), data, len);
-	h->nlmsg_len = NLMSG_ALIGN(h->nlmsg_len) + RTA_ALIGN(a->rta_len);
+	req->h.nlmsg_len = at + RTA_ALIGN(a->rta_len);
 }
 
 int nl_request(int protocol, struct nlmsghdr *h)
@@ -53,23 +56,19 @@ int nl_request(int protocol, struct nlmsghdr *h)
 /* That one has gone, or that there is no room for it, is nothing to tell. */
 void nl_ask_neighbour(const struct neighbour *who)
 {
-	struct {
-		struct nlmsghdr h;
-		struct ndmsg n;
-		char attrs[32];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.n)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.neigh)),
 		       .nlmsg_type = RTM_NEWNEIGH,
 		       .nlmsg_flags = NLM_F_CREATE },
-		.n = { .ndm_family = is_v4(&who->ip) ? AF_INET : AF_INET6,
-		       .ndm_ifindex = (int)who->ifindex,
-		       .ndm_flags = NTF_USE },
+		.neigh = { .ndm_family = is_v4(&who->ip) ? AF_INET : AF_INET6,
+			   .ndm_ifindex = (int)who->ifindex,
+			   .ndm_flags = NTF_USE },
 	};
 
 	if (is_v4(&who->ip))
-		nl_put(&req.h, NDA_DST, &who->ip.a[3], 4);
+		nl_put(&req, NDA_DST, &who->ip.a[3], 4);
 	else
-		nl_put(&req.h, NDA_DST, &who->ip, sizeof(who->ip));
+		nl_put(&req, NDA_DST, &who->ip, sizeof(who->ip));
 	nl_request(NETLINK_ROUTE, &req.h);
 }
 

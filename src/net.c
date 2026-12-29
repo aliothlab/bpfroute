@@ -74,47 +74,39 @@ static bool routing_failed;
  */
 static int rule(int type, int family, const struct routing *a)
 {
-	struct {
-		struct nlmsghdr h;
-		struct fib_rule_hdr r;
-		char attrs[64];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.rule)),
 		       .nlmsg_type = type,
 		       .nlmsg_flags = type == RTM_NEWRULE ?
 					      NLM_F_CREATE | NLM_F_EXCL :
 					      0 },
-		.r = { .family = family, .action = FR_ACT_TO_TBL },
+		.rule = { .family = family, .action = FR_ACT_TO_TBL },
 	};
 	__u8 protocol = RTPROT_KERNEL;
 
-	nl_put(&req.h, FRA_PRIORITY, &a->priority, sizeof(__u32));
-	nl_put(&req.h, FRA_FWMARK, &a->mark, sizeof(__u32));
-	nl_put(&req.h, FRA_TABLE, &a->table, sizeof(__u32));
-	nl_put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
+	nl_put(&req, FRA_PRIORITY, &a->priority, sizeof(__u32));
+	nl_put(&req, FRA_FWMARK, &a->mark, sizeof(__u32));
+	nl_put(&req, FRA_TABLE, &a->table, sizeof(__u32));
+	nl_put(&req, FRA_PROTOCOL, &protocol, sizeof(protocol));
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
 static int local_route(int type, int family, const struct routing *a)
 {
-	struct {
-		struct nlmsghdr h;
-		struct rtmsg r;
-		char attrs[64];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
 		       .nlmsg_type = type,
 		       .nlmsg_flags = type == RTM_NEWROUTE ?
 					      NLM_F_CREATE | NLM_F_EXCL :
 					      0 },
-		.r = { .rtm_family = family,
-		       .rtm_protocol = RTPROT_KERNEL,
-		       .rtm_scope = RT_SCOPE_HOST,
-		       .rtm_type = RTN_LOCAL },
+		.route = { .rtm_family = family,
+			   .rtm_protocol = RTPROT_KERNEL,
+			   .rtm_scope = RT_SCOPE_HOST,
+			   .rtm_type = RTN_LOCAL },
 	};
 
-	nl_put(&req.h, RTA_TABLE, &a->table, sizeof(__u32));
-	nl_put(&req.h, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
+	nl_put(&req, RTA_TABLE, &a->table, sizeof(__u32));
+	nl_put(&req, RTA_OIF, &(__u32){ LOOPBACK_IFINDEX }, sizeof(__u32));
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
@@ -311,8 +303,9 @@ static __u8 framing(unsigned short type)
 	case ARPHRD_TUNNEL6:
 	case ARPHRD_SIT:
 		return UPLINK_IP;
+	default:
+		return 0;
 	}
-	return 0;
 }
 
 static void on_link(struct nlmsghdr *h)
@@ -347,7 +340,7 @@ static void on_link(struct nlmsghdr *h)
 	if (ifc)
 		ifc->seen = true;
 	if (h->nlmsg_type == RTM_DELLINK && !ifc) {
-		link_detach("uplink_egress_%u", m->ifi_index);
+		link_detach("uplink_egress_%d", m->ifi_index);
 		drop_lan_links(m->ifi_index);
 		clear_warned(m->ifi_index);
 	}
@@ -559,15 +552,22 @@ static void on_netlink(struct nlmsghdr *h)
 	case RTM_DELROUTE:
 		on_route(h);
 		break;
+	default:
+		break;
 	}
 }
+
+/* As much as the kernel puts into one message at most, netlink_dump(). Not static:
+ * what is read here may have to be asked about, which reads as well.
+ */
+#define NL_BUFFER 32768
 
 /* false when the kernel has nothing more to say about a dump */
 static bool nl_read(int fd, int flags, bool *interrupted)
 {
 	struct sockaddr_nl from;
 	socklen_t len = sizeof(from);
-	char buf[65536];
+	char buf[NL_BUFFER];
 	struct nlmsghdr *h;
 	ssize_t n;
 

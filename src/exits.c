@@ -164,13 +164,13 @@ static void read_ip(struct ip *ip, int family, const void *data)
 	}
 }
 
-static void put_ip(struct nlmsghdr *h, int type, int family,
+static void put_ip(struct nl_req *req, int type, int family,
 		   const struct ip *ip)
 {
 	if (family == AF_INET)
-		nl_put(h, type, &ip->a[3], 4);
+		nl_put(req, type, &ip->a[3], 4);
 	else
-		nl_put(h, type, ip, sizeof(*ip));
+		nl_put(req, type, ip, sizeof(*ip));
 }
 
 static bool in_lans(__u32 index)
@@ -398,31 +398,27 @@ static struct ip address_of(const struct link *l, int family,
 
 static int change_rule(int type, const struct selector *s, bool again)
 {
-	struct {
-		struct nlmsghdr h;
-		struct fib_rule_hdr r;
-		char attrs[128];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.rule)),
 		       .nlmsg_type = type },
-		.r = { .family = s->family,
-		       .action = FR_ACT_TO_TBL,
-		       .src_len = s->from.len,
-		       .dst_len = s->to.len },
+		.rule = { .family = s->family,
+			  .action = FR_ACT_TO_TBL,
+			  .src_len = s->from.len,
+			  .dst_len = s->to.len },
 	};
 	__u8 protocol = RTPROT_KERNEL;
 
 	if (type == RTM_NEWRULE)
 		req.h.nlmsg_flags = NLM_F_CREATE | (again ? 0 : NLM_F_EXCL);
-	nl_put(&req.h, FRA_PRIORITY, &s->priority, sizeof(__u32));
-	nl_put(&req.h, FRA_TABLE, &s->table, sizeof(__u32));
-	nl_put(&req.h, FRA_PROTOCOL, &protocol, sizeof(protocol));
+	nl_put(&req, FRA_PRIORITY, &s->priority, sizeof(__u32));
+	nl_put(&req, FRA_TABLE, &s->table, sizeof(__u32));
+	nl_put(&req, FRA_PROTOCOL, &protocol, sizeof(protocol));
 	if (s->mark)
-		nl_put(&req.h, FRA_FWMARK, &s->mark, sizeof(__u32));
+		nl_put(&req, FRA_FWMARK, &s->mark, sizeof(__u32));
 	if (s->from.len)
-		put_ip(&req.h, FRA_SRC, s->family, &s->from.ip);
+		put_ip(&req, FRA_SRC, s->family, &s->from.ip);
 	if (s->to.len)
-		put_ip(&req.h, FRA_DST, s->family, &s->to.ip);
+		put_ip(&req, FRA_DST, s->family, &s->to.ip);
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
@@ -474,6 +470,8 @@ static void on_rule(void *ctx, struct nlmsghdr *h)
 			read_ip(&s.to.ip, r->family, RTA_DATA(a));
 			s.to.len = r->dst_len;
 			s.to.family = r->family;
+			break;
+		default:
 			break;
 		}
 	}
@@ -668,19 +666,15 @@ static bool update_rules(void)
 
 static int change_route(int type, __u32 table, const struct way *w)
 {
-	struct {
-		struct nlmsghdr h;
-		struct rtmsg r;
-		char attrs[256];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
 		       .nlmsg_type = type },
-		.r = { .rtm_family = w->family,
-		       .rtm_dst_len = w->to.len,
-		       .rtm_protocol = RTPROT_KERNEL,
-		       .rtm_scope = w->scope,
-		       .rtm_type = w->type,
-		       .rtm_flags = w->onlink ? RTNH_F_ONLINK : 0 },
+		.route = { .rtm_family = w->family,
+			   .rtm_dst_len = w->to.len,
+			   .rtm_protocol = RTPROT_KERNEL,
+			   .rtm_scope = w->scope,
+			   .rtm_type = w->type,
+			   .rtm_flags = w->onlink ? RTNH_F_ONLINK : 0 },
 	};
 	struct {
 		__u16 family;
@@ -689,22 +683,22 @@ static int change_route(int type, __u32 table, const struct way *w)
 
 	if (type == RTM_NEWROUTE)
 		req.h.nlmsg_flags = NLM_F_CREATE | NLM_F_EXCL;
-	nl_put(&req.h, RTA_TABLE, &table, sizeof(table));
-	nl_put(&req.h, RTA_PRIORITY, &w->metric, sizeof(w->metric));
+	nl_put(&req, RTA_TABLE, &table, sizeof(table));
+	nl_put(&req, RTA_PRIORITY, &w->metric, sizeof(w->metric));
 	if (w->to.len)
-		put_ip(&req.h, RTA_DST, w->family, &w->to.ip);
+		put_ip(&req, RTA_DST, w->family, &w->to.ip);
 	if (w->type == RTN_UNICAST)
-		nl_put(&req.h, RTA_OIF, &w->index, sizeof(w->index));
+		nl_put(&req, RTA_OIF, &w->index, sizeof(w->index));
 	if (w->via == w->family) {
-		put_ip(&req.h, RTA_GATEWAY, w->family, &w->router);
+		put_ip(&req, RTA_GATEWAY, w->family, &w->router);
 	} else if (w->via) {
 		memcpy(via.ip, &w->router, sizeof(via.ip));
-		nl_put(&req.h, RTA_VIA, &via, sizeof(via));
+		nl_put(&req, RTA_VIA, &via, sizeof(via));
 	}
 	if (!is_zero(&w->from))
-		put_ip(&req.h, RTA_PREFSRC, w->family, &w->from);
+		put_ip(&req, RTA_PREFSRC, w->family, &w->from);
 	if (w->nmetrics)
-		nl_put(&req.h, RTA_METRICS, w->metrics, w->nmetrics);
+		nl_put(&req, RTA_METRICS, w->metrics, w->nmetrics);
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
@@ -829,20 +823,16 @@ static void on_route(void *ctx, struct nlmsghdr *h)
 static bool read_ways(struct ways *ways, int family, __u32 table, __u32 index,
 		      bool own)
 {
-	struct {
-		struct nlmsghdr h;
-		struct rtmsg r;
-		char attrs[32];
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
+	struct nl_req req = {
+		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
 		       .nlmsg_type = RTM_GETROUTE },
-		.r = { .rtm_family = family },
+		.route = { .rtm_family = family },
 	};
 	struct wanted want = { ways, table, index, own };
 
-	nl_put(&req.h, RTA_TABLE, &table, sizeof(table));
+	nl_put(&req, RTA_TABLE, &table, sizeof(table));
 	if (!own)
-		nl_put(&req.h, RTA_OIF, &index, sizeof(index));
+		nl_put(&req, RTA_OIF, &index, sizeof(index));
 	/* the kernel makes a table when the first route is put in */
 	if (ask(NETLINK_ROUTE, &req.h,
 		&(struct list){ begin_wanted, on_route, &want }))
