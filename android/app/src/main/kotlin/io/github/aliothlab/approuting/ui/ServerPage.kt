@@ -2,7 +2,6 @@
 package io.github.aliothlab.approuting.ui
 
 import android.content.ClipboardManager
-import android.net.InetAddresses
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -68,13 +68,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.BackendException
+import io.github.aliothlab.approuting.core.Failure
 import io.github.aliothlab.approuting.core.Import
+import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Step
 import io.github.aliothlab.approuting.core.importServer
 import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.data.NetworkDns
+import io.github.aliothlab.approuting.data.Store
 import kotlinx.coroutines.launch
 
 /** Reads the clipboard only when it is called, and only goes on to [then] with a usable server. */
@@ -103,7 +107,7 @@ private sealed interface Test {
 	data object Idle : Test
 	data object Running : Test
 	data class Done(val ms: Int) : Test
-	data class Failed(val text: Int) : Test
+	data class Failed(val why: Failure) : Test
 }
 
 /** Used both to add the server and to change it. Nothing on this page can be captured. */
@@ -120,11 +124,17 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val dns = rememberTextFieldState()
 	/** Whether the user names who is asked for the server's address. */
 	var custom by rememberSaveable { mutableStateOf(false) }
-	val typed = Server("${host.text}", "${port.text}", "${key.text}").let { if (custom && it.domain) it.copy(dns = "${dns.text}") else it }
+	val bootstrap = rememberTextFieldState()
+	/** Whether the user names who is asked for the address of that one. */
+	var customBootstrap by rememberSaveable { mutableStateOf(false) }
+	val named = custom && store.kind("${dns.text}".trim()) == Kind.NAME
+	val typed = Server("${host.text}", "${port.text}", "${key.text}").let {
+		if (custom && it.domain) it.copy(dns = Resolver("${dns.text}", if (named && customBootstrap) "${bootstrap.text}" else null)) else it
+	}
 	var saved by remember { mutableStateOf<Server?>(null) }
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
-	var error by remember { mutableStateOf<Int?>(null) }
+	var error by remember { mutableStateOf<Failure?>(null) }
 	/** The server that could not be reached, which the user may still want to save. */
 	var refused by remember { mutableStateOf<Server?>(null) }
 	/** Without a proxy that is running, the page shows no latency and causes no traffic. */
@@ -137,27 +147,22 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		port.setTextAndPlaceCursorAtEnd(server.port)
 		key.setTextAndPlaceCursorAtEnd(server.key)
 		custom = server.dns != null
-		dns.setTextAndPlaceCursorAtEnd(server.dns.orEmpty())
+		dns.setTextAndPlaceCursorAtEnd(server.dns?.address.orEmpty())
+		customBootstrap = server.dns?.bootstrap != null
+		bootstrap.setTextAndPlaceCursorAtEnd(server.dns?.bootstrap.orEmpty())
 	}
 
 	fun save(server: Server) {
 		focus.clearFocus()
-		error = null
-		if (!server.validKey) {
-			error = R.string.server_err_password
-			return ui.reject()
-		}
-		if (server.dns != null && !resolver(server.dns.trim())) {
-			error = R.string.server_err_dns
-			return ui.reject()
-		}
+		error = store.wrong(server)?.let(::Failure)
+		if (error != null) return ui.reject()
 		saving = true
 		scope.launch {
 			// Without a network there is nothing to test yet. That is only known while it runs.
 			val offline = store.running && store.status?.net == false
 			if (!offline && refused != server) {
 				store.test(server).exceptionOrNull()?.let {
-					error = (it as BackendException).problem.reason
+					error = (it as BackendException).failure(server.dns)
 					refused = server
 					saving = false
 					return@launch ui.reject()
@@ -185,7 +190,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	LaunchedEffect(ping, saved, testable) {
 		val now = saved?.takeIf { testable && it.complete } ?: return@LaunchedEffect
 		latency = Test.Running
-		latency = store.test(now).fold(Test::Done) { Test.Failed((it as BackendException).problem.reason) }
+		latency = store.test(now).fold(Test::Done) { Test.Failed((it as BackendException).failure(now.dns)) }
 	}
 	LaunchedEffect(typed) { if (typed != refused) error = null }
 
@@ -215,17 +220,11 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			)
 		}
 		if (typed.domain) {
-			val count = if (custom) 3 else 2
-			item(key = "domain gap") { Spacer(Modifier.height(12.dp)) }
-			item(key = "domain") { GroupLabel(stringResource(R.string.server_domain)) }
-			item(key = "network dns") { Choice(R.string.dns_network, networkDns(), !custom, 0, count) { custom = false } }
-			item(key = "custom dns") { Choice(R.string.dns_custom, null, custom, 1, count) { custom = true } }
-			if (custom) item(key = "dns") {
-				Field(dns, R.string.dns_server, 2, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
-			}
-			item(key = "domain note") { Note(R.string.server_domain_note, MaterialTheme.colorScheme.onSurfaceVariant) }
+			resolver(R.string.server_domain, R.string.dns_custom_summary, custom, dns) { custom = it }
+			if (named) resolver(R.string.dns_domain, null, customBootstrap, bootstrap) { customBootstrap = it }
+			item(key = "domain note") { Note(stringResource(R.string.server_domain_note), MaterialTheme.colorScheme.onSurfaceVariant) }
 		}
-		error?.let { item(key = "error") { Note(it, MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
+		error?.let { item(key = "error") { Note(it.text(), MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
 		if (adding || typed != saved) item(key = "save") { Save(typed.complete && !saving, saving, refused == typed) { save(typed) } }
 	}
 }
@@ -233,17 +232,36 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 private val FIELD_PADDING = PaddingValues(16.dp, 14.dp)
 private val DIGITS = InputTransformation.maxLengthTrim(5).then(InputTransformation.byValue { old, new -> if (new.all(Char::isDigit)) new else old })
 
-/** Whether it can be asked: not the phone itself, and not one that is only known together with a network. */
-private fun resolver(text: String) = InetAddresses.isNumericAddress(text) &&
-	InetAddresses.parseNumericAddress(text).run { !isAnyLocalAddress && !isLoopbackAddress && !isLinkLocalAddress && !isMulticastAddress }
+/** What nobody has to be asked for. */
+private fun Store.wrong(server: Server) = when {
+	!server.validKey -> R.string.server_err_password
+	!server.domain || server.dns == null -> null
+	kind(server.dns.address.trim()) == Kind.WRONG -> R.string.server_err_dns
+	server.dns.bootstrap?.let { plain(it.trim()) } == false -> R.string.dns_err_address
+	else -> null
+}
 
-private val Problem.reason
-	get() = when (this) {
-		Problem.UNRESOLVED -> R.string.server_err_resolve
-		Problem.UNREACHABLE -> R.string.server_err_connect
-		Problem.SILENT -> R.string.server_err_reply
-		else -> text ?: R.string.server_err_connect
+private fun BackendException.failure(dns: Resolver?) = when (problem) {
+	Problem.UNRESOLVED -> Failure.of(reason, dns)
+	Problem.UNREACHABLE -> Failure(R.string.server_err_connect)
+	Problem.SILENT -> Failure(R.string.server_err_reply)
+	else -> Failure(problem.text ?: R.string.server_err_connect)
+}
+
+@Composable
+private fun Failure.text() = listOfNotNull(stringResource(title), reason()).joinToString("\n")
+
+/** Who is asked for a name: the DNS of the network, or, if [custom], who is in [address]. */
+private fun LazyListScope.resolver(title: Int, summary: Int?, custom: Boolean, address: TextFieldState, onChoose: (Boolean) -> Unit) {
+	val count = if (custom) 3 else 2
+	item(key = "$title gap") { Spacer(Modifier.height(12.dp)) }
+	item(key = title) { GroupLabel(stringResource(title)) }
+	item(key = "$title network") { Choice(R.string.dns_network, networkDns(), !custom, 0, count) { onChoose(false) } }
+	item(key = "$title custom") { Choice(R.string.dns_custom, summary?.let { stringResource(it) }, custom, 1, count) { onChoose(true) } }
+	if (custom) item(key = "$title address") {
+		Field(address, R.string.dns_server, 2, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
 	}
+}
 
 /** The one that the system asks now. */
 @Composable
@@ -265,7 +283,7 @@ private fun Choice(title: Int, summary: String?, selected: Boolean, index: Int, 
 ) { Text(stringResource(title)) }
 
 @Composable
-private fun Field(state: TextFieldState, label: Int, index: Int, count: Int, keyboard: KeyboardOptions, filter: InputTransformation? = null) = TextField(
+fun Field(state: TextFieldState, label: Int, index: Int, count: Int, keyboard: KeyboardOptions, filter: InputTransformation? = null) = TextField(
 	state, Modifier.fillMaxWidth().heightIn(min = 72.dp), label = { Text(stringResource(label)) }, inputTransformation = filter,
 	keyboardOptions = keyboard, lineLimits = TextFieldLineLimits.SingleLine, shape = ListItemDefaults.segmentedShapes(index, count).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 )
@@ -277,8 +295,8 @@ private fun fieldColors(): TextFieldColors = TextFieldDefaults.colors(
 )
 
 @Composable
-private fun Note(text: Int, color: Color, modifier: Modifier = Modifier) =
-	Text(stringResource(text), modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 0.dp), color, style = MaterialTheme.typography.bodyMedium)
+fun Note(text: String, color: Color, modifier: Modifier = Modifier) =
+	Text(text, modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 0.dp), color, style = MaterialTheme.typography.bodyMedium)
 
 @Composable
 private fun Latency(test: Test, onRetry: () -> Unit) = AnimatedContent(test, Modifier.fillMaxWidth().padding(bottom = 14.dp), label = "latency") { now ->
@@ -292,7 +310,7 @@ private fun Latency(test: Test, onRetry: () -> Unit) = AnimatedContent(test, Mod
 			}
 			is Test.Done -> Text(stringResource(R.string.server_latency, "${now.ms}"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = style)
 			is Test.Failed -> {
-				Text(stringResource(now.text), Modifier.weight(1f, fill = false), MaterialTheme.colorScheme.error, style = style)
+				Text(now.why.text(), Modifier.weight(1f, fill = false), MaterialTheme.colorScheme.error, style = style)
 				TextButton(onRetry, ButtonDefaults.shapes()) { Text(stringResource(R.string.try_again)) }
 			}
 		}
@@ -300,7 +318,7 @@ private fun Latency(test: Test, onRetry: () -> Unit) = AnimatedContent(test, Mod
 }
 
 @Composable
-private fun Save(enabled: Boolean, saving: Boolean, anyway: Boolean, onClick: () -> Unit) = Column(Modifier.padding(top = 18.dp)) {
+fun Save(enabled: Boolean, saving: Boolean = false, anyway: Boolean = false, onClick: () -> Unit) = Column(Modifier.padding(top = 18.dp)) {
 	val size = ButtonDefaults.MediumContainerHeight
 	Button(
 		onClick, ButtonDefaults.shapesFor(size), Modifier.fillMaxWidth().heightIn(size), enabled, contentPadding = ButtonDefaults.contentPaddingFor(size),

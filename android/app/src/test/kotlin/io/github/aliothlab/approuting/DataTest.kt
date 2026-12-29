@@ -7,11 +7,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Look
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Module
-import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
@@ -250,7 +251,7 @@ class DataTest {
 	}
 
 	private fun store(scope: CoroutineScope, fake: FakeModule) =
-		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication()))
+		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
 
 	@Test
 	fun `the last tap wins, however long a start takes`() = runBlocking {

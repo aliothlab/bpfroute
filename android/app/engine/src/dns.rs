@@ -5,7 +5,7 @@
 //! one for an app that uses the proxy, and the other way round. So it gets every answer with
 //! a TTL of 0, which it does not keep, and the caches are here, one for each way.
 
-use crate::engine::{Engine, RESOLVER};
+use crate::engine::{Engine, RESOLVER, World};
 use crate::journal::{Health, Protocol};
 use crate::policy::Route;
 use crate::server::{Server, Session, clock, random};
@@ -19,8 +19,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-/// Who answers behind the proxy, as in the module.
-const UPSTREAM: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53);
 const CACHE: usize = 4096;
 /// Nobody should have an address for longer than this after it has changed.
 const LONGEST: u32 = 3600;
@@ -39,6 +37,7 @@ pub struct Dns {
 /// The session that all questions share.
 struct Live {
 	session: Session,
+	remote: SocketAddr,
 	network: u64,
 	server: Arc<Server>,
 	waiting: Mutex<HashMap<u16, oneshot::Sender<Vec<u8>>>>,
@@ -64,12 +63,12 @@ impl Dns {
 			Some(m) => m,
 			None => {
 				let m = match verdict.route {
-					Route::Proxy => self.by_proxy(engine, world.server?, world.network, q, tcp).await?,
+					Route::Proxy => self.by_proxy(engine, world.server.as_ref()?, &world, q, tcp).await?,
 					_ => by_network(q).await?,
 				};
 				let a = message::read(&m)?;
 				if a.ttl > 0 && message::lasting(&m) {
-					self.keep(engine, world.network, key, a.ttl, &m);
+					self.keep(engine, &world, key, a.ttl, &m);
 				}
 				m
 			}
@@ -81,10 +80,11 @@ impl Dns {
 		Some(m)
 	}
 
-	fn keep(&self, engine: &Engine, network: u64, key: (Route, bool, Vec<u8>), ttl: u32, m: &[u8]) {
+	fn keep(&self, engine: &Engine, world: &World, key: (Route, bool, Vec<u8>), ttl: u32, m: &[u8]) {
 		let now = clock();
 		let mut cache = self.cache.lock().unwrap();
-		if engine.world.borrow().network != network {
+		let current = |now: &World| (now.network, now.remote) == (world.network, world.remote);
+		if !current(&engine.world.borrow()) {
 			return;
 		}
 		if cache.len() >= CACHE {
@@ -110,10 +110,10 @@ impl Dns {
 		}
 	}
 
-	async fn by_proxy(&self, engine: &Arc<Engine>, server: Arc<Server>, network: u64, q: &[u8], tcp: bool) -> Option<Vec<u8>> {
+	async fn by_proxy(&self, engine: &Arc<Engine>, server: &Arc<Server>, world: &World, q: &[u8], tcp: bool) -> Option<Vec<u8>> {
 		if !tcp {
 			for patience in PATIENCE {
-				let live = match self.live(engine, &server, network).await {
+				let live = match self.live(engine, server, world).await {
 					Ok(live) => live,
 					Err(health) => return engine.note(Err(health)),
 				};
@@ -124,7 +124,7 @@ impl Dns {
 			}
 		}
 		// A server may not take UDP at all.
-		let mut s = engine.note(server.connect(network, UPSTREAM).await)?;
+		let mut s = engine.note(server.connect(world.network, world.remote).await)?;
 		let answer = async {
 			s.write_all(&message::framed(q)).await?;
 			let mut m = vec![0; s.read_u16().await? as usize];
@@ -151,16 +151,16 @@ impl Dns {
 		}
 	}
 
-	async fn live(&self, engine: &Arc<Engine>, server: &Arc<Server>, network: u64) -> Result<Arc<Live>, Health> {
+	async fn live(&self, engine: &Arc<Engine>, server: &Arc<Server>, world: &World) -> Result<Arc<Live>, Health> {
 		let mut slot = self.live.lock().await;
 		if let Some(live) = &*slot
-			&& live.network == network
+			&& (live.network, live.remote) == (world.network, world.remote)
 			&& Arc::ptr_eq(&live.server, server)
 		{
 			return Ok(live.clone());
 		}
-		let session = Session::open(server, network, None).await?;
-		let live = Arc::new(Live { session, network, server: server.clone(), waiting: Mutex::default() });
+		let session = Session::open(server, world.network, None).await?;
+		let live = Arc::new(Live { session, remote: world.remote, network: world.network, server: server.clone(), waiting: Mutex::default() });
 		*slot = Some(live.clone());
 		let (engine, reader) = (engine.clone(), live.clone());
 		tokio::spawn(async move {
@@ -188,7 +188,7 @@ impl Live {
 		let mut buf = vec![0; 65536];
 		loop {
 			match timeout(IDLE, self.session.receive(&mut buf)).await {
-				Ok(Ok((n, from))) if from == UPSTREAM && n > 12 => {
+				Ok(Ok((n, from))) if from == self.remote && n > 12 => {
 					let id = u16::from_be_bytes([buf[0], buf[1]]);
 					if let Some(to) = self.waiting.lock().unwrap().remove(&id) {
 						_ = to.send(buf[..n].to_vec());
@@ -212,7 +212,7 @@ impl Live {
 		};
 		let mut mine = q.to_vec();
 		mine[..2].copy_from_slice(&id.to_be_bytes());
-		let answer = match self.session.send(UPSTREAM, &mine).await {
+		let answer = match self.session.send(self.remote, &mine).await {
 			Ok(()) => timeout(patience, rx).await.ok().and_then(Result::ok),
 			Err(_) => None,
 		};

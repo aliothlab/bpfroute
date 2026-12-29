@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
-import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -27,12 +26,19 @@ import io.github.aliothlab.approuting.core.Configured
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.REMOTE_DNS
+import io.github.aliothlab.approuting.core.Reason
+import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Status
+import io.github.aliothlab.approuting.core.failure
+import io.github.aliothlab.approuting.core.int
+import io.github.aliothlab.approuting.core.parse
 import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.core.troubles
 import io.github.aliothlab.approuting.core.word
@@ -101,9 +107,6 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 
 		override fun onLost(network: Network) = now.update { it.copy(net = false) }
-
-		override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
-			now.update { it.copy(privateDns = properties.privateDnsServerName != null) }
 	}
 
 	/** The system does not say when it begins or ceases to block what is outside the VPN, but it then makes the VPN's network anew. */
@@ -132,7 +135,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	private fun refresh() {
 		val state = JSONObject(engine.state())
-		now.update { it.copy(server = word<Health>(state.text("server")), troubles = troubles(state.getJSONArray("troubles"))) }
+		now.update { it.copy(server = word<Health>(state.text("server")), reason = Reason.of(state.text("reason")), troubles = troubles(state.getJSONArray("troubles"))) }
 	}
 
 	// What the service tells.
@@ -215,7 +218,8 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	private suspend fun ready(): Boolean {
 		now.update { it.copy(run = Run.STARTING) }
 		val server = server() ?: return false
-		val known = engine.setServer(server.host, server.port, key(), server.dns)
+		check(engine.setRemoteDns(options().remoteDns!!)) { "remote DNS" }
+		val known = engine.setServer(server.host, server.port, key(), server.dns?.address, server.dns?.bootstrap)
 		now.update { it.copy(key = known) }
 		return known
 	}
@@ -251,28 +255,27 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		if (!apply()) end(Run.REVOKED)
 	}
 
-	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)) }
+	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)?.let { dns -> Resolver(dns, prefs.getString(BOOTSTRAP, null)) }) }
 
 	override suspend fun key() = withContext(Dispatchers.IO) { vault.read().orEmpty() }
 
 	override suspend fun setServer(server: Server) {
 		withContext(Dispatchers.IO) { vault.write(server.key) }
-		prefs.edit { putString(HOST, server.host).putInt(PORT, server.port.toInt()).putString(DNS, server.dns) }
+		prefs.edit { putString(HOST, server.host).putInt(PORT, server.port.toInt()).putString(DNS, server.dns?.address).putString(BOOTSTRAP, server.dns?.bootstrap) }
 		now.update { it.copy(key = true) }
-		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, server.dns)
+		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, server.dns?.address, server.dns?.bootstrap)
+	}
+
+	override suspend fun options() = Options(remoteDns = prefs.getString(REMOTE, null) ?: REMOTE_DNS)
+
+	override suspend fun setRemoteDns(address: String) {
+		prefs.edit { putString(REMOTE, address) }
+		if (service != null) engine.setRemoteDns(address)
 	}
 
 	override suspend fun test(server: Server): Int {
-		val ms = runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns) }
-		if (ms >= 0) return ms
-		throw BackendException(
-			when (ms) {
-				Engine.UNRESOLVED -> Problem.UNRESOLVED
-				Engine.UNREACHABLE -> Problem.UNREACHABLE
-				Engine.SILENT -> Problem.SILENT
-				else -> Problem.OTHER
-			},
-		)
+		val line = parse(runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns?.address, server.dns?.bootstrap) })
+		return line?.int("ms") ?: throw failure(line)
 	}
 
 	override suspend fun start() {
@@ -325,6 +328,8 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		const val HOST = "host"
 		const val PORT = "port"
 		const val DNS = "dns"
+		const val BOOTSTRAP = "bootstrap"
+		const val REMOTE = "remote dns"
 		const val ROUTES = "routes"
 		const val ON = "on"
 		const val GENERATION = "generation"

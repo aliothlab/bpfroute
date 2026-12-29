@@ -2,6 +2,13 @@
 package io.github.aliothlab.approuting
 
 import io.github.aliothlab.approuting.core.*
+import io.github.aliothlab.approuting.core.BackendException
+import io.github.aliothlab.approuting.core.Cause
+import io.github.aliothlab.approuting.core.Failure
+import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Reason
+import io.github.aliothlab.approuting.core.Resolver
+import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.vpn.Plan
 import io.github.aliothlab.approuting.vpn.Shape
 import java.util.Locale
@@ -335,6 +342,24 @@ class CoreTest {
 	}
 
 	@Test
+	fun `who is asked for names comes back from the module as it was set`() = runBlocking {
+		val fake = FakeModule()
+		val module = Module(fake, KEY_FILE)
+		for (dns in listOf(null, Resolver("192.0.2.53"), Resolver("tls://192.0.2.53"), Resolver("https://dns.example/dns-query", "192.0.2.53"))) {
+			module.setServer(Server("vps.example.com", "8443", FakeModule.KEY, dns))
+			assertEquals(dns, module.server()!!.dns)
+		}
+		assertEquals("host vps.example.com\nport 8443\ndns https://dns.example/dns-query\ndns-resolver 192.0.2.53\nkey ${FakeModule.KEY}\nend\n", fake.asked.last { it.first == "app server set" }.second)
+		module.setRemoteDns("192.0.2.54")
+		assertEquals("192.0.2.54", module.options().remoteDns)
+		fake.errors["app server test"] = "unresolved bootstrap.silent"
+		val failed = runCatching { module.test(Server("vps.example.com", "8443", FakeModule.KEY)) }.exceptionOrNull() as BackendException
+		assertEquals(Problem.UNRESOLVED to Reason(Cause.SILENT, true), failed.problem to failed.reason)
+		fake.set("run" to "on", "server" to "unresolved", "reason" to "certificate-early")
+		assertEquals(Reason(Cause.CERTIFICATE_EARLY, false), module.state().reason)
+	}
+
+	@Test
 	fun `the home page tells the truth`() {
 		fun look(status: Status?, step: Step? = null, problem: Problem? = null, asked: Boolean? = null, fresh: Boolean = false) =
 			home(step, status, problem, asked, Routes(), fresh).let { Triple(it.look, it.title, it.remedy) }
@@ -358,6 +383,12 @@ class CoreTest {
 		assertEquals(Triple(Look.OFFLINE, R.string.err_network_title, null), look(on.copy(net = false, server = Health.UNREACHABLE)))
 		assertEquals(Triple(Look.ERROR, R.string.err_server_title, Remedy.SERVER), look(on.copy(server = Health.UNREACHABLE)))
 		assertEquals(Triple(Look.ERROR, R.string.server_err_resolve, Remedy.SERVER), look(on.copy(server = Health.UNRESOLVED)))
+		val dns = Resolver("https://dns.example/dns-query", "192.0.2.53")
+		fun failure(word: String?, dns: Resolver?) = home(null, on.copy(server = Health.UNRESOLVED, reason = Reason.of(word)), null, null, Routes(), dns = dns).failure
+		assertEquals(Failure(R.string.server_err_resolve, R.string.dns_err_certificate_name, "https://dns.example/dns-query"), failure("certificate-name", dns))
+		assertEquals(Failure(R.string.server_err_bootstrap, R.string.dns_err_no_name, "192.0.2.53"), failure("bootstrap.no-name", dns))
+		assertEquals(Failure(R.string.server_err_resolve, R.string.dns_err_silent, null), failure("silent", null))
+		for (word in listOf(null, "unresolved", "a word of the future")) assertNull(failure(word, dns)!!.cause)
 		assertEquals(Triple(Look.ERROR, R.string.err_reply_title, Remedy.SERVER), look(on.copy(server = Health.SILENT)))
 		assertEquals(Triple(Look.ERROR, R.string.err_switch_title, Remedy.RESUME), look(Status("", Run.HOLD)))
 		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RESTORE), look(Status("", Run.DOWN, Kept.DISABLED)))
@@ -377,7 +408,7 @@ class CoreTest {
 		assertNull(home(null, null, Problem.INSTALL, null, Routes()).body)
 		assertEquals(Triple(Look.ERROR, R.string.err_vpn_title, Remedy.RECONNECT), look(Status(null, Run.REVOKED)))
 		assertEquals(R.string.off_blocked_body, home(null, off.copy(guard = Guard.BLOCKING), null, null, blocked).body)
-		assertEquals(R.string.private_dns_body, home(null, on.copy(privateDns = true), null, null, Routes()).body)
+		assertEquals(R.string.private_dns_body, home(null, on, null, null, Routes(), privateDns = true).body)
 		assertEquals(R.string.status_switching, home(null, on, null, null, Routes(), changing = true).title)
 		assertEquals(Triple(Look.ERROR, R.string.err_config_title, Remedy.RETRY), look(Status("", Run.BAD)))
 		assertEquals(Triple(Look.ERROR, R.string.err_root_title, Remedy.RETRY), look(on, problem = Problem.ROOT))

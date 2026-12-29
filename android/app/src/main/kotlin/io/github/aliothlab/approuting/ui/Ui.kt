@@ -10,11 +10,14 @@ import androidx.annotation.StringRes
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Failure
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Route
@@ -31,6 +34,7 @@ import kotlinx.coroutines.launch
 sealed interface Overlay : Serializable {
 	data object Language : Overlay
 	data object Modes : Overlay
+	data object RemoteDns : Overlay
 	data class RouteOf(val uids: Set<Int>) : Overlay
 	/** The components in [critical] would no longer connect directly. No [uids] means the default route. */
 	data class Confirm(val uids: Set<Int>, val route: Route?, val critical: Set<Int>) : Overlay
@@ -140,6 +144,10 @@ class Ui(
 		const val READING = 400L
 	}
 }
+
+/** Which step has failed, and at whom. No line ends after `tls://`. */
+@Composable
+fun Failure.reason() = cause?.let { stringResource(it, who?.replace("//", "//\u2060") ?: stringResource(R.string.dns_network)) }
 
 val Mode.label
 	@StringRes get() = when (this) {

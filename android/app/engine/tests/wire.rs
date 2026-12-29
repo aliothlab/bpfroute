@@ -305,6 +305,7 @@ fn places() -> Places {
 	resolver("1.1.1.1:53", [192, 0, 2, 1], p.asked.clone());
 	resolver("203.0.113.9:53", [192, 0, 2, 2], Arc::default());
 	resolver("203.0.113.10:53", [127, 0, 0, 1], Arc::default());
+	resolver("203.0.113.12:53", [192, 0, 2, 3], Arc::default());
 	p
 }
 
@@ -641,6 +642,22 @@ fn a_server_without_udp_still_answers_for_names(t: &Test) {
 	t.server(SERVER, KEY);
 }
 
+fn the_user_may_choose_who_answers_behind_the_proxy(t: &Test) {
+	let answer = |app, name| t.ask(app, name).map(|a| a[a.len() - 4..].to_vec());
+	let remote = |ip: &str| t.engine.set_remote(ip.parse().unwrap());
+	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 1]);
+	remote("203.0.113.12");
+	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 3], "what was known is forgotten");
+	assert_eq!(answer(DIRECT, "remote.example.com").unwrap(), [192, 0, 2, 2], "that is for the network to say");
+	t.server(TCP_ONLY, KEY);
+	assert_eq!(answer(PROXIED, "remote-by-tcp.example.com").unwrap(), [192, 0, 2, 3]);
+	t.server(SERVER, KEY);
+	remote("203.0.113.13");
+	assert_eq!(answer(PROXIED, "remote.example.com"), None, "and nobody else is asked");
+	remote("1.1.1.1");
+	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 1]);
+}
+
 fn dns_over_tls_is_refused_by_the_resolver_alone(_: &Test) {
 	assert_eq!(tcp(PROXIED, (RESOLVER.ip(), 853).into()).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 }
@@ -855,6 +872,7 @@ fn main() {
 				names_come_by_the_route_of_the_app,
 				long_answers_come_by_tcp,
 				a_server_without_udp_still_answers_for_names,
+				the_user_may_choose_who_answers_behind_the_proxy,
 				dns_over_tls_is_refused_by_the_resolver_alone,
 				a_ping_is_refused,
 				only_what_changes_is_cut,

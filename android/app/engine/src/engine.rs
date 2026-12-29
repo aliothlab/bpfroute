@@ -11,7 +11,7 @@ use bytes::{Bytes, BytesMut};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use tokio::io::unix::AsyncFd;
@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 /// Of the interface. There is no wire below it that would want smaller packets.
 pub const MTU: usize = 9000;
 /// The address in the VPN that the system asks for names.
-pub const RESOLVER: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(198, 18, 0, 2)), 53);
+pub const RESOLVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2)), 53);
 /// Each may have two descriptors, and a process on Android has 32768.
 const CONNECTIONS: usize = 8192;
 /// Packets that wait for a connection. The window is smaller.
@@ -37,6 +37,8 @@ pub trait Host: Send + Sync + 'static {
 pub struct World {
 	pub policy: Arc<Policy>,
 	pub server: Option<Arc<Server>>,
+	/// Who answers behind the proxy.
+	pub remote: SocketAddr,
 	/// Goes up when the phone changes to another network.
 	pub network: u64,
 }
@@ -85,7 +87,7 @@ impl Engine {
 		Arc::new(Engine {
 			host,
 			journal: Journal::new(),
-			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, network: 0 }),
+			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: 0 }),
 			dns: Dns::default(),
 			running: Mutex::default(),
 		})
@@ -124,6 +126,11 @@ impl Engine {
 		self.world.send_modify(|w| w.server = server.map(Arc::new));
 		self.dns.forget();
 		self.journal.forget_server();
+	}
+
+	pub fn set_remote(&self, ip: IpAddr) {
+		self.world.send_modify(|w| w.remote = SocketAddr::new(ip, 53));
+		self.dns.forget();
 	}
 
 	pub fn network_changed(&self) {

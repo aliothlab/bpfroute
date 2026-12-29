@@ -203,7 +203,7 @@ private fun StatusText(home: Home, onRemedy: (Remedy) -> Unit) {
 	) { now ->
 		Column(Modifier.fillMaxWidth().padding(16.dp, 10.dp, 16.dp, 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
 			Centered(stringResource(now.title), MaterialTheme.typography.displaySmallEmphasized, MaterialTheme.colorScheme.onSurface, Modifier.semantics { heading() })
-			now.body?.let { Centered(stringResource(it), MaterialTheme.typography.bodyLarge, Modifier.padding(top = 4.dp)) }
+			(now.failure?.reason() ?: now.body?.let { stringResource(it) })?.let { Centered(it, MaterialTheme.typography.bodyLarge, Modifier.padding(top = 4.dp)) }
 			now.remedy?.let {
 				FilledTonalButton({ onRemedy(it) }, ButtonDefaults.shapes(), Modifier.padding(top = 16.dp)) { Text(stringResource(it.label)) }
 			}

@@ -6,7 +6,10 @@ import io.github.aliothlab.approuting.core.Backend
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Configured
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.REMOTE_DNS
+import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
@@ -23,6 +26,9 @@ class FakeVpn : Backend {
 	val asked = mutableListOf<String>()
 	var routes = Routes()
 	var server: Server? = null
+	var remoteDns = REMOTE_DNS
+	/** Why the server cannot be resolved. */
+	var reason: Reason? = null
 	var question: Intent? = null
 	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
 
@@ -44,7 +50,17 @@ class FakeVpn : Backend {
 		this.server = server
 	}
 
-	override suspend fun test(server: Server) = 42.also { asked += listOfNotNull("test", server.dns).joinToString(" ") }
+	override suspend fun options() = Options(remoteDns = remoteDns)
+
+	override suspend fun setRemoteDns(address: String) {
+		remoteDns = address
+	}
+
+	override suspend fun test(server: Server): Int {
+		asked += listOfNotNull("test", server.dns?.address, server.dns?.bootstrap).joinToString(" ")
+		reason?.let { throw BackendException(Problem.UNRESOLVED, it) }
+		return 42
+	}
 
 	override fun consent() = question
 

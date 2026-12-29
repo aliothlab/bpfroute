@@ -9,9 +9,9 @@ import org.json.JSONObject
 
 const val METHOD = "2022-blake3-aes-256-gcm"
 
-/** A server as the user types it. [dns] is the address of who is asked for that of a [domain], or null for the DNS of the network. */
-data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: String? = null) : Serializable {
-	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank() && !(domain && dns?.isBlank() == true)
+/** A server as the user types it. [dns] is asked for the address of a [domain]: null is the DNS of the network. */
+data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: Resolver? = null) : Serializable {
+	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank() && !(domain && dns != null && (dns.address.isBlank() || dns.bootstrap?.isBlank() == true))
 	val validKey get() = KEY.matches(key.trim())
 
 	/** Looked up without the proxy, which cannot be there before. */
@@ -20,11 +20,12 @@ data class Server(val host: String = "", val port: String = "", val key: String 
 	/** The input of `app server set` and `app server test`. */
 	fun text() = buildString {
 		append("host $host\nport $port\n")
-		if (dns != null) append("dns $dns\n")
+		dns?.let { append("dns ${it.address}\n") }
+		dns?.bootstrap?.let { append("dns-resolver $it\n") }
 		append("key $key\nend\n")
 	}
 
-	fun trimmed() = Server(host.trim(), port.trim(), key.trim(), if (domain) dns?.trim() else null)
+	fun trimmed() = Server(host.trim(), port.trim(), key.trim(), if (domain) dns?.run { Resolver(address.trim(), bootstrap?.trim()) } else null)
 
 	private companion object {
 		val KEY = Regex("[A-Za-z0-9+/]{43}=")

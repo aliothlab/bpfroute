@@ -2,12 +2,12 @@
 package io.github.aliothlab.approuting.data
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
-import android.content.Intent
 import io.github.aliothlab.approuting.core.App
 import io.github.aliothlab.approuting.core.Backend
 import io.github.aliothlab.approuting.core.BackendException
@@ -18,17 +18,20 @@ import io.github.aliothlab.approuting.core.Flows
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Kept
+import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Mode
+import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Order
 import io.github.aliothlab.approuting.core.PER_USER
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
-import io.github.aliothlab.approuting.core.Sort
 import io.github.aliothlab.approuting.core.Setting
+import io.github.aliothlab.approuting.core.Sort
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.Step
 import io.github.aliothlab.approuting.core.home
@@ -49,13 +52,18 @@ import kotlinx.coroutines.withContext
  * can answer is kept here longer than the screen that shows it. Used on the main thread only.
  */
 class Store(
-	context: Context,
+	private val context: Context,
 	private val backends: Map<Mode, Backend>,
 	private val scope: CoroutineScope,
 	private val catalog: Catalog,
+	/** How the address of a [Resolver] is written. */
+	val kind: (String) -> Kind,
 ) {
 	private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 	private val writing = Mutex()
+
+	/** Whether it is an IP address, and one that can be asked. */
+	fun plain(address: String) = "://" !in address && kind(address) == Kind.ADDRESS
 
 	/** Null until the user has chosen one. The first versions had only [Mode.BPF]. */
 	var mode by mutableStateOf(Mode.entries.find { it.name == prefs.getString(MODE, null) } ?: Mode.BPF.takeIf { prefs.getBoolean(BPF, false) })
@@ -86,7 +94,7 @@ class Store(
 		private set
 	var routes by mutableStateOf(Routes())
 		private set
-	var settings by mutableStateOf(emptyMap<Setting, Boolean>())
+	var options by mutableStateOf(Options())
 		private set
 	var apps by mutableStateOf<List<App>?>(null)
 		private set
@@ -121,7 +129,8 @@ class Store(
 			else -> null
 		}
 	val running get() = asked ?: (problem == null && status?.run !in setOf(null, Run.OFF, Run.DOWN, Run.REVOKED))
-	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing)
+	private var privateDns by mutableStateOf(false)
+	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing, configured?.dns, privateDns)
 
 	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
 	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
@@ -130,7 +139,8 @@ class Store(
 	val troubles get() = status?.troubles.orEmpty()
 
 	/** Follows the backend until cancelled, or until it cannot be asked any more. */
-	suspend fun follow() {
+	suspend fun follow() = coroutineScope {
+		val network = launch { NetworkDns.watch(context).collect { privateDns = it?.name != null } }
 		while (chosen && sync()) {
 			backend.states(status).collect { new ->
 				if (new == null) return@collect
@@ -139,6 +149,7 @@ class Store(
 			}
 			delay(RESTART)
 		}
+		network.cancel()
 	}
 
 	/** Asks for everything once. */
@@ -148,7 +159,7 @@ class Store(
 			configured = backend.server()
 			known = true
 			routes = backend.routes()
-			settings = backend.settings()
+			options = backend.options()
 			if (preset) unset()
 		}
 		asks = false
@@ -176,7 +187,7 @@ class Store(
 			configured = next.server()
 			known = true
 			routes = next.routes()
-			settings = next.settings()
+			options = next.options()
 		}
 		changing = false
 		if (failure != null) return failure
@@ -210,6 +221,7 @@ class Store(
 		val server = server()
 		if (server.complete) next.setServer(server)
 		next.setRoutes(routes)
+		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
 		if (!running) return
 		next.start()
 		try {
@@ -265,9 +277,16 @@ class Store(
 
 	/** As [setRoutes]. */
 	suspend fun set(setting: Setting, on: Boolean): Problem? = writing.withLock {
-		val old = settings
-		settings = old + (setting to on)
-		attempt { backend.set(setting, on) }.also { if (it != null) settings = old }
+		val old = options
+		options = old.copy(switches = old.switches + (setting to on))
+		attempt { backend.set(setting, on) }.also { if (it != null) options = old }
+	}
+
+	/** As [setRoutes]. */
+	suspend fun setRemoteDns(address: String): Problem? = writing.withLock {
+		val old = options
+		options = old.copy(remoteDns = address)
+		attempt { backend.setRemoteDns(address) }.also { if (it != null) options = old }
 	}
 
 	suspend fun setServer(server: Server): Problem? = attempt {

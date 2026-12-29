@@ -28,6 +28,9 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	var routes = sortedMapOf<String, String>()
 	var host: String? = null
 	var port = 8443
+	var dns: String? = null
+	var bootstrap: String? = null
+	var remoteDns = "1.1.1.1"
 	var mine = true
 	var exit = 0
 
@@ -54,7 +57,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	/** What `app start` waits for. */
 	var connected = CompletableDeferred(Unit)
 
-	/** What a command answers with instead, by its name. */
+	/** What a command answers with instead, by its name: the code, and the reason. */
 	val errors = mutableMapOf<String, String>()
 	var options = mapOf<String, Boolean?>("lan" to false, "network-check" to true)
 	var rules = listOf("""{"t":"rules","gen":7}""")
@@ -80,7 +83,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	override suspend fun run(args: String, input: String): Pair<List<String>, Int> {
 		asked += args to input
 		if (exit != 0) return emptyList<String>() to exit
-		errors[args]?.let { return listOf("""{"t":"error","code":"$it","message":""}""") to 1 }
+		errors[args]?.split(' ')?.let { return listOf("""{"t":"error","code":"${it[0]}","message":"","reason":${quoted(it.getOrNull(1))}}""") to 1 }
 		val words = input.lines().map { it.split(' ', limit = 2) }.filter { it.size == 2 }
 		return when (args) {
 			"app state" -> listOf("${state.value}", said(troubles.value))
@@ -91,19 +94,23 @@ class FakeModule(var keyFile: File? = null) : Shell {
 				routes = words.filter { it[0] != "default" }.associate { it[1] to it[0] }.toSortedMap()
 				emptyList()
 			}
-			"app server" -> listOf("""{"t":"server","host":${host?.let { "\"$it\"" }},"port":$port,"method":"2022-blake3-aes-256-gcm","key":"${if (mine) "app" else "module"}"}""")
+			"app server" -> listOf("""{"t":"server","host":${host?.let { "\"$it\"" }},"port":$port,"method":"2022-blake3-aes-256-gcm","key":"${if (mine) "app" else "module"}","dns":${quoted(dns)},"dns-resolver":${quoted(bootstrap)}}""")
 			"app server set" -> {
 				val o = words.associate { it[0] to it[1] }
 				port = o.getValue("port").toInt()
+				dns = o["dns"]
+				bootstrap = o["dns-resolver"]
 				server(o.getValue("host"), o.getValue("key"))
 				emptyList()
 			}
 			"app server adopt" -> emptyList<String>().also { mine = true }
 			"app server test" -> listOf("""{"t":"test","ok":true,"ms":86}""")
-			"app options" -> listOf("""{"t":"options","lan":${options["lan"]},"network-check":${options["network-check"]}}""")
+			"app options" -> listOf("""{"t":"options","lan":${options["lan"]},"network-check":${options["network-check"]},"proxy-dns":"$remoteDns"}""")
 			"app options set" -> emptyList<String>().also {
 				check(input.endsWith("\nend\n"))
-				options += words.associate { it[0] to (it[1] == "on") }
+				val new = words.associate { it[0] to it[1] }
+				new["proxy-dns"]?.let { remoteDns = it }
+				options += (new - "proxy-dns").mapValues { it.value == "on" }
 			}
 			"app start" -> {
 				val stop = CompletableDeferred<Unit>().also { stopped = it }
@@ -154,6 +161,8 @@ class FakeModule(var keyFile: File? = null) : Shell {
 		for (line in flows) emit(line)
 		awaitCancellation()
 	}
+
+	private fun quoted(text: String?) = text?.let { "\"$it\"" }
 
 	private fun said(troubles: List<String>) = """{"t":"troubles","apps":[${troubles.joinToString()}]}"""
 

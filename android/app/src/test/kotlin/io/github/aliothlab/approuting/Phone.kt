@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.InetAddresses
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.captureToImage
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import io.github.aliothlab.approuting.core.App as Row
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Role
@@ -32,6 +34,13 @@ class TestApp : App() {
 	}
 
 	val tunnel = FakeVpn()
+
+	/** What the engine tells apart, but for a few characters. */
+	override fun kind(text: String): Kind {
+		val address = if ("://" in text) Regex("(?:tls://|https://(?=[^/]+/))([^/]+).*").matchEntire(text)?.groupValues?.get(1) ?: return Kind.WRONG else text
+		if (!InetAddresses.isNumericAddress(address)) return if (address != text && address.any(Char::isLetter)) Kind.NAME else Kind.WRONG
+		return InetAddresses.parseNumericAddress(address).run { if (isAnyLocalAddress || isLoopbackAddress || isLinkLocalAddress || isMulticastAddress) Kind.WRONG else Kind.ADDRESS }
+	}
 
 	public override fun backends() = mapOf(Mode.VPN to tunnel, Mode.BPF to Module(module, File(noBackupFilesDir, "server.key")))
 

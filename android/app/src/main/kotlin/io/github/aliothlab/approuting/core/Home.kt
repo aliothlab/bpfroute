@@ -14,14 +14,15 @@ enum class Remedy(@param:StringRes val label: Int) {
 	INSTALL(R.string.install), REINSTALL(R.string.try_again), RESTORE(R.string.restore), RESTART(R.string.restart)
 }
 
-/** What the home page and the Quick Settings tile say. */
-data class Home(val look: Look, @param:StringRes val title: Int, @param:StringRes val body: Int? = null, val remedy: Remedy? = null)
+/** What the home page and the Quick Settings tile say. [failure] says more than [body] could. */
+data class Home(val look: Look, @param:StringRes val title: Int, @param:StringRes val body: Int? = null, val remedy: Remedy? = null, val failure: Failure? = null)
 
 /**
  * [asked] is what the user last asked for, while the module is still doing it. [fresh] is true until
- * routing is turned on for the first time.
+ * routing is turned on for the first time. With [privateDns] the system asks a resolver that the user
+ * chose, and does not say for which app.
  */
-fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, routes: Routes, fresh: Boolean = false, changing: Boolean = false, installing: Boolean = false): Home {
+fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, routes: Routes, fresh: Boolean = false, changing: Boolean = false, installing: Boolean = false, dns: Resolver? = null, privateDns: Boolean = false): Home {
 	val off = if (fresh) Home(Look.OFF, R.string.setup_ready_title, if (routes == Routes()) R.string.setup_ready_body else null)
 	else Home(Look.OFF, R.string.status_off, if (status?.guard == Guard.BLOCKING) R.string.off_blocked_body else if (routes.apps.values.any(Route::denies)) R.string.off_rules_body else null)
 	return when {
@@ -37,7 +38,7 @@ fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, route
 		else -> when (status?.run) {
 			null, Run.OFF -> off
 			Run.STARTING -> Home(Look.WAIT, R.string.status_connecting)
-			Run.ON -> status.running()
+			Run.ON -> status.running(dns, privateDns)
 			Run.HOLD -> Home(Look.ERROR, R.string.err_switch_title, R.string.err_switch_body, Remedy.RESUME)
 			Run.BAD -> Problem.CONFIG.home()
 			Run.DOWN -> status.down()
@@ -46,9 +47,9 @@ fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, route
 	}
 }
 
-private fun Status.running() = when {
+private fun Status.running(dns: Resolver?, privateDns: Boolean) = when {
 	!net -> Home(Look.OFFLINE, R.string.err_network_title, R.string.err_network_body)
-	server == Health.UNRESOLVED -> Home(Look.ERROR, R.string.server_err_resolve, R.string.err_server_body, Remedy.SERVER)
+	server == Health.UNRESOLVED -> Failure.of(reason, dns).let { Home(Look.ERROR, it.title, R.string.err_server_body, Remedy.SERVER, it) }
 	server == Health.UNREACHABLE -> Home(Look.ERROR, R.string.err_server_title, R.string.err_server_body, Remedy.SERVER)
 	server == Health.SILENT -> Home(Look.ERROR, R.string.err_reply_title, R.string.err_reply_body, Remedy.SERVER)
 	kept == Kept.DISABLED -> Home(Look.ON, R.string.status_on, R.string.on_disabled_body, Remedy.RESTORE)

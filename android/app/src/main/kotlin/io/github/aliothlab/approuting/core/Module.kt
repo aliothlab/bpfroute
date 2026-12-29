@@ -39,14 +39,14 @@ data class Status(
 	val net: Boolean = true,
 	/** Null until something has used the server. */
 	val server: Health? = null,
+	/** Why it is [Health.UNRESOLVED]. */
+	val reason: Reason? = null,
 	/** False when the app's data, and the server's key with it, were cleared. */
 	val key: Boolean = true,
 	/** By uid. */
 	val troubles: Map<Int, Trouble> = emptyMap(),
 	/** What the system does with this app as a VPN. */
 	val guard: Guard = Guard.NONE,
-	/** The system asks a resolver that the user chose, and does not say for which app. */
-	val privateDns: Boolean = false,
 )
 
 /** Whether the system starts the VPN by itself, and lets nothing out without it. */
@@ -59,7 +59,7 @@ enum class Guard { NONE, ALWAYS_ON, BLOCKING }
 data class Trouble(val since: Long, val count: Int, val name: String?)
 
 /** The server in use. [mine] is true once the key is in the app's directory. */
-data class Configured(val host: String, val port: Int, val mine: Boolean = true, val dns: String? = null)
+data class Configured(val host: String, val port: Int, val mine: Boolean = true, val dns: Resolver? = null)
 
 /** Why the module could not do what it was asked. */
 enum class Problem {
@@ -83,7 +83,7 @@ enum class Problem {
 	OTHER
 }
 
-class BackendException(val problem: Problem) : Exception(problem.name)
+class BackendException(val problem: Problem, val reason: Reason? = null) : Exception(problem.name)
 
 /** A package that may use the network, as the system itself lists it. [path] is where its code is. */
 data class Installed(val packageName: String, val uid: Int, val path: String?)
@@ -130,13 +130,11 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		val (out, code) = shell.run("app $args", input)
 		val lines = out.mapNotNull(::parse)
 		if (code == 0) return lines
-		throw BackendException(
-			when {
-				code == NO_ROOT -> Problem.ROOT
-				code == NOT_FOUND -> Problem.MISSING
-				else -> problem(lines.lastOrNull())
-			},
-		)
+		throw when (code) {
+			NO_ROOT -> BackendException(Problem.ROOT)
+			NOT_FOUND -> BackendException(Problem.MISSING)
+			else -> failure(lines.lastOrNull())
+		}
 	}
 
 	private suspend fun one(args: String, type: String, input: String = "") =
@@ -176,7 +174,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		}
 		refused = after == null || after.stale && after.kept != Kept.RESTART || after.kept == Kept.CORRUPT
 		if (after != null && (!refused || now != null && !install)) return after
-		throw BackendException(if (code == NOT_FOUND) Problem.KERNELSU else out.mapNotNull(::parse).lastOrNull()?.let(::problem)?.takeIf { it != Problem.OTHER } ?: Problem.INSTALL)
+		throw BackendException(if (code == NOT_FOUND) Problem.KERNELSU else out.mapNotNull(::parse).lastOrNull()?.let(::failure)?.problem?.takeIf { it != Problem.OTHER } ?: Problem.INSTALL)
 	}
 
 	override suspend fun restore() = check(shell.restore())
@@ -202,7 +200,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 	override suspend fun setRoutes(routes: Routes) = ask("routes set", routes.text()).let {}
 
 	override suspend fun server(): Configured? = one("server", "server").let { o ->
-		o.text("host")?.let { Configured(it, o.getInt("port"), o.text("key") == "app", o.text("dns")) }
+		o.text("host")?.let { Configured(it, o.getInt("port"), o.text("key") == "app", o.text("dns")?.let { dns -> Resolver(dns, o.text("dns-resolver")) }) }
 	}
 
 	override suspend fun key() = withContext(Dispatchers.IO) { if (keyFile.canRead()) keyFile.readText().trim() else "" }
@@ -214,11 +212,13 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 
 	override suspend fun test(server: Server) = one("server test", "test", server.text()).getInt("ms")
 
-	override suspend fun settings() = one("options", "options").let { o ->
-		Setting.entries.filterNot { o.isNull(it.word) }.associateWith { o.getBoolean(it.word) }
+	override suspend fun options() = one("options", "options").let { o ->
+		Options(Setting.entries.filterNot { o.isNull(it.word) }.associateWith { o.getBoolean(it.word) }, o.text("proxy-dns"))
 	}
 
 	override suspend fun set(setting: Setting, on: Boolean) = ask("options set", "${setting.word} ${if (on) "on" else "off"}\nend\n").let {}
+
+	override suspend fun setRemoteDns(address: String) = ask("options set", "proxy-dns $address\nend\n").let {}
 
 	/** Returns early when something else stops it meanwhile, which is not a failure. */
 	override suspend fun start() {
@@ -253,11 +253,6 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		/** Not an exit code: su itself could not be run. */
 		const val NO_ROOT = -1
 		private const val NOT_FOUND = 127
-
-		private fun problem(o: JSONObject?) = when (val code = o?.text("code")) {
-			null -> Problem.FOREIGN
-			else -> word<Problem>(code.replace('-', '_')) ?: Problem.OTHER
-		}
 	}
 
 	/** What is known after one more line. */
@@ -277,9 +272,16 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 			packed.let { it != null && it != version },
 			o.optBoolean("net", true),
 			word<Health>(o.text("server")),
+			Reason.of(o.text("reason")),
 			o.text("key") != "missing",
 		)
 	}
+}
+
+/** What an error line says. */
+internal fun failure(o: JSONObject?) = when (val code = o?.text("code")) {
+	null -> BackendException(Problem.FOREIGN)
+	else -> BackendException(word<Problem>(code.replace('-', '_')) ?: Problem.OTHER, Reason.of(o.text("reason")))
 }
 
 internal fun troubles(all: JSONArray) = (0..<all.length()).map(all::getJSONObject)

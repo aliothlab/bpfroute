@@ -71,11 +71,18 @@ fun SettingsPage(ui: Ui) {
 					},
 				) { Text(stringResource(R.string.always_on_vpn)) }
 			}
-			val settings = ui.store.settings.toList()
-			if (settings.isNotEmpty()) item(key = "settings gap") { Spacer(Modifier.height(12.dp)) }
-			itemsIndexed(settings, { _, (setting) -> setting }) { i, (setting, on) ->
+			val (switches, dns) = ui.store.options.let { it.switches.toList() to it.remoteDns }
+			val first = if (dns == null) 0 else 1
+			val count = first + switches.size
+			if (count > 0) item(key = "options gap") { Spacer(Modifier.height(12.dp)) }
+			if (dns != null) item(key = "remote dns") {
 				SegmentedListItem(
-					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(i, settings.size).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
+					{ ui.overlay = Overlay.RemoteDns }, ListItemDefaults.segmentedShapes(0, count), colors = rowColors(), supportingContent = { Text(dns) },
+				) { Text(stringResource(R.string.remote_dns)) }
+			}
+			itemsIndexed(switches, { _, (setting) -> setting }) { i, (setting, on) ->
+				SegmentedListItem(
+					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(first + i, count).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
 					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary)) },
 				) { Text(stringResource(setting.title)) }
 			}

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -29,10 +31,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +44,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.REMOTE_DNS
 import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Trouble
@@ -59,6 +68,7 @@ fun Overlays(ui: Ui) {
 		null -> {}
 		Overlay.Language -> LanguageSheet(ui)
 		Overlay.Modes -> ModeSheet(ui)
+		Overlay.RemoteDns -> RemoteDnsSheet(ui)
 		is Overlay.RouteOf -> RouteSheet(ui, overlay.uids)
 		is Overlay.Confirm -> Confirm(ui, overlay)
 	}
@@ -224,6 +234,32 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 private fun ModeSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
 	SheetTitle(stringResource(R.string.mode_title))
 	ModeRows(ui) { close {} }
+}
+
+/** Who answers behind the proxy. */
+@Composable
+private fun RemoteDnsSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
+	val store = ui.store
+	val now = store.options.remoteDns
+	var custom by rememberSaveable { mutableStateOf(now != REMOTE_DNS) }
+	val address = rememberTextFieldState(now.takeIf { custom }.orEmpty())
+	var wrong by remember { mutableStateOf(false) }
+	val typed = "${address.text}".trim()
+	fun save(address: String) = close {
+		if (address != store.options.remoteDns) ui.attempt { store.setRemoteDns(address) }
+	}
+	LaunchedEffect(typed) { wrong = false }
+	SheetTitle(stringResource(R.string.remote_dns))
+	OptionRow(Option(stringResource(R.string.remote_dns_default), REMOTE_DNS), !custom, 0, if (custom) 3 else 2) { save(REMOTE_DNS) }
+	OptionRow(Option(stringResource(R.string.dns_custom)), custom, 1, if (custom) 3 else 2) { custom = true }
+	if (custom) Field(address, R.string.dns_server, 2, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
+	Note(stringResource(R.string.remote_dns_note), MaterialTheme.colorScheme.onSurfaceVariant)
+	if (wrong) Note(stringResource(R.string.dns_err_address), MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
+	if (custom && typed != now) Save(typed.isNotEmpty()) {
+		if (store.plain(typed)) return@Save save(typed)
+		wrong = true
+		ui.reject()
+	}
 }
 
 /** Names of languages are written in the language itself. */

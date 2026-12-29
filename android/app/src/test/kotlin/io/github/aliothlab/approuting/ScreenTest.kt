@@ -48,14 +48,19 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import io.github.aliothlab.approuting.core.Cause
 import io.github.aliothlab.approuting.core.Guard
+import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Module
+import io.github.aliothlab.approuting.core.Reason
+import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Status
@@ -567,7 +572,7 @@ class ScreenTest {
 		module.server("sg.example.net")
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).commit()
-		val store = { Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog()) }
+		val store = { Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog(), app::kind) }
 		fun sync(): Store = runBlocking { store().also { it.sync() } }
 		module.errors["app routes set"] = "syntax"
 		sync()
@@ -583,7 +588,7 @@ class ScreenTest {
 	fun `the first page waits for what it shows`() {
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).putBoolean("used", true).commit()
-		val store = Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog())
+		val store = Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog(), app::kind)
 		assertFalse(store.ready)
 		runBlocking { store.sync() }
 		assertFalse(store.ready)
@@ -929,7 +934,7 @@ class ScreenTest {
 		text("VPN 已断开").assertIsDisplayed()
 		tap("重新连接")
 		text("已开启").assertIsDisplayed()
-		app.tunnel.status.value = app.tunnel.status.value.copy(privateDns = true)
+		resolvers("192.0.2.53", private = "dns.example")
 		text("已设置专用 DNS，所有 DNS 查询均使用默认出站").assertIsDisplayed()
 		app.tunnel.status.value = Status(null, Run.OFF, guard = Guard.BLOCKING)
 		text("系统已屏蔽未使用 VPN 的连接，所有应用均无法联网").assertIsDisplayed()
@@ -978,21 +983,120 @@ class ScreenTest {
 		fields[2].performTextInput(FakeModule.KEY)
 		text("保存").assertIsNotEnabled()
 		fields[3].performTextInput("dns.example")
-		for (bad in listOf("dns.example", "127.0.0.1", "0.0.0.0", "fe80::1", "224.0.0.1", "192.0.2.53:53")) {
+		for (bad in listOf("dns.example", "127.0.0.1", "0.0.0.0", "fe80::1", "224.0.0.1", "192.0.2.53:53", "https://dns.example", "http://dns.example/dns-query")) {
 			fields[3].performTextReplacement(bad)
 			tap("保存")
-			text("请输入 DNS 服务器的 IP 地址").assertIsDisplayed()
+			text("DNS 服务器地址无效。示例：192.0.2.1、tls://dns.example、https://dns.example/dns-query").assertIsDisplayed()
 		}
+		gone("解析 DNS 服务器域名")
 		fields[3].performTextReplacement("2606:4700:4700::1111")
 		tap("保存")
 		assertEquals(listOf("test 2606:4700:4700::1111"), app.tunnel.asked)
-		assertEquals(Server("vps.example.com", "8443", FakeModule.KEY, "2606:4700:4700::1111"), app.tunnel.server)
+		assertEquals(Server("vps.example.com", "8443", FakeModule.KEY, Resolver("2606:4700:4700::1111")), app.tunnel.server)
 		tap("服务器")
 		fields[3].assertTextContains("2606:4700:4700::1111")
 		fields[0].performTextReplacement("203.0.113.7")
 		fields.assertCountEquals(3)
 		tap("保存")
 		assertNull(app.tunnel.server!!.dns)
+	}
+
+	@Test
+	fun `a resolver with a name needs another one`() {
+		app.tunnel.server = Server("vps.example.com", "8443", FakeModule.KEY, Resolver("https://192.0.2.53/dns-query"))
+		tap("VPN")
+		tap("服务器")
+		val fields = screen.onAllNodes(hasSetTextAction())
+		fields.assertCountEquals(4)
+		gone("解析 DNS 服务器域名")
+		fields[3].performTextReplacement("https://dns.example/dns-query")
+		text("解析 DNS 服务器域名").assertExists()
+		screen.shoot("server-doh")
+		val label = "自定义 DNS"
+		screen.onAllNodesWithText(label)[1].performScrollTo().performClick()
+		fields.assertCountEquals(5)
+		fun save(name: String = "保存") {
+			list().performScrollToKey("save")
+			tap(name)
+		}
+		list().performScrollToKey("save")
+		text("保存").assertIsNotEnabled()
+		fields[4].performTextInput("tls://192.0.2.54")
+		save()
+		text("请输入 DNS 服务器的 IP 地址").assertIsDisplayed()
+		fields[4].performTextReplacement("192.0.2.54")
+		screen.shoot("server-doh-custom")
+		// each step says which one failed, and at whom
+		for ((reason, says) in listOf(
+			Reason(Cause.SILENT, true) to "无法解析 DNS 服务器的域名\n192.0.2.54 无响应",
+			Reason(Cause.CERTIFICATE_EXPIRED, false) to "无法解析服务器域名\nhttps://\u2060dns.example/dns-query 的证书已过期。请检查设备时间。",
+			Reason(Cause.UNRESOLVED, false) to "无法解析服务器域名",
+		)) {
+			app.tunnel.reason = reason
+			// another server than the one that was refused
+			list().performScrollToIndex(0)
+			fields[1].performTextReplacement("${8000 + reason.cause.ordinal}")
+			save()
+			text(says).assertIsDisplayed()
+		}
+		screen.shoot("server-doh-failed")
+		app.tunnel.reason = null
+		save("仍然保存")
+		assertEquals(Resolver("https://dns.example/dns-query", "192.0.2.54"), app.tunnel.server!!.dns)
+		app.tunnel.status.value = Status(null, Run.ON, server = Health.UNRESOLVED, reason = Reason(Cause.SILENT, true))
+		text("无法解析 DNS 服务器的域名").assertIsDisplayed()
+		text("192.0.2.54 无响应").assertIsDisplayed()
+		screen.shoot("home-unresolved")
+		// what is not needed any more is not kept
+		tap("查看服务器")
+		fields[3].performTextReplacement("tls://192.0.2.53")
+		fields.assertCountEquals(4)
+		save()
+		assertEquals(Resolver("tls://192.0.2.53"), app.tunnel.server!!.dns)
+	}
+
+	@Test
+	fun `who answers behind the proxy is shown and can be changed`() {
+		ready()
+		button("设置").performClick()
+		screen.waitForIdle()
+		text("1.1.1.1").assertIsDisplayed()
+		tap("远程 DNS")
+		text("走代理的应用通过代理向它查询域名").assertIsDisplayed()
+		gone("保存")
+		tap("自定义 DNS")
+		text("保存").assertIsNotEnabled()
+		val field = screen.onNode(hasSetTextAction())
+		for (bad in listOf("dns.example", "127.0.0.1", "tls://192.0.2.53")) {
+			field.performTextReplacement(bad)
+			tap("保存")
+			text("请输入 DNS 服务器的 IP 地址").assertIsDisplayed()
+		}
+		field.performTextReplacement(" 192.0.2.53 ")
+		screen.shoot("remote-dns")
+		tap("保存")
+		assertEquals("proxy-dns 192.0.2.53\nend\n", module.asked.last { it.first == "app options set" }.second)
+		text("192.0.2.53").assertIsDisplayed()
+		// it comes along
+		tap("运行模式")
+		tap("VPN")
+		assertEquals("192.0.2.53", app.tunnel.remoteDns)
+		text("192.0.2.53").assertIsDisplayed()
+		screen.shoot("settings-vpn-dns")
+		tap("远程 DNS")
+		tap("默认")
+		assertEquals("1.1.1.1", app.tunnel.remoteDns)
+		// the module keeps what it has if it refuses
+		tap("运行模式")
+		tap("BPF")
+		text("1.1.1.1").assertIsDisplayed()
+		assertEquals("1.1.1.1", module.remoteDns)
+		module.errors["app options set"] = "custom"
+		tap("远程 DNS")
+		tap("自定义 DNS")
+		field.performTextReplacement("192.0.2.53")
+		tap("保存")
+		text("1.1.1.1").assertIsDisplayed()
 	}
 
 	@Test
@@ -1066,7 +1170,8 @@ class ScreenTest {
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)
 		tap("连接")
-		text("未知应用").assertIsDisplayed()
+		// they are read on another thread
+		screen.waitUntil { screen.onAllNodesWithText("未知应用").fetchSemanticsNodes().isNotEmpty() }
 		text("直连应用不经过 VPN，不在此显示").assertIsDisplayed()
 		screen.shoot("connections-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)

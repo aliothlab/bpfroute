@@ -2,6 +2,7 @@
 package io.github.aliothlab.approuting.vpn
 
 import androidx.annotation.Keep
+import io.github.aliothlab.approuting.core.Kind
 
 /** Forwards the traffic: see `engine/src/bridge.rs`. */
 interface Engine {
@@ -21,11 +22,17 @@ interface Engine {
 	/** False when it cannot be read, which leaves the one before. */
 	fun setPolicy(text: String): Boolean
 
-	/** Without a [host] there is no server. */
-	fun setServer(host: String?, port: Int, key: String?, dns: String?): Boolean
+	/** How a resolver is written: the number of a [Kind]. Needs no [open]. */
+	fun resolver(text: String): Int
 
-	/** Milliseconds, or one of the negative numbers below. Takes up to 20 seconds. */
-	fun test(host: String, port: Int, key: String, dns: String?): Int
+	/** Without a [host] there is no server. The [bootstrap] is for a [dns] that has a name. */
+	fun setServer(host: String?, port: Int, key: String?, dns: String?, bootstrap: String?): Boolean
+
+	/** The IP address of who answers behind the proxy. */
+	fun setRemoteDns(address: String): Boolean
+
+	/** What `app server test` says: interface.md. Takes up to 17 seconds. */
+	fun test(host: String, port: Int, key: String, dns: String?, bootstrap: String?): String
 
 	/** Takes over the interface [fd], in place of the one before. */
 	fun start(fd: Int): Boolean
@@ -35,19 +42,13 @@ interface Engine {
 	/** The phone is in another network. */
 	fun moved()
 
-	/** `{"server":"ok","troubles":[…]}` */
+	/** `{"server":"ok","reason":null,"troubles":[…]}` */
 	fun state(): String
 
 	/** Writes the connections into the socket [fd] until its other end is shut. */
 	fun follow(fd: Int)
 
 	fun clear()
-
-	companion object {
-		const val UNRESOLVED = -2
-		const val UNREACHABLE = -3
-		const val SILENT = -4
-	}
 }
 
 object Native : Engine {
@@ -59,9 +60,13 @@ object Native : Engine {
 
 	external override fun setPolicy(text: String): Boolean
 
-	external override fun setServer(host: String?, port: Int, key: String?, dns: String?): Boolean
+	external override fun resolver(text: String): Int
 
-	external override fun test(host: String, port: Int, key: String, dns: String?): Int
+	external override fun setServer(host: String?, port: Int, key: String?, dns: String?, bootstrap: String?): Boolean
+
+	external override fun setRemoteDns(address: String): Boolean
+
+	external override fun test(host: String, port: Int, key: String, dns: String?, bootstrap: String?): String
 
 	external override fun start(fd: Int): Boolean
 

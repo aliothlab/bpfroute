@@ -106,11 +106,13 @@ pub fn set_policy<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>
 }
 
 /// How a resolver is written: 0 wrongly, 1 with its address, 2 with a name, which has to be
-/// resolved first.
+/// resolved first. Only what the module takes as well: interface.md.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn resolver<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>) -> jint {
 	env.with_env(|env| -> jni::errors::Result<jint> {
-		Ok(match resolver::kind(&text.try_to_string(env)?) {
+		let text = text.try_to_string(env)?;
+		let common = !text.starts_with("tcp:") && (text.contains("://") || text.parse::<IpAddr>().is_ok());
+		Ok(match kind(&text).filter(|_| common) {
 			None => 0,
 			Some(Kind::Address) => 1,
 			Some(Kind::Name) => 2,
@@ -153,6 +155,16 @@ pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>
 		let fine = host.is_null() || new.is_some();
 		engine().1.set_server(new);
 		Ok(fine)
+	})
+	.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Who answers behind the proxy.
+#[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
+pub fn set_remote_dns<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, address: JString<'l>) -> jboolean {
+	env.with_env(|env| -> jni::errors::Result<jboolean> {
+		let ip = address.try_to_string(env)?.parse();
+		Ok(ip.map(|ip| engine().1.set_remote(ip)).is_ok())
 	})
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
