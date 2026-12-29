@@ -90,6 +90,20 @@ git diff --stat $(git merge-base main android) android -- src
 
 前四行只是把代码移到别的文件，内容不变。它们对 Arch 版没有坏处，也没有必须要的好处，所以不放进 `main`。
 
+## 自动构建
+
+推送 `android` 分支时，[.github/workflows/android.yml](../.github/workflows/android.yml) 编译模块和 App，跑 App 的单元测试和 lint，签名，得到 `approuting-<git describe>.apk`，在那一次运行的页面最下面下载，保留 90 天。模块的测试要手机的内核，不在里面，照旧用 `test/run.py`。
+
+编译会执行依赖里的代码，所以和签名分成两个任务，密钥只给签名的那个。它在仓库的 `signing` 环境里，只有 `android` 分支能用：
+
+| 名称 | 种类 | 内容 |
+| --- | --- | --- |
+| `KEYSTORE` | secret | PKCS#12 文件，base64 |
+| `KEYSTORE_PASSWORD` | secret | 它的密码 |
+| `LINEAGE` | variable，可以没有 | `apksigner rotate` 的输出，base64。旧密钥在里面声明由新密钥接替，装着旧签名的手机才能直接更新 |
+
+没有密钥时签名的任务报错，不会给出装不上的 APK。密钥丢了，装着的 App 就不能再更新，只能卸载重装：在 GitHub 以外另存一份，GitHub 里的读不出来。
+
 ## 改给 App 的接口
 
 模块在 App 的 APK 里，由 App 安装和更新，两边总是同一个版本（`app state` 的 `version` 和包里 `module.prop` 的相同），所以 [interface.md](interface.md) 两边一起改，不留旧的写法。只有更新失败时，新的 App 会遇到旧的模块：它靠 `app state` 认出来，这几个字段不能改变含义：`v`、`version`、`run`、`module`。

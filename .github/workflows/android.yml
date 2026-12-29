@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The app of the phone, with the module in it: see android/README.md. What builds it runs
+# the code of its dependencies and does not see the key. What has the key only signs.
+name: android
+
+on:
+  push:
+    branches: [android]
+
+permissions: {}
+
+concurrency:
+  group: android
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BPFTOOL: v7.8.1
+      BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
+    steps:
+      # The version is how many commits there are since which tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          ndk=$(sed -n 's/.*ndkVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" >/dev/null
+          rustup target add aarch64-linux-android
+          mkdir -p "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o bpftool.tar.gz \
+            "https://github.com/libbpf/bpftool/releases/download/$BPFTOOL/bpftool-$BPFTOOL-amd64.tar.gz"
+          echo "$BPFTOOL_SHA256  bpftool.tar.gz" | sha256sum -c
+          tar xzf bpftool.tar.gz -C bin
+          chmod +x bin/bpftool
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          {
+            echo "NDK=$ANDROID_HOME/ndk/$ndk"
+            echo "NDK_VERSION=$ndk"
+            echo "DEPS=$RUNNER_TEMP/deps"
+            echo "JAVA_HOME=$JAVA_HOME_21_X64"
+          } >> "$GITHUB_ENV"
+
+      - name: Libraries built before
+        id: deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/deps
+          key: deps-${{ env.NDK_VERSION }}-${{ hashFiles('android/deps.sh') }}
+
+      - name: Libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: android/deps.sh "$NDK" aarch64 "$RUNNER_TEMP/sources" "$DEPS"
+
+      - name: Packages fetched before
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.cargo/registry
+            ~/.m2/repository
+          key: packages-${{ hashFiles('android/app/gradle/libs.versions.toml', 'android/**/Cargo.lock') }}
+          restore-keys: packages-
+
+      - name: Module
+        run: make -C android -j"$(nproc)" NDK="$NDK" DEPS="$DEPS" module
+
+      - name: App
+        run: |
+          gradle --console=plain -p android/app testDebugUnitTest lintRelease assembleRelease
+          mv android/app/build/outputs/apk/release/approuting-release-unsigned.apk \
+            "approuting-$(git describe --tags)-unsigned.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: approuting-*-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    # a fork has no key
+    if: github.repository == 'aliothlab/bpfroute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: signing
+      deployment: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          # The key before this one says there that this one follows it. A phone that
+          # still has an app signed with the old key does not take the new one without.
+          LINEAGE: ${{ vars.LINEAGE }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::KEYSTORE or KEYSTORE_PASSWORD is missing in the environment signing"
+            exit 1
+          fi
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key.p12"' EXIT
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/key.p12"
+          lineage=()
+          if [ -n "$LINEAGE" ]; then
+            base64 -d <<< "$LINEAGE" > "$RUNNER_TEMP/lineage"
+            lineage=(--lineage "$RUNNER_TEMP/lineage" --rotation-min-sdk-version 28)
+          fi
+          PATH=$ANDROID_HOME/build-tools/37.0.0:$PATH
+          unsigned=$(echo approuting-*-unsigned.apk)
+          apk=${unsigned%-unsigned.apk}.apk
+          # v3 is what Android 17 looks at, and the only one a key can follow another in
+          apksigner sign --ks "$RUNNER_TEMP/key.p12" --ks-type PKCS12 \
+            --ks-pass env:KEYSTORE_PASSWORD --v1-signing-enabled false \
+            --v2-signing-enabled false --v4-signing-enabled false \
+            "${lineage[@]}" --out "$apk" "$unsigned"
+          rm "$unsigned"
+          {
+            echo "$apk"
+            echo '```'
+            sha256sum "$apk"
+            apksigner verify --min-sdk-version 37 --print-certs "$apk" | grep -E 'DN|SHA-256'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: approuting-*.apk
+          archive: false
+          if-no-files-found: error
