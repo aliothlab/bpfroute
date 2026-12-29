@@ -2,7 +2,7 @@
 //! What one port of an app sends over UDP, to however many places.
 
 use crate::engine::{Entry, RESOLVER, Tun, World, outdated};
-use crate::journal::{Open, Protocol};
+use crate::journal::{HEARD, Open, Protocol};
 use resolver::message;
 use crate::packet::{self, Head};
 use crate::policy::{Route, Verdict};
@@ -29,8 +29,8 @@ const AGAIN: Duration = Duration::from_secs(2);
 
 struct Place {
 	used: Instant,
-	/// Has the server sent something from there?
-	answered: bool,
+	/// When it was last written down that the server has sent something from there.
+	answered: Option<Instant>,
 	/// Set by a packet that has to be answered. Other packets promise nothing.
 	quic: Option<Quic>,
 	_open: Open,
@@ -46,7 +46,7 @@ impl Place {
 	/// When there is something to do about it.
 	fn next(&self) -> Instant {
 		let idle = self.used + IDLE;
-		self.quic.as_ref().filter(|_| !self.answered).and_then(Quic::due).map_or(idle, |t| t.min(idle))
+		self.quic.as_ref().filter(|_| self.answered.is_none()).and_then(Quic::due).map_or(idle, |t| t.min(idle))
 	}
 }
 
@@ -123,7 +123,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					let port = port.as_mut().expect("it was made just now");
 					let open = tun.engine.journal.begin(Protocol::Udp, uid, head.dst, port.verdict, world.policy.generation);
 					let quic = if port.verdict.route == Route::Proxy { Quic::new(head.payload(&p)) } else { None };
-					port.places.insert(head.dst, Place { used: Instant::now(), answered: false, quic, _open: open });
+					port.places.insert(head.dst, Place { used: Instant::now(), answered: None, quic, _open: open });
 				}
 				let port = port.as_mut().expect("a place belongs to a port");
 				port.send(&tun, &head, &p).await;
@@ -232,7 +232,7 @@ impl Port {
 	fn missed(&mut self, tun: &Tun) {
 		for (dst, place) in &mut self.places {
 			if let Some(quic) = &mut place.quic
-				&& !place.answered
+				&& place.answered.is_none()
 				&& quic.due().is_some_and(|t| t <= Instant::now())
 			{
 				quic.missed = true;
@@ -249,8 +249,9 @@ impl Port {
 		}
 		if let Some(place) = self.places.get_mut(&from) {
 			place.used = Instant::now();
-			if !place.answered && self.verdict.route == Route::Proxy {
-				place.answered = true;
+			let news = place.answered.is_none_or(|t| place.quic.is_some() && t.elapsed() >= HEARD);
+			if news && self.verdict.route == Route::Proxy {
+				place.answered = Some(Instant::now());
 				tun.engine.journal.answered(place.quic.is_some().then_some(self.uid));
 			}
 		}

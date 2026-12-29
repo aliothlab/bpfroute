@@ -862,6 +862,18 @@ fn an_app_whose_places_do_not_answer(t: &Test) {
 	t.wait_for("trouble", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
 	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"now it does");
 	t.wait_for("no trouble", |s| s["troubles"].as_array().unwrap().is_empty());
+	// Whoever still gets something else is fine, however long ago that began.
+	let mut long = tcp(PROXIED_TOO, at(V4, ECHO)).unwrap();
+	for ip in [V4, "203.0.113.3", V4, "203.0.113.3"] {
+		sleep(Duration::from_millis(1200));
+		long.write_all(b"x").unwrap();
+		long.read_exact(&mut [0; 1]).unwrap();
+		let mut s = tcp(PROXIED_TOO, at(ip, SILENT)).unwrap();
+		s.write_all(b"x").unwrap();
+		s.shutdown(Shutdown::Write).unwrap();
+		assert_eq!(s.read(&mut [0; 9]).unwrap(), 0);
+	}
+	assert!(t.state()["troubles"].as_array().unwrap().is_empty(), "{}", t.state());
 	quic_without_an_answer(t);
 }
 

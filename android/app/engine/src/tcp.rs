@@ -4,7 +4,7 @@
 
 use crate::dns;
 use crate::engine::{Entry, MTU, RESOLVER, Tun, outdated};
-use crate::journal::Protocol;
+use crate::journal::{HEARD, Protocol};
 use crate::packet::Head;
 use crate::policy::{Route, Verdict};
 use crate::server::random;
@@ -129,6 +129,7 @@ async fn talk(
 		read_all: false,
 		moved: Time::now(),
 		answer: Answer::None,
+		heard: None,
 		timer: Box::pin(sleep_until(Time::now())),
 		notes: uid.filter(|_| proxied).map(|uid| Notes { tun: &tun, uid, dst: head.dst.ip() }),
 	};
@@ -176,6 +177,7 @@ struct Relay<'a, 't> {
 	read_all: bool,
 	moved: Time,
 	answer: Answer,
+	heard: Option<Time>,
 	timer: Pin<Box<Sleep>>,
 	notes: Option<Notes<'a>>,
 }
@@ -301,11 +303,12 @@ impl Relay<'_, '_> {
 	}
 
 	fn answered(&mut self) {
-		if self.answer != Answer::Settled {
-			if let Some(n) = &self.notes {
-				n.tun.engine.journal.answered(Some(n.uid));
-			}
-			self.answer = Answer::Settled;
+		self.answer = Answer::Settled;
+		if let Some(n) = &self.notes
+			&& self.heard.is_none_or(|t| t.elapsed() >= HEARD)
+		{
+			n.tun.engine.journal.answered(Some(n.uid));
+			self.heard = Some(Time::now());
 		}
 	}
 

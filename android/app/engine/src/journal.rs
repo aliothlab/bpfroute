@@ -20,6 +20,8 @@ const TROUBLES: u32 = 3;
 /// So many connections in a row without an answer, and it may be the server.
 const DOUBTS: u32 = 3;
 const TRY_EVERY: Duration = Duration::from_secs(60);
+/// How often it is written down that a connection still gets answers.
+pub const HEARD: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
@@ -296,7 +298,7 @@ impl Journal {
 	/// answer to anything since then gets along without this one: browsers try QUIC and TCP at once.
 	pub fn missed(&self, uid: i32, dst: IpAddr, since: Instant) -> bool {
 		let mut i = self.lock();
-		if i.heard.get(&uid).is_some_and(|t| *t > since) {
+		if i.heard.get(&uid).is_some_and(|t| *t + HEARD > since) {
 			return false;
 		}
 		let name = i.names.get(&(uid, dst)).cloned();
