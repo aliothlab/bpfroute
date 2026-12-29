@@ -56,7 +56,7 @@ struct told {
 	unsigned int what;
 };
 
-struct routing routing;
+static struct routing routing;
 static struct told told[MAX_IFACES];
 static struct iface ifaces[MAX_IFACES];
 static __u32 gen = 1;
@@ -164,6 +164,11 @@ static void ensure_routing(void)
 	if (!ok)
 		timer_set(&retries, &again);
 	routing_failed = !ok;
+}
+
+void net_set_routing(const struct routing *now)
+{
+	routing = *now;
 }
 
 /* The routes stay if what is to be has them in the same table. */

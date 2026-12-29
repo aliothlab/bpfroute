@@ -105,16 +105,19 @@ static bool same_routing(const struct routing *a, const struct routing *b)
  */
 static void note_routing(void)
 {
-	struct routing was = state.now;
+	struct routing was = state.now, now = { .mark = conf->mark_tproxy,
+						.priority = conf->rule_priority,
+						.table = conf->rule_table };
 
+	net_set_routing(&now);
 	if (!state.before.table)
 		state.before = was;
 	else if (!same_routing(&was, &state.before) &&
-		 !same_routing(&was, &routing))
+		 !same_routing(&was, &now))
 		net_remove_routing(&was);
-	if (same_routing(&state.before, &routing))
+	if (same_routing(&state.before, &now))
 		state.before.table = 0;
-	state.now = routing;
+	state.now = now;
 }
 
 /* the same for those of the outbounds */
@@ -336,9 +339,6 @@ void prog_load(struct conf *c, const char *config)
 				  bpf_map__fd(skel->maps.flushes));
 	}
 
-	routing.mark = conf->mark_tproxy;
-	routing.priority = conf->rule_priority;
-	routing.table = conf->rule_table;
 	note_state(config, cfg->relay_port);
 	exchange_maps();
 	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs)))
@@ -417,7 +417,7 @@ void prog_unload(void)
 		pin_clear(dirs[i]);
 		rmdir(dirs[i]);
 	}
-	routing.table = 0;
+	net_set_routing(&(struct routing){});
 	net_remove_routing(&state.now);
 	net_remove_routing(&state.before);
 	if (state.accept_local == LOCAL_WAS_OFF)

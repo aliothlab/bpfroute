@@ -5,8 +5,8 @@
 
 #include "state.h"
 
-/* the routing rule and the routes as they are to be */
-extern struct routing routing;
+/* the routing rule and the routes as they are to be from now on */
+void net_set_routing(const struct routing *now);
 
 /* those of a configuration before */
 void net_remove_routing(const struct routing *a);
