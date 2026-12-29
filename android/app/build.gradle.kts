@@ -176,7 +176,8 @@ androidComponents {
 		variant.sources.res?.addGeneratedSourceDirectory(licenses, Licenses::out)
 		val engine = tasks.register<Engine>("${variant.name}Engine") {
 			source = layout.projectDirectory.dir("engine/src")
-			manifests.from("engine/Cargo.toml", "engine/Cargo.lock")
+			// and what it shares with the module
+			manifests.from("engine/Cargo.toml", "engine/Cargo.lock", "../resolver/Cargo.toml", fileTree("../resolver/src"))
 			ndk = sdkComponents.ndkDirectory
 			target = layout.projectDirectory.dir("engine/target")
 			this.abis = abis

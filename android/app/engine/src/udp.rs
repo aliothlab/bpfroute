@@ -3,7 +3,7 @@
 
 use crate::engine::{Entry, RESOLVER, Tun, World, outdated};
 use crate::journal::{Open, Protocol};
-use crate::message;
+use resolver::message;
 use crate::packet::{self, Head};
 use crate::policy::{Route, Verdict};
 use crate::server::{Server, Session};

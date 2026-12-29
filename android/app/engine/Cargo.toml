@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 bytes = "1"
 jni = { version = "0.22", default-features = false }
 libc = "0.2"
+resolver = { path = "../../resolver" }
 serde_json = "1"
 shadowsocks = { version = "1.25", default-features = false, features = ["aead-cipher-2022"] }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }

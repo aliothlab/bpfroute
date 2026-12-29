@@ -2,8 +2,8 @@
 //! Asks a resolver that the user has chosen for the address of the server. It is asked without
 //! the proxy, which cannot be there before.
 
-use crate::message;
 use crate::server::random;
+use resolver::message;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
