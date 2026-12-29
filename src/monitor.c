@@ -1050,18 +1050,9 @@ struct who {
 	struct program program;
 };
 
-/* global, or link-time optimisation loses them between its partitions */
-__asm__(".pushsection .rodata\n"
-	".globl monitor_page\n"
-	".hidden monitor_page\n"
-	"monitor_page:\n"
-	".incbin \"src/monitor.html\"\n"
-	".globl monitor_page_end\n"
-	".hidden monitor_page_end\n"
-	"monitor_page_end:\n"
-	".popsection\n");
-extern const char monitor_page[] __attribute__((visibility("hidden")));
-extern const char monitor_page_end[] __attribute__((visibility("hidden")));
+static const char monitor_page[] = {
+#embed "monitor.html"
+};
 
 static struct ring_buffer *ring;
 static int notes = -1, host_flows = -1, lan_flows = -1;
@@ -1135,12 +1126,12 @@ static bool has_ports(int proto)
 }
 
 /* Who is at this host's end, or which device. */
-static void jwho(struct js *j, enum dir dir, const struct who *w,
+static void jwho(struct js *j, enum dir side, const struct who *w,
 		 const struct addr *src)
 {
 	bool mac = w->device && DEVICE_IS_MAC(w->device);
 	char dev[IF_NAMESIZE] = "";
-	bool lan = dir == DIR_LAN;
+	bool lan = side == DIR_LAN;
 
 	/* one that has gone since has no name */
 	if (w->ifindex)
@@ -1165,7 +1156,10 @@ static void count(struct tab *t, const void *key, int by)
 
 	if (!n && by > 0)
 		n = tab_put(t, key);
-	if (n && (*n += by) <= 0)
+	if (!n)
+		return;
+	*n += by;
+	if (*n <= 0)
 		tab_del(t, key);
 }
 
@@ -1674,7 +1668,7 @@ static void sse_start(struct client *c)
 static void http_page(struct client *c)
 {
 	http_reply(c, "200 OK", "text/html; charset=utf-8", monitor_page,
-		   (size_t)(monitor_page_end - monitor_page));
+		   sizeof(monitor_page));
 }
 
 static void http_request(struct client *c)
