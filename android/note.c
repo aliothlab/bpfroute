@@ -7,7 +7,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include "conf.h"
 #include "note.h"
 #include "service.h"
 
@@ -87,11 +86,12 @@ void note_command(const char *what)
 	size_t n = 0;
 
 	/* the first process has started all of them */
-	for (pid = getppid();
-	     pid > 1 && n < sizeof(by) && parent_and_user(pid, &parent, &uid);
-	     pid = parent)
+	for (pid = getppid(); pid > 1 && n < sizeof(by); pid = parent) {
+		if (!parent_and_user(pid, &parent, &uid))
+			break;
 		n += snprintf(by + n, sizeof(by) - n, "%s%s %d (user %u)",
 			      n ? ", of " : "",
 			      program(pid, name, sizeof(name)), pid, uid);
+	}
 	note("command %s, process %d of %s", what, getpid(), n ? by : "init");
 }

@@ -6,14 +6,16 @@
 #include <stdbool.h>
 #include "conf.h"
 
-/* Those that the configuration names, in the tables of the programs from now on. */
+/* Those that the configuration names, in the tables of the programs from now
+ * on.
+ */
 void apps_start(void);
-/* The lists are others now. False, and it is logged, if they cannot be read: then
- * what holds stays.
+/* The lists are others now. False, and it is logged, if they cannot be read:
+ * then what holds stays.
  */
 bool apps_changed(void);
-/* Each app of a list. False and errno if it cannot be read; one that is not there is
- * empty.
+/* Each app of a list. False and errno if it cannot be read; one that is not
+ * there is empty.
  */
 bool apps_in(const struct app_set *set,
 	     void (*each)(void *ctx, const struct app_bits *app), void *ctx);
@@ -26,7 +28,9 @@ bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
 bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
 			      const char *groups),
 		 void *ctx);
-/* Says which of them are not installed and which share their number with others. */
+/* Says which of them are not installed and which share their number with
+ * others.
+ */
 void apps_check(const struct conf *c);
 /* What a number stands for, good until the next call. */
 const char *app_name(__u32 uid);

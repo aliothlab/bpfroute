@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the commands ask of the daemon that is running, and hear at once whether it
- * is done: see control.c.
+/* What the commands ask of the daemon that is running, and hear at once whether
+ * it is done: see control.c.
  */
 #ifndef CONTROL_H
 #define CONTROL_H

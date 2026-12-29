@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See troubles.h. Whether a connection had no answer is seen by look_at_app() of
- * bpf/android.bpf.c when it ends, or while somebody asks for this.
+/* See troubles.h. Whether a connection had no answer is seen by look_at_app()
+ * of bpf/android.bpf.c when it ends, or while somebody asks for this.
  */
 #define pr_fmt(...) "troubles: " __VA_ARGS__
 #include <errno.h>
@@ -39,13 +39,14 @@ static void add(void *ctx, const void *key, const void *value)
 	memcpy(&l->all[l->n++].t, value, sizeof(struct trouble));
 }
 
-/* An app that asks for one name again and again may ask for one that is gone. */
+/* An app that asks for one name again and again may ask for one that is gone.
+ */
 static void add_said(void *ctx, const void *key, const void *value)
 {
 	struct trouble t = *(const struct trouble *)value;
 	const struct list *l = ctx;
 
-	t.count += TROUBLE_COUNTS(&t, &l->health);
+	t.count += trouble_counts(&t, &l->health);
 	/* what changes without being told is not another state */
 	t.open = 0;
 	t.last = 0;

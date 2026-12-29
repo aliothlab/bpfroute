@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A socket in a directory that only root can enter. One message is what is asked,
- * one is the answer: "ok", or what is wrong.
+/* A socket in a directory that only root can enter. One message is what is
+ * asked, one is the answer: "ok", or what is wrong.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "control: " __VA_ARGS__
@@ -13,7 +13,6 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "apps.h"
-#include "conf.h"
 #include "control.h"
 #include "doubt.h"
 #include "service.h"
@@ -90,7 +89,9 @@ void control_start(void)
 		die("%s: %s", address.sun_path, strerror(errno));
 }
 
-/* The length of the answer, 0 if there is none: the daemon ended or has not begun. */
+/* The length of the answer, 0 if there is none: the daemon ended or has not
+ * begun.
+ */
 static size_t ask(const char *request, char *answer, size_t size)
 {
 	struct timeval most = { .tv_sec = TIMEOUT };
@@ -115,7 +116,9 @@ bool control_apps_changed(void)
 	time_t end = time(NULL) + TIMEOUT;
 	char answer[128];
 
-	/* one that is being started reads them as they are now, but may be past that */
+	/* one that is being started reads them as they are now, but may be past
+	 * that
+	 */
 	while (!ask(APPS, answer, sizeof(answer))) {
 		if (!service_pid())
 			return false;

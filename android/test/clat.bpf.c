@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* IPv4 over a network of IPv6, as Android does it: the mutations of
- * packages/modules/Connectivity/bpf/progs/clatd.c, without the checks for what a
- * test does not send. run.py puts the numbers of the interfaces and the address
- * into the object in place of these.
+ * packages/modules/Connectivity/bpf/progs/clatd.c, without the checks for what
+ * a test does not send. run.py puts the numbers of the interfaces and the
+ * address into the object in place of these.
  */
 #include <linux/bpf.h>
 #include <linux/ip.h>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Programs of the kernel's go through all sockets here, one after the other. Which
- * connection stays and which one ends they decide by the same rules as anything
- * else: see settle() in bpf/android.bpf.c.
+/* Programs of the kernel's go through all sockets here, one after the other.
+ * Which connection stays and which one ends they decide by the same rules as
+ * anything else: see settle() in bpf/android.bpf.c.
  */
 #define pr_fmt(...) "connections: " __VA_ARGS__
 #include <errno.h>
@@ -14,7 +14,6 @@
 #include "connections.h"
 #include "entry.h"
 #include "map.h"
-#include "pin.h"
 #include "troubles.h"
 #include "bpf/android.h"
 #include "lib/log.h"
@@ -29,7 +28,8 @@ static struct timer next;
 static unsigned int tries;
 static bool started;
 
-/* Reading is what makes the program run. each: gets what it says, if anything. */
+/* Reading is what makes the program run. each: gets what it says, if anything.
+ */
 static bool go_through_all(int prog,
 			   void (*each)(void *ctx, const void *said, size_t n),
 			   void *ctx)
@@ -208,7 +208,9 @@ struct cookies {
 	void *ctx;
 };
 
-/* One is written at once, and a reader gets whole ones: its room is of whole ones. */
+/* One is written at once, and a reader gets whole ones: its room is of whole
+ * ones.
+ */
 static void each_cookie(void *ctx, const void *said, size_t n)
 {
 	const struct cookies *cookies = ctx;

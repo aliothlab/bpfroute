@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app flows: what the kernel has decided of late, and from then on what is
- * new, by looking once in a while. Nothing is noted for this that is not there anyway.
+/* bpfroute app flows: what the kernel has decided of late, and from then on
+ * what is new, by looking once in a while. Nothing is noted for this that is
+ * not there anyway.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "flows: " __VA_ARGS__
-#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +15,6 @@
 #include <bpf/bpf.h>
 #include "address.h"
 #include "app.h"
-#include "conf.h"
 #include "connections.h"
 #include "entry.h"
 #include "load.h"
@@ -27,7 +26,8 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* A flow as it was told. Another one between the same two ends is another flow. */
+/* A flow as it was told. Another one between the same two ends is another flow.
+ */
 struct told {
 	struct flow_key key;
 	struct flow_choice choice;
@@ -90,15 +90,16 @@ static int by_number(const void *a, const void *b)
 	return *x < *y ? -1 : *x > *y;
 }
 
-#define add_one(array, n)                                                  \
-	({                                                                 \
-		if (!((n) & ((n) - 1)))                                    \
-			(array) = reallocarray((array), (n) ? 2 * (n) : 1, \
-					       sizeof(*(array)));          \
-		if (!(array))                                              \
-			die("out of memory");                              \
-		&(array)[(n)++];                                           \
-	})
+/* Room for one more than n. It doubles whenever n is a power of two. */
+static void *room(void *array, size_t n, size_t size)
+{
+	if (n & (n - 1))
+		return array;
+	array = reallocarray(array, n ? 2 * n : 1, size);
+	if (!array)
+		die("out of memory");
+	return array;
+}
 
 struct collected {
 	struct tolds all;
@@ -115,7 +116,8 @@ static void collect(void *ctx, const void *key, const void *value)
 	if (f->rule == RULE_MAX || f->out == OUT_RELAY ||
 	    (to->cleared && f->began <= to->cleared))
 		return;
-	t = add_one(to->all.t, to->all.n);
+	to->all.t = room(to->all.t, to->all.n, sizeof(*t));
+	t = &to->all.t[to->all.n++];
 	memset(t, 0, sizeof(*t));
 	memcpy(&t->key, key, sizeof(t->key));
 	t->choice = *f;
@@ -131,7 +133,8 @@ static void add_cookie(void *ctx, __u64 cookie)
 {
 	struct cookies *cookies = ctx;
 
-	*add_one(cookies->c, cookies->n) = cookie;
+	cookies->c = room(cookies->c, cookies->n, sizeof(*cookies->c));
+	cookies->c[cookies->n++] = cookie;
 }
 
 long long app_clock(__u32 seconds)
@@ -176,14 +179,13 @@ void app_name_of(const struct record_maps *names, __u32 uid,
 					.who = WHO(uid),
 					.kind = ASKED_BY_PROCESS };
 	struct known_domain known;
+	const char *name = NULL;
 	struct asked asked;
 
-	app_string(
-		names->domains >= 0 &&
-				published(names->domains, &key, &known) &&
-				record_read(names, &key, known.last, &asked) ?
-			asked.name :
-			NULL);
+	if (names->domains >= 0 && published(names->domains, &key, &known) &&
+	    record_read(names, &key, known.last, &asked))
+		name = asked.name;
+	app_string(name);
 }
 
 static bool read_proc(__u32 pid, const char *what, char *text, size_t size)
@@ -201,9 +203,10 @@ static bool read_proc(__u32 pid, const char *what, char *text, size_t size)
 	return n > 0;
 }
 
-/* The whole name of the process, which of an app begins with its package, or NULL if
- * it has gone. Its number may be another one's by now, which was started later: that
- * is the 20th word after the name in brackets, proc_pid_stat(5).
+/* The whole name of the process, which of an app begins with its package, or
+ * NULL if it has gone. Its number may be another one's by now, which was
+ * started later: that is the 20th word after the name in brackets,
+ * proc_pid_stat(5).
  */
 static const char *process_of(const struct flow_choice *f)
 {
@@ -264,7 +267,9 @@ static void tell_end(const struct told *t)
 		printf("{\"t\":\"end\",\"id\":%u,\"ts\":null}\n", t->id);
 }
 
-/* The new ones, the oldest first. Those that are over by now have ended at once. */
+/* The new ones, the oldest first. Those that are over by now have ended at
+ * once.
+ */
 static void tell_new(struct told **news, size_t n, const struct cookies *open)
 {
 	size_t i;
@@ -369,7 +374,10 @@ struct refusals {
 static void collect_refusal(void *ctx, const void *key, const void *value)
 {
 	struct refusals *all = ctx;
-	struct refused *r = add_one(all->r, all->n);
+	struct refused *r;
+
+	all->r = room(all->r, all->n, sizeof(*r));
+	r = &all->r[all->n++];
 
 	memset(r, 0, sizeof(*r));
 	memcpy(&r->key, key, sizeof(r->key));
@@ -395,8 +403,8 @@ static void tell_refused(const struct refused *r)
 	tell_rest(&key, &f);
 }
 
-/* Each once, and again whenever there are more of it. One that counts less than it did
- * is another one: those from before were cleared.
+/* Each once, and again whenever there are more of it. One that counts less than
+ * it did is another one: those from before were cleared.
  */
 static void look_at_refusals(void)
 {
@@ -443,7 +451,8 @@ static void close_all(void)
 		close(now.flows);
 	if (now.refusals > 0)
 		close(now.refusals);
-	now.flows = now.refusals = -1;
+	now.flows = -1;
+	now.refusals = -1;
 	free(now.refused);
 	now.refused = NULL;
 	now.nrefused = 0;

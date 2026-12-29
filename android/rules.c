@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See rules.h. A list can change while its rule stays, so what is in it is read from
- * its file.
+/* See rules.h. A list can change while its rule stays, so what is in it is read
+ * from its file.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "rules: " __VA_ARGS__
@@ -154,6 +154,7 @@ static __u32 digest(const struct rule_lines *l)
 
 void rules_read(struct rule_lines *l)
 {
+	struct rule_line *line;
 	int texts = bpf_obj_get(CONFIG_DIR "/route_texts");
 	struct route_text text;
 	struct reading r = { .l = l, .of = &text };
@@ -176,9 +177,13 @@ void rules_read(struct rule_lines *l)
 		    text.kind == RULE_OWN)
 			continue;
 		r.route = n;
-		if (*text.file)
+		if (*text.file) {
 			apps_in(&set, add_app, &r);
-		else if (!(add(&r)->text = strdup(text.s)))
+			continue;
+		}
+		line = add(&r);
+		line->text = strdup(text.s);
+		if (!line->text)
 			die("out of memory");
 	}
 	close(texts);

@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Where things are on Android, and who runs what. The headers of src/ say where they
- * are on Arch: they are read here, before any file is, and then corrected.
+/* Where things are on Android, and who runs what. The headers of src/ say where
+ * they are on Arch: they are read here, before any file is, and then corrected.
  */
 #ifndef PATHS_H
 #define PATHS_H
 
-#include "conf.h"
-#include "hosts.h"
-#include "pin.h"
+#include "conf.h" /* IWYU pragma: keep */
+#include "hosts.h" /* IWYU pragma: keep */
+#include "pin.h" /* IWYU pragma: keep */
 
 #undef CONF_DIR
 #undef DATA_DIR
@@ -25,9 +25,10 @@
 #undef HOSTS_DIR
 #define HOSTS_DIR RUN_DIR
 
-/* A number of its own below 10000, which the firewall for apps in the background
- * leaves alone: android_filesystem_config.h has these for whoever builds the
- * system. The others are not there on Android, their sections are missing.
+/* A number of its own below 10000, which the firewall for apps in the
+ * background leaves alone: android_filesystem_config.h has these for whoever
+ * builds the system. The others are not there on Android, their sections are
+ * missing.
  */
 #undef CLIENT_USER
 #undef SERVER_USER
@@ -36,8 +37,9 @@
 #define SERVER_USER CLIENT_USER
 #define MONITOR_USER CLIENT_USER
 
-/* The app that shows and sets all this. Where it keeps what can only be read once the
- * user has unlocked the phone: its own directory, which it makes itself.
+/* The app that shows and sets all this. Where it keeps what can only be read
+ * once the user has unlocked the phone: its own directory, which it makes
+ * itself.
  */
 #define APP_NAME "io.github.aliothlab.approuting"
 #define APP_DIR "/data/user/0/" APP_NAME "/no_backup"

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Who gets to the local network, as Android 17 has it: the function
- * should_block_local_network_packets() of packages/modules/Connectivity/bpf/progs/
- * netd.c, without its cache and its reports. world.py makes the tables, of the same
- * keys, and puts them into the object in place of these numbers.
+ * should_block_local_network_packets() of
+ * packages/modules/Connectivity/bpf/progs/ netd.c, without its cache and its
+ * reports. world.py makes the tables, of the same keys, and puts them into the
+ * object in place of these numbers.
  */
 #include <stdbool.h>
 #include <stddef.h>

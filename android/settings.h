@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* A setting of the phone that goes against the configuration: see settings.c. */
+/* A setting of the phone that goes against the configuration: see settings.c.
+ */
 #ifndef SETTINGS_H
 #define SETTINGS_H
 

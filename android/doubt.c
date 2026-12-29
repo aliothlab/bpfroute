@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A server of Shadowsocks 2022 says nothing before the one behind it does. So to whoever
- * looks at the connections, a server that does not know the key or has another time is
- * the same as a place that takes a request and does not answer. One app that tries such
- * a place again and again on a phone that is idle would make a good server look bad.
+/* A server of Shadowsocks 2022 says nothing before the one behind it does. So
+ * to whoever looks at the connections, a server that does not know the key or
+ * has another time is the same as a place that takes a request and does not
+ * answer. One app that tries such a place again and again on a phone that is
+ * idle would make a good server look bad.
  *
- * So when there is a doubt this program makes a request of its own, as "app server test"
- * does. Nothing is sent as long as there is none, or nobody wants to know.
+ * So when there is a doubt this program makes a request of its own, as "app
+ * server test" does. Nothing is sent as long as there is none, or nobody wants
+ * to know.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "server: " __VA_ARGS__
 #include <errno.h>
 #include <signal.h>
-#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,7 +20,6 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <bpf/bpf.h>
-#include "address.h"
 #include "child.h"
 #include "conf.h"
 #include "doubt.h"

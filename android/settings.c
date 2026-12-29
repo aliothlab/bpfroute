@@ -3,8 +3,9 @@
  * its own, and never falls back. That is the user's to change, here it is only
  * said.
  *
- * cmd hands what it writes to over to system_server, which may not have a file of
- * /data/adb: then nothing is answered at all. So it has a pipe and /dev/null.
+ * cmd hands what it writes to over to system_server, which may not have a file
+ * of /data/adb: then nothing is answered at all. So it has a pipe and
+ * /dev/null.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "settings: " __VA_ARGS__
@@ -41,8 +42,8 @@ static void answered(struct child *c, int status)
 
 void settings_check(void)
 {
-	char *argv[] = { "cmd",	   "settings",	       "get",
-			 "global", "private_dns_mode", NULL };
+	char *const argv[] = { "cmd",	 "settings",	     "get",
+			       "global", "private_dns_mode", NULL };
 	sigset_t unblocked;
 	int fds[2], none;
 	pid_t pid;

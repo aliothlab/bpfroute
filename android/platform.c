@@ -25,15 +25,16 @@ const struct missing missing[] = {
 	{ "condition", "inbound" },
 	{ "condition", "smac" },
 	{ "condition", "saddr" },
-	/* resolve.c asks for the servers, and says it in the file for hosts(5) */
+	/* resolve.c asks for the servers, and says it in the file for hosts(5)
+	 */
 	{ "client", "resolver" },
 	{},
 };
 
-/* android_filesystem_config.h: AID_CLAT translates packets that were judged before it
- * had them, AID_NETWORK_STACK looks whether a network leads anywhere. Then the page on
- * which one signs in to a network, with the services of Google and without. See
- * README.md for what each one is for.
+/* android_filesystem_config.h: AID_CLAT translates packets that were judged
+ * before it had them, AID_NETWORK_STACK looks whether a network leads anywhere.
+ * Then the page on which one signs in to a network, with the services of Google
+ * and without. See README.md for what each one is for.
  */
 const struct essential essential[] = {
 	{ "uid", "1029" },
@@ -55,7 +56,8 @@ bool platform_key_comes(const char *file)
 	return !strcmp(file, APP_KEY) && access(file, F_OK);
 }
 
-/* What else has rules here is known, so these are not for the user to choose. */
+/* What else has rules here is known, so these are not for the user to choose.
+ */
 void platform_defaults(struct conf *c)
 {
 	c->mark_tproxy = MARK;

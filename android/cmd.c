@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* cmd hands what it writes to over to system_server, and is done when that is. What it
- * writes to is a pipe for the reason in settings.c. Whoever has the other end then may
- * never close it, so it is the end of cmd that is waited for.
+/* cmd hands what it writes to over to system_server, and is done when that is.
+ * What it writes to is a pipe for the reason in settings.c. Whoever has the
+ * other end then may never close it, so it is the end of cmd that is waited
+ * for.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "cmd: " __VA_ARGS__

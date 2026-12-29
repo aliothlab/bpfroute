@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* override.description, in what KernelSU keeps of a module until the phone starts
- * again: module-config.md of its guide. The words are those of the app's design, see
- * develop.md.
+/* override.description, in what KernelSU keeps of a module until the phone
+ * starts again: module-config.md of its guide. The words are those of the app's
+ * design, see develop.md.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
@@ -19,8 +19,8 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* Which of texts there is now. Held while that is changed, so that the last one who
- * wants to is the last one who does.
+/* Which of texts there is now. Held while that is changed, so that the last one
+ * who wants to is the last one who does.
  */
 #define SHOWN RUN_DIR "/shown"
 
@@ -45,9 +45,9 @@ static const char *const texts[][2] = {
 /* what: NULL for what there is */
 static void __noreturn put(const enum shown *what)
 {
-	char *argv[] = { "ksud", "module", "config",
-			 "set",	 "--temp", "override.description",
-			 NULL,	 NULL };
+	const char *argv[] = { "ksud", "module", "config",
+			       "set",  "--temp", "override.description",
+			       NULL,   NULL };
 	/* ksud keeps it open, and with that the lock */
 	int fd = open(SHOWN, O_RDWR | O_CREAT, 0600);
 	struct now was, now;
@@ -63,8 +63,8 @@ static void __noreturn put(const enum shown *what)
 		_exit(0);
 	if (pwrite(fd, &now, sizeof(now), 0) != sizeof(now))
 		_exit(1);
-	argv[6] = (char *)texts[now.what][now.language];
-	execv(KSUD, argv);
+	argv[6] = texts[now.what][now.language];
+	execv(KSUD, (char *const *)argv);
 	_exit(1);
 }
 

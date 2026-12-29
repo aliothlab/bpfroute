@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A query turns back into this device as it was sent, and sk_lookup gives it to the
- * relay: so it still says where it was going, and with its two ends and its ID the
- * programs have noted who asks. See relay.h.
+/* A query turns back into this device as it was sent, and sk_lookup gives it to
+ * the relay: so it still says where it was going, and with its two ends and its
+ * ID the programs have noted who asks. See relay.h.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
@@ -53,9 +53,9 @@ static bool set(int fd, int level, int option)
 	return !setsockopt(fd, level, option, &on, sizeof(on));
 }
 
-/* Of a link-local address where it was going says the link too, which is kept in
- * asker->local. These take IPv4 too: IPV6_TRANSPARENT is the same bit, where it was going has an
- * option for each.
+/* Of a link-local address where it was going says the link too, which is kept
+ * in asker->local. These take IPv4 too: IPV6_TRANSPARENT is the same bit, where
+ * it was going has an option for each.
  */
 bool relay_options(int udp, int tcp)
 {
@@ -92,8 +92,8 @@ static bool asked_by(struct dns_query_key *key, struct asker *asker)
 	return false;
 }
 
-/* Who asked again with the same ID has one query noted, and may have two answers
- * of which it takes the first.
+/* Who asked again with the same ID has one query noted, and may have two
+ * answers of which it takes the first.
  */
 size_t relay_receive(int fd, struct asker *asker, __u8 *msg, size_t size)
 {
@@ -155,11 +155,11 @@ bool relay_accepted(int fd, struct asker *asker)
 	return asked_by(&key, asker);
 }
 
-/* netd has one cache for all apps, and the next one who asks would not be heard of
- * here. It keeps nothing whose time is 0: resolv_cache_add() in res_cache.cpp,
- * which goes by the least time in an answer, or by that of the SOA record if there
- * is none in it. What was really said is in the cache of the relay. The record
- * OPT has something else in this place, RFC 6891 6.1.3.
+/* netd has one cache for all apps, and the next one who asks would not be heard
+ * of here. It keeps nothing whose time is 0: resolv_cache_add() in
+ * res_cache.cpp, which goes by the least time in an answer, or by that of the
+ * SOA record if there is none in it. What was really said is in the cache of
+ * the relay. The record OPT has something else in this place, RFC 6891 6.1.3.
  */
 void relay_prepare(__u8 *m, size_t n)
 {

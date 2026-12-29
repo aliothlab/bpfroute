@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* The interfaces that lead to the network, by the names that the configuration
- * gives, come and go with the network. Each has the programs before anything of an
- * app leaves by it, or what was begun before that ends.
+ * gives, come and go with the network. Each has the programs before anything of
+ * an app leaves by it, or what was begun before that ends.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
-#include <errno.h>
 #include <string.h>
 #include <arpa/inet.h>
 #include <linux/if_arp.h>
@@ -73,9 +72,9 @@ static struct iface *place(__u32 index)
 	return free;
 }
 
-/* The route of routing.c is one of lo, and a link-local address is looked for on its
- * own link alone. The kernel removes this one with the interface, and whenever that
- * goes down.
+/* The route of routing.c is one of lo, and a link-local address is looked for
+ * on its own link alone. The kernel removes this one with the interface, and
+ * whenever that goes down.
  */
 void net_take_link_local(__u32 index, bool take)
 {
@@ -129,7 +128,7 @@ static bool tell(struct iface *i, __u8 what)
 	return new;
 }
 
-static void attach(struct iface *i, __u32 how)
+static void attach_uplink(struct iface *i, __u32 how)
 {
 	struct bpf_program *prog = how == UPLINK_ETHER ?
 					   skel->progs.uplink_ether :
@@ -212,7 +211,7 @@ static void on_link(struct nlmsghdr *h)
 				"unsupported link type %u, not routing its traffic",
 				m->ifi_type);
 	} else {
-		attach(i, how);
+		attach_uplink(i, how);
 		if (i->attached && on_change)
 			on_change();
 	}
@@ -238,8 +237,8 @@ static void on_netlink(struct nlmsghdr *h)
 		addrs_read(on_netlink);
 		break;
 	case RTM_NEWRULE:
-		/* so netd makes a network the default, which may have been there
-		 * for long: RouteController::modifyDefaultNetwork()
+		/* so netd makes a network the default, which may have been
+		 * there for long: RouteController::modifyDefaultNetwork()
 		 */
 		nets_read();
 		if (on_change)

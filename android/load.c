@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* What this program keeps in the kernel: loading it, exchanging it for that of
- * another configuration under running traffic, and taking it away. The pins, and
- * what they hold, are gone when the phone starts again.
+ * another configuration under running traffic, and taking it away. The pins,
+ * and what they hold, are gone when the phone starts again.
  */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <dirent.h>
@@ -129,7 +129,9 @@ void prog_count_again(void)
 	__u64 count;
 	__u32 i, at;
 
-	/* of a version that had other ones they are gone when this one is loaded */
+	/* of a version that had other ones they are gone when this one is
+	 * loaded
+	 */
 	for (i = 0; zeros && fd >= 0 && relay >= 0 && i < STAT_MAX; i++) {
 		count = stats_read(fd, relay, i);
 		if (!count)
@@ -235,7 +237,9 @@ void prog_try(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-/* The conditions that are on who sends alone. system(essential) also is on what. */
+/* The conditions that are on who sends alone. system(essential) also is on
+ * what.
+ */
 static __u64 who_bits(const struct conf *c)
 {
 	__u64 bits = 0;
@@ -252,8 +256,8 @@ static __u64 who_bits(const struct conf *c)
 	return bits & ~c->essential;
 }
 
-/* The first rules that ask nothing else. closing: up to the last of them that closes
- * the network, or 0.
+/* The first rules that ask nothing else. closing: up to the last of them that
+ * closes the network, or 0.
  */
 static int first_rules(const struct conf *c, int *closing)
 {

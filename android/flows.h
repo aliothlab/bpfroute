@@ -3,8 +3,6 @@
 #ifndef FLOWS_H
 #define FLOWS_H
 
-#include "show.h"
-
 void show_flows(void);
 
 #endif

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What stands with the module in the app of KernelSU. Its switch there says that the
- * module is used, not that this runs.
+/* What stands with the module in the app of KernelSU. Its switch there says
+ * that the module is used, not that this runs.
  */
 #ifndef SHOWN_H
 #define SHOWN_H

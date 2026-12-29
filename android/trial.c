@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Two programs of this module do it, as the user of the client, whose packets are not
- * judged: resolve asks the network for the address, and probe.c makes one connection.
- * What comes from outside is not read here but for an address and a number.
+/* Two programs of this module do it, as the user of the client, whose packets
+ * are not judged: resolve asks the network for the address, and probe.c makes
+ * one connection. What comes from outside is not read here but for an address
+ * and a number.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "trial: " __VA_ARGS__
@@ -15,7 +16,6 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include "address.h"
-#include "conf.h"
 #include "local.h"
 #include "managed.h"
 #include "trial.h"
@@ -27,7 +27,9 @@
 /* seconds: together with those of probe.c not more than the app waits */
 #define RESOLVE_WITHIN 4
 
-/* Its answer up to the first space or the end of the line. Returns its status, or -1. */
+/* Its answer up to the first space or the end of the line. Returns its status,
+ * or -1.
+ */
 static int run(char *const argv[], const char *input, unsigned int seconds,
 	       char *answer, size_t size)
 {
@@ -58,7 +60,7 @@ static int run(char *const argv[], const char *input, unsigned int seconds,
 	close(in[1]);
 	n = read(out[0], answer, size - 1);
 	answer[n < 0 ? 0 : n] = '\0';
-	answer[strcspn(answer, " \n")] = '\0';
+	answer[strcspn(answer, "\n ")] = '\0';
 	close(out[0]);
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
 		return -1;

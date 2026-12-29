@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the user has chosen for the app is known to LocaleManagerService alone, which
- * answers cmd (LocaleManagerShellCommand.java). It is not there yet when the phone
- * starts. That of the phone is in a property, which ActivityTaskManagerService writes
- * whenever it is changed; until then it is the one of the maker.
+/* What the user has chosen for the app is known to LocaleManagerService alone,
+ * which answers cmd (LocaleManagerShellCommand.java). It is not there yet when
+ * the phone starts. That of the phone is in a property, which
+ * ActivityTaskManagerService writes whenever it is changed; until then it is
+ * the one of the maker.
  */
 #include <stdbool.h>
 #include <stdlib.h>
@@ -16,7 +17,9 @@
 
 #define WITHIN 2000 /* ms */
 
-/* "Locales for APP for user 0 are [zh-CN]", with nothing in [] if there is no choice. */
+/* "Locales for APP for user 0 are [zh-CN]", with nothing in [] if there is no
+ * choice.
+ */
 static void of_app(char *tags, size_t size)
 {
 	char *const argv[] = { "cmd",	 "locale", "get-app-locales",
@@ -34,7 +37,9 @@ static void of_app(char *tags, size_t size)
 	free(text);
 }
 
-/* zh-CN, zh-Hans-SG, zh; but not zh-TW or zh-Hant-HK. Only the first one counts. */
+/* zh-CN, zh-Hans-SG, zh; but not zh-TW or zh-Hant-HK. Only the first one
+ * counts.
+ */
 static bool chinese(char *tags)
 {
 	static const char *const others[] = { "-Hant", "-TW", "-HK", "-MO" };

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sets of apps of the configuration are files, and these are the two commands
- * that show and replace them. What is written is a line for each thing, with tabs
- * between; what is read is a line for each app, SET PACKAGE[@USER], and "end": half a
- * list, of a program that has ended, must not be taken for a whole one.
+/* The sets of apps of the configuration are files, and these are the two
+ * commands that show and replace them. What is written is a line for each
+ * thing, with tabs between; what is read is a line for each app, SET
+ * PACKAGE[@USER], and "end": half a list, of a program that has ended, must not
+ * be taken for a whole one.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "apps: " __VA_ARGS__

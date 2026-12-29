@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* shadowsocks probe: one request as the client makes it, from ADDRESS PORT KEY on the
- * standard input. It ends as enum trial of trial.h says, and prints how many
- * milliseconds it took. It is in the program of the client, which has all that it
- * takes; whatever else that one does is as in src/ss.
+/* shadowsocks probe: one request as the client makes it, from ADDRESS PORT KEY
+ * on the standard input. It ends as enum trial of trial.h says, and prints how
+ * many milliseconds it took. It is in the program of the client, which has all
+ * that it takes; whatever else that one does is as in src/ss.
  */
-int shadowsocks_main(int argc, char **argv);
+#include "trial.h"
 #define main shadowsocks_main
 #include "../src/ss/main.c"
 #undef main
@@ -12,10 +12,9 @@ int shadowsocks_main(int argc, char **argv);
 #include <time.h>
 #include <arpa/inet.h>
 #include "proto.h"
-#include "trial.h"
 
-/* It answers with nothing but its headers, and is what the phone itself asks when a
- * network has come: NetworkStack, config_captive_portal_http_url.
+/* It answers with nothing but its headers, and is what the phone itself asks
+ * when a network has come: NetworkStack, config_captive_portal_http_url.
  */
 #define HOST "connectivitycheck.gstatic.com"
 #define REQUEST                                     \
@@ -64,7 +63,7 @@ static int reach(const struct sockaddr_in6 *to)
 static bool answered(int fd, const struct key *key)
 {
 	struct target target = { .name = HOST, .addr.sin6_port = htons(80) };
-	uint8_t out[REQUEST_MAX + sizeof(REQUEST)], in[RESPONSE_FIRST];
+	__u8 out[REQUEST_MAX + sizeof(REQUEST)], in[RESPONSE_FIRST];
 	const long long until = now_ms() + ANSWER_MS;
 	struct iovec request = { (void *)REQUEST, strlen(REQUEST) };
 	struct aead there, back;
@@ -87,7 +86,7 @@ static bool answered(int fd, const struct key *key)
 	       REFUSAL_NONE;
 }
 
-static int probe(void)
+static int probe_server(void)
 {
 	char line[256], address[64], port[8], text[64];
 	struct sockaddr_in6 to = { .sin6_family = AF_INET6 };
@@ -123,6 +122,6 @@ static int probe(void)
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "probe"))
-		return probe();
+		return probe_server();
 	return shadowsocks_main(argc, argv);
 }

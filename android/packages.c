@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app packages: the apps that may use the network. A module can hide some of
- * them from the app, which has its own question to the system answered with less then.
- * The name and the icon it reads from the file of the package, as anybody can.
+/* bpfroute app packages: the apps that may use the network. A module can hide
+ * some of them from the app, which has its own question to the system answered
+ * with less then. The name and the icon it reads from the file of the package,
+ * as anybody can.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "packages: " __VA_ARGS__
@@ -13,16 +14,17 @@
 #include "app.h"
 #include "apps.h"
 #include "cmd.h"
-#include "bpf/android.h"
 #include "lib/log.h"
 
 #define WITHIN 10000 /* ms */
 
-/* android_filesystem_config.h: AID_INET, which goes with the permission INTERNET */
+/* android_filesystem_config.h: AID_INET, which goes with the permission
+ * INTERNET
+ */
 #define INET 3003
 
-/* A line is "package:PATH=NAME uid:NUMBER": PackageManagerShellCommand.java. A path may
- * have a = as well. NULL if there is none for this name.
+/* A line is "package:PATH=NAME uid:NUMBER": PackageManagerShellCommand.java. A
+ * path may have a = as well. NULL if there is none for this name.
  */
 static char *path_of(const char *listed, const char *name)
 {

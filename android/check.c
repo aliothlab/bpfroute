@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* See check.h. */
-#include <stdlib.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include "apps.h"

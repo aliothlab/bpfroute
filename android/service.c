@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* This starts the daemon, starts it again if it ends, and has its lines in a file,
- * since Android has no journal for others. It reads nothing from outside and holds
- * nothing of the kernel's, so there is little in it that can fail.
+/* This starts the daemon, starts it again if it ends, and has its lines in a
+ * file, since Android has no journal for others. It reads nothing from outside
+ * and holds nothing of the kernel's, so there is little in it that can fail.
  *
- * But a phone ends processes that it does not know, and nothing refuses that: what
- * would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER on arm64,
- * which the kernels of phones do not have. So init has this as a service of its own,
- * see module/initrc, and starts it again. A daemon that still runs is taken over
- * then, and goes on meanwhile. If init gives that up, which it does for good when it
- * does not find the program or something else has told it to stop, the daemon asks
- * for it. Only bpfroute stop ends both.
+ * But a phone ends processes that it does not know, and nothing refuses that:
+ * what would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER
+ * on arm64, which the kernels of phones do not have. So init has this as a
+ * service of its own, see module/initrc, and starts it again. A daemon that
+ * still runs is taken over then, and goes on meanwhile. If init gives that up,
+ * which it does for good when it does not find the program or something else
+ * has told it to stop, the daemon asks for it. Only bpfroute stop ends both.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "service: " __VA_ARGS__
@@ -48,8 +48,8 @@
 #define READY_LOCK RUN_DIR "/ready"
 /* a word, or it is not there and this is to run */
 #define WANTED CONF_DIR "/wanted"
-/* since when init did not know the service: the start of the phone, by its number.
- * module/customize.sh writes it for the first module.
+/* since when init did not know the service: the start of the phone, by its
+ * number. module/customize.sh writes it for the first module.
  */
 #define UNKNOWN RUN_DIR "/unknown"
 /* module/service.sh has found it so */
@@ -57,14 +57,15 @@
 #define BOOT_ID "/proc/sys/kernel/random/boot_id"
 /* seconds that a new configuration may take, with the check of the kernel's */
 #define READY_WITHIN 30
-#define LOG_MOST (1 << 20)
-/* The lines come by this and not by a pipe, which would end with who reads it. */
+#define LOG_MOST (1024 * 1024)
+/* The lines come by this and not by a pipe, which would end with who reads it.
+ */
 #define LINES RUN_DIR "/lines"
 /* what module/initrc calls it */
 #define INIT_NAME "bpfroute"
-/* The groups of processes that Android makes, for adbd and for each app, are ended
- * as a whole: libprocessgroup. This one is not. The other is there on phones that
- * have the memory of apps in groups of their own.
+/* The groups of processes that Android makes, for adbd and for each app, are
+ * ended as a whole: libprocessgroup. This one is not. The other is there on
+ * phones that have the memory of apps in groups of their own.
  */
 #define NO_GROUP "/sys/fs/cgroup/cgroup.procs"
 #define NO_MEMORY_GROUP "/dev/memcg/cgroup.procs"
@@ -107,8 +108,8 @@ static pid_t run_self(struct child *c, char *const argv[])
 static bool start(struct supervised *s)
 {
 	char pid[16];
-	char *argv[] = { "bpfroute", foreground ? "daemon-run" : "daemon",
-			 (char *)config, pid, NULL };
+	char *const argv[] = { "bpfroute", foreground ? "daemon-run" : "daemon",
+			       (char *)config, pid, NULL };
 
 	if (adopt) {
 		s->child.pid = adopt;
@@ -151,8 +152,8 @@ static void guard_exited(struct child *c, int status)
 static void guard_start(void)
 {
 	char fd[16], done;
-	char *argv[] = { "bpfroute", foreground ? "guard-run" : "guard", fd,
-			 NULL };
+	char *const argv[] = { "bpfroute", foreground ? "guard-run" : "guard",
+			       fd, NULL };
 	int fds[2];
 
 	if (prog_attached() || !conf_not_ready_reject(config))
@@ -418,8 +419,8 @@ static bool take_over(void)
 	return true;
 }
 
-/* Whether a process runs the same file as this one. An update puts others in the
- * place of the module's files, those that run keep theirs.
+/* Whether a process runs the same file as this one. An update puts others in
+ * the place of the module's files, those that run keep theirs.
  */
 static bool same_program(pid_t pid)
 {
@@ -435,8 +436,8 @@ void service_run(const char *path, bool background)
 {
 	bool again, old;
 
-	/* Another command has stopped it after this was asked for. Init would start it
-	 * again if it only ended.
+	/* Another command has stopped it after this was asked for. Init would
+	 * start it again if it only ended.
 	 */
 	if (background && service_wanted() == WANT_OFF) {
 		note("told to stop before it had started");
@@ -446,7 +447,8 @@ void service_run(const char *path, bool background)
 	config = path;
 	foreground = !background;
 	loop_init();
-	/* who finds the lock taken may tell this to end, which has to be heard */
+	/* who finds the lock taken may tell this to end, which has to be heard
+	 */
 	watch_signals();
 	if (!take(LOCK))
 		die("already running, process %d", service_pid());
@@ -563,7 +565,9 @@ static bool wait_holder(const char *path, pid_t but)
 	return false;
 }
 
-/* Init answers whether it does so. Then it goes on trying, however long that takes. */
+/* Init answers whether it does so. Then it goes on trying, however long that
+ * takes.
+ */
 static bool ask_init(const char *what, pid_t but)
 {
 	char boot[40];

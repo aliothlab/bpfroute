@@ -9,7 +9,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/file.h>
-#include "conf.h"
 #include "replace.h"
 #include "lib/log.h"
 

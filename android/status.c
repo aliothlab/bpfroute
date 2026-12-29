@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app state: how it is with the service, the network and the server, by what
- * is there without asking anybody. The server is judged by the connections that the
- * apps have made anyway, and tried only if they leave a doubt: doubt.c.
+/* bpfroute app state: how it is with the service, the network and the server,
+ * by what is there without asking anybody. The server is judged by the
+ * connections that the apps have made anyway, and tried only if they leave a
+ * doubt: doubt.c.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "state: " __VA_ARGS__
@@ -34,8 +35,8 @@
 #include "bpf/android.h"
 #include "lib/log.h"
 
-/* What the file says that matters here. host: empty if there is no server of the
- * user, or an address.
+/* What the file says that matters here. host: empty if there is no server of
+ * the user, or an address.
  */
 struct facts {
 	bool good;
@@ -95,7 +96,9 @@ static const char *run_state(enum wanted wanted, const struct facts *facts)
 
 enum known { UNKNOWN, NO, YES };
 
-/* An interface to the network that is up and has an address of more than its link. */
+/* An interface to the network that is up and has an address of more than its
+ * link.
+ */
 static enum known has_network(void)
 {
 	int uplinks = bpf_obj_get(CONFIG_DIR "/uplinks");
@@ -173,7 +176,8 @@ static bool same(const char *a, const char *b)
 	return a == b || (a && b && !strcmp(a, b));
 }
 
-/* Read again if the file is another one, or if what is wrong may be elsewhere. */
+/* Read again if the file is another one, or if what is wrong may be elsewhere.
+ */
 static const struct facts *facts_now(void)
 {
 	static struct facts facts;

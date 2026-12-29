@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Whether a configuration can be used, by the parser and by what is so of this system
- * alone.
+/* Whether a configuration can be used, by the parser and by what is so of this
+ * system alone.
  */
 #ifndef CHECK_H
 #define CHECK_H

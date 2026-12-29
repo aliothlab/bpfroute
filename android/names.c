@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which resolvers a network has is known to netd alone, so it is asked, as any app
- * does, by a program of its own, resolve.c, which also asks those that the
- * configuration names. It runs as the user of the client, whose
- * packets are not judged. It ends with the answer: nothing that came from outside is
- * read here but the addresses.
+/* Which resolvers a network has is known to netd alone, so it is asked, as any
+ * app does, by a program of its own, resolve.c, which also asks those that the
+ * configuration names. It runs as the user of the client, whose packets are not
+ * judged. It ends with the answer: nothing that came from outside is read here
+ * but the addresses.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "names: " __VA_ARGS__
@@ -43,8 +43,8 @@
 #define NEW HOSTS_PATH ".new"
 
 static void on_time(struct watch *w, uint32_t events);
-/* CLOCK_BOOTTIME: a phone sleeps most of the time, and the server may have moved
- * meanwhile. It does not wake for this.
+/* CLOCK_BOOTTIME: a phone sleeps most of the time, and the server may have
+ * moved meanwhile. It does not wake for this.
  */
 static struct watch next = { .fd = -1, .ready = on_time };
 static struct child child;
@@ -52,7 +52,9 @@ static int answer = -1;
 static int retry = RETRY_MIN;
 static bool again;
 
-/* What says who knows its name: NULL if it has an address, or hosts(5) is to know. */
+/* What says who knows its name: NULL if it has an address, or hosts(5) is to
+ * know.
+ */
 static const struct conf_out *resolver_of(const struct conf_out *o)
 {
 	int i = o->host && o->resolver[0] ? conf_find_out(conf, o->resolver) :
@@ -81,7 +83,9 @@ static void in(int seconds)
 
 static void __noreturn helper(int to)
 {
-	/* a name, the address that the client goes to now, and who knows, of each */
+	/* a name, the address that the client goes to now, and who knows, of
+	 * each
+	 */
 	char now[OUT_MAX][INET6_ADDRSTRLEN] = {};
 	char ask[OUT_MAX][DNS_MAX * (INET6_ADDRSTRLEN + 7)] = {};
 	char *argv[2 + 3 * OUT_MAX] = { (char *)"resolve" }, **arg = argv;
@@ -107,7 +111,8 @@ static void __noreturn helper(int to)
 	}
 	alarm(DEADLINE);
 	prog_release();
-	/* what has another user ends with this process only if it says so then */
+	/* what has another user ends with this process only if it says so then
+	 */
 	if (dup2(to, STDOUT_FILENO) < 0 || setgroups(1, &inet) ||
 	    setresgid(conf->client_uid, conf->client_uid, conf->client_uid) ||
 	    setresuid(conf->client_uid, conf->client_uid, conf->client_uid) ||
@@ -185,7 +190,7 @@ static void ask(void)
 
 static void on_time(struct watch *w, uint32_t events)
 {
-	uint64_t times;
+	__u64 times;
 
 	(void)events;
 	/* set anew since then: not yet */

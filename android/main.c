@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute on Android: its commands, and the daemon from start to end. The process
- * that starts it is in service.c.
+/* bpfroute on Android: its commands, and the daemon from start to end. The
+ * process that starts it is in service.c.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,7 +17,6 @@
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
-#include "address.h"
 #include "app.h"
 #include "apps.h"
 #include "check.h"
@@ -27,15 +26,14 @@
 #include "control.h"
 #include "dns.h"
 #include "endings.h"
-#include "entry.h"
 #include "load.h"
 #include "local.h"
 #include "map.h"
 #include "names.h"
-#include "pin.h"
 #include "note.h"
 #include "remove.h"
 #include "service.h"
+#include "show.h"
 #include "shown.h"
 #include "settings.h"
 #include "shadowsocks.h"
@@ -44,7 +42,6 @@
 #include "lists.h"
 #include "parse.h"
 #include "unlocked.h"
-#include "bpf/android.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -54,8 +51,8 @@
 	"       bpfroute start|stop|reload|stat|flows|log|flush\n" \
 	"       bpfroute apps [set]"
 
-/* What holds until a configuration does: there are calls, messages and the check
- * whether a network leads anywhere, and nothing else.
+/* What holds until a configuration does: there are calls, messages and the
+ * check whether a network leads anywhere, and nothing else.
  */
 #define GUARD                                                            \
 	"global {\n\tuplink = wlan*, rmnet_data*, v4-*, eth*\n}\n"       \
@@ -232,8 +229,8 @@ static void directories(void)
 	if ((mkdir(CONF_DIR, 0700) && errno != EEXIST) ||
 	    (mkdir(RUN_DIR, 0700) && errno != EEXIST))
 		die(RUN_DIR ": %s", strerror(errno));
-	/* the program for the clients is beside this one, where only root can go:
-	 * its user can start it from here
+	/* the program for the clients is beside this one, where only root can
+	 * go: its user can start it from here
 	 */
 	static char path[4096];
 	ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);

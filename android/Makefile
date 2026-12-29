@@ -30,6 +30,9 @@ ALL_CFLAGS = $(STD) -include older.h -iquote $(OUT) -iquote $(S) \
 	     -isystem $(DEPS)/include $(CPPFLAGS) $(CFLAGS) $(WARN) \
 	     -ffunction-sections -fdata-sections \
 	     -DVERSION='"$(VERSION)"'
+# those of the files here
+OWN_CFLAGS = -include paths.h -include bpf/android.h \
+	     -include $(OUT)/bpfroute.skel.h -DSHADOWSOCKS='"./shadowsocks"'
 # What a file of src/ does for Arch alone, and what only that needs, is left out:
 # --gc-sections. The C library of the NDK cannot start a static program at another
 # address.
@@ -63,9 +66,7 @@ $(OUT)/version: FORCE
 	@echo '$(VERSION)' | cmp -s - $@ || echo '$(VERSION)' > $@
 
 $(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h $(OUT)/version
-	$(CC) $(ALL_CFLAGS) -include paths.h -include bpf/android.h \
-		-include $(OUT)/bpfroute.skel.h \
-		-DSHADOWSOCKS='"./shadowsocks"' $(SOURCES) -o $@ \
+	$(CC) $(ALL_CFLAGS) $(OWN_CFLAGS) $(SOURCES) -o $@ \
 		$(ALL_LDFLAGS) -lbpf -lelf -lz
 
 $(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS) $(OUT)/version
@@ -86,6 +87,16 @@ $(OUT)/android.o: bpf/android.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 $(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 	@mkdir -p $(OUT)
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
+
+# for editors, and for clangd in them
+compile_commands.json: $(OUT)/bpfroute.skel.h
+	$(CC) $(ALL_CFLAGS) $(OWN_CFLAGS) -fsyntax-only -MJ $@.1 \
+		$(filter-out resolve.c probe.c,$(wildcard *.c))
+	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss -fsyntax-only -MJ $@.2 probe.c resolve.c
+	$(TOOLS)/clang $(BPF_CFLAGS) -fsyntax-only -MJ $@.3 \
+		$(wildcard bpf/*.bpf.c test/*.bpf.c)
+	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
+	rm $@.[123]
 
 # what app/ has in it and gives to KernelSU
 module: all
@@ -108,8 +119,8 @@ $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o: $(OUT)/%.o: test/%.bpf.c
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
 
 clean:
-	rm -rf out
+	rm -rf out compile_commands.json
 
 FORCE:
 
-.PHONY: all module test clean FORCE
+.PHONY: all module test compile_commands.json clean FORCE

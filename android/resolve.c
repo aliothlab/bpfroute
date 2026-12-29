@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* resolve [NAME ADDRESS RESOLVERS]...: the addresses of each name, a line each as
- * hosts(5) has it, and first the one to go to: ADDRESS if it is still among them, but
- * only one that this network has a way to. RESOLVERS: "ADDRESS PORT ..." of those to
- * ask, or empty for those of the network.
+/* resolve [NAME ADDRESS RESOLVERS]...: the addresses of each name, a line each
+ * as hosts(5) has it, and first the one to go to: ADDRESS if it is still among
+ * them, but only one that this network has a way to. RESOLVERS: "ADDRESS PORT
+ * ..." of those to ask, or empty for those of the network.
  *
- * Which resolvers a network has is known to netd alone. The C library of the phone
- * asks it, one that is linked in does not. So this is a program of its own, the only
- * one that is linked when it runs. It ends with 0 only if all were found.
+ * Which resolvers a network has is known to netd alone. The C library of the
+ * phone asks it, one that is linked in does not. So this is a program of its
+ * own, the only one that is linked when it runs. It ends with 0 only if all
+ * were found.
  */
 #define pr_fmt(...) "names: " __VA_ARGS__
 #include <errno.h>
@@ -26,8 +27,8 @@
 #include "lib/log.h"
 
 #define MOST 16
-/* A query over UDP is sent so many times, each has so long; then one over TCP, for
- * which all have so long. Together that is less than trial.c waits.
+/* A query over UDP is sent so many times, each has so long; then one over TCP,
+ * for which all have so long. Together that is less than trial.c waits.
  */
 #define TIMES 2
 #define WITHIN 1000 /* ms */
@@ -88,8 +89,11 @@ static const char *by_network(const char *name, struct found *f)
 	if (err)
 		return gai_strerror(err);
 	for (a = found; a; a = a->ai_next)
-		if (a->ai_addrlen <= sizeof(*to) && (to = more(f)))
-			memcpy(to, a->ai_addr, a->ai_addrlen);
+		if (a->ai_addrlen <= sizeof(*to)) {
+			to = more(f);
+			if (to)
+				memcpy(to, a->ai_addr, a->ai_addrlen);
+		}
 	freeaddrinfo(found);
 	return NULL;
 }
@@ -136,7 +140,9 @@ static int connected(const union address *to, int type)
 	return fd;
 }
 
-/* The addresses in an answer: of the name, or of the one that it is another name for. */
+/* The addresses in an answer: of the name, or of the one that it is another
+ * name for.
+ */
 static void take(struct query *q, const __u8 *m, int n)
 {
 	const __u8 *at = m + q->len, *end = m + n;
@@ -155,8 +161,9 @@ static void take(struct query *q, const __u8 *m, int n)
 		len = at[-2] << 8 | at[-1];
 		if (end - at < len)
 			return;
-		if (type == q->type && len == (v4 ? 4 : 16) &&
-		    (to = more(&q->found))) {
+		to = type == q->type && len == (v4 ? 4 : 16) ? more(&q->found) :
+							       NULL;
+		if (to) {
 			*to = (union address){};
 			to->any.sa_family = v4 ? AF_INET : AF_INET6;
 			memcpy(v4 ? (void *)&to->v4.sin_addr :
@@ -167,7 +174,8 @@ static void take(struct query *q, const __u8 *m, int n)
 	}
 }
 
-/* Whether that is an answer to it. It has the question in it as it was asked. */
+/* Whether that is an answer to it. It has the question in it as it was asked.
+ */
 static bool answers(struct query *q, const __u8 *m, int n)
 {
 	const HEADER *h = (const void *)m;
@@ -247,8 +255,9 @@ static bool address(const char *text, const char *port, union address *a)
 	return a->any.sa_family;
 }
 
-/* The next one is asked only if the one before does not answer, and those of the
- * network never: it is these that the user trusts. resolvers: "ADDRESS PORT ...".
+/* The next one is asked only if the one before does not answer, and those of
+ * the network never: it is these that the user trusts. resolvers: "ADDRESS PORT
+ * ...".
  */
 static const char *by_resolvers(const char *name, char *resolvers,
 				struct found *f)
@@ -291,7 +300,7 @@ static const char *by_resolvers(const char *name, char *resolvers,
 		       NULL;
 }
 
-static bool resolve(const char *name, const char *now, char *resolvers)
+static bool resolve_server(const char *name, const char *now, char *resolvers)
 {
 	struct found f = {};
 	const union address *a, *first = NULL;
@@ -320,6 +329,6 @@ int main(int argc, char **argv)
 
 	log_init("bpfroute", false, LOG_INFO);
 	for (i = 1; i + 2 < argc; i += 3)
-		ok &= resolve(argv[i], argv[i + 1], argv[i + 2]);
+		ok &= resolve_server(argv[i], argv[i + 1], argv[i + 2]);
 	return !ok;
 }

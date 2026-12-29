@@ -5,27 +5,30 @@
 #ifndef ANDROID_H
 #define ANDROID_H
 
-#include "../../src/bpf/config.h"
-
-/* The bit of the mark that takes a packet to the table of this program. netd uses
- * the ones below, and says that this one is free: Fwmark.h in system/netd.
+/* The bit of the mark that takes a packet to the table of this program. netd
+ * uses the ones below, and says that this one is free: Fwmark.h in system/netd.
  */
 #define MARK 0x200000
-/* What netd puts into the mark of a socket: the number of its network, that it was
- * chosen by who made the socket and is not the default one, that it goes past a VPN
- * even if nothing else may, and that who did so may use the networks that only the
- * system may. A rule for such a network asks for the same bits. The number of the
- * network of those who are connected to this phone is 99: INetd.aidl.
+/* What netd puts into the mark of a socket: the number of its network, that it
+ * was chosen by who made the socket and is not the default one, that it goes
+ * past a VPN even if nothing else may, and that who did so may use the networks
+ * that only the system may. A rule for such a network asks for the same bits.
+ * The number of the network of those who are connected to this phone is 99:
+ * INetd.aidl.
  */
 #define MARK_NETWORK 0xffff
 #define MARK_CHOSEN 0x10000
 #define MARK_PROTECTED 0x20000
 #define MARK_SYSTEM 0xc0000
 #define NET_LOCAL 99
-/* RouteController.h: the rules of a network that was chosen, and of the default one */
+/* RouteController.h: the rules of a network that was chosen, and of the default
+ * one
+ */
 #define PRIORITY_CHOSEN 16000
 #define PRIORITY_DEFAULT 31000
-/* before every rule of netd's, the first of which is at 10000: RouteController.h */
+/* before every rule of netd's, the first of which is at 10000:
+ * RouteController.h
+ */
 #define PRIORITY 9000
 /* netd gives an interface the table of its number and 1000 */
 #define NETD_TABLES 1000
@@ -46,10 +49,11 @@
 #define WHO(uid) (1ull << 32 | (uid))
 #define WHO_UID(who) ((__u32)(who))
 
-/* netd notes for a socket whose traffic it is, which an app of the system says if it
- * acts for another one: setThreadStatsUid() of TrafficStats. It says so of its own
- * queries as well, with a number of the system's. UidTagValue, COOKIE_UID_MAP_SIZE
- * and AID_MEDIA, whose downloads are such: netd.h, android_filesystem_config.h.
+/* netd notes for a socket whose traffic it is, which an app of the system says
+ * if it acts for another one: setThreadStatsUid() of TrafficStats. It says so
+ * of its own queries as well, with a number of the system's. UidTagValue,
+ * COOKIE_UID_MAP_SIZE and AID_MEDIA, whose downloads are such: netd.h,
+ * android_filesystem_config.h.
  */
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
@@ -61,21 +65,22 @@ struct tag {
 	__u32 tag;
 };
 
-/* The networks by their number at netd's, and their interfaces by theirs. NET_OTHER:
- * neither is it the default one, nor is it for the system alone.
+/* The networks by their number at netd's, and their interfaces by theirs.
+ * NET_OTHER: neither is it the default one, nor is it for the system alone.
  */
 #define NET_OF(netid) (1u << 31 | (netid))
 enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define NETS_MAX 256
 
-/* So many a second in /proc: USER_HZ. What is to be told apart within a second has it
- * as well.
+/* So many a second in /proc: USER_HZ. What is to be told apart within a second
+ * has it as well.
  */
 #define TICKS 100
 
 /* besides the outbounds: the relay for DNS */
 #define OUT_RELAY OUT_MAX
-/* in the table of the sockets: of each outbound and of the relay, by protocol */
+/* in the table of the sockets: of each outbound and of the relay, by protocol
+ */
 #define SOCKET_OF(out, udp) ((__u32)(out) * 2 + (udp))
 #define SOCKETS SOCKET_OF(OUT_RELAY + 1, 0)
 
@@ -85,15 +90,15 @@ enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define APPS_MAX 4096
 #define RANGES_MAX 64
 
-/* What was decided for a TCP connection stays with its socket, whatever became of
- * the configuration that it was decided by. INBOUND: somebody else began it. TURNS:
- * no packet of it leaves this device.
+/* What was decided for a TCP connection stays with its socket, whatever became
+ * of the configuration that it was decided by. INBOUND: somebody else began it.
+ * TURNS: no packet of it leaves this device.
  */
 enum { CHOICE_INBOUND, CHOICE_LEAVES, CHOICE_TURNS };
 
-/* config: which configuration it is of. forced: a socket of the daemon, one more
- * than the outbound that whatever it sends leaves by. out: of a connection that
- * this device began. is: CHOICE_IS_*.
+/* config: which configuration it is of. forced: a socket of the daemon, one
+ * more than the outbound that whatever it sends leaves by. out: of a connection
+ * that this device began. is: CHOICE_IS_*.
  */
 struct choice {
 	__u32 config;
@@ -102,8 +107,9 @@ struct choice {
 	__u8 out;
 	__u8 is;
 };
-/* the condition system(essential) holds for it; it is one of those in a row that had
- * no answer
+
+/* the condition system(essential) holds for it; it is one of those in a row
+ * that had no answer
  */
 #define CHOICE_IS_ESSENTIAL 1
 #define CHOICE_IS_COUNTED 2
@@ -119,8 +125,9 @@ struct flow_choice {
 	__u32 for_uid; /* 0: it does not say for whom */
 	__u32 began; /* seconds since the phone started, those asleep as well */
 	__u32 seen;
-	/* the process that has sent the first packet, and when that one was started,
-	 * in ticks since the phone was, as /proc says it; 0 if that is not known
+	/* the process that has sent the first packet, and when that one was
+	 * started, in ticks since the phone was, as /proc says it; 0 if that is
+	 * not known
 	 */
 	__u32 pid;
 	__u32 pid_since;
@@ -130,9 +137,9 @@ struct flow_choice {
 	__u32 pad;
 };
 
-/* What was refused is not noted each by itself: an app that is refused tries again and
- * again, and would leave no room for anything else. out: as for a flow; what is for a
- * proxy is refused while there is no client.
+/* What was refused is not noted each by itself: an app that is refused tries
+ * again and again, and would leave no room for anything else. out: as for a
+ * flow; what is for a proxy is refused while there is no client.
  */
 struct refusal_key {
 	struct ip daddr;
@@ -143,8 +150,8 @@ struct refusal_key {
 	__u8 out;
 };
 
-/* began, seen: the first time and the last one. The rest is that of the last one, see
- * struct flow_choice.
+/* began, seen: the first time and the last one. The rest is that of the last
+ * one, see struct flow_choice.
  */
 struct refusal {
 	__u32 count;
@@ -155,10 +162,11 @@ struct refusal {
 	__u32 pid_since;
 	__u32 rule;
 };
+
 #define REFUSALS_MAX 4096
 
-/* A query as it was sent: the two ends, and the ID that it has over UDP. mark: the
- * one of the socket, which says to Android which network it is for.
+/* A query as it was sent: the two ends, and the ID that it has over UDP. mark:
+ * the one of the socket, which says to Android which network it is for.
  */
 struct query {
 	struct dns_query_src src;
@@ -174,10 +182,10 @@ struct uid_range {
 };
 
 /* What was changed in the system and is not seen there, and the layout of the
- * tables that are pinned. It goes with the machine, as they do. accept_local: that
- * of lo, as it was. since: the time of the clock when the user started this.
- * cleared: flows that began until then are not to be shown, by the time since the
- * phone started.
+ * tables that are pinned. It goes with the machine, as they do. accept_local:
+ * that of lo, as it was. since: the time of the clock when the user started
+ * this. cleared: flows that began until then are not to be shown, by the time
+ * since the phone started.
  */
 struct before {
 	__u32 abi;
@@ -187,8 +195,8 @@ struct before {
 	__u32 pad;
 };
 
-/* A rule as it stands in the configuration, for who asks. file: that of the set of
- * apps, if the rule asks for one and for nothing else.
+/* A rule as it stands in the configuration, for who asks. file: that of the set
+ * of apps, if the rule asks for one and for nothing else.
  */
 #define ROUTE_TEXT 120
 #define SET_FILE 128
@@ -197,6 +205,7 @@ struct route_text {
 	char file[SET_FILE];
 	__u32 kind;
 };
+
 /* RULE_OWN: of the client, before all others */
 enum {
 	RULE_CONF,
@@ -205,7 +214,7 @@ enum {
 	RULE_LAN,
 	RULE_EXEMPT,
 	RULE_FINAL,
-	RULE_OWN
+	RULE_OWN,
 };
 
 /* the configuration in use. id: that of struct config */
@@ -216,10 +225,10 @@ struct in_use {
 	__u32 nouts;
 };
 
-/* How the servers have answered of late, by the connections that were there anyway:
- * when the last one had an answer, could not be made, and had none. In ticks since
- * the phone started, 0 for never. silent: how many of the last kind there were since
- * one of the first.
+/* How the servers have answered of late, by the connections that were there
+ * anyway: when the last one had an answer, could not be made, and had none. In
+ * ticks since the phone started, 0 for never. silent: how many of the last kind
+ * there were since one of the first.
  */
 struct server_health {
 	__u32 answered;
@@ -228,14 +237,16 @@ struct server_health {
 	__u32 nsilent;
 	__u32 tried; /* when the daemon had no answer itself: doubt.c */
 };
+
 /* how long after something was sent there has to be an answer */
 #define ANSWER_WITHIN (5 * TICKS)
 
-/* The connections of an app by a proxy that had no answer, one after the other. It
- * counts only if the server has answered others meanwhile or after it: then the
- * server is not what is wrong. began, last: when that was seen of the first one that
- * counts and of the last one of all, in ticks since the phone started. open: of the
- * last one it is not known yet. several: they went to more than one address.
+/* The connections of an app by a proxy that had no answer, one after the other.
+ * It counts only if the server has answered others meanwhile or after it: then
+ * the server is not what is wrong. began, last: when that was seen of the first
+ * one that counts and of the last one of all, in ticks since the phone started.
+ * open: of the last one it is not known yet. several: they went to more than
+ * one address.
  */
 struct trouble {
 	__u32 began;
@@ -245,15 +256,23 @@ struct trouble {
 	__u16 several;
 	struct ip to; /* of the last one */
 };
+
 #define TROUBLES_MAX 1024
 /* whether the last one does, if that was not known */
-#define TROUBLE_COUNTS(t, h) ((t)->open && (h)->answered > (t)->last)
+static inline bool trouble_counts(const struct trouble *t,
+				  const struct server_health *h)
+{
+	return t->open && h->answered > t->last;
+}
+
 /* how many it takes until it is said */
 #define TROUBLES 3
 /* nothing in so many seconds is no answer */
 #define TROUBLE_WITHIN (10 * TICKS)
 
-/* An app whose conditions have changed, by its number in one table or the other. */
+/* An app whose conditions have changed, by its number in one table or the
+ * other.
+ */
 #define CHANGED_ALL(id) (id)
 #define CHANGED_ONE(uid) (1u << 31 | (uid))
 

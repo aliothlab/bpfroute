@@ -40,8 +40,8 @@ struct entry {
 static struct entry *known;
 static size_t nknown;
 
-/* NAME UID DEBUGGABLE DIRECTORY SELINUX GROUPS and more: Settings.java. No word of it has
- * a space in it.
+/* NAME UID DEBUGGABLE DIRECTORY SELINUX GROUPS and more: Settings.java. No word
+ * of it has a space in it.
  */
 bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
 			      const char *groups),
@@ -132,8 +132,8 @@ static void add_listed(void *ctx, const struct app_bits *app)
 	listed[nlisted++].bits = set->bits;
 }
 
-/* A mistake in a line is a mistake in the configuration when that is read. Here it
- * is in use, and the others hold.
+/* A mistake in a line is a mistake in the configuration when that is read. Here
+ * it is in use, and the others hold.
  */
 bool apps_in(const struct app_set *set,
 	     void (*each)(void *ctx, const struct app_bits *app), void *ctx)

@@ -6,7 +6,9 @@
 /* before the first header, which is one of these */
 #define _GNU_SOURCE
 
-/* <signal.h> brings this along, and with it a name that src/ss/history.c has too */
+/* <signal.h> brings this along, and with it a name that src/ss/history.c has
+ * too
+ */
 #ifdef __x86_64__
 #define user libc_user
 #include <sys/user.h>

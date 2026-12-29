@@ -8,7 +8,6 @@
 #include "endings.h"
 #include "link.h"
 #include "map.h"
-#include "pin.h"
 #include "service.h"
 #include "bpf/android.h"
 #include "lib/log.h"

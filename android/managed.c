@@ -43,6 +43,7 @@ static const char *const shape[] = {
 	BLOCK_TEXT, LAN_ONLY_TEXT, DNS_REJECT_TEXT, EXEMPT_TEXT, DIRECT_TEXT,
 	PROXY_TEXT, NULL
 };
+
 static const char *const shape_180[] = { BLOCK_TEXT,	  LAN_ONLY_TEXT,
 					 DNS_REJECT_TEXT, EXEMPT_TEXT,
 					 LAN_BEFORE_TEXT, DIRECT_TEXT,
@@ -70,8 +71,8 @@ const char *managed_list(int list)
 	return path;
 }
 
-/* The first lines of the file. In one that has the others the rule for the LAN is not of
- * the user's own will.
+/* The first lines of the file. In one that has the others the rule for the LAN
+ * is not of the user's own will.
  */
 #define FORMAT \
 	"# Format 2, by the app of the phone. It can be changed by hand: it needs"
@@ -82,8 +83,8 @@ const char *managed_list(int list)
 
 /* What a new file has that the one before does not say. */
 #define UPLINKS "wlan*, rmnet_data*, v4-*, eth*"
-/* What only the devices of the same network have: RFC 1918, 4193, 3927, 4291; and what
- * is sent to several of them. No proxy could reach any of it.
+/* What only the devices of the same network have: RFC 1918, 4193, 3927, 4291;
+ * and what is sent to several of them. No proxy could reach any of it.
  */
 #define PRIVATE "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 #define LAN \
@@ -183,7 +184,8 @@ static bool is_line(const char *line, const char *what)
 	return same(line + strspn(line, " \t"), what);
 }
 
-/* Whether a line is this one; or with a part, whether one has it that is not. */
+/* Whether a line is this one; or with a part, whether one has it that is not.
+ */
 static bool has(const char *text, const char *what, const char *part)
 {
 	const char *from;
@@ -366,9 +368,9 @@ static void put_resolvers(FILE *f, const struct conf_out *o, const char *other)
 	fputc('\n', f);
 }
 
-/* For the client. One that is known could be looked for by an app: the port is as one
- * that nobody has, but it cannot be bound. The kernel picks from the same range for
- * every connection.
+/* For the client. One that is known could be looked for by an app: the port is
+ * as one that nobody has, but it cannot be bound. The kernel picks from the
+ * same range for every connection.
  */
 static const char *a_port(void)
 {
@@ -385,8 +387,8 @@ static const char *a_port(void)
 	return text;
 }
 
-/* Whether the server needs an outbound of its own to say who is asked for it. d: the
- * one named OUT_DIRECT, or NULL if it is made anew.
+/* Whether the server needs an outbound of its own to say who is asked for it.
+ * d: the one named OUT_DIRECT, or NULL if it is made anew.
  */
 static bool needs_resolver(const struct server *server,
 			   const struct conf_out *d)
@@ -459,8 +461,9 @@ char *managed_new(const struct conf *was, const struct server *server,
 	return text;
 }
 
-/* Where the word is that follows name in this block, or in the section itself if
- * block is NULL. NULL: it is not there. The text has been read without a mistake.
+/* Where the word is that follows name in this block, or in the section itself
+ * if block is NULL. NULL: it is not there. The text has been read without a
+ * mistake.
  */
 static const char *find(const char *text, const char *section,
 			const char *block, const char *name)
@@ -488,8 +491,8 @@ static const char *find(const char *text, const char *section,
 	return lex.from;
 }
 
-/* Where this block of a section begins, or where the section ends if it has none.
- * end: after the block.
+/* Where this block of a section begins, or where the section ends if it has
+ * none. end: after the block.
  */
 static const char *find_block(const char *text, const char *section,
 			      const char *block, const char **end)
@@ -594,8 +597,8 @@ static bool is_set(const char *line, const char *name)
 	       line[6 + len] == ' ';
 }
 
-/* Line for line: others may stand between those that change. A set that no rule has is a
- * mistake. renew: it is one of an older version.
+/* Line for line: others may stand between those that change. A set that no rule
+ * has is a mistake. renew: it is one of an older version.
  */
 static char *rewritten(const char *text, bool renew, bool lan)
 {
@@ -663,8 +666,8 @@ static bool of_before(const struct importing *to, const char *name)
 	return false;
 }
 
-/* The directories of the users of the phone, which can be read before the first one
- * has unlocked it: Environment.getDataUserDeDirectory().
+/* The directories of the users of the phone, which can be read before the first
+ * one has unlocked it: Environment.getDataUserDeDirectory().
  */
 #define USERS "/data/user_de"
 

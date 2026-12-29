@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The commands that ask what the kernel holds: those of src/show.c, and flows. It
- * prints as they do, with what is static there.
+/* The commands that ask what the kernel holds: those of src/show.c, and flows.
+ * It prints as they do, with what is static there.
  */
 #include "../src/show.c"
 #include <arpa/inet.h>

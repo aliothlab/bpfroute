@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which networks there are, which one is the default, and which the system keeps for
- * itself, as that for calls. netd says it by its rules, RouteController.cpp: each
- * network has one for the sockets that have chosen it, and the default one has another
- * for all others.
+/* Which networks there are, which one is the default, and which the system
+ * keeps for itself, as that for calls. netd says it by its rules,
+ * RouteController.cpp: each network has one for the sockets that have chosen
+ * it, and the default one has another for all others.
  */
 #define pr_fmt(...) "networks: " __VA_ARGS__
 #include <stdbool.h>
@@ -82,7 +82,9 @@ static void on_rule(struct nlmsghdr *h)
 	};
 }
 
-/* A network may have several interfaces, all of which are the default ones then. */
+/* A network may have several interfaces, all of which are the default ones
+ * then.
+ */
 static void find_defaults(void)
 {
 	struct network *n, *m;

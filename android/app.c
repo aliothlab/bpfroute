@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See app.h. The commands that change something read all of it first, check it, and
- * write each file beside the one that is there: only then do they take their places.
+/* See app.h. The commands that change something read all of it first, check it,
+ * and write each file beside the one that is there: only then do they take
+ * their places.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "app: " __VA_ARGS__
@@ -40,39 +41,47 @@
 #include "lib/log.h"
 #include "lib/strscpy.h"
 
-/* Why a command has failed: the word for the program, and what its log may say, which
- * has no address and no key. What it has printed besides may have.
+/* Why a command has failed: the word for the program, and what its log may say,
+ * which has no address and no key. What it has printed besides may have.
  */
-#define FAILURES(X)                                                            \
-	X(FAILED, "failed", "something else went wrong, see bpfroute log")     \
-	X(SYNTAX, "syntax", "a line of the input is wrong, or end is missing") \
-	X(TOO_MANY, "too-many", "more apps than the tables take")              \
-	X(NO_SERVER, "no-server", "there is no server yet")                    \
-	X(CUSTOM, "custom", "the configuration has rules of its own")          \
-	X(CONFIG, "config", "the configuration has a mistake")                 \
-	X(NO_APP, "no-app", "the directory of the app is not there")           \
-	X(LOCKED, "locked", "the phone has not been unlocked yet")             \
-	X(DOWN, "down", "init does not know the service")                      \
-	X(KERNEL, "kernel", "the kernel cannot run it")                        \
-	X(STOPPED, "stopped", "another command has stopped it meanwhile")      \
-	/* in the order of enum trial */                                       \
-	X(UNRESOLVED, "unresolved", "the name of the server is not found")     \
-	X(UNREACHABLE, "unreachable", "no connection to the server")           \
-	X(SILENT, "silent", "the server does not answer to this key")          \
-	X(TIMEOUT, "timeout", "not done within 30 seconds, it goes on")
-
 enum failure {
-#define X(id, word, text) id,
-	FAILURES(X)
-#undef X
+	FAILED,
+	SYNTAX,
+	TOO_MANY,
+	NO_SERVER,
+	CUSTOM,
+	CONFIG,
+	NO_APP,
+	LOCKED,
+	DOWN,
+	KERNEL,
+	STOPPED,
+	/* in the order of enum trial */
+	UNRESOLVED,
+	UNREACHABLE,
+	SILENT,
+	TIMEOUT,
 };
 
 static const struct {
 	const char *word, *text;
 } failures[] = {
-#define X(id, word, text) [id] = { word, text },
-	FAILURES(X)
-#undef X
+	[FAILED] = { "failed", "something else went wrong, see bpfroute log" },
+	[SYNTAX] = { "syntax",
+		     "a line of the input is wrong, or end is missing" },
+	[TOO_MANY] = { "too-many", "more apps than the tables take" },
+	[NO_SERVER] = { "no-server", "there is no server yet" },
+	[CUSTOM] = { "custom", "the configuration has rules of its own" },
+	[CONFIG] = { "config", "the configuration has a mistake" },
+	[NO_APP] = { "no-app", "the directory of the app is not there" },
+	[LOCKED] = { "locked", "the phone has not been unlocked yet" },
+	[DOWN] = { "down", "init does not know the service" },
+	[KERNEL] = { "kernel", "the kernel cannot run it" },
+	[STOPPED] = { "stopped", "another command has stopped it meanwhile" },
+	[UNRESOLVED] = { "unresolved", "the name of the server is not found" },
+	[UNREACHABLE] = { "unreachable", "no connection to the server" },
+	[SILENT] = { "silent", "the server does not answer to this key" },
+	[TIMEOUT] = { "timeout", "not done within 30 seconds, it goes on" },
 };
 
 /* What is at fault if the program ends from here on. */
@@ -321,8 +330,8 @@ static void show_routes(void)
 	puts("]}");
 }
 
-/* The next line of the input as WORD VALUE. False at its end, which has to be said:
- * half of it must not be taken for the whole.
+/* The next line of the input as WORD VALUE. False at its end, which has to be
+ * said: half of it must not be taken for the whole.
  */
 static bool next_line(const char **word, char **value)
 {
@@ -376,7 +385,8 @@ static bool read_routes(struct entries *all)
 	return proxy;
 }
 
-/* What was written is used by whoever runs: nobody, if it is stopped meanwhile. */
+/* What was written is used by whoever runs: nobody, if it is stopped meanwhile.
+ */
 static void exchange(void)
 {
 	if (!service_pid())
@@ -427,9 +437,9 @@ static void set_routes(void)
 
 /* ---- what holds for all apps ---- */
 
-/* Android's own, NetworkStackUtils.java: 0 is that no network is asked whether it leads
- * anywhere. Unless it is that one the networks are asked. A network goes by what it was
- * when the phone joined it.
+/* Android's own, NetworkStackUtils.java: 0 is that no network is asked whether
+ * it leads anywhere. Unless it is that one the networks are asked. A network
+ * goes by what it was when the phone joined it.
  */
 #define CHECK "global", "captive_portal_mode"
 #define CMD_WITHIN 5000 /* ms */
@@ -526,8 +536,8 @@ static void show_server(void)
 		puts("null}");
 }
 
-/* Whether it can be the address of a resolver. One of the link is of no use without the
- * link.
+/* Whether it can be the address of a resolver. One of the link is of no use
+ * without the link.
  */
 static bool one_host(const struct ip *ip)
 {
@@ -540,8 +550,8 @@ static bool one_host(const struct ip *ip)
 	       !IN6_IS_ADDR_MULTICAST(a) && !IN6_IS_ADDR_LINKLOCAL(a);
 }
 
-/* What the user has typed. The name or the address stands in the configuration as it
- * is here, so it may have nothing in it that means something there.
+/* What the user has typed. The name or the address stands in the configuration
+ * as it is here, so it may have nothing in it that means something there.
  */
 static void read_server(struct server *server, char key[KEY_TEXT + 1])
 {
@@ -628,8 +638,8 @@ static void keep_old(void)
 		die(CONF_PATH ".old: %s", strerror(errno));
 }
 
-/* A configuration with this server and its key, in the place of the one before, which
- * may be none. What it says besides stays.
+/* A configuration with this server and its key, in the place of the one before,
+ * which may be none. What it says besides stays.
  */
 static void put_server(const struct server *server, const char *key)
 {
@@ -637,13 +647,14 @@ static void put_server(const struct server *server, const char *key)
 	const struct common common = common_now();
 	const struct conf_out *before = server_now();
 	struct entries all = {};
+	char *text;
 
 	if (was && !edit && !managed_can(&now))
 		fail_with(CUSTOM);
 	need_app();
 	if (edit) {
-		write_conf(
-			managed_edit(text_now(), &now, server, common.proxy));
+		text = managed_edit(text_now(), &now, server, common.proxy);
+		write_conf(text);
 	} else {
 		write_conf(managed_new(was ? &now : NULL, server, common.proxy,
 				       common.lan));
@@ -731,14 +742,14 @@ void app_renew(void)
 	lists_done();
 	replace_done(CONF_PATH);
 	pr_notice(
-		"the configuration is as this version writes it, the one before is " CONF_PATH
-		".old");
+		"the configuration is as this version writes it, the one before is %s",
+		CONF_PATH ".old");
 }
 
 /* ---- on and off ---- */
 
-/* A stop that comes while this takes its time is later than this, and holds: so what
- * is wanted is written first, and nothing here writes it again.
+/* A stop that comes while this takes its time is later than this, and holds: so
+ * what is wanted is written first, and nothing here writes it again.
  */
 static void go(enum wanted want)
 {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A phone starts with most of the files of its apps encrypted with what the user
- * types. A process of its own waits for that, as the C library can wait for a
- * property but not together with anything else. It wakes nobody.
+/* A phone starts with most of the files of its apps encrypted with what the
+ * user types. A process of its own waits for that, as the C library can wait
+ * for a property but not together with anything else. It wakes nobody.
  */
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
@@ -36,7 +36,7 @@ static void ended(struct child *c, int status)
 void unlocked_wait(void)
 {
 	static struct child child = { .exited = ended };
-	char *argv[] = { (char *)"bpfroute", (char *)"unlocked", NULL };
+	char *const argv[] = { (char *)"bpfroute", (char *)"unlocked", NULL };
 	sigset_t none;
 
 	if (unlocked())
@@ -56,7 +56,7 @@ void unlocked_wait(void)
 
 void unlocked_wait_here(void)
 {
-	uint32_t serial = 0;
+	__u32 serial = 0;
 
 	/* of any property: this one may not be there yet */
 	while (!unlocked())
