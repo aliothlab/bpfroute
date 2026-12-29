@@ -224,13 +224,17 @@ def tests_log():
     afresh()
 
     case("LOG-10")
+    NEW = re.compile(r"shadowsocks: server main: authenticated connection from [\d.]+:\d+: address not seen in the last \d+ s")
     level = lambda name: changed(lambda t: re.sub(r"(\tlog-level = .*\n)?\tnot-ready", f"\tlog-level = {name}\n\tnot-ready", t))
     unreachable = [("debug", f"shadowsocks: server main: failed to connect to {FOREIGN[4]}:853: Connection refused")] if OWN else []
 
     def refused_to_phone(want):
         got = at(PHONE, tcp, "127.0.0.1", 7003, b"\n"); check("a device asks the server for what is refused", "src=" not in got, got)
-        log.until(lambda got: len(log.proxies) >= len(want)); time.sleep(0.5)
-        return log.both()
+        log.until(lambda got: len(log.proxies) >= len(want) + OWN); time.sleep(0.5)
+        got, others = log.both()
+        first = [o for o in others if o[0] == "notice" and NEW.fullmatch(o[1])]
+        check("the server was started again, so the address of the device is new to it: AD-01, AD-06", len(first) == OWN, others)
+        return got, [o for o in others if o not in first]
     got = refused_to_phone([])
     check("without log-level: nothing is said of that", got == ([], []), got)
     level("debug"); log.until(all_there); got, others = log.both()
