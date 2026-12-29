@@ -232,10 +232,11 @@ class Store(
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
 		options.switches[Setting.LAN]?.let { if (it != next.options().switches[Setting.LAN]) next.set(Setting.LAN, it) }
 		if (!running) return
-		next.start()
 		try {
+			next.start()
 			old.stop()
 		} catch (e: BackendException) {
+			// It may still come up later, and never are there two.
 			next.stop()
 			throw e
 		}

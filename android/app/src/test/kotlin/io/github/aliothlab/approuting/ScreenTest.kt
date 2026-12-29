@@ -1383,6 +1383,8 @@ class ScreenTest {
 		module.errors["app start"] = "kernel"
 		tap("BPF")
 		text("内核不支持 BPF 模式").assertIsDisplayed()
+		// What was too slow to be ready in time would still come up.
+		assertEquals("app stop", module.asked.last { it.first == "app start" || it.first == "app stop" }.first)
 		assertEquals(listOf("start"), app.tunnel.asked)
 	}
 
