@@ -330,18 +330,147 @@ static __always_inline __u32 mark_of(__u8 out)
 	return o ? o->mark : proxy(out) ? cfg.mark_tproxy : cfg.mark_direct;
 }
 
+/* What there is to know of a packet of a LAN host besides its headers. */
+struct arrival {
+	const struct pkt *p;
+	const struct mac *mac;
+	int kind;
+	__u32 now;
+	__u64 who;
+	__u64 from;
+};
+
+/* a tag with a number belongs to an interface of its own */
+static __always_inline bool of_another_vlan(const struct __sk_buff *skb)
+{
+	return skb->vlan_present && (skb->vlan_tci & VLAN_VID_MASK);
+}
+
+/* one tag behind another would be taken off after this */
+static __always_inline bool tagged_twice(const struct __sk_buff *skb)
+{
+	return skb_protocol(skb) == bpf_htons(ETH_P_8021Q) ||
+	       skb_protocol(skb) == bpf_htons(ETH_P_8021AD);
+}
+
+static __always_inline void tell_lan_flow(const struct arrival *in,
+					  const struct flow *f, __u32 rule)
+{
+	struct flow_event *event = event_reserve(EVENT_LAN);
+
+	if (!event)
+		return;
+	event->bits = in->from;
+	event->key = in->p->key;
+	event->mac = *in->mac;
+	event->rule = rule;
+	event->out = f->out;
+	event_submit(event);
+}
+
+/* A packet that no flow is noted for decides what becomes of those after it. */
+static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
+					   const struct arrival *in,
+					   __u64 matched, struct flow *there,
+					   struct flow *f)
+{
+	__u32 rule = RULE_MAX;
+	int noted;
+
+	if (hijacks(matched)) {
+		send_to_relay(f, in->p);
+	} else {
+		rule = rule_of(matched | content_bits(skb, in->p));
+		f->out = out_of(rule);
+		f->gen = gen_of(f->out);
+	}
+	f->noted.source = in->who;
+	noted = flow_write(&lan_flows, &in->p->key, f, in->now, there);
+	if (noted == FLOW_LOST)
+		return false;
+	if (noted != FLOW_BEGUN)
+		return true;
+	/* the table of the outbound says that it cannot be reached */
+	if (exit_of(f->out) && !exit_ifindex(f->out))
+		count(STAT_OIF_DOWN);
+	if (f->kind != FLOW_NAT)
+		tell_lan_flow(in, f, rule);
+	return true;
+}
+
+/* quiet: the flow has had an answer in this second. */
+static __always_inline int lan_verdict(struct __sk_buff *skb,
+				       const struct arrival *in,
+				       const struct flow *f, bool quiet)
+{
+	struct verdict verdict = {};
+
+	if (f->kind == FLOW_NAT) {
+		if (in->kind != PKT_WHOLE)
+			return drop(STAT_QUERY_DROPPED);
+		if (!take_over(skb, in->p, in->mac, &f->to, in->now))
+			return TCX_DROP;
+		verdict.mark = cfg.mark_hijack;
+	} else if (f->out >= OUT_MAX) {
+		verdict.refused = 1;
+	} else {
+		verdict.mark = mark_of(f->out);
+	}
+	note_verdict(in->p, in->kind, in->mac, &verdict);
+	/* a flow that is refused is told so once a second at most */
+	if (verdict.refused)
+		return quiet ? TCX_DROP : reject(skb, in->p, in->kind, in->mac);
+	if (verdict.mark)
+		skb->mark = verdict.mark;
+	return TCX_NEXT;
+}
+
+/* A packet that has ports, and so a flow. */
+static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
+{
+	const struct pkt *p = in->p;
+	bool tcp = p->key.proto == IPPROTO_TCP;
+	bool syn = opens_connection(skb, p), quiet = false, here;
+	struct flow f = {}, *entry = flow_find(&lan_flows, &p->key);
+	struct verdict pass = {};
+	__u64 matched;
+
+	if (entry && holds(entry, p, in->who, syn, in->now)) {
+		quiet = NOTED_SEEN(noted_state(&entry->noted)) == in->now;
+		flow_note(entry, &p->key, in->now,
+			  tcp ? FLOW_ANSWERED | closing(skb, p, FLOW_FIN_ORIG) :
+				0);
+		copy_aligned(&f, entry, sizeof(f), 8);
+		return lan_verdict(skb, in, &f, quiet);
+	}
+	if (!rp_filter(skb, p, p->key.ifindex))
+		return drop(STAT_RP_FILTER);
+	here = addr_is_local(&p->key.daddr);
+	if (tcp && !syn && !here) {
+		count(STAT_NO_FLOW);
+		return reject(skb, p, in->kind, in->mac);
+	}
+	in->from = lan_bits(p->key.ifindex, in->mac, p);
+	matched = in->from | dst_bits(&p->key.daddr, p->key.dport, p->key.proto,
+				      in->who, NULL);
+	if (here && !hijacks(matched)) {
+		note_udp_local(&p->key, in->who);
+		note_verdict(p, in->kind, in->mac, &pass);
+		return TCX_NEXT;
+	}
+	if (!lan_flow_begin(skb, in, matched, entry, &f))
+		return TCX_DROP;
+	return lan_verdict(skb, in, &f, false);
+}
+
 SEC("tcx/ingress")
 int lan_ingress(struct __sk_buff *skb)
 {
-	__u32 ifindex = skb->ifindex, rule = RULE_MAX, now, bits;
-	struct flow f = {}, *entry;
-	struct verdict verdict = {};
-	bool here, syn, hijacked, quiet = false;
-	__u64 from, matched, who;
-	struct flow_event *event;
+	__u32 ifindex = skb->ifindex;
 	struct mac mac = {};
-	int kind, noted;
+	struct arrival in;
 	struct pkt p;
+	int kind;
 
 	if (!bpf_map_lookup_elem(&by_iif, &ifindex))
 		return TCX_NEXT;
@@ -351,13 +480,9 @@ int lan_ingress(struct __sk_buff *skb)
 	/* see may_leave(); a container may have put anything there */
 	if (cfg.exits)
 		skb->tc_index = 0;
-	/* a tag with a number belongs to an interface of its own; one behind
-	 * another would be taken off after this
-	 */
-	if (skb->vlan_present && (skb->vlan_tci & VLAN_VID_MASK))
+	if (of_another_vlan(skb))
 		return TCX_NEXT;
-	if (skb_protocol(skb) == bpf_htons(ETH_P_8021Q) ||
-	    skb_protocol(skb) == bpf_htons(ETH_P_8021AD))
+	if (tagged_twice(skb))
 		return drop(STAT_MALFORMED);
 	kind = parse(skb, ETH_HLEN, &p);
 	if (kind == PKT_OTHER)
@@ -368,81 +493,14 @@ int lan_ingress(struct __sk_buff *skb)
 	p.key.ifindex = ifindex;
 	if (kind == PKT_REST)
 		return later_fragment(skb, &p, &mac);
-
-	now = seconds();
-	who = sender(&mac);
-	syn = opens_connection(skb, &p);
-	entry = flow_find(&lan_flows, &p.key);
-	if (entry && holds(entry, &p, who, syn, now)) {
-		quiet = NOTED_SEEN(noted_state(&entry->noted)) == now;
-		bits = p.key.proto == IPPROTO_TCP ?
-			       FLOW_ANSWERED | closing(skb, &p, FLOW_FIN_ORIG) :
-			       0;
-		flow_note(entry, &p.key, now, bits);
-		copy_aligned(&f, entry, sizeof(f), 8);
-	} else {
-		if (!rp_filter(skb, &p, ifindex))
-			return drop(STAT_RP_FILTER);
-		here = addr_is_local(&p.key.daddr);
-		if (p.key.proto == IPPROTO_TCP && !syn && !here) {
-			count(STAT_NO_FLOW);
-			return reject(skb, &p, kind, &mac);
-		}
-		from = lan_bits(ifindex, &mac, &p);
-		matched = from | dst_bits(&p.key.daddr, p.key.dport,
-					  p.key.proto, who, NULL);
-		hijacked = hijacks(matched);
-		if (here && !hijacked) {
-			note_udp_local(&p.key, who);
-			note_verdict(&p, kind, &mac, &verdict);
-			return TCX_NEXT;
-		}
-		if (hijacked) {
-			send_to_relay(&f, &p);
-		} else {
-			rule = rule_of(matched | content_bits(skb, &p));
-			f.out = out_of(rule);
-			f.gen = gen_of(f.out);
-		}
-		f.noted.source = who;
-		noted = flow_write(&lan_flows, &p.key, &f, now, entry);
-		if (noted == FLOW_LOST)
-			return TCX_DROP;
-		/* the table of the outbound says that it cannot be reached */
-		if (noted == FLOW_BEGUN && exit_of(f.out) &&
-		    !exit_ifindex(f.out))
-			count(STAT_OIF_DOWN);
-		event = noted == FLOW_BEGUN && f.kind != FLOW_NAT ?
-				event_reserve(EVENT_LAN) :
-				NULL;
-		if (event) {
-			event->bits = from;
-			event->key = p.key;
-			event->mac = mac;
-			event->rule = rule;
-			event->out = f.out;
-			event_submit(event);
-		}
-	}
-
-	if (f.kind == FLOW_NAT) {
-		if (kind != PKT_WHOLE)
-			return drop(STAT_QUERY_DROPPED);
-		if (!take_over(skb, &p, &mac, &f.to, now))
-			return TCX_DROP;
-		verdict.mark = cfg.mark_hijack;
-	} else if (f.out >= OUT_MAX) {
-		verdict.refused = 1;
-	} else {
-		verdict.mark = mark_of(f.out);
-	}
-	note_verdict(&p, kind, &mac, &verdict);
-	/* a flow that is refused is told so once a second at most */
-	if (verdict.refused)
-		return quiet ? TCX_DROP : reject(skb, &p, kind, &mac);
-	if (verdict.mark)
-		skb->mark = verdict.mark;
-	return TCX_NEXT;
+	in = (struct arrival){
+		.p = &p,
+		.mac = &mac,
+		.kind = kind,
+		.now = seconds(),
+		.who = sender(&mac),
+	};
+	return lan_flow(skb, &in);
 }
 
 SEC("tcx/egress")

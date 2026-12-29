@@ -222,18 +222,73 @@ static __always_inline bool goes_to_peer(struct __sk_buff *skb,
 	return same_ip(&to, &peer);
 }
 
+/* A query on its way to the relay is noted before the relay has it. */
+static __always_inline int
+query_egress(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
+{
+	struct asker asker = {
+		.bits = identity_bits(info),
+		.who = info->process,
+		.info = info,
+	};
+
+	return note_query(skb, p, &p->key.daddr, &asker) ? SENT : LOST;
+}
+
+static __always_inline int datagram_egress(struct __sk_buff *skb,
+					   const struct pkt *p,
+					   struct sock_info *info)
+{
+	__u32 ifindex = skb->ifindex, now = seconds();
+	bool inside = ifindex == LOOPBACK_IFINDEX;
+	struct flow *entry;
+	__u8 out;
+
+	if (inside && info->remote)
+		return awaited(skb, p, now) ? SENT : REFUSED;
+	entry = flow_find(&host_flows, &p->key);
+	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
+		noted_change(&entry->noted, now, 0);
+		return SENT;
+	}
+	/* a flow is noted only for what leaves this host */
+	if ((inside || !entry) && addr_is_local(&p->key.daddr))
+		return SENT;
+	out = datagram_out(skb, info, p, entry, now);
+	if (out == OUT_LOST)
+		return LOST;
+	if (exit_of(out))
+		return leaves_by_exit(out, ifindex) ? SENT : REFUSED;
+	if (!proxy(out))
+		return out == OUT_REJECT ? REFUSED : SENT;
+	if (!bpf_map_lookup_elem(&uplinks, &ifindex)) {
+		count(STAT_NO_RULE);
+		return REFUSED;
+	}
+	skb->mark = cfg.mark_tproxy;
+	return SENT;
+}
+
+/* Whether a connection was to leave by the interface of an outbound that it
+ * does not leave by, or that is gone.
+ */
+static __always_inline bool off_its_exit(const struct sock_info *info,
+					 __u32 ifindex)
+{
+	return info->held.there &&
+	       (!flow_valid(info->held.out, info->held.gen) ||
+		!leaves_by_exit(info->held.out, ifindex));
+}
+
 SEC("cgroup_skb/egress")
 int host_egress(struct __sk_buff *skb)
 {
-	__u32 ifindex = skb->ifindex, now;
+	__u32 ifindex = skb->ifindex;
 	bool tcp, inside = ifindex == LOOPBACK_IFINDEX;
 	struct bpf_sock *sk = skb->sk;
 	struct sock_info *info;
-	struct flow *entry;
-	struct endpoint to;
-	struct asker asker;
+	struct endpoint to = {};
 	struct pkt p;
-	__u8 out;
 
 	if (!sk)
 		return SENT;
@@ -252,18 +307,14 @@ int host_egress(struct __sk_buff *skb)
 		count(STAT_RP_FILTER);
 		return REFUSED;
 	}
-	if (tcp && !inside && info && info->held.there &&
-	    (!flow_valid(info->held.out, info->held.gen) ||
-	     !leaves_by_exit(info->held.out, ifindex)))
+	if (tcp && !inside && info && off_its_exit(info, ifindex))
 		return REFUSED;
 	if (tcp && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
 	/* a connection begun while nothing decided connections stays in */
 	if (tcp && (!info || !info->connecting))
 		return REFUSED;
-	if (!info)
-		return SENT;
-	if (info->kind == SOCK_NETNS_OTHER)
+	if (!info || info->kind == SOCK_NETNS_OTHER)
 		return SENT;
 	if (tcp && !inside)
 		return !info->hijacked && goes_to_peer(skb, sk) ? SENT :
@@ -274,48 +325,13 @@ int host_egress(struct __sk_buff *skb)
 	}
 	to.ip = p.key.daddr;
 	to.port = p.key.dport;
-	to.pad = 0;
-	if (info->hijacked && same_addr(&to, &info->relay)) {
-		if (inside && to.port == bpf_htons(cfg.relay_port)) {
-			/* before the relay has the query itself */
-			asker.bits = identity_bits(info);
-			asker.who = info->process;
-			asker.info = info;
-			return note_query(skb, &p, &p.key.daddr, &asker) ?
-				       SENT :
-				       LOST;
-		}
-		return REFUSED;
-	}
+	if (info->hijacked && same_addr(&to, &info->relay))
+		return inside && to.port == bpf_htons(cfg.relay_port) ?
+			       query_egress(skb, &p, info) :
+			       REFUSED;
 	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port))
 		return REFUSED;
-	if (tcp)
-		return SENT;
-
-	now = seconds();
-	if (inside && info->remote)
-		return awaited(skb, &p, now) ? SENT : REFUSED;
-	entry = flow_find(&host_flows, &p.key);
-	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
-		noted_change(&entry->noted, now, 0);
-		return SENT;
-	}
-	/* a flow is noted only for what leaves this host */
-	if ((inside || !entry) && addr_is_local(&p.key.daddr))
-		return SENT;
-	out = datagram_out(skb, info, &p, entry, now);
-	if (out == OUT_LOST)
-		return LOST;
-	if (exit_of(out))
-		return leaves_by_exit(out, ifindex) ? SENT : REFUSED;
-	if (!proxy(out))
-		return out == OUT_REJECT ? REFUSED : SENT;
-	if (!bpf_map_lookup_elem(&uplinks, &ifindex)) {
-		count(STAT_NO_RULE);
-		return REFUSED;
-	}
-	skb->mark = cfg.mark_tproxy;
-	return SENT;
+	return tcp ? SENT : datagram_egress(skb, &p, info);
 }
 
 /* sendmsg() does not know yet which address it answers from. If the peer came by
@@ -348,6 +364,24 @@ static __noinline void note_peer(struct __sk_buff *skb,
 	flow_write(&host_flows, &any, &nf, now, there);
 }
 
+static __always_inline void
+tell_inbound(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
+{
+	struct flow_event *event;
+
+	if (p->key.dport == bpf_htons(cfg.relay_port) ||
+	    !bpf_map_lookup_elem(&local_addrs, &p->key.daddr))
+		return;
+	event = event_reserve(EVENT_INBOUND);
+	if (!event)
+		return;
+	event_set_sock(event, info, identity_bits(info));
+	event->cookie = bpf_get_socket_cookie(skb);
+	event->key = p->key;
+	event_set_interface(event, skb->ifindex);
+	event_submit(event);
+}
+
 /* What somebody else started must be answered the way it came in. A flow this
  * host started stays as decided whatever comes in for it, until it has been
  * silent for long enough to count as over.
@@ -360,7 +394,6 @@ int host_ingress(struct __sk_buff *skb)
 	struct sock_info *info;
 	__u32 now = seconds();
 	struct flow_key key;
-	struct flow_event *event;
 	struct pkt p;
 	int noted;
 
@@ -387,20 +420,8 @@ int host_ingress(struct __sk_buff *skb)
 		noted = flow_write(&host_flows, &key, &nf, now, entry);
 		if (noted == FLOW_LOST)
 			return 0;
-		event = noted == FLOW_BEGUN &&
-					p.key.dport !=
-						bpf_htons(cfg.relay_port) &&
-					bpf_map_lookup_elem(&local_addrs,
-							    &p.key.daddr) ?
-				event_reserve(EVENT_INBOUND) :
-				NULL;
-		if (event) {
-			event_set_sock(event, info, identity_bits(info));
-			event->cookie = bpf_get_socket_cookie(skb);
-			event->key = p.key;
-			event_set_interface(event, skb->ifindex);
-			event_submit(event);
-		}
+		if (noted == FLOW_BEGUN)
+			tell_inbound(skb, &p, info);
 	} else {
 		return 1;
 	}

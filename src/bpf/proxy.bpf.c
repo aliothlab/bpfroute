@@ -94,29 +94,49 @@ static __always_inline int to_registered(struct bpf_sk_lookup *ctx, __u8 out)
 	return SK_PASS;
 }
 
+static __always_inline void lookup_key(const struct bpf_sk_lookup *ctx,
+				       struct flow_key *key)
+{
+	__be32 remote4 = (__force __be32)ctx->remote_ip4;
+	__be32 local4 = (__force __be32)ctx->local_ip4;
+
+	ctx_load_ip6(key->saddr.a, ctx->remote_ip6);
+	ctx_load_ip6(key->daddr.a, ctx->local_ip6);
+	if (ctx->family == AF_INET) {
+		map4(&key->saddr, remote4);
+		map4(&key->daddr, local4);
+	}
+	key->sport = ctx->remote_port;
+	key->dport = bpf_htons(ctx->local_port);
+	key->proto = ctx->protocol;
+}
+
+/* host_egress lets nothing else of this host's get to the relay. */
+static __always_inline int to_relay(const struct bpf_sk_lookup *ctx,
+				    const struct flow_key *key, bool lan)
+{
+	if (lan && bpf_map_lookup_elem(&dns_nat, key))
+		return SK_PASS;
+	/* there the kernel names the link, not lo */
+	if (link_local(&key->daddr))
+		return bpf_map_lookup_elem(&local_addrs, &key->saddr) ?
+			       SK_PASS :
+			       SK_DROP;
+	return !lan && ctx->ingress_ifindex == LOOPBACK_IFINDEX ? SK_PASS :
+								  SK_DROP;
+}
+
 SEC("sk_lookup")
 int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 {
 	__u32 ifindex = ctx->ingress_ifindex;
 	__u16 port = ctx->local_port;
 	struct flow_key key = {};
-	__be32 remote4, local4;
 	struct flow *entry = NULL;
 	bool lan;
 	__u8 *out;
 
-	ctx_load_ip6(key.saddr.a, ctx->remote_ip6);
-	ctx_load_ip6(key.daddr.a, ctx->local_ip6);
-	remote4 = (__force __be32)ctx->remote_ip4;
-	local4 = (__force __be32)ctx->local_ip4;
-	if (ctx->family == AF_INET) {
-		map4(&key.saddr, remote4);
-		map4(&key.daddr, local4);
-	}
-	key.sport = ctx->remote_port;
-	key.dport = bpf_htons(port);
-	key.proto = ctx->protocol;
-
+	lookup_key(ctx, &key);
 	lan = bpf_map_lookup_elem(&by_iif, &ifindex);
 	if (lan) {
 		key.ifindex = ifindex;
@@ -137,17 +157,8 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 		return SK_DROP;
 	}
 
-	/* host_egress lets nothing else of this host's get here */
-	if (cfg.relay_port && port == cfg.relay_port) {
-		if (lan && bpf_map_lookup_elem(&dns_nat, &key))
-			return SK_PASS;
-		/* there the kernel names the link, not lo */
-		if (link_local(&key.daddr))
-			return bpf_map_lookup_elem(&local_addrs, &key.saddr) ?
-				       SK_PASS :
-				       SK_DROP;
-		return !lan && ifindex == LOOPBACK_IFINDEX ? SK_PASS : SK_DROP;
-	}
+	if (cfg.relay_port && port == cfg.relay_port)
+		return to_relay(ctx, &key, lan);
 
 	out = bpf_map_lookup_elem(&proxy_ports, &port);
 	if (lan && out)

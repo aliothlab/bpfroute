@@ -68,16 +68,17 @@ static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 	return bpf_csum_diff(NULL, 0, (void *)&ph, sizeof(ph), 0);
 }
 
-/* Writes the IP header of an answer with len bytes behind it; its length. */
-static __always_inline int ip_header(void *h, bool v6, const struct ip *saddr,
-				     const struct ip *daddr, __u8 proto,
+/* Writes the IP header of an answer to p with len bytes behind it; its length. */
+static __always_inline int ip_header(void *h, const struct pkt *p,
+				     const struct ip *saddr, __u8 proto,
 				     __u16 len)
 {
+	const struct ip *daddr = &p->key.saddr;
 	struct ipv6hdr *ip6 = h;
 	struct iphdr *ip = h;
 	__s64 sum;
 
-	if (v6) {
+	if (p->v6) {
 		__builtin_memset(ip6, 0, sizeof(*ip6));
 		ip6->version = 6;
 		ip6->payload_len = bpf_htons(len);
@@ -116,6 +117,23 @@ static __always_inline int send_back(struct __sk_buff *skb,
 	return bpf_redirect(skb->ifindex, 0);
 }
 
+/* The header that answers a segment with so many bytes of data. */
+static __always_inline void reset_header(struct tcphdr *rst,
+					 const struct tcphdr *th, __u32 data)
+{
+	rst->source = th->dest;
+	rst->dest = th->source;
+	rst->doff = sizeof(*rst) / 4;
+	rst->rst = 1;
+	if (th->ack) {
+		rst->seq = th->ack_seq;
+	} else {
+		rst->ack = 1;
+		rst->ack_seq = bpf_htonl(bpf_ntohl(th->seq) + data + th->syn +
+					 th->fin);
+	}
+}
+
 /* RFC 9293 3.10.7.1: the reset a segment gets that belongs to no connection.
  * The segment itself becomes the answer.
  */
@@ -142,21 +160,10 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 	    p->l3 + (p->v6 ? sizeof(ip.v6) : 0) + total > skb->len)
 		return TCX_DROP;
 
-	rst.source = th.dest;
-	rst.dest = th.source;
-	rst.doff = sizeof(rst) / 4;
-	rst.rst = 1;
-	if (th.ack) {
-		rst.seq = th.ack_seq;
-	} else {
-		rst.ack = 1;
-		rst.ack_seq = bpf_htonl(bpf_ntohl(th.seq) + total - headers +
-					th.syn + th.fin);
-	}
+	reset_header(&rst, &th, total - headers);
 	ph = pseudo_sum(&p->key.daddr, &p->key.saddr, IPPROTO_TCP, sizeof(rst));
 	sum = bpf_csum_diff(NULL, 0, (void *)&rst, sizeof(rst), 0);
-	hl = ip_header(&ip, p->v6, &p->key.daddr, &p->key.saddr, IPPROTO_TCP,
-		       sizeof(rst));
+	hl = ip_header(&ip, p, &p->key.daddr, IPPROTO_TCP, sizeof(rst));
 	if (ph < 0 || sum < 0 || hl < 0)
 		return TCX_DROP;
 	rst.check = (__force __sum16)fold(ph);
@@ -175,6 +182,31 @@ static __always_inline int reset(struct __sk_buff *skb, const struct pkt *p,
 	return send_back(skb, mac);
 }
 
+/* The ICMP header in front of a quote of so many bytes, and its checksum. */
+static __always_inline bool unreachable_header(struct icmp *icmp,
+					       const struct pkt *p,
+					       const struct ip *own,
+					       __u32 quote)
+{
+	__s64 sum = 0;
+
+	icmp->type = p->v6 ? ICMPV6_DEST_UNREACH : ICMP_DEST_UNREACH;
+	icmp->code = p->v6 ? ICMPV6_PORT_UNREACH : ICMP_PORT_UNREACH;
+	icmp->sum = 0;
+	icmp->unused = 0;
+	if (p->v6)
+		sum = pseudo_sum(own, &p->key.saddr, IPPROTO_ICMPV6,
+				 sizeof(*icmp) + quote);
+	if (sum >= 0)
+		sum = bpf_csum_diff(NULL, 0, (void *)icmp,
+				    (sizeof(*icmp) + quote + 3) & ~3u,
+				    (__force __wsum)fold(sum));
+	if (sum < 0)
+		return false;
+	icmp->sum = (__force __sum16)~fold(sum);
+	return true;
+}
+
 /* Port unreachable, from this host's address on the interface. The packet is
  * first cut down to its IP header: that drops a checksum left to the device,
  * which would otherwise be written into the quote later.
@@ -186,10 +218,8 @@ static __always_inline int port_unreachable(struct __sk_buff *skb,
 	__u32 ifindex = skb->ifindex, zero = 0, head, quote, whole;
 	struct dev_addrs dev;
 	struct answer *a = bpf_map_lookup_elem(&answer, &zero);
-	__u8 proto = p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP;
 	const struct ip *own;
 	struct icmp *icmp;
-	__s64 sum = 0;
 	__be16 len;
 
 	if (!published(&dev_addrs, &ifindex, &dev) || !a)
@@ -213,25 +243,12 @@ static __always_inline int port_unreachable(struct __sk_buff *skb,
 	if (bpf_skb_load_bytes(skb, p->l3, a->b + head, quote) ||
 	    bpf_skb_change_tail(skb, p->l4, 0) ||
 	    bpf_skb_change_tail(skb, ETH_HLEN + head + quote, 0) ||
-	    ip_header(a->b, p->v6, own, &p->key.saddr, proto,
+	    ip_header(a->b, p, own, p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP,
 		      sizeof(*icmp) + quote) < 0)
 		return TCX_DROP;
 	__builtin_memset(a->b + head + quote, 0, 4);
-	icmp->type = p->v6 ? ICMPV6_DEST_UNREACH : ICMP_DEST_UNREACH;
-	icmp->code = p->v6 ? ICMPV6_PORT_UNREACH : ICMP_PORT_UNREACH;
-	icmp->sum = 0;
-	icmp->unused = 0;
-	if (p->v6)
-		sum = pseudo_sum(own, &p->key.saddr, proto,
-				 sizeof(*icmp) + quote);
-	if (sum >= 0)
-		sum = bpf_csum_diff(NULL, 0, (void *)icmp,
-				    (sizeof(*icmp) + quote + 3) & ~3u,
-				    (__force __wsum)fold(sum));
-	if (sum < 0)
-		return TCX_DROP;
-	icmp->sum = (__force __sum16)~fold(sum);
-	if (bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
+	if (!unreachable_header(icmp, p, own, quote) ||
+	    bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
 		return TCX_DROP;
 	return send_back(skb, mac);
 }
