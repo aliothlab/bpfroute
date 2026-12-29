@@ -31,7 +31,6 @@ KERNEL_STAT(OIF_DOWN, "oif_down", "connections by an interface that is not up")
 KERNEL_STAT(OIF_WRONG, "oif_wrong", "packets on their way to another interface")
 KERNEL_STAT(QUERY_DROPPED, "query_dropped",
 	    "DNS queries that could not be redirected")
-KERNEL_STAT(BIND_LOST, "bind_lost", "new listeners the daemon was not told of")
 KERNEL_STAT(EVENT_LOST, "event_lost",
 	    "connection events the monitor did not get")
 

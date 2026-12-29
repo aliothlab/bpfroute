@@ -3009,6 +3009,8 @@ static void test_grown(void)
 	race_bpf__destroy(race);
 }
 
+#define FULL_TOLD_MS 11
+
 static int nfull;
 
 static int on_wakeup(void *ctx, void *data, size_t size)
@@ -3063,6 +3065,46 @@ static void test_filled(void)
 	r = from_lan(&other);
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
 	      "one place is free: %d %u", r.verdict, r.mark);
+	ring_buffer__free(ring);
+	forget_flows();
+}
+
+/* A program that is told of a full table every 10 ms, and a daemon that stands
+ * still: one entry of the ring is 16 bytes.
+ */
+static void test_woken(void)
+{
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.wakeups), on_wakeup, NULL, NULL);
+	struct flow_key key = { .proto = 17 };
+	struct flow f = { .noted.state = NOTED_STATE(0, seconds()) };
+	int fd = bpf_map__fd(skel->maps.lan_flows);
+	struct pkt udp = {
+		"192.168.50.10", "8.8.8.8", 17, 8200, 443, .size = 1
+	};
+	int room = bpf_map__max_entries(skel->maps.wakeups) / 16;
+	int i;
+
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
+	begin("[WAKE-01] the ring that wakes the daemon is full: what is wanted of it is not lost");
+	forget_flows();
+	for (i = 0; i < NOTED_MAX; i++) {
+		key.saddr.a[0] = htonl(i);
+		if (!publish_once(fd, &key, &f))
+			die("map lan_flows: entry %d: %s", i, strerror(errno));
+	}
+	ring_buffer__consume(ring);
+	nfull = 0;
+	for (i = 0; i < room + 10; i++) {
+		skel->bss->wanted = 0;
+		from_lan(&udp);
+		usleep(FULL_TOLD_MS * 1000);
+	}
+	check(skel->bss->wanted == WAKE_FULL, "wanted: %x", skel->bss->wanted);
+	ring_buffer__consume(ring);
+	check(nfull > 0 && nfull <= room, "%d entries in a ring of %d", nfull,
+	      room);
 	ring_buffer__free(ring);
 	forget_flows();
 }
@@ -3429,6 +3471,7 @@ int main(void)
 	test_published_reads();
 	test_grown();
 	test_filled();
+	test_woken();
 	test_expired();
 	test_silenced();
 	end_case();

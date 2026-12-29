@@ -15,7 +15,6 @@
 
 static struct ring_buffer *wakeups;
 static struct bpf_link *udp_iter;
-static bool bound, full;
 
 static bool run_iter(struct bpf_link *iter)
 {
@@ -56,26 +55,24 @@ static bool run_once(struct bpf_program *prog, struct bpf_map *map)
 static int on_wakeup(void *ctx, void *data, size_t size)
 {
 	(void)ctx;
-	if (size < sizeof(__u32))
-		return 0;
-	if (*(__u32 *)data == WAKE_FULL)
-		full = true;
-	else
-		bound = true;
+	(void)data;
+	(void)size;
 	return 0;
 }
 
 static void on_wakeups(struct watch *w, uint32_t events)
 {
+	__u32 wanted;
+
 	(void)w;
 	(void)events;
 	ring_buffer__consume(wakeups);
-	if (bound)
+	/* after the ring is empty: see wake() */
+	wanted = __atomic_exchange_n(&skel->bss->wanted, 0, __ATOMIC_SEQ_CST);
+	if (wanted & WAKE_BIND)
 		run_iter(udp_iter);
-	if (full)
+	if (wanted & WAKE_FULL)
 		sweep(true);
-	bound = false;
-	full = false;
 }
 
 bool sockets_tell_listeners(void)

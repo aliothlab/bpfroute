@@ -20,6 +20,7 @@ extern struct rule dns_rules[RULE_MAX];
 extern __u64 class_bits[256];
 extern __u16 lpm4_top[1 << 16];
 extern __u64 full_told;
+extern __u32 wanted;
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);

@@ -167,6 +167,7 @@ struct silence_query {
 };
 
 /* What the daemon is woken for: a proxy's new UDP socket, a table that is full. */
-enum { WAKE_BIND, WAKE_FULL };
+#define WAKE_BIND 0x1
+#define WAKE_FULL 0x2
 
 #endif

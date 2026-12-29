@@ -1149,7 +1149,6 @@ static __always_inline int check_bound(struct bpf_sock *sk, bool v6)
 	__u32 uid = bpf_get_current_uid_gid();
 	__u16 port = sk->src_port;
 	struct ip ip;
-	__u32 event;
 	__u8 out;
 
 	if (bpf_get_netns_cookie(sk) != cfg.netns)
@@ -1170,9 +1169,7 @@ static __always_inline int check_bound(struct bpf_sock *sk, bool v6)
 		return !info->connecting || is_proxy(info->uid);
 	if (!proxy_on(port, info->uid, &out))
 		return 1;
-	event = WAKE_BIND;
-	if (bpf_ringbuf_output(&wakeups, &event, sizeof(event), 0))
-		count(STAT_BIND_LOST);
+	wake(WAKE_BIND);
 	return 1;
 }
 

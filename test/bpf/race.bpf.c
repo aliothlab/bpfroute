@@ -8,6 +8,7 @@
 struct config cfg;
 struct rule routes[RULE_MAX];
 __u64 full_told;
+__u32 wanted;
 
 #define ROUNDS 16384
 #define OTHERS 1024

@@ -85,18 +85,26 @@ static __always_inline bool noted_remove(void *map, const void *key,
 	return true;
 }
 
+/* What is wanted is kept in the word and the ring only wakes the daemon: when it
+ * has no room, the daemon has not read it yet, and looks at the word after that.
+ */
+static __always_inline void wake(__u32 what)
+{
+	__sync_fetch_and_or(&wanted, what);
+	bpf_ringbuf_output(&wakeups, &what, sizeof(what), 0);
+}
+
 /* The daemon makes room as soon as it hears of it, and it need not hear of every
  * packet that finds none.
  */
 static __noinline __maybe_unused int tell_full(void)
 {
 	__u64 now = bpf_ktime_get_ns();
-	__u32 what = WAKE_FULL;
 
 	if (now - full_told < FULL_TOLD_NS)
 		return 0;
 	full_told = now;
-	bpf_ringbuf_output(&wakeups, &what, sizeof(what), 0);
+	wake(WAKE_FULL);
 	return 0;
 }
 
