@@ -45,19 +45,19 @@ def wrong(e):
         if k in e and not ok:
             out.append(f"{k}: {v!r}")
     if not out and "if" in e and (e["if"] is None) != (e["if_lan"] is None):
-        out.append("whether an interface is one of lan is said of each, and of nothing else")
+        out.append("if_lan is present exactly for events with an interface")
     if e["t"] == "begin" and not out:
         d = e["dir"]
         if (d == "lan") != (e["device"] is not None) or (d == "lan" and (e["if"] is None) == (e["inbound"] is None)):
-            out.append("a device has a number, and came over an interface or an inbound; nobody else has one")
+            out.append("LAN devices have an ID, and an interface or inbound; other sources do not")
         if (d == "out" and e["if"]) or (d != "lan" and (e["inbound"] or e["mac"])) or (d == "lan" and e["if_lan"] is False):
-            out.append("what goes out came in nowhere, and a LAN host comes in where they do")
+            out.append("outgoing connections have no source interface, connections from LAN devices do")
         if (d == "lan" and e["if"] and e["mac"] is None) or (e["mac"] and e["mac"] != e["device"]) or (e["machine"] and not e["if_lan"]):
-            out.append("on an interface a device is its mac; only on one of lan it is a machine")
+            out.append("a device on an interface is identified by its MAC address; only LAN devices have a machine name")
         if d == "lan" and (e["proc"] or e["pid"] or e["unit"]):
-            out.append("a LAN host has no process here")
+            out.append("LAN devices have no process on this host")
         if (d == "in") != (e["out"] is None) or (d == "in" and e["rule"]):
-            out.append("what comes in was not routed")
+            out.append("incoming connections have no outbound or rule")
     return out
 
 

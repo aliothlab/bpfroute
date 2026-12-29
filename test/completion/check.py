@@ -100,11 +100,11 @@ def shell(name, top, data):
     shown = sh.type("bpfroute \t\t", 1)
     listed = [("bpfroute", [c for c in COMMANDS if not re.search(rf"\b{c}\b", shown)], []), ("bpfroute", "two" in shown, False)]
     sh.type("\x03")
-    cases = [case("COMP-02", f"{name}: every command", commands),
-             case("COMP-03", f"{name}: the commands and nothing else are listed", listed),
-             case("COMP-04", f"{name}: one configuration",
+    cases = [case("COMP-02", f"{name}: commands are completed", commands),
+             case("COMP-03", f"{name}: only the commands are listed", listed),
+             case("COMP-04", f"{name}: a single configuration file",
                   typed(*((f"bpfroute {c} tw", [c, CONFIG]) for c in ("run", "check")), ("bpfroute check x tw", ["check", "x", "tw"]))),
-             case("COMP-05", f"{name}: names of hosts",
+             case("COMP-05", f"{name}: host names",
                   typed(("bpfroute route so", ["route", HOST]), ("bpfroute route ::1 so", ["route", "::1", HOST]),
                         ("bpfroute route fe80::s", ["route", "fe80::s"]), ("bpfroute route tw", ["route", "tw"]))),
              case("COMP-06", f"{name}: nothing", typed(*((f"bpfroute {c} tw", [c, "tw"]) for c in COMMANDS if c not in ("run", "check", "route")))),
@@ -121,7 +121,7 @@ def main():
         make("install", dest)
         first = installed(dest)
         make("uninstall", dest)
-        cases = [case("COMP-01", "installed where each shell looks, and removed", [("install", set(FILES.values()) - first, set()),
+        cases = [case("COMP-01", "installed to the directory of each shell, and uninstalled", [("install", set(FILES.values()) - first, set()),
                                                                           ("uninstall", installed(dest), {"etc/bpfroute/bpfroute.conf"})])]
         make("install", dest)
         print("TAP version 14")

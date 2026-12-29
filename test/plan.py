@@ -27,9 +27,9 @@ for path in sorted((root / "test").rglob("*")):
             for name in re.findall(r'^\s+\("(LINK-\d+)",', path.read_text(), re.M):
                 tested.setdefault(name, set()).add(str(path.relative_to(root)))
 
-wrong = [f"{n}: in the plan twice" for n in sorted(set(planned)) if planned.count(n) > 1]
-wrong += [f"{n}: planned, no test" for n in planned if n not in tested]
-wrong += [f"{n}: tested in {', '.join(sorted(tested[n]))}, not planned" for n in sorted(tested) if n not in planned]
+wrong = [f"{n}: planned twice" for n in sorted(set(planned)) if planned.count(n) > 1]
+wrong += [f"{n}: planned but not tested" for n in planned if n not in tested]
+wrong += [f"{n}: tested in {', '.join(sorted(tested[n]))} but not planned" for n in sorted(tested) if n not in planned]
 points = set(re.findall(r"`([\w/.-]+\.(?:c|h|sh|rst))(?::(\w+))?`", plan))
 if len(sys.argv) > 1:
     for name, function in sorted(points):
@@ -37,14 +37,14 @@ if len(sys.argv) > 1:
         if "/" not in name or (root / name).exists():
             continue
         if not path.exists():
-            wrong.append(f"{name}: not in the kernel's source")
+            wrong.append(f"{name}: not found in the kernel source")
         elif function and not re.search(rf"^[^\s#/*][^;]*\b{function}\(|^BPF_CALL_\d\({function},", path.read_text(), re.M):
-            wrong.append(f"{name}: has no {function}()")
+            wrong.append(f"{name}: no function {function}()")
 wrong += [f"doc/monitor.md: {kind}: {sorted(events.documented().get(kind, set()) ^ set(fields))}" for kind, fields in events.FIELDS.items()
           if events.documented().get(kind) != set(fields)]
 counters = re.findall(r'_STAT\(\w+,\s*"(\w+)",', (root / "src/bpf/stats_list.h").read_text())
 explained = re.findall(r"^\| `(\w+)` \|", (root / "doc/stat.md").read_text(), re.M)
-wrong += [f"doc/stat.md: {a} where src/bpf/stats_list.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
+wrong += [f"doc/stat.md: {a}, but src/bpf/stats_list.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
 
 
 def ticked(text):
@@ -91,17 +91,17 @@ def layering():
                 used.add((module, other))
                 fine = module == other or layer.get(other, 9) < layer.get(module, 0) or (module, other) in allowed | named
             if not fine:
-                out.append(f"{path.relative_to(root)}: {include}: not allowed by the layers of doc/architecture.md")
-    out += [f"doc/architecture.md: {a} → {b}: not used" for a, b in sorted(named - used)]
-    out += [f"doc/architecture.md: {name}: needs itself" for name in sorted(circular(named))]
-    out += [f"doc/architecture.md: {name}: in the layers or in src, not in both" for name in sorted(found ^ set(layer))]
+                out.append(f"{path.relative_to(root)}: {include}: not allowed by the layers in doc/architecture.md")
+    out += [f"doc/architecture.md: {a} → {b}: unused" for a, b in sorted(named - used)]
+    out += [f"doc/architecture.md: {name}: depends on itself" for name in sorted(circular(named))]
+    out += [f"doc/architecture.md: {name}: must be in both the layers and src" for name in sorted(found ^ set(layer))]
     return out
 
 
 wrong += layering()
 reference = (root / "doc/configuration.md").read_text()
 keys = re.findall(r'^\tKEY(?:_TO_ALL)?\("([^"]+)"', (root / "src/parse.c").read_text(), re.M)
-wrong += [f"doc/configuration.md: {key}: not there, a key of the configuration" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", reference, re.M)]
+wrong += [f"doc/configuration.md: {key}: missing configuration key" for key in sorted(set(keys)) if not re.search(rf"(?:^\s+|`){key}\b", reference, re.M)]
 LEVELS = {"err": "err", "warn": "warning", "notice": "notice", "info": "info", "debug": "debug"}
 
 
@@ -153,8 +153,8 @@ for path in sources:
         said.append((level.lower() or None, re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
 found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]
-wrong += [f"doc/log.md: {line}: not in the source at this level" for (_, line), at in zip(shown, found) if not at]
-wrong += [f"{s[2]}: not in doc/log.md" for s in said if not any(s in at for at in found)]
-print("\n".join(wrong) or f"{len(planned)} cases, each with its test; {len(said)} places that log, each with its example"
-      + (f"; {len(points)} places in the kernel's source, all there" if len(sys.argv) > 1 else ""))
+wrong += [f"doc/log.md: {line}: not found in the source at this level" for (_, line), at in zip(shown, found) if not at]
+wrong += [f"{s[2]}: missing in doc/log.md" for s in said if not any(s in at for at in found)]
+print("\n".join(wrong) or f"{len(planned)} cases, all tested; {len(said)} log messages, all documented"
+      + (f"; {len(points)} references to the kernel source, all valid" if len(sys.argv) > 1 else ""))
 sys.exit(bool(wrong))

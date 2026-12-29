@@ -35,7 +35,7 @@ class Server:
             if name.lower() == b"content-length":
                 size = int(value)
         if size is None:
-            sys.exit("clangd ended")
+            sys.exit("clangd exited")
         return json.loads(self.process.stdout.read(size))
 
     def diagnostics(self, path):

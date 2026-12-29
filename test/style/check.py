@@ -34,7 +34,7 @@ def installed():
     for build in sorted(pathlib.Path("/usr/lib/modules").glob("*/build"), reverse=True):
         if (build / "scripts/checkpatch.pl").exists():
             return build
-    sys.exit("no scripts/checkpatch.pl: install linux-headers or name the kernel's build directory")
+    sys.exit("scripts/checkpatch.pl not found: install linux-headers or specify the kernel build directory")
 
 
 kernel = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else installed()
@@ -83,7 +83,7 @@ def check_patch(path):
 
 
 def check_format(path):
-    return [f[:3] + ("format", "not as .clang-format has it")
+    return [f[:3] + ("format", "not formatted according to .clang-format")
             for f in messages("clang-format", run("clang-format", "--dry-run", path))]
 
 
@@ -125,7 +125,7 @@ def check_commit(commit):
     if len(lines[0]) > 72 or ": " not in lines[0] or lines[0].endswith("."):
         report(1, "title", lines[0])
     if len(lines) < 3 or lines[1]:
-        report(2, "body", "no description behind the title and an empty line")
+        report(2, "body", "no description after the subject and an empty line")
     for number, line in enumerate(lines[1:], 2):
         if line.startswith("Fixes: "):
             m = re.fullmatch(r'Fixes: ([0-9a-f]{12}) \("(.*)"\)', line)
@@ -167,14 +167,14 @@ def read_exceptions():
         elif line.startswith("#"):
             reason = True
         elif not reason:
-            sys.exit(f"exceptions:{number}: no reason above it")
+            sys.exit(f"exceptions:{number}: no reason given above")
         else:
             found.append(Exception_(number, line.split(None, 3)))
     return found
 
 
 if not (root / "compile_commands.json").exists():
-    sys.exit("no compile_commands.json: run make compile_commands.json")
+    sys.exit("compile_commands.json not found: run make compile_commands.json")
 exceptions = read_exceptions()
 gcc_dir = run("gcc", "-print-file-name=").strip()
 gcc_flags, clang_flags = flags("gcc"), flags("clang")
@@ -196,6 +196,6 @@ unused = [e for e in exceptions if not e.used]
 for tool, path, line, check, text in left:
     print(f"{path}:{line}: {tool}: {text} [{check}]")
 for e in unused:
-    print(f"test/style/exceptions:{e.number}: nothing needs it any more")
+    print(f"test/style/exceptions:{e.number}: unused exception")
 print(f"{len(files)} files and {len(commits)} commits, {len(left)} findings, {len(found) - len(left)} known")
 sys.exit(bool(left or unused))
