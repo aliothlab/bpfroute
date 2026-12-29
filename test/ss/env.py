@@ -110,7 +110,7 @@ def start(ns, *argv, log, wait=None, prefix=(), pass_fds=()):
                 break
             time.sleep(0.05)
         else:
-            raise RuntimeError(f"{argv[0]} does not listen on {port}")
+            raise RuntimeError(f"{argv[0]} is not listening on port {port}")
     return p
 
 

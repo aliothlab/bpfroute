@@ -48,7 +48,7 @@ static struct key key_of(uint8_t first)
 		raw[i] = first + i;
 	EVP_EncodeBlock((uint8_t *)text, raw, KEY);
 	if (!key_set(&k, text, strlen(text)))
-		die("the key is not taken");
+		die("the key is not accepted");
 	return k;
 }
 
@@ -98,7 +98,7 @@ static void test_blake3(void)
 		unhex(want, cases[i].out);
 		good &= !memcmp(out, want, sizeof(out));
 	}
-	ok("CR-02", good, "BLAKE3 as its authors' test vectors have it");
+	ok("CR-02", good, "BLAKE3 test vectors");
 }
 
 static void test_crypto(void)
@@ -130,7 +130,8 @@ static void test_crypto(void)
 		good &= !memcmp(p, want[i], sizeof(p));
 		good &= unseal(&b, p, 5) && !memcmp(p, "hello", 5);
 	}
-	ok("CR-01", good, "a sealed stream is as others make it");
+	ok("CR-01", good,
+	   "AEAD stream matches vectors of another implementation");
 	good = true;
 	for (i = 0; i < 5 + TAG; i++) {
 		b.n = 0;
@@ -141,7 +142,7 @@ static void test_crypto(void)
 	b.n = 1;
 	memcpy(q, want[0], sizeof(q));
 	good &= !unseal(&b, q, 5);
-	ok("CR-05", good, "each changed byte is found, and a wrong place");
+	ok("CR-05", good, "modified bytes and wrong nonces are detected");
 	aead_close(&a);
 	aead_close(&b);
 
@@ -156,7 +157,7 @@ static void test_crypto(void)
 			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh!=", 44) &&
 	       key_set(&bad,
 		       "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", 44);
-	ok("CF-04", good, "only the base64 of 32 bytes is a key");
+	ok("CF-04", good, "only base64 of 32 bytes is accepted as a key");
 }
 
 /* ---- replay window ---- */
@@ -191,7 +192,7 @@ static void test_window(void)
 		if (id >= top)
 			top = id + 1;
 	}
-	ok("US-05", good, "the window does what a list of all would");
+	ok("US-05", good, "the window matches a complete list of packet IDs");
 	w = (struct window){};
 	good = window_fits(&w, 0) && !window_fits(&w, UINT64_MAX);
 	window_add(&w, UINT64_MAX - 1);
@@ -199,7 +200,7 @@ static void test_window(void)
 		!window_fits(&w, UINT64_MAX) &&
 		window_fits(&w, UINT64_MAX - WINDOW) &&
 		!window_fits(&w, UINT64_MAX - WINDOW - 2);
-	ok("US-05", good, "it ends where the numbers do");
+	ok("US-05", good, "window at the maximum packet ID");
 }
 
 /* ---- headers ---- */
@@ -232,8 +233,8 @@ static void test_header(void)
 		padded &= i >= PAD_MAX ? r.rest == 15 + 2 + i :
 					 r.rest > 15 + 2 + i;
 	}
-	ok("TC-02", good, "what is made can be read, 0 to 1000 bytes");
-	ok("TC-02", padded, "padding for what is shorter than 900 only");
+	ok("TC-02", good, "requests can be parsed, 0 to 1000 bytes");
+	ok("TC-02", padded, "padding only below 900 bytes");
 }
 
 /* ---- DNS ---- */
@@ -288,8 +289,9 @@ static void test_dns(void)
 		   dns_found[0].s6_addr[15] == 1 &&
 		   dns_found[1].s6_addr[15] == 2 &&
 		   IN6_IS_ADDR_V4MAPPED(&dns_found[0]),
-	   "behind an alias, between other records");
-	ok("DN-01", addresses(p, n, q, qlen, 1) == 1, "no more than asked");
+	   "after a CNAME, between other records");
+	ok("DN-01", addresses(p, n, q, qlen, 1) == 1,
+	   "limited to the size of the array");
 	/* TTLs: 9 s for the last record, 65544 s for the one before, 65545 s
 	 * for the CNAME
 	 */
@@ -297,24 +299,25 @@ static void test_dns(void)
 	good &= addresses(p, n, q, qlen, 1) == 1 && ttl == 65544;
 	p[n - 10] = 0x7f;
 	good &= addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 9;
-	ok("WH-02", good, "it is good for as long as the shortest time");
+	ok("WH-02", good, "lifetime is the shortest TTL");
 	p[n - 10] = 0x80;
 	ok("WH-02", addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 0,
-	   "a time with the highest bit is none");
+	   "TTL with the highest bit set counts as 0");
 	p[n - 10] = 0;
 	good = true;
 	for (i = 0; i <= n; i++) {
 		/* on the heap, to detect reads out of bounds */
 		exact = malloc(i ? i : 1);
 		if (!exact)
-			die("no memory");
+			die("out of memory");
 		memcpy(exact, p, i);
 		r = addresses(exact, i, q, qlen, DNS_ADDRS);
 		free(exact);
 		good &= r >= last && (i >= qlen - 11 || r == -1);
 		last = r;
 	}
-	ok("DN-06", good, "cut anywhere: what is whole counts");
+	ok("DN-06", good,
+	   "truncated at any position: complete records are used");
 	p[12 + 1] = 'A';
 	good = addresses(p, n, q, qlen, DNS_ADDRS) == 2;
 	p[12 + 1] = 'c';
@@ -322,7 +325,7 @@ static void test_dns(void)
 	p[12 + 1] = 'a';
 	p[3] = 0x83;
 	good &= addresses(p, n, q, qlen, DNS_ADDRS) == 0;
-	ok("DN-06", good, "case, another name, an error");
+	ok("DN-06", good, "case, another name, error response");
 }
 
 /* ---- timers and clocks ---- */
@@ -396,55 +399,58 @@ static void test_start(void)
 	up = 5;
 	record = start(0);
 	ok("RP-06", !taken(real) && !taken(real + 25) && taken(real + 26),
-	   "the machine has just started: none that can be from before");
+	   "shortly after boot: requests that may predate it are rejected");
 	up += 40;
 	real += 40;
 	ok("RP-06", !taken(real - 15) && taken(real - 14),
-	   "nor 40 seconds later");
+	   "40 seconds later as well");
 	up += 60;
 	real += 60;
 	ok("RP-06", !taken(real - 31) && taken(real - 30) && taken(real + 30),
-	   "then any that is in time");
+	   "after that all with a valid timestamp are accepted");
 	ok("RP-15",
 	   *record == (uint64_t)real + 30 && !taken(real + 31) &&
 		   *record == (uint64_t)real + 30,
-	   "the newest time that was taken is kept, no other");
+	   "only the latest accepted timestamp is saved");
 	start(*record);
 	ok("RP-15", !taken(real) && !taken(real + 30),
-	   "started again: none that can have been taken");
+	   "after a restart: requests that may have been accepted are rejected");
 	real++;
-	ok("RP-15", taken(real + 30), "a newer one is");
+	ok("RP-15", taken(real + 30), "a newer one is accepted");
 	real += 60;
-	ok("RP-15", taken(real - 29), "after a minute any that is in time");
+	ok("RP-15", taken(real - 29),
+	   "after a minute all with a valid timestamp are accepted");
 
 	/* no hardware clock: the system starts with a time in the past */
 	real = 1000;
 	start(0);
 	real = 1800000000;
 	ok("RP-13", taken(real) && taken(real - 30),
-	   "the clock is set forward after the start: as if it had been right");
+	   "clock set forward after the start: no effect");
 	start(0);
 	real -= 7200;
-	ok("RP-13", taken(real), "set back, and nothing was taken before");
+	ok("RP-13", taken(real), "clock set back, no requests accepted before");
 	real += 7200;
 	record = start(real - 100);
-	ok("RP-16", taken(real), "in time");
+	ok("RP-16", taken(real), "valid timestamp");
 	real -= 31;
 	ok("RP-16", !taken(real) && !taken(real + 30),
-	   "set back by 31 seconds: none that may have been forgotten");
+	   "clock set back by 31 seconds: requests that may no longer be in the history are rejected");
 	real += 3;
 	ok("RP-16", taken(real + 30) && taken(real + 30),
-	   "newer ones are taken, any number in a second");
+	   "newer ones are accepted, any number per second");
 	real -= 1;
-	ok("RP-16", taken(real + 30), "set back by a second: they still are");
+	ok("RP-16", taken(real + 30),
+	   "clock set back by a second: still accepted");
 	real -= 3600;
 	ok("RP-16", !taken(real) && !taken(real + 30),
-	   "set back by an hour: what was taken an hour ago would be in time");
+	   "clock set back by an hour: requests are rejected, as old ones would be valid again");
 	start(*record);
-	ok("RP-16", !taken(real) && !taken(real + 30), "nor started again");
+	ok("RP-16", !taken(real) && !taken(real + 30),
+	   "after a restart as well");
 	real += 3600 + 61;
 	ok("RP-16", taken(real) && taken(real - 29),
-	   "set right: any that is in time");
+	   "clock corrected: all with a valid timestamp are accepted");
 	up = 0;
 }
 
@@ -462,23 +468,23 @@ static void test_time_reasons(void)
 	   taken(now) && taken(now - 30) && taken(now + 30) &&
 		   refused(now - 31, REFUSAL_BEHIND, 31) &&
 		   refused(now + 31, REFUSAL_AHEAD, 31),
-	   "30 seconds are in time, 31 are not");
+	   "30 seconds are accepted, 31 are not");
 	ok("RP-17",
 	   refused(0, REFUSAL_BEHIND, now) &&
 		   refused(-1, REFUSAL_AHEAD, UINT64_MAX - now),
-	   "the first and the last time there is");
+	   "minimum and maximum timestamp");
 	start(now - 10);
 	ok("RP-17",
 	   refused(now - 10, REFUSAL_BEFORE_HISTORY, 1) &&
 		   refused(now - 30, REFUSAL_BEFORE_HISTORY, 21) &&
 		   taken(now - 9),
-	   "in time, and not newer than what was taken before the start");
+	   "valid timestamp, but not newer than those accepted before the start");
 	start(now + 10);
 	ok("RP-17", refused(now, REFUSAL_BEFORE_HISTORY, 11),
-	   "nor is that of a clock behind the one of another device");
+	   "also if the clock of the device is behind that of another device");
 	start(now - 10);
 	ok("RP-17", refused(now - 40, REFUSAL_BEHIND, 40),
-	   "both: what does not go away by itself is named");
+	   "two reasons: the permanent one is reported");
 	for (i = 0; i < 10000; i++) {
 		time_t last = now + random() % 100 - 50;
 		time_t made = now + random() % 100 - 50;
@@ -486,7 +492,7 @@ static void test_time_reasons(void)
 		start(last);
 		good &= taken(made) == (labs(made - now) <= 30 && made > last);
 	}
-	ok("RP-17", good, "none is taken that a rule of its own would refuse");
+	ok("RP-17", good, "no accepted request violates one of the rules");
 	up = 0;
 }
 
@@ -504,12 +510,12 @@ static void test_refusals(void)
 		for (y.reason = 1; y.reason < x.reason; y.reason++)
 			good &= !!strcmp(refusal_str(x, a), refusal_str(y, b));
 	}
-	ok("RP-18", good, "each reason has words of its own and a level");
+	ok("RP-18", good, "each reason has its own message and level");
 	x = (struct refusal){ REFUSAL_AHEAD, UINT64_MAX };
 	ok("RP-18",
 	   !strcmp(refusal_str(x, a),
 		   "timestamp is ahead of local clock by 18446744073709551615 s"),
-	   "the longest is whole");
+	   "the longest message is not truncated");
 }
 
 /* Compare with a list that never expires entries. */
@@ -526,16 +532,17 @@ static void test_history(void)
 
 	up = began;
 	history_init();
-	ok("RP-24", !history_add(salt).received, "the first one is new");
+	ok("RP-24", !history_add(salt).received, "first salt is new");
 	p = history_add(salt);
-	ok("RP-24", p.received && !p.age_s, "at once again: it is known");
+	ok("RP-24", p.received && !p.age_s, "immediate replay is detected");
 	up += 100000;
 	p = history_add(salt);
-	ok("RP-24", p.received && p.age_s == 100000, "a day later as well");
+	ok("RP-24", p.received && p.age_s == 100000,
+	   "replay after a day as well");
 	salt[PART - 1] = 1;
 	p = history_add(salt);
 	ok("RP-24", !p.received && p.age_s == 100000,
-	   "another one was not there since the start");
+	   "another salt: not seen since the start");
 
 	while (made < SALTS) {
 		/* a quarter of them repeats one of the last 100000 */
@@ -558,9 +565,9 @@ static void test_history(void)
 		up += !(random() % 8);
 	}
 	ok("RP-24", found && again > 10000,
-	   "one that is said to have been there was, and then");
+	   "salts reported as seen were seen, at the reported time");
 	ok("RP-24", missed && lost > 1000,
-	   "one that is said not to have been there for a time was not");
+	   "salts reported as not seen in a period were not");
 	up = 0;
 }
 
@@ -581,23 +588,23 @@ static void test_addresses(void)
 	up += 100;
 	p = history_address(&servers[0], &a);
 	ok("AD-05", !p.received && p.age_s == 100,
-	   "the first one was not there since the start");
+	   "first address: not seen since the start");
 	up += 50;
 	p = history_address(&servers[0], &a);
-	ok("AD-05", p.received && p.age_s == 50, "again: it is known");
+	ok("AD-05", p.received && p.age_s == 50, "same address is known");
 	up += 5;
 	p = history_address(&servers[0], &a);
-	ok("AD-05", p.received && p.age_s == 5, "since the last time");
+	ok("AD-05", p.received && p.age_s == 5, "time since the last use");
 	p = history_address(&servers[1], &a);
 	ok("AD-05", !p.received && p.age_s == 155,
-	   "at another server it is another one");
+	   "counted separately for each server");
 	history_drop_address();
 	up += 3;
 	p = history_address(&servers[1], &a);
 	ok("AD-05", !p.received && p.age_s <= 3,
-	   "one that is not to be remembered is new again, and no more is said");
+	   "an address that is not recorded is new again");
 	p = history_address(&servers[0], &a);
-	ok("AD-05", p.received && p.age_s == 3, "the others stay");
+	ok("AD-05", p.received && p.age_s == 3, "the others are kept");
 
 	up += 10;
 	for (i = 0; i < 200000; i++) {
@@ -624,9 +631,9 @@ static void test_addresses(void)
 		up += !(random() % 8);
 	}
 	ok("AD-05", found && again > 10000,
-	   "one that is said to have been there was, and then");
+	   "salts reported as seen were seen, at the reported time");
 	ok("AD-05", missed && lost > 1000 && dropped > 100,
-	   "one that is said not to have been there for a time was not");
+	   "salts reported as not seen in a period were not");
 
 	for (x = 0; x < 2 * PLACES; x++) {
 		a.s6_addr[14] = 100 + x / 256;
@@ -638,7 +645,7 @@ static void test_addresses(void)
 		a.s6_addr[15] = x;
 		kept &= history_address(&servers[0], &a).received;
 	}
-	ok("AD-05", kept, "the last 256 are always known");
+	ok("AD-05", kept, "the last 256 addresses are always known");
 	up = 0;
 }
 
@@ -672,7 +679,7 @@ static void test_timers(void)
 	ok("LF-07",
 	   nfired == 2 && !fired[0] && fired[1] == 1 &&
 		   loop_now() - start >= 30,
-	   "timers fire in turn, once, not when stopped");
+	   "timers expire in order, once, and not after they are stopped");
 }
 
 static int pipes[2][2], nread, nsettled;
@@ -709,7 +716,7 @@ static void test_settled(void)
 	}
 	loop_once(1000);
 	ok("LF-09", good && nread == 2 && nsettled == 1,
-	   "a timer of no time fires once, after all that has happened");
+	   "a timer of 0 ms expires once, after all pending events");
 	loop_once(20);
 	ok("LF-09", nsettled == 1, "and not again");
 	for (i = 0; i < 2; i++) {
