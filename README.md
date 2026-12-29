@@ -593,7 +593,7 @@ sudo systemctl stop bpfroute
 
 ## 服务的权限
 
-`bpfroute.service` 只留 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，系统调用限制在 `@system-service` 和 `bpf`，文件系统只读。配置里有 `monitor` 或者自带的 Shadowsocks 时，守护进程另外留着让它们换成自己的用户要的 `CAP_SETUID`、`CAP_SETGID`，有 Shadowsocks 时还留着交给它们的 `CAP_NET_BIND_SERVICE`、`CAP_NET_RAW`；用不到的启动后就丢掉。转发 TCP 查询的子进程先放掉从父进程带来的映射（只剩一页计数）和描述符，丢掉全部权限，连上上游之后用 seccomp 把自己限制到读和写；答案里的地址交给守护进程记。
+`bpfroute.service` 只留 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，系统调用限制在 `@system-service` 和 `bpf`，去掉用不到的几组（io_uring 也在里面，它做的事不经过系统调用的过滤），文件系统只读。配置里有 `monitor` 或者自带的 Shadowsocks 时，守护进程另外留着让它们换成自己的用户要的 `CAP_SETUID`、`CAP_SETGID`，有 Shadowsocks 时还留着交给它们的 `CAP_NET_BIND_SERVICE`、`CAP_NET_RAW`；用不到的启动后就丢掉。转发 TCP 查询的子进程先放掉从父进程带来的映射（只剩一页计数）和描述符，丢掉全部权限，连上上游之后用 seccomp 把自己限制到读和写；答案里的地址交给守护进程记。
 
 监测是另一个子进程：只带着事件流和记答案的那条管道，另外以只读方式打开流、记下的地址和计数这几张表；绑好监听端口后换成自己的用户 `bpfroute-monitor`（系统消息总线认的是用户，root 不带任何权限也能让 systemd 以 root 运行任何东西），设 `no_new_privs`，用 Landlock 把文件系统收到只读的 `/run/dbus` 和 GeoIP 数据库所在目录、只能列目录的 `/sys/fs/cgroup`，禁止再绑定或连接任何 TCP、UDP 端口，然后丢掉全部权限。其中任何一步失败它就退出，不会不受限地跑。
 
