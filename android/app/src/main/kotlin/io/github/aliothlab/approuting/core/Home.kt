@@ -4,8 +4,8 @@ package io.github.aliothlab.approuting.core
 import androidx.annotation.StringRes
 import io.github.aliothlab.approuting.R
 
-/** What is still missing before the main switch can be used. */
-enum class Step { MODE, SERVER }
+/** What is still missing before the main switch can be used. It is [LOADING] until the backend has said what there is. */
+enum class Step { MODE, LOADING, SERVER }
 
 enum class Look { ON, OFF, WAIT, OFFLINE, ERROR }
 
@@ -31,6 +31,7 @@ fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, route
 		asked == true -> Home(Look.WAIT, R.string.status_connecting)
 		status?.run == Run.DOWN && (problem == Problem.DOWN || problem == null && step == null) -> status.down()
 		problem != null -> problem.home()
+		step == Step.LOADING -> Home(Look.WAIT, R.string.status_loading)
 		step == Step.SERVER -> Home(Look.OFF, R.string.setup_server_title)
 		asked == false -> off
 		else -> when (status?.run) {

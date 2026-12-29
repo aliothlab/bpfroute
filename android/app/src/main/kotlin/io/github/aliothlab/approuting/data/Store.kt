@@ -104,6 +104,9 @@ class Store(
 	var round by mutableIntStateOf(0)
 		private set
 
+	/** Whether [configured] has been asked for: null means that there is none. */
+	private var known by mutableStateOf(false)
+
 	/** False until the backend has answered for the first time. */
 	private var asks by mutableStateOf(chosen)
 
@@ -113,6 +116,7 @@ class Store(
 	val step
 		get() = when {
 			!chosen -> Step.MODE
+			!known -> Step.LOADING
 			configured == null || status?.key == false -> Step.SERVER
 			else -> null
 		}
@@ -142,6 +146,7 @@ class Store(
 		problem = attempt {
 			show(prepare(backend))
 			configured = backend.server()
+			known = true
 			routes = backend.routes()
 			settings = backend.settings()
 			if (preset) unset()
@@ -169,6 +174,7 @@ class Store(
 			}
 			show(if (old == null) now else next.state())
 			configured = next.server()
+			known = true
 			routes = next.routes()
 			settings = next.settings()
 		}

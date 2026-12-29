@@ -109,6 +109,7 @@ fun HomePage(ui: Ui) {
 			StatusText(home, ::remedy)
 			when (store.step) {
 				Step.MODE -> Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) { ModeRows(ui) {} }
+				Step.LOADING -> {}
 				Step.SERVER -> {
 					AddServer(ui)
 					if (store.problem == null) Cards(ui, Modifier.padding(top = 24.dp))

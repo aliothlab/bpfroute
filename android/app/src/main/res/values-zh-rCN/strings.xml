@@ -6,6 +6,7 @@
 	<string name="status_off">已关闭</string>
 	<string name="status_connecting">正在连接…</string>
 	<string name="status_switching">正在切换…</string>
+	<string name="status_loading">正在加载…</string>
 	<string name="status_installing">正在安装模块…</string>
 	<string name="setup_mode_title">选择运行模式</string>
 	<string name="setup_server_title">添加服务器</string>

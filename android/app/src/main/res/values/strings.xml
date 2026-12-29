@@ -6,6 +6,7 @@
 	<string name="status_off">Off</string>
 	<string name="status_connecting">Connecting…</string>
 	<string name="status_switching">Switching…</string>
+	<string name="status_loading">Loading…</string>
 	<string name="status_installing">Installing module…</string>
 	<string name="setup_mode_title">Choose a mode</string>
 	<string name="setup_server_title">Add a server</string>

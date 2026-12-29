@@ -341,6 +341,7 @@ class CoreTest {
 		val on = Status("", Run.ON)
 		val off = Status("", Run.OFF)
 		assertEquals(Triple(Look.OFF, R.string.setup_mode_title, null), look(null, Step.MODE))
+		assertEquals(Triple(Look.WAIT, R.string.status_loading, null), look(null, Step.LOADING))
 		assertEquals(Triple(Look.OFF, R.string.setup_server_title, null), look(off, Step.SERVER))
 		assertEquals(Triple(Look.OFF, R.string.status_off, null), look(off))
 		val blocked = Routes(apps = mapOf("a@0" to Route.BLOCK))
