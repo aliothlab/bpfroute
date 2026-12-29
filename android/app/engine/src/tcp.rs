@@ -34,6 +34,8 @@ const CHUNK: usize = 32 * 1024;
 /// Packets that are taken in before anything is answered.
 const BATCH: usize = 32;
 const CONNECT: Duration = Duration::from_secs(30);
+/// By then the system has sent its first packet again. RFC 6298 has it wait for a second.
+pub const REPEAT: Duration = Duration::from_secs(3);
 /// The first words of the app go to the server together with the request, if they come soon.
 const FIRST_WORDS: Duration = Duration::from_millis(100);
 /// A request without an answer for so long is a miss.
@@ -49,7 +51,14 @@ impl<T: AsyncRead + AsyncWrite + Send> Stream for T {}
 pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: Bytes) {
 	let tun = entry.tun.clone();
 	let engine = &tun.engine;
-	let uid = engine.owner(true, head.src, head.dst).await;
+	let mut uid = engine.owner(true, head.src, head.dst).await;
+	if uid < 0 {
+		// A socket that was closed at once has no owner any more, and nobody waits for it. One that is there says it again.
+		if !matches!(timeout(REPEAT, entry.queue.recv()).await, Ok(Some(_))) {
+			return;
+		}
+		uid = engine.owner(true, head.src, head.dst).await;
+	}
 	let world = engine.world.borrow().clone();
 	let verdict = world.policy.of(uid);
 	if head.dst.ip() == RESOLVER.ip() {

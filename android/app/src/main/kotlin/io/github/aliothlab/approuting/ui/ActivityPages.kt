@@ -186,6 +186,7 @@ fun AppActivityPage(ui: Ui, uid: Int) {
 			Column(Modifier.fillMaxWidth().padding(8.dp, 8.dp, 8.dp, 18.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
 				if (app != null) AppIcon(app, size = 72.dp)
 				Centered(name(ui, uid), MaterialTheme.typography.headlineMediumEmphasized, MaterialTheme.colorScheme.onSurface, Modifier.semantics { heading() })
+				if (uid == NOBODY) Centered(stringResource(R.string.uid_none_why), MaterialTheme.typography.bodyLarge)
 			}
 		}
 		ui.store.troubles[uid]?.let { item(key = "trouble") { TroubleCard(it) } }
@@ -228,7 +229,10 @@ fun HostActivityPage(ui: Ui, uid: Int, host: String, outcome: Route?, source: So
 			item(key = "route") {
 				val route = stringResource(outcome.way)
 				val rule = last.rule?.takeIf { last.gen == ui.store.rules?.gen }
-				if (rule == null) SegmentedListItem(ListItemDefaults.segmentedShapes(0, 1), colors = rowColors()) { Text(route) }
+				if (rule == null) SegmentedListItem(
+					ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
+					supportingContent = if (uid == NOBODY) ({ Text(stringResource(R.string.uid_none_why)) }) else null,
+				) { Text(route) }
 				else SegmentedListItem(
 					{ ui.open(Page.CurrentRules(rule)) }, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
 					supportingContent = {

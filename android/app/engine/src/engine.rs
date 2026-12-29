@@ -14,8 +14,10 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, watch};
+use tokio::time::sleep;
 
 /// Of the interface. There is no wire below it that would want smaller packets.
 pub const MTU: usize = 9000;
@@ -25,6 +27,8 @@ pub const RESOLVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 1
 const CONNECTIONS: usize = 8192;
 /// Packets that wait for a connection. The window is smaller.
 const QUEUE: usize = 256;
+/// How long to wait before the owner of a socket is asked for again.
+const AGAIN: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(200)];
 
 /// What only the system knows.
 pub trait Host: Send + Sync + 'static {
@@ -139,7 +143,20 @@ impl Engine {
 		self.journal.forget_server();
 	}
 
+	/// The system does not find the owner while it makes the VPN anew, or when it is too busy. So
+	/// it is asked again before the owner counts as unknown.
 	pub async fn owner(&self, tcp: bool, src: SocketAddr, dst: SocketAddr) -> i32 {
+		for wait in AGAIN {
+			let uid = self.ask(tcp, src, dst).await;
+			if uid >= 0 {
+				return uid;
+			}
+			sleep(wait).await;
+		}
+		self.ask(tcp, src, dst).await
+	}
+
+	async fn ask(&self, tcp: bool, src: SocketAddr, dst: SocketAddr) -> i32 {
 		let host = self.host.clone();
 		tokio::task::spawn_blocking(move || host.owner(tcp, src, dst)).await.unwrap_or(-1)
 	}

@@ -250,6 +250,7 @@
 	<string name="uid_removed">Uninstalled app (UID %1$d)</string>
 	<string name="uid_unseen">Unknown app (UID %1$d)</string>
 	<string name="uid_none">Unknown app</string>
+	<string name="uid_none_why">Rejected because Android couldn’t tell which app it’s from</string>
 	<string name="err_start_title">Couldn’t start</string>
 	<string name="err_config_title">Invalid configuration file</string>
 	<string name="err_config_body">Check /data/adb/bpfroute/bpfroute.conf, then try again</string>

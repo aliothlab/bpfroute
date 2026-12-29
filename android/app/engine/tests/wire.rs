@@ -45,15 +45,21 @@ const PROXIED: u16 = 20;
 const DIRECT: u16 = 21;
 const BLOCKED: u16 = 22;
 const PROXIED_TOO: u16 = 23;
+/// The system finds its owner only after a while.
+const LATE: u16 = 28;
 const NOBODY: u16 = 29;
 const POLICY: &str = r#"{"gen":5,"default":["proxy",9],"apps":{"10021":["direct",2],"10022":["reject",1]}}"#;
 
 struct Ports;
 
+/// How often the owner of [`LATE`] is not found yet.
+static NOT_YET: AtomicUsize = AtomicUsize::new(0);
+
 impl Host for Ports {
 	fn owner(&self, _: bool, src: SocketAddr, _: SocketAddr) -> i32 {
 		match src.port() / 1000 {
 			NOBODY => -1,
+			LATE if NOT_YET.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() => -1,
 			n @ 20..=28 => 10000 + n as i32,
 			n => panic!("a port of nobody: {n}"),
 		}
@@ -413,6 +419,10 @@ impl Test {
 		})
 	}
 
+	fn refused(&self) -> Vec<Value> {
+		self.lines().into_iter().filter(|l| l["t"] == "refused").collect()
+	}
+
 	fn ask(&self, app: u16, name: &str) -> Option<Vec<u8>> {
 		let s = udp(app, RESOLVER);
 		let q = query(77, name);
@@ -499,21 +509,60 @@ fn many_at_once(_: &Test) {
 }
 
 fn a_refused_app_knows_at_once(t: &Test) {
-	for app in [BLOCKED, NOBODY] {
-		for &ip in *FAMILIES {
-			let began = Instant::now();
-			assert_eq!(tcp(app, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-			let s = udp(app, at(ip, ECHO));
+	for &ip in *FAMILIES {
+		let began = Instant::now();
+		assert_eq!(tcp(BLOCKED, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		let s = udp(BLOCKED, at(ip, ECHO));
+		s.send(b"x").unwrap();
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		assert!(began.elapsed() < Duration::from_secs(1));
+	}
+	let refused = t.refused();
+	assert_eq!(refused.len(), 2 * FAMILIES.len());
+	assert_eq!((&refused[0]["uid"], &refused[0]["rule"], &refused[0]["gen"]), (&10022.into(), &1.into(), &5.into()));
+}
+
+fn nobody_gets_through(t: &Test) {
+	for &ip in *FAMILIES {
+		assert_eq!(tcp(NOBODY, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		let s = udp(NOBODY, at(ip, ECHO));
+		for _ in 0..2 {
 			s.send(b"x").unwrap();
 			assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-			assert!(began.elapsed() < Duration::from_secs(1));
 		}
 	}
-	let refused: Vec<_> = t.lines().into_iter().filter(|l| l["t"] == "refused").collect();
-	assert_eq!(refused.len(), 4 * FAMILIES.len());
-	assert_eq!((&refused[0]["uid"], &refused[0]["rule"], &refused[0]["gen"]), (&10022.into(), &1.into(), &5.into()));
-	let nobody = &refused[2 * FAMILIES.len()];
-	assert_eq!((&nobody["uid"], &nobody["rule"], &nobody["gen"]), (&(-1).into(), &Value::Null, &Value::Null));
+	let refused = t.refused();
+	assert_eq!(refused.len(), 2 * FAMILIES.len());
+	for r in refused {
+		assert_eq!((&r["uid"], &r["rule"], &r["count"]), (&(-1).into(), &Value::Null, &1.into()));
+	}
+}
+
+fn an_owner_may_be_found_late(t: &Test) {
+	// at once, and when the system sends its first packet again
+	for times in [2, 4] {
+		NOT_YET.store(times, SeqCst);
+		echo(tcp(LATE, at(V4, ECHO)).unwrap(), b"found");
+		assert_eq!(NOT_YET.load(SeqCst), 0);
+		NOT_YET.store(times, SeqCst);
+		let s = udp(LATE, at(V4, ECHO));
+		s.send(b"x").unwrap();
+		if times > 2 {
+			assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+			s.send(b"x").unwrap();
+		}
+		assert_eq!(s.recv(&mut [0; 9]).unwrap(), 1);
+		assert_eq!(NOT_YET.load(SeqCst), 0);
+	}
+	assert_eq!(t.refused().len(), 0);
+}
+
+fn a_socket_that_is_gone_leaves_no_record(t: &Test) {
+	udp(NOBODY, at(V4, ECHO)).send(b"x").unwrap();
+	// closed while it still wants a connection
+	assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, at(V4, ECHO)).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
+	sleep(Duration::from_secs(4));
+	assert_eq!(t.refused().len(), 0);
 }
 
 fn a_closed_port_is_no_connection(t: &Test) {
@@ -864,6 +913,9 @@ fn main() {
 				an_app_that_reads_slowly_gets_everything,
 				many_at_once,
 				a_refused_app_knows_at_once,
+				nobody_gets_through,
+				an_owner_may_be_found_late,
+				a_socket_that_is_gone_leaves_no_record,
 				a_closed_port_is_no_connection,
 				an_app_that_goes_takes_its_connection_along,
 				udp_comes_back,

@@ -7,6 +7,7 @@ use resolver::message;
 use crate::packet::{self, Head};
 use crate::policy::{Route, Verdict};
 use crate::server::{Server, Session};
+use crate::tcp::REPEAT;
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::future::{Future, pending};
@@ -51,8 +52,10 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 	let mut port: Option<Port> = None;
 	let mut old: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(pending());
 	let mut buf = vec![0; DATAGRAM];
+	// until when a socket without an owner can show that it is still there
+	let mut unknown: Option<Instant> = None;
 	loop {
-		let idle = port.as_ref().and_then(|p| p.places.values().map(|p| p.used + IDLE).min());
+		let idle = port.as_ref().map_or(unknown, |p| p.places.values().map(|p| p.used + IDLE).min());
 		tokio::select! {
 			biased;
 			_ = &mut old => return,
@@ -63,6 +66,11 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					let uid = tun.engine.owner(false, src, head.dst).await;
 					let world = tun.engine.world.borrow().clone();
 					let verdict = world.policy.of(uid);
+					if uid < 0 && port.is_none() && unknown.is_none() {
+						tun.refuse(&head, &p);
+						unknown = Some(Instant::now() + REPEAT);
+						continue;
+					}
 					if verdict.route == Route::Reject {
 						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, world.policy.generation);
 						tun.refuse(&head, &p);
@@ -93,7 +101,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 				}
 			}
 			_ = until(idle) => {
-				let port = port.as_mut().expect("there is a time");
+				let Some(port) = port.as_mut() else { return };
 				port.places.retain(|_, p| p.used.elapsed() < IDLE);
 				if port.places.is_empty() {
 					return;

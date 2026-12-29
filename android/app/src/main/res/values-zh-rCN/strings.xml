@@ -239,6 +239,7 @@
 	<string name="uid_removed">已卸载的应用（UID %1$d）</string>
 	<string name="uid_unseen">未知应用（UID %1$d）</string>
 	<string name="uid_none">未知应用</string>
+	<string name="uid_none_why">系统无法确定连接属于哪个应用，因此拒绝</string>
 	<string name="err_start_title">启动失败</string>
 	<string name="err_config_title">配置文件有误</string>
 	<string name="err_config_body">请检查 /data/adb/bpfroute/bpfroute.conf，然后重试</string>

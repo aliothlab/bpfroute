@@ -1348,6 +1348,11 @@ class ScreenTest {
 		screen.shoot("connections-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		gone("直连的应用不经过 VPN，这里没有记录")
+		tap("未知应用")
+		text("系统无法确定连接属于哪个应用，因此拒绝").assertIsDisplayed()
+		screen.shoot("connections-unknown")
+		tap("203.0.113.9")
+		text("系统无法确定连接属于哪个应用，因此拒绝").assertIsDisplayed()
 	}
 
 	/** A phone whose system asks who may see the list of apps. */

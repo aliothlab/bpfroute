@@ -16,9 +16,12 @@ import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.vpn.Plan
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 
 /** The VPN without the system below it. */
 class FakeVpn : Backend {
@@ -86,7 +89,11 @@ class FakeVpn : Backend {
 
 	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0) { null }.lines)
 
-	override fun flows(): Flow<String> = lines.asFlow()
+	/** Goes on, as the engine does. */
+	override fun flows(): Flow<String> = flow {
+		emitAll(lines.asFlow())
+		awaitCancellation()
+	}
 
 	override suspend fun clearFlows() {
 		lines = listOf(FakeModule.HELLO, FakeModule.NOW)
