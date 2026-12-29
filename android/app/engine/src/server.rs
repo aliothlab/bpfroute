@@ -2,8 +2,9 @@
 //! The Shadowsocks 2022 server: how it is reached, and whether it answers.
 
 use crate::journal::Health;
-use crate::lookup::{self, clock};
 use crate::stream::Stream;
+use resolver::lookup::ROOTS;
+use resolver::{Via, look_up};
 use shadowsocks::config::{ServerConfig, ServerType};
 use shadowsocks::context::{Context, SharedContext};
 use shadowsocks::crypto::CipherKind;
@@ -14,18 +15,20 @@ use shadowsocks::relay::udprelay::proxy_socket::ProxySocketError;
 use shadowsocks::ProxySocket;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
 const METHOD: CipherKind = CipherKind::AEAD2022_BLAKE3_AES_256_GCM;
-/// The system gives the first resolver of a network five seconds before it asks the next.
-const RESOLVE: Duration = Duration::from_secs(10);
 /// Seconds for which an address is used without asking again.
 const SHORTEST: u32 = 60;
+/// And for which it is taken that its name still cannot be resolved.
+const AGAIN: u32 = 2;
 /// For each address but the last one.
 const CONNECT: Duration = Duration::from_secs(3);
 const CONNECT_LAST: Duration = Duration::from_secs(10);
@@ -38,25 +41,39 @@ const ANSWER: Duration = Duration::from_millis(5500);
 pub struct Server {
 	host: String,
 	port: u16,
-	/// Who is asked for its address, or None for the resolver of the network.
-	resolver: Option<IpAddr>,
+	/// Who is asked for its address.
+	via: Via,
 	config: ServerConfig,
 	context: SharedContext,
 	known: Mutex<Option<Known>>,
 }
 
-/// What a name stands for in the network with this number, and until when.
+/// What the name stands for in the network with this number.
 struct Known {
 	network: u64,
+	lookup: Arc<OnceCell<Lookup>>,
+	/// The address that has worked while another one did not.
+	works: Option<SocketAddr>,
+}
+
+/// What came of one, and until when that holds.
+struct Lookup {
 	until: u64,
-	addresses: Vec<SocketAddr>,
+	addresses: Result<Vec<SocketAddr>, Health>,
+}
+
+impl Known {
+	/// Whether it holds, or is not there yet: all who want to know wait for the same.
+	fn current(&self, network: u64) -> bool {
+		self.network == network && self.lookup.get().is_none_or(|l| l.until > clock())
+	}
 }
 
 impl Server {
 	/// `key` is that of 2022-blake3-aes-256-gcm, in Base64.
-	pub fn new(host: &str, port: u16, key: &str, resolver: Option<IpAddr>) -> Option<Server> {
+	pub fn new(host: &str, port: u16, key: &str, via: Via) -> Option<Server> {
 		let config = ServerConfig::new((host, port), key, METHOD).ok()?;
-		Some(Server { host: host.into(), port, resolver, config, context: Context::new_shared(ServerType::Local), known: Mutex::default() })
+		Some(Server { host: host.into(), port, via, config, context: Context::new_shared(ServerType::Local), known: Mutex::default() })
 	}
 
 	/// The app itself is outside of the VPN, so this goes to the network that the phone is in.
@@ -64,24 +81,26 @@ impl Server {
 		if let Ok(ip) = self.host.parse::<IpAddr>() {
 			return Ok(vec![(ip, self.port).into()]);
 		}
-		if let Some(k) = &*self.known.lock().unwrap()
-			&& k.network == network
-			&& k.until > clock()
-		{
-			return Ok(k.addresses.clone());
-		}
-		let found = match self.resolver {
-			Some(r) => lookup::look_up(r, &self.host).await.map(|(all, ttl)| (all.into_iter().map(|ip| (ip, self.port).into()).collect(), ttl)),
-			// the system has a cache of its own
-			None => match timeout(RESOLVE, tokio::net::lookup_host((self.host.as_str(), self.port))).await {
-				Ok(Ok(all)) => Some((all.collect::<Vec<_>>(), 0)),
-				_ => None,
-			},
+		let (lookup, works) = {
+			let mut known = self.known.lock().unwrap();
+			let k = match known.take() {
+				Some(k) if k.current(network) => known.insert(k),
+				_ => known.insert(Known { network, lookup: Arc::default(), works: None }),
+			};
+			(k.lookup.clone(), k.works)
 		};
-		let (addresses, ttl) = found.filter(|(all, _)| !all.is_empty()).ok_or(Health::Unresolved)?;
-		let until = clock() + ttl.max(SHORTEST) as u64;
-		*self.known.lock().unwrap() = Some(Known { network, until, addresses: addresses.clone() });
+		let mut addresses = lookup.get_or_init(|| self.look_up()).await.addresses.clone()?;
+		// stable: the others stay in their order
+		addresses.sort_by_key(|a| Some(*a) != works);
 		Ok(addresses)
+	}
+
+	async fn look_up(&self) -> Lookup {
+		let (ttl, addresses) = match look_up(&self.host, &self.via, Path::new(ROOTS)).await {
+			Ok(found) => (found.ttl.max(SHORTEST), Ok(found.addresses.into_iter().map(|ip| (ip, self.port).into()).collect())),
+			Err(fault) => (AGAIN, Err(Health::Unresolved(fault.reason))),
+		};
+		Lookup { until: clock() + ttl as u64, addresses }
 	}
 
 	async fn dial(&self, network: u64) -> Result<TcpStream, Health> {
@@ -93,9 +112,8 @@ impl Server {
 				if i > 0
 					&& let Some(k) = &mut *self.known.lock().unwrap()
 				{
-					// the next one begins with what works
-					k.addresses.retain(|k| k != a);
-					k.addresses.insert(0, *a);
+					// the next one begins with it
+					k.works = Some(*a);
 				}
 				return Ok(s);
 			}
@@ -226,6 +244,14 @@ impl Session {
 	}
 }
 
+/// Seconds, also those in which the phone sleeps.
+pub fn clock() -> u64 {
+	let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+	// SAFETY: it writes to t alone
+	unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+	t.tv_sec as u64
+}
+
 pub fn random() -> u64 {
 	let mut n = [0; 8];
 	// SAFETY: it writes the eight bytes that it is given
@@ -259,7 +285,59 @@ mod tests {
 
 	#[test]
 	fn a_key_of_another_length_is_refused() {
-		assert!(Server::new("203.0.113.1", 443, "c2hvcnQ=", None).is_none());
-		assert!(Server::new("203.0.113.1", 443, &format!("{}=", "A".repeat(43)), None).is_some());
+		assert!(Server::new("203.0.113.1", 443, "c2hvcnQ=", Via::default()).is_none());
+		assert!(Server::new("203.0.113.1", 443, &format!("{}=", "A".repeat(43)), Via::default()).is_some());
+	}
+
+	/// Counts the queries, which it answers when it is told what with.
+	async fn resolver(rcode: u8) -> (String, Arc<AtomicU64>) {
+		let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		let (at, count) = (s.local_addr().unwrap().to_string(), Arc::new(AtomicU64::new(0)));
+		let queries = count.clone();
+		tokio::spawn(async move {
+			let mut m = [0; 512];
+			while let Ok((n, from)) = s.recv_from(&mut m).await {
+				queries.fetch_add(1, Ordering::SeqCst);
+				tokio::time::sleep(Duration::from_millis(50)).await;
+				let mut m = m[..n].to_vec();
+				(m[2], m[3]) = (0x81, 0x80 | rcode);
+				if rcode == 0 && m[n - 3] == 1 {
+					m[7] = 1;
+					m.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 0, 2, 1]);
+				}
+				s.send_to(&m, from).await.unwrap();
+			}
+		});
+		(at, count)
+	}
+
+	async fn all_at_once(server: &Arc<Server>, network: u64) -> Result<Vec<SocketAddr>, Health> {
+		let mut all = tokio::task::JoinSet::new();
+		for _ in 0..50 {
+			let server = server.clone();
+			all.spawn(async move { server.addresses(network).await });
+		}
+		let mut all = all.join_all().await;
+		assert!(all.windows(2).all(|w| w[0] == w[1]));
+		all.pop().unwrap()
+	}
+
+	#[tokio::test]
+	async fn all_connections_wait_for_the_same_lookup() {
+		let key = format!("{}=", "A".repeat(43));
+		let server = |at: &str| Arc::new(Server::new("vpn.example", 443, &key, Via { resolvers: vec![at.parse().unwrap()], bootstrap: None }).unwrap());
+		let (at, queries) = resolver(0).await;
+		let s = server(&at);
+		for (network, sum) in [(1, 2), (1, 2), (2, 4)] {
+			assert_eq!(all_at_once(&s, network).await, Ok(vec!["192.0.2.1:443".parse().unwrap()]));
+			assert_eq!(queries.load(Ordering::SeqCst), sum, "for A and AAAA, once in each network");
+		}
+		let (at, queries) = resolver(2).await;
+		let s = server(&at);
+		for sum in [2, 4] {
+			let reason = all_at_once(&s, 1).await.unwrap_err().reason();
+			assert_eq!((reason.as_deref(), queries.load(Ordering::SeqCst)), (Some("refused"), sum));
+			tokio::time::sleep(Duration::from_secs(AGAIN as u64 + 1)).await;
+		}
 	}
 }

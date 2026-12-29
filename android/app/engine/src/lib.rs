@@ -5,7 +5,6 @@ pub mod bridge;
 pub mod dns;
 pub mod engine;
 pub mod journal;
-pub mod lookup;
 pub mod packet;
 pub mod policy;
 pub mod server;

@@ -7,9 +7,8 @@
 
 use crate::engine::{Engine, RESOLVER};
 use crate::journal::{Health, Protocol};
-use crate::lookup::clock;
 use crate::policy::Route;
-use crate::server::{Server, Session, random};
+use crate::server::{Server, Session, clock, random};
 use resolver::message;
 use std::collections::HashMap;
 use std::io;

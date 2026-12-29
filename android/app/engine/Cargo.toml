@@ -25,6 +25,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# What of it is fast is written in assembly. The rest is for the handshakes of the resolver.
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
+
 [dev-dependencies]
 shadowsocks-service = { version = "1.25", default-features = false, features = ["server", "aead-cipher-2022"] }
 tokio = { version = "1", features = ["process", "io-std"] }

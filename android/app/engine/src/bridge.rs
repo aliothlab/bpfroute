@@ -10,6 +10,7 @@ use jni::objects::{JObject, JString, JValue};
 use jni::refs::Global;
 use jni::sys::{jboolean, jint, jstring};
 use jni::{Env, EnvUnowned, JavaVM, jni_mangle, jni_sig, jni_str};
+use resolver::Via;
 use std::io::Result;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -105,9 +106,9 @@ pub fn set_policy<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>
 
 /// Its words: the host, the port, the key, and who is asked for the address of the host.
 fn server<'l>(env: &Env<'l>, host: &JString<'l>, port: jint, key: &JString<'l>, dns: &JString<'l>) -> jni::errors::Result<Option<Server>> {
-	let resolver = if dns.is_null() { None } else { Some(dns.try_to_string(env)?.parse::<IpAddr>()) };
+	let resolvers = if dns.is_null() { Ok(vec![]) } else { dns.try_to_string(env)?.parse().map(|r| vec![r]) };
 	let (host, key) = (host.try_to_string(env)?, key.try_to_string(env)?);
-	Ok((|| Server::new(&host, port.try_into().ok()?, &key, resolver.transpose().ok()?))())
+	Ok((|| Server::new(&host, port.try_into().ok()?, &key, Via { resolvers: resolvers.ok()?, bootstrap: None }))())
 }
 
 /// Without a host there is none.
@@ -129,7 +130,7 @@ pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port
 		let Some(server) = server(env, &host, port, &key, &dns)? else { return Ok(-1) };
 		Ok(match engine().0.block_on(server.trial(0)) {
 			Ok(ms) => ms.min(i32::MAX as u32) as jint,
-			Err(Health::Unresolved) => -2,
+			Err(Health::Unresolved(_)) => -2,
 			Err(Health::Unreachable) => -3,
 			Err(_) => -4,
 		})

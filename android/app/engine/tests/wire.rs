@@ -9,6 +9,7 @@
 use engine::engine::{Engine, Host, RESOLVER};
 use engine::policy::Policy;
 use engine::server::Server;
+use resolver::Via;
 use serde_json::Value;
 use shadowsocks_service::config::{Config, ConfigType, ServerInstanceConfig};
 use shadowsocks_service::shadowsocks::config::{Mode, ServerConfig};
@@ -384,7 +385,7 @@ struct Test {
 
 impl Test {
 	fn server(&self, port: u16, key: &str) {
-		self.engine.set_server(Server::new("127.0.0.1", port, key, None));
+		self.engine.set_server(Server::new("127.0.0.1", port, key, Via::default()));
 	}
 
 	fn state(&self) -> Value {
@@ -692,15 +693,15 @@ fn a_server_that_is_not_there(t: &Test) {
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	assert_eq!(t.state()["server"], "unreachable");
 	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"this one does not need it");
-	let s = Server::new("no-such-name.invalid", SERVER, KEY, None);
+	let s = Server::new("no-such-name.invalid", SERVER, KEY, Via::default());
 	t.engine.set_server(s);
 	assert!(tcp(PROXIED, at(V4, ECHO)).is_err());
-	assert_eq!(t.state()["server"], "unresolved");
+	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unresolved".into(), &"unresolved".into()));
 	t.engine.set_server(None);
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	t.server(SERVER, KEY);
 	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"back");
-	t.wait_for("it answers", |s| s["server"] == "ok");
+	t.wait_for("it answers", |s| s["server"] == "ok" && s["reason"].is_null());
 }
 
 fn a_server_that_does_not_answer(t: &Test) {
@@ -735,26 +736,26 @@ fn an_app_whose_places_do_not_answer(t: &Test) {
 
 fn the_trial_tells_what_is_wrong(t: &Test) {
 	let trial = |host: &str, port, key| {
-		let s = Server::new(host, port, key, None).unwrap();
-		let trial = t.runtime.spawn(async move { format!("{:?}", s.trial(0).await.map(|_| ())) });
+		let s = Server::new(host, port, key, Via::default()).unwrap();
+		let trial = t.runtime.spawn(async move { s.trial(0).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
-	assert_eq!(trial("127.0.0.1", SERVER, KEY), "Ok(())");
-	assert_eq!(trial("127.0.0.1", SERVER, OTHER_KEY), "Err(Silent)");
-	assert_eq!(trial("127.0.0.1", CLOSED, KEY), "Err(Unreachable)");
-	assert_eq!(trial("no-such-name.invalid", SERVER, KEY), "Err(Unresolved)");
+	assert_eq!(trial("127.0.0.1", SERVER, KEY), Ok(()));
+	assert_eq!(trial("127.0.0.1", SERVER, OTHER_KEY), Err("silent".into()));
+	assert_eq!(trial("127.0.0.1", CLOSED, KEY), Err("unreachable".into()));
+	assert_eq!(trial("no-such-name.invalid", SERVER, KEY), Err("unresolved".into()));
 }
 
 fn the_user_may_choose_who_knows_the_server(t: &Test) {
 	let trial = |resolver: &str, name| {
-		let s = Server::new(name, SERVER, KEY, Some(resolver.parse().unwrap())).unwrap();
-		let trial = t.runtime.spawn(async move { format!("{:?}", s.trial(0).await.map(|_| ())) });
+		let s = Server::new(name, SERVER, KEY, Via { resolvers: vec![resolver.parse().unwrap()], bootstrap: None }).unwrap();
+		let trial = t.runtime.spawn(async move { s.trial(0).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
-	assert_eq!(trial("203.0.113.10", "vpn.example.com"), "Ok(())");
-	assert_eq!(trial("203.0.113.10", "big.vpn.example.com"), "Ok(())", "by TCP");
+	assert_eq!(trial("203.0.113.10", "vpn.example.com"), Ok(()));
+	assert_eq!(trial("203.0.113.10", "big.vpn.example.com"), Ok(()), "by TCP");
 	let began = Instant::now();
-	assert_eq!(trial("203.0.113.11", "vpn.example.com"), "Err(Unresolved)", "and nobody else is asked");
+	assert_eq!(trial("203.0.113.11", "vpn.example.com"), Err("unreachable".into()), "and nobody else is asked");
 	assert!(began.elapsed() < Duration::from_secs(6));
 }
 

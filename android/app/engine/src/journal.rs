@@ -3,6 +3,7 @@
 //! trouble. The lines are those of `app flows` and `app state` in android/interface.md.
 
 use crate::policy::Verdict;
+use resolver::Reason;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -28,18 +29,26 @@ pub enum Protocol {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
 	Ok,
-	Unresolved,
+	Unresolved(Reason),
 	Unreachable,
 	Silent,
 }
 
 impl Health {
-	fn word(self) -> &'static str {
+	pub fn word(self) -> &'static str {
 		match self {
 			Health::Ok => "ok",
-			Health::Unresolved => "unresolved",
+			Health::Unresolved(_) => "unresolved",
 			Health::Unreachable => "unreachable",
 			Health::Silent => "silent",
+		}
+	}
+
+	/// Which step of finding the server has failed.
+	pub fn reason(self) -> Option<String> {
+		match self {
+			Health::Unresolved(reason) => Some(reason.to_string()),
+			_ => None,
 		}
 	}
 }
@@ -274,7 +283,7 @@ impl Journal {
 	/// The server can be reached again, which does not say that it answers.
 	pub fn reached(&self) {
 		let mut i = self.lock();
-		if matches!(i.health, Some(Health::Unreachable | Health::Unresolved)) {
+		if matches!(i.health, Some(Health::Unreachable | Health::Unresolved(_))) {
 			i.health = None;
 			drop(i);
 			self.told();
@@ -295,7 +304,7 @@ impl Journal {
 		self.told();
 	}
 
-	/// `{"server":"ok","troubles":[…]}`
+	/// `{"server":"ok","reason":null,"troubles":[…]}`
 	pub fn state(&self) -> String {
 		let i = self.lock();
 		// while the server itself may be the reason, it is not held against the apps
@@ -304,6 +313,7 @@ impl Journal {
 		troubles.sort_by_key(|(uid, _)| **uid);
 		json!({
 			"server": i.health.map(Health::word),
+			"reason": i.health.and_then(Health::reason),
 			"troubles": troubles.iter().map(|(uid, m)| json!({"uid": uid, "since": m.since, "count": m.count, "name": m.name.as_deref()})).collect::<Vec<_>>(),
 		})
 		.to_string()
@@ -492,7 +502,7 @@ mod tests {
 		assert!(!j.missed(1, at(2).ip()), "not again within a minute");
 		j.missed(1, at(3).ip());
 		j.failed(Health::Silent);
-		assert_eq!(state(&j), json!({"server": "silent", "troubles": []}));
+		assert_eq!(state(&j), json!({"server": "silent", "reason": null, "troubles": []}));
 		j.answered(None);
 		assert_eq!(state(&j)["server"], "ok");
 		assert_eq!(state(&j)["troubles"][0]["count"], 3, "it was not the server");
