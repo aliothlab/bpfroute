@@ -350,6 +350,8 @@ android/deps.sh NDK aarch64 SOURCES DEPS
 make -C android NDK=… DEPS=… module
 ```
 
+`make -C android NDK=… DEPS=… check-style` 对这个目录里的 C 文件做和 `src/` 一样的检查：`checkpatch.pl --strict`、sparse、gcc 和 clang 的 `W=1`、`W=2` 告警、clang-tidy、函数长度和排版。需要的软件和根目录的 `make check-style` 相同，例外在 `android/test/style/exceptions` 里。
+
 得到 `android/out/aarch64/module.zip`，编译 App 时放进它的安装包。模块的版本和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
 
 App 要 JDK 21、Gradle 9.9.4、Android SDK 37.2 和 Rust，见 [app/README.md](app/README.md)，`ANDROID_HOME` 是 SDK 的目录：

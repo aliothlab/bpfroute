@@ -101,6 +101,12 @@ compile_commands.json: $(OUT)/bpfroute.skel.h
 	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
 	rm $@.[123]
 
+# What ../test/style/check.py has for src/, KERNEL as there. The options are those for
+# x86_64, which gcc and sparse of the PC know.
+check-style:
+	$(MAKE) ARCH=x86_64 compile_commands.json
+	test/style.py $(KERNEL)
+
 # what app/ has in it and gives to KernelSU
 module: all
 	rm -rf $(OUT)/module
