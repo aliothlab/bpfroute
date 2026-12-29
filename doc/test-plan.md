@@ -159,7 +159,7 @@
 | DOM-08 | 同一个地址：两个 MAC、一个全零的 MAC；本机自己、同程序的别的进程、同单元的别的程序、别的单元的同名程序，各有不同的记录；清空之后 | 每台 LAN 主机只按自己的那份；本机先按自己的，再按同程序最近一次的，别的一概不看；清空之后都没有 | R3 W13 |
 | HASH-01 | 同一条流不停地被删掉、又被同样的内容加回来，旁边不停地有别的流来去；同时有几个线程查它、直接用指针读它，还把它标成已结束，十秒 | 查到的始终是这条流的内容，从头到尾没有变成别的流；没有一条别的流被标成已结束。输出里写明读了多少次、多少次正好撞上它不在 | R2；`kernel/bpf/hashtab.c:rhtab_delete_elem`、`kernel/bpf/memalloc.c:bpf_mem_cache_free_rcu` |
 | HASH-02 | 守护进程的写法：一个键始终都在、不停地改，旁边不停地有键加进来、删掉，同时有三个线程在读，八秒 | 每次都查得到，每次都是完整的一份，而且是这个键的 | R2 R3；`kernel/bpf/hashtab.c:rhtab_map_update_existing` |
-| HASH-03 | 四个线程各往一张表里加它的四分之一、再查一遍、再删掉，反复十几秒：表从空到满，再到空，桶跟着增减 | 加进去的每一条都查得到、是自己的，删掉的都没有了；没有一次不收；空表占的内存和一开始一样 | W6；`kernel/bpf/hashtab.c:rhtab_map_update_elem`、`kernel/bpf/hashtab.c:rhtab_map_mem_usage` |
+| HASH-03 | 四个线程各往一张表里加它的四分之一、再查一遍、再删掉，反复十几秒：表从空到满，再到空，桶跟着增减 | 加进去的每一条都查得到、是自己的，删掉的都没有了；不收的不到百分之一：每个 CPU 备着的几十条用完了，要等内核补上，实时内核交给一个线程去补，那里只写出有多少；空表占的内存和一开始一样 | W6；`kernel/bpf/hashtab.c:rhtab_map_update_elem`、`kernel/bpf/memalloc.c:unit_alloc`、`kernel/bpf/memalloc.c:irq_work_raise`、`kernel/bpf/hashtab.c:rhtab_map_mem_usage` |
 | HASH-04 | 表满了：LAN 主机、本机、查询、首片各来一条新的，和已经有记录的 | 新的都不放行，各计一次 `insert_failed`；已经有的照走；守护进程被叫醒，说的是表满了，不是每个包都叫 | R7 W7 |
 | WAKE-01 | 叫醒守护进程的环满了（它停着不读），这时又有一张表满了 | 环收不下的只是一次叫醒，前面的还在；要它做什么记在一个字里，一位也不丢，它醒来照做 | R7；`kernel/bpf/ringbuf.c:__bpf_ringbuf_reserve` |
 | EXP-01 | 对每一种表：把看到的 `state` 交给 `expire`；在看到之后这条记录又有用了；又问一次已经删掉的；一次问 256 条，其中一半后来又有用 | 没变的删掉；其余的一条不动 | R2 |
