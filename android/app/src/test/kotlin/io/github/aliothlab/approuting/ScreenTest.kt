@@ -735,7 +735,7 @@ class ScreenTest {
 		text("系统进程").assertIsDisplayed()
 		screen.shoot("activity")
 		tap("GitHub")
-		text("2 个连接 · 9 分钟前").assertIsDisplayed()
+		text("代理 · 2 个连接 · 9 分钟前").assertIsDisplayed()
 		screen.shoot("activity-app")
 		tap("api.github.com")
 		text("203.0.113.3:443").assertIsDisplayed()
@@ -749,10 +749,27 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `each record keeps the outbound it had`() {
+		activity()
+		list().performScrollToKey(10_100)
+		text("直连、代理 · 7 分钟前").assertIsDisplayed()
+		screen.onNode(hasText("微信") and hasText("直连、代理", substring = true)).performClick()
+		screen.waitForIdle()
+		text("直连 · 1 个连接 · 7 分钟前").assertIsDisplayed()
+		text("代理 · 1 个连接 · 9 分钟前").assertIsDisplayed()
+		screen.shoot("activity-changed")
+		tap("代理 · 1 个连接 · 9 分钟前")
+		text("代理").assertIsDisplayed()
+		text("203.0.113.1:443").assertIsDisplayed()
+		gone("203.0.113.13:443")
+		screen.shoot("activity-changed-host")
+	}
+
+	@Test
 	fun `what one app does for another is told on both pages`() {
 		activity()
 		list().performScrollToKey(10_111)
-		text("由“下载管理器”发起 · 8 分钟前").assertIsDisplayed()
+		text("代理 · 由“下载管理器”发起 · 8 分钟前").assertIsDisplayed()
 		list().performScrollToKey(10_130)
 		tap("下载管理器")
 		for (whose in listOf("为“Telegram”发起", "为“YouTube”发起")) text(whose).assertIsDisplayed()
@@ -768,7 +785,7 @@ class ScreenTest {
 		list().performScrollToKey(10_111)
 		tap("YouTube")
 		text("由“下载管理器”发起").assertIsDisplayed()
-		text("1 个连接 · 8 分钟前").assertIsDisplayed()
+		text("代理 · 1 个连接 · 8 分钟前").assertIsDisplayed()
 		screen.shoot("activity-by")
 	}
 

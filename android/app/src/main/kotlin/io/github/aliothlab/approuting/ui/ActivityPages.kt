@@ -110,17 +110,16 @@ private fun name(ui: Ui, uid: Int, source: Source) = when {
 	else -> null
 }
 
-/** What became of a connection, whatever the route of the app is now. */
-private val Connection.way get() = route.takeIf { refused == 0 }?.label ?: R.string.conn_rejected
+private val Route?.way get() = this?.label ?: R.string.conn_rejected
 
 @Composable
 fun ActivityPage(ui: Ui) {
 	val users = users(ui)
-	val kinds = listOf(Route.PROXY.label, Route.DIRECT.label, R.string.conn_rejected).filter { kind -> users.any { user -> user.connections.any { it.way == kind } } }
+	val kinds = listOf(Route.PROXY.label, Route.DIRECT.label, R.string.conn_rejected).filter { kind -> users.any { user -> user.connections.any { it.outcome.way == kind } } }
 	var chosen by rememberSaveable { mutableStateOf<Int?>(null) }
 	val filter = chosen.takeIf { it in kinds && kinds.size > 1 }
 	val shown = if (filter == null) users else users.mapNotNull { user ->
-		user.copy(connections = user.connections.filter { it.way == filter }).takeIf { it.connections.isNotEmpty() }
+		user.copy(connections = user.connections.filter { it.outcome.way == filter }).takeIf { it.connections.isNotEmpty() }
 	}
 	val now = now()
 	ListPage(
@@ -149,13 +148,14 @@ fun ActivityPage(ui: Ui) {
 				{ ui.open(Page.AppActivity(user.uid)) }, ListItemDefaults.segmentedShapes(i, shown.size), Modifier.animateItem(), colors = rowColors(),
 				leadingContent = user.app?.let { { AppIcon(it) } },
 				supportingContent = {
-					val others = user.connections.mapTo(HashSet()) { source(ui, user.uid, it).by }
-					val what = when {
-						null in others -> stringResource(user.connections.first { source(ui, user.uid, it).by == null }.way)
-						others.size == 1 -> stringResource(R.string.by_app, name(ui, others.first()!!))
+					val all = remember(user, ui.store.apps) { user.connections.groupBy { source(ui, user.uid, it).by } }
+					val by = when {
+						null in all -> null
+						all.size == 1 -> stringResource(R.string.by_app, name(ui, all.keys.first()!!))
 						else -> stringResource(R.string.by_others)
 					}
-					Text(stringResource(R.string.joined, what, ago(user.connections.first().last, now)))
+					val ways = (all[null] ?: user.connections).map { it.outcome.way }.distinct().map { stringResource(it) }.joinToString(stringResource(R.string.list_sep))
+					Text(joined(ways, by, ago(user.connections.first().last, now)))
 				},
 			) { Text(name(ui, user.uid)) }
 		}
@@ -199,10 +199,10 @@ fun AppActivityPage(ui: Ui, uid: Int) {
 			item(key = "$source") {
 				GroupLabel(name ?: stringResource(if (processes) R.string.process_unknown else R.string.activity_recent), Modifier.animateItem())
 			}
-			itemsIndexed(hosts, { _, host -> "$source ${host.name}" }) { i, host ->
+			itemsIndexed(hosts, { _, host -> "$source ${host.outcome} ${host.name}" }) { i, host ->
 				SegmentedListItem(
-					{ ui.open(Page.HostActivity(uid, host.name, source)) }, ListItemDefaults.segmentedShapes(i, hosts.size), Modifier.animateItem(), colors = rowColors(),
-					supportingContent = { Text(joined(DNS.takeIf { host.dns }, count(host.connections), ago(host.last, now))) },
+					{ ui.open(Page.HostActivity(uid, host.name, host.outcome, source)) }, ListItemDefaults.segmentedShapes(i, hosts.size), Modifier.animateItem(), colors = rowColors(),
+					supportingContent = { Text(joined(stringResource(host.outcome.way).takeIf { host.outcome != null }, DNS.takeIf { host.dns }, count(host.connections), ago(host.last, now))) },
 				) { Text(host.name) }
 			}
 		}
@@ -211,9 +211,9 @@ fun AppActivityPage(ui: Ui, uid: Int) {
 }
 
 @Composable
-fun HostActivityPage(ui: Ui, uid: Int, host: String, source: Source) {
+fun HostActivityPage(ui: Ui, uid: Int, host: String, outcome: Route?, source: Source) {
 	val clipboard = LocalClipboard.current
-	val all = connections(ui, uid).filter { it.host == host && source(ui, uid, it) == source }
+	val all = connections(ui, uid).filter { it.host == host && it.outcome == outcome && source(ui, uid, it) == source }
 	val last = all.firstOrNull()
 	LaunchedEffect(last?.gen) { if (last?.gen != null && last.gen != ui.store.rules?.gen) ui.store.loadRules() }
 	ListPage(
@@ -224,12 +224,15 @@ fun HostActivityPage(ui: Ui, uid: Int, host: String, source: Source) {
 	) {
 		if (last != null) {
 			item(key = "route") {
-				val route = stringResource(last.route?.label ?: R.string.conn_rejected)
+				val route = stringResource(outcome.way)
 				val rule = last.rule?.takeIf { last.gen == ui.store.rules?.gen }
 				if (rule == null) SegmentedListItem(ListItemDefaults.segmentedShapes(0, 1), colors = rowColors()) { Text(route) }
 				else SegmentedListItem(
 					{ ui.open(Page.CurrentRules(rule)) }, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
-					supportingContent = { Text(stringResource(R.string.rule_n, rule)) },
+					supportingContent = {
+						// The rule of one that was refused while there was no proxy names the proxy.
+						Text(joined(last.route.takeIf { it != outcome }?.let { stringResource(it.label) }, stringResource(R.string.rule_n, rule)))
+					},
 				) { Text(route) }
 			}
 			item(key = "count") {

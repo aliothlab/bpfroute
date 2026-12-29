@@ -72,7 +72,7 @@ class LayoutTest {
 		screen.onNode(hasText("BPF")).performScrollTo().performClickAndWait()
 		look("$kind-home")
 		val pages = listOf(
-			Page.Apps, Page.CurrentRules(2), Page.Activity, Page.AppActivity(10_130), Page.HostActivity(10_109, "api.github.com", Source()), Page.ServerForm(), Page.Settings, Page.Licenses, Page.License("tokio"),
+			Page.Apps, Page.CurrentRules(2), Page.Activity, Page.AppActivity(10_130), Page.HostActivity(10_109, "api.github.com", Route.PROXY, Source()), Page.ServerForm(), Page.Settings, Page.Licenses, Page.License("tokio"),
 		)
 		for (page in pages) {
 			screen.runOnIdle { ui.open(page) }

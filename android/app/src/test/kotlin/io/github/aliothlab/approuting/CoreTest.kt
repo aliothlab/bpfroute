@@ -171,7 +171,14 @@ class CoreTest {
 		assertEquals(listOf(Route.DIRECT, Route.DIRECT, Route.PROXY), all.map { it.route })
 		assertEquals(listOf(true, false, true), all.map { it.open })
 		assertEquals("[2001:db8::1]:443", all[0].endpoint)
-		assertEquals(listOf("a.example" to 2, "2001:db8::1" to 1), all.hosts().map { it.name to it.connections.size })
+		assertEquals(listOf("a.example" to Route.DIRECT, "2001:db8::1" to Route.DIRECT, "a.example" to Route.PROXY), all.hosts().map { it.name to it.outcome })
+	}
+
+	@Test
+	fun `a host is shown once for each outcome`() {
+		val f = flows(begin(1, "a.example"), begin(2, "a.example"), begin(3, "a.example", 0), refused(4, 100, 100, 1, out = 1), refused(5, 100, 100, 7))
+		val hosts = f.all().hosts().associate { (it.name to it.outcome) to it.connections.size }
+		assertEquals(mapOf(("a.example" to Route.PROXY) to 2, ("a.example" to Route.DIRECT) to 1, ("192.0.2.1" to null) to 2), hosts)
 	}
 
 	private fun refused(id: Int, first: Int, last: Int, count: Int, out: Int = 2) =

@@ -27,12 +27,14 @@ data class Connection(
 ) {
 	/** The name that was looked up, or else the address. */
 	val host get() = name ?: address
+	/** What became of it, whatever the route of the app is now: null when it was rejected. */
+	val outcome get() = route.takeIf { refused == 0 }
 	val dns get() = port == 53
 	val endpoint get() = if (':' in address) "[$address]:$port" else "$address:$port"
 }
 
-/** What shares a host, newest first. */
-data class Host(val name: String, val connections: List<Connection>) {
+/** What shares a host and an outcome, newest first. */
+data class Host(val name: String, val outcome: Route?, val connections: List<Connection>) {
 	val last get() = connections.first().last
 	val dns get() = connections.all { it.dns }
 }
@@ -99,4 +101,4 @@ class Flows {
 	}
 }
 
-fun List<Connection>.hosts() = groupBy(Connection::host).map { (name, all) -> Host(name, all) }
+fun List<Connection>.hosts() = groupBy { it.host to it.outcome }.map { (key, all) -> Host(key.first, key.second, all) }

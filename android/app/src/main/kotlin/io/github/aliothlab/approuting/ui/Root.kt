@@ -71,7 +71,7 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 					Page.Apps -> AppsPage(ui)
 					Page.Activity -> ActivityPage(ui)
 					is Page.AppActivity -> AppActivityPage(ui, page.uid)
-					is Page.HostActivity -> HostActivityPage(ui, page.uid, page.host, page.source)
+					is Page.HostActivity -> HostActivityPage(ui, page.uid, page.host, page.outcome, page.source)
 					is Page.CurrentRules -> RulesPage(ui, page.hit)
 					is Page.ServerForm -> ServerPage(ui, page.paste)
 					Page.Settings -> SettingsPage(ui)

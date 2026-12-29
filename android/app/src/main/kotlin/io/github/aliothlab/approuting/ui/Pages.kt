@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import io.github.aliothlab.approuting.core.Route
 import java.io.Serializable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
@@ -33,7 +34,7 @@ sealed interface Page : Serializable {
 	data object Activity : Page
 	data class AppActivity(val uid: Int) : Page
 	/** [source] tells apart the connections to [host] that the page of the app shows separately. */
-	data class HostActivity(val uid: Int, val host: String, val source: Source) : Page
+	data class HostActivity(val uid: Int, val host: String, val outcome: Route?, val source: Source) : Page
 	/** [hit] is the rule to point out. */
 	data class CurrentRules(val hit: Int? = null) : Page
 	data class ServerForm(val paste: Boolean = false) : Page

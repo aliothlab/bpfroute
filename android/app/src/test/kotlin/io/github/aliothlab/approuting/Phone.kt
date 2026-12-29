@@ -66,7 +66,7 @@ class TestApp : App() {
 		fun refused(id: Int, uid: Int, host: String?, port: Int, count: Int) =
 			"""{"t":"refused","id":$id,"ts":${start + 40},"last":${start + if (count > 1) 170 else 40},"count":$count,"proto":"udp","dst":"192.168.1.1","dport":$port,"uid":$uid,"for_uid":null,"process":null,"out":2,"rule":1,"gen":7,"name":${host?.let { "\"$it\"" }}}"""
 		module.flows = listOf(
-			FakeModule.HELLO, begin(1, 10_100, "szminorshort.weixin.qq.com", 0), begin(2, 10_109, "api.github.com", 1), begin(3, 10_109, "api.github.com", 1),
+			FakeModule.HELLO, begin(1, 10_100, "szminorshort.weixin.qq.com", 1), begin(13, 10_100, "szminorshort.weixin.qq.com", 0), begin(2, 10_109, "api.github.com", 1), begin(3, 10_109, "api.github.com", 1),
 			"""{"t":"end","id":2,"ts":null}""", refused(4, 10_106, "api.weibo.cn", 443, 1), refused(12, 10_106, null, 53, 3_766), begin(5, 0, "time.android.com", 0, process = "netd"),
 			begin(6, 10_130, "play.googleapis.com", 1, 10_110), begin(7, 10_999, null, 1),
 			begin(8, 10_130, "play.googleapis.com", 1, 10_111), begin(9, 10_207, "ims.example.net", 0, process = "com.qti.phone:remote"),
