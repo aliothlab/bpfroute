@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Programs of the kernel's go through all sockets here, one after the other.
+/* Programs in the kernel go through all sockets here, one after the other.
  * Which connection stays and which one ends they decide by the same rules as
- * anything else: see settle() in bpf/android.bpf.c.
+ * anything else: see settle() in bpf/android.bpf.c. What ends is ended from
+ * here.
  */
 #define pr_fmt(...) "connections: " __VA_ARGS__
 #include <errno.h>
@@ -9,11 +10,15 @@
 #include <string.h>
 #include <unistd.h>
 #include <netinet/in.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/sock_diag.h>
 #include <bpf/bpf.h>
 #include "conf.h"
 #include "connections.h"
 #include "entry.h"
 #include "map.h"
+#include "nl.h"
 #include "troubles.h"
 #include "bpf/android.h"
 #include "lib/log.h"
@@ -28,7 +33,8 @@ static struct timer next;
 static unsigned int tries;
 static bool started;
 
-/* Reading is what makes the program run. each: gets what it says, if anything.
+/* Reading is what makes the program run. each: gets what it says, if anything,
+ * be it cookies or requests: there is room for so many whole ones of either.
  */
 static bool go_through_all(int prog,
 			   void (*each)(void *ctx, const void *said, size_t n),
@@ -37,7 +43,7 @@ static bool go_through_all(int prog,
 	int link = bpf_link_create(prog, 0, BPF_TRACE_ITER, NULL);
 	int iter = link < 0 ? -1 : bpf_iter_create(link);
 	bool ok = iter >= 0;
-	__u64 said[512];
+	__u64 said[64 * sizeof(struct inet_diag_req_v2) / sizeof(__u64)];
 	ssize_t n;
 
 	while (ok && (n = read(iter, said, sizeof(said)))) {
@@ -57,12 +63,64 @@ static bool go_through(int prog)
 	return go_through_all(prog, NULL, NULL);
 }
 
+struct doomed {
+	struct inet_diag_req_v2 *list;
+	size_t n;
+};
+
+static void to_end(void *ctx, const void *said, size_t n)
+{
+	const struct inet_diag_req_v2 *one = said;
+	struct doomed *doomed = ctx;
+
+	for (; n >= sizeof(*one); n -= sizeof(*one)) {
+		if (!(doomed->n & (doomed->n - 1))) {
+			doomed->list = reallocarray(
+				doomed->list, doomed->n ? 2 * doomed->n : 1,
+				sizeof(*doomed->list));
+			if (!doomed->list)
+				die("out of memory");
+		}
+		doomed->list[doomed->n++] = *one++;
+	}
+}
+
+/* Those that the program says end, once it has gone through all: one that is
+ * gone moves the others, and the kernel would skip some.
+ */
+static bool end_by(int prog)
+{
+	struct doomed doomed = {};
+	bool ok = go_through_all(prog, to_end, &doomed);
+	int err = errno, failed;
+	struct {
+		struct nlmsghdr h;
+		struct inet_diag_req_v2 r;
+	} req = {
+		.h = { .nlmsg_len = sizeof(req), .nlmsg_type = SOCK_DESTROY },
+	};
+	size_t i;
+
+	for (i = 0; i < doomed.n; i++) {
+		req.r = doomed.list[i];
+		failed = nl_request(NETLINK_SOCK_DIAG, &req.h);
+		/* it may have ended by itself */
+		if (failed && failed != ENOENT) {
+			ok = false;
+			err = failed;
+		}
+	}
+	free(doomed.list);
+	errno = err;
+	return ok;
+}
+
 void connections_settle(void)
 {
 	if (!started)
 		return;
 	memset(skel->bss->listening, 0, sizeof(skel->bss->listening));
-	if (!go_through(bpf_program__fd(skel->progs.settle)))
+	if (!end_by(bpf_program__fd(skel->progs.settle)))
 		pr_warn("failed to end the ones from before: %s",
 			strerror(errno));
 	skel->bss->settled = 1;
@@ -120,7 +178,7 @@ void connections_apps_changed(const struct changed_app *apps, size_t n)
 				    CHANGED_ONE(apps[i].uid);
 		map_set(skel->maps.changed, &key, &yes);
 	}
-	if (!go_through(bpf_program__fd(skel->progs.settle_apps)))
+	if (!end_by(bpf_program__fd(skel->progs.settle_apps)))
 		pr_warn("failed to end those of apps that changed: %s",
 			strerror(errno));
 	for (i = 0; i < n; i++) {
@@ -177,30 +235,30 @@ void connections_client(void)
 	timer_set(&looks, &next);
 }
 
-static bool go_through_pinned(const char *path,
+static void go_through_pinned(const char *path,
 			      void (*each)(void *ctx, const void *said,
 					   size_t n),
 			      void *ctx)
 {
 	int prog = bpf_obj_get(path);
-	bool ok;
-	int err;
 
 	if (prog < 0)
-		return false;
-	ok = go_through_all(prog, each, ctx);
-	err = errno;
+		return;
+	go_through_all(prog, each, ctx);
 	close(prog);
-	errno = err;
-	return ok;
 }
 
 void connections_end_proxied(void)
 {
-	if (!go_through_pinned(PIN_DIR "/end_proxied", NULL, NULL) &&
-	    errno != ENOENT)
+	int prog = bpf_obj_get(PIN_DIR "/end_proxied");
+
+	if (prog < 0 && errno == ENOENT)
+		return;
+	if (prog < 0 || !end_by(prog))
 		pr_warn("failed to end those through a proxy: %s",
 			strerror(errno));
+	if (prog >= 0)
+		close(prog);
 }
 
 void connections_ask_servers(void)

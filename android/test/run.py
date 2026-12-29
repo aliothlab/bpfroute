@@ -190,12 +190,30 @@ def started_later():
     only_for_system(OTHER)
     call = Held(RADIO, WEB[4], name=OTHER, permission=SYSTEM)
     ok("S4", "before, all are direct", all(h.alive() for h in (old, stays, system, network, call)))
+    # more than the kernel tells of at once
+    many = [socket.socket(AF[f]) for f in (4, 6) for _ in range(350)]
+    for s in many:
+        os.fchown(s.fileno(), PROXIED, -1)
+        s.connect((WEB[4 if s.family == AF[4] else 6], 443))
+    state = lambda s: s.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0]
+    ok("S4", "and so are many of one app", all(state(s) == 1 for s in many))
     start()
+    left_open = sum(state(s) != 7 for s in many)
+    ok("S4", "all of the many end", not left_open, left_open)
+    for s in many:
+        s.close()
     ok("S4", "what is not to be direct ends", not old.alive() and not system.alive())
     ok("S4", "what is stays", stays.alive() and network.alive() and call.alive(), (stays.alive(), network.alive(), call.alive()))
     only_for_system(OTHER, False)
     link_down(OTHER)
     ok("S4", "it connects again, by the proxy", usable())
+
+
+@case("S12")
+def only_stable():
+    """A kfunc is in a section of its own of the BTF: bpf_object__collect_externs() of libbpf.c."""
+    with open("/test/bpf.o", "rb") as f:
+        ok("S12", "the programs call no kfunc", b".ksyms" not in f.read())
 
 
 @case("S6")

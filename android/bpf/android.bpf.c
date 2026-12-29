@@ -10,6 +10,7 @@
  * it goes nowhere.
  */
 #include "older.h"
+#include <linux/inet_diag.h>
 #include <bpf/bpf_core_read.h>
 #include "android.h"
 #include "../../src/bpf/flow.h"
@@ -134,8 +135,6 @@ struct {
 	__type(key, __u64);
 	__type(value, struct tag);
 } tags SEC(".maps");
-
-extern int bpf_sock_destroy(struct sock_common *sock) __ksym;
 
 /* ---- who, and where to ---- */
 
@@ -1156,12 +1155,72 @@ static __always_inline __u32 for_whom_sock(struct sock_common *skc, __u32 uid)
 	return for_whom(there->skc_cookie.counter, uid);
 }
 
+#pragma clang attribute push(__attribute__((preserve_access_index)), \
+			     apply_to = record)
+struct seq_file;
+struct bpf_iter_meta___seq {
+	struct seq_file *seq;
+};
+
+struct bpf_iter__tcp___seq {
+	struct bpf_iter_meta___seq *meta;
+	struct sock_common *sk_common;
+	__u32 uid;
+};
+
+struct sock_common___this_end {
+	__be32 skc_rcv_saddr;
+	__u16 skc_num;
+	int skc_bound_dev_if;
+	struct in6_addr skc_v6_rcv_saddr;
+};
+
+#pragma clang attribute pop
+
+/* A program can end a socket by a kfunc alone, and those may change with any
+ * kernel. So it says what the daemon is to ask for: the kernel compares the
+ * cookie, and no other socket ends. What does not fit any more is seen again.
+ */
+static __always_inline void end(struct bpf_iter__tcp___seq *ctx,
+				struct tcp_sock *sk)
+{
+	struct sock_common *skc = (void *)sk;
+	struct sock_common___this_end *here = (void *)skc;
+	struct sock_common___other_end *there = (void *)skc;
+	struct inet_diag_req_v2 this = {
+		.sdiag_family = skc->skc_family,
+		.sdiag_protocol = IPPROTO_TCP,
+		.idiag_states = ~0U,
+		.id.idiag_sport = bpf_htons(here->skc_num),
+		.id.idiag_dport = there->skc_dport,
+		.id.idiag_if = here->skc_bound_dev_if,
+	};
+	__u64 cookie = bpf_get_socket_cookie(sk);
+	struct in6_addr at;
+
+	if (skc->skc_family == AF_INET) {
+		this.id.idiag_src[0] = here->skc_rcv_saddr;
+		this.id.idiag_dst[0] = there->skc_daddr;
+	} else {
+		at = here->skc_v6_rcv_saddr;
+		__builtin_memcpy(this.id.idiag_src, &at, sizeof(at));
+		at = there->skc_v6_daddr;
+		__builtin_memcpy(this.id.idiag_dst, &at, sizeof(at));
+	}
+	this.id.idiag_cookie[0] = cookie;
+	this.id.idiag_cookie[1] = cookie >> 32;
+	bpf_seq_write(ctx->meta->seq, &this, sizeof(this));
+}
+
 /* What others began ends if the network is closed to the app now. */
-static __always_inline void end_closed(struct sock_common *skc,
+static __always_inline void end_closed(struct bpf_iter__tcp___seq *ctx,
+				       struct tcp_sock *sk,
 				       const struct flow_key *key, __u32 uid)
 {
+	struct sock_common *skc = (void *)sk;
+
 	if (!own(&key->daddr) && unwelcome(key, uid, for_whom_sock(skc, uid)))
-		bpf_sock_destroy(skc);
+		end(ctx, sk);
 }
 
 /* Also if that is not known: nothing has come yet from who began it. */
@@ -1195,22 +1254,21 @@ static __always_inline bool is_open(__u8 state)
 	       state != TCP_NEW_SYN_RECV;
 }
 
-/* skc is the same as sk, but as the iterator has it: only that can be ended.
- * was: what was chosen by the configuration before, or NULL.
- */
-static __always_inline void choose_again(struct sock_common *skc,
+/* was: what was chosen by the configuration before, or NULL */
+static __always_inline void choose_again(struct bpf_iter__tcp___seq *ctx,
 					 struct tcp_sock *sk,
 					 const struct flow_key *key, __u32 uid,
 					 struct choice *was)
 {
 	struct choice now = { .config = cfg.id };
+	struct sock_common *skc = (void *)sk;
 	__u16 port = skc->skc_num;
 	__u64 more;
 	__u8 out;
 
 	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
 		now.way = CHOICE_INBOUND;
-		end_closed(skc, key, uid);
+		end_closed(ctx, sk, key, uid);
 	} else {
 		more = essential_sock(sk, uid, was);
 		if (more)
@@ -1220,7 +1278,7 @@ static __always_inline void choose_again(struct sock_common *skc,
 		now.out = out;
 	}
 	if (now.way == CHOICE_TURNS || (was && was->way == CHOICE_TURNS))
-		bpf_sock_destroy(skc);
+		end(ctx, sk);
 	else if (was)
 		*was = now;
 	else
@@ -1233,7 +1291,7 @@ static __always_inline void choose_again(struct sock_common *skc,
  * did not by the configuration before, ends here: its app connects again.
  */
 SEC("iter/tcp")
-int settle(struct bpf_iter__tcp *ctx)
+int settle(struct bpf_iter__tcp___seq *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
 	__u32 uid = app_of(ctx->uid);
@@ -1259,7 +1317,7 @@ int settle(struct bpf_iter__tcp *ctx)
 		return 0;
 	if (was && was->way == CHOICE_INBOUND) {
 		other_end(&key, skc);
-		end_closed(skc, &key, uid);
+		end_closed(ctx, sk, &key, uid);
 		return 0;
 	}
 	/* until it is answered, where it leaves is not to be seen */
@@ -1267,7 +1325,7 @@ int settle(struct bpf_iter__tcp *ctx)
 		return 0;
 	other_end(&key, skc);
 	if (!own(&key.daddr))
-		choose_again(skc, sk, &key, uid, was);
+		choose_again(ctx, sk, &key, uid, was);
 	return 0;
 }
 
@@ -1284,7 +1342,7 @@ static __noinline bool has_changed(__u32 uid)
  * otherwise now: the client is the same, so what goes by it can go on.
  */
 SEC("iter/tcp")
-int settle_apps(struct bpf_iter__tcp *ctx)
+int settle_apps(struct bpf_iter__tcp___seq *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
 	__u32 uid = app_of(ctx->uid), for_uid;
@@ -1308,7 +1366,7 @@ int settle_apps(struct bpf_iter__tcp *ctx)
 	 */
 	if (!was || was->way == CHOICE_INBOUND) {
 		if (was || on_uplink(sk))
-			end_closed(skc, &key, uid);
+			end_closed(ctx, sk, &key, uid);
 		return 0;
 	}
 	/* of one that has only been refused so far the next packet is judged */
@@ -1317,7 +1375,7 @@ int settle_apps(struct bpf_iter__tcp *ctx)
 		return 0;
 	judge(&key, uid, for_uid, essential_sock(sk, uid, was), &out);
 	if (out != was->out)
-		bpf_sock_destroy(skc);
+		end(ctx, sk);
 	return 0;
 }
 
@@ -1325,7 +1383,7 @@ int settle_apps(struct bpf_iter__tcp *ctx)
  * real server.
  */
 SEC("iter/tcp")
-int end_proxied(struct bpf_iter__tcp *ctx)
+int end_proxied(struct bpf_iter__tcp___seq *ctx)
 {
 	struct sock_common *skc = ctx->sk_common;
 	struct tcp_sock *sk = skc ? bpf_skc_to_tcp_sock(skc) : NULL;
@@ -1335,7 +1393,7 @@ int end_proxied(struct bpf_iter__tcp *ctx)
 		return 0;
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (was && was->way == CHOICE_TURNS)
-		bpf_sock_destroy(skc);
+		end(ctx, sk);
 	return 0;
 }
 
@@ -1392,16 +1450,6 @@ struct tcp_sock___counts {
 	__u64 bytes_received;
 	__u64 bytes_acked;
 	__u32 lsndtime;
-};
-
-struct seq_file;
-struct bpf_iter_meta___seq {
-	struct seq_file *seq;
-};
-
-struct bpf_iter__tcp___seq {
-	struct bpf_iter_meta___seq *meta;
-	struct sock_common *sk_common;
 };
 
 #pragma clang attribute pop
