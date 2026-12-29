@@ -4,9 +4,9 @@
 
 #include "conf.h"
 
-/* What the kernel looks an address up in: for IPv4 a page of classes per /16
- * with the longer prefixes apart, for IPv6 prefixes. Each prefix carries the
- * conditions of every prefix it lies in.
+/* Lookup tables for addresses. IPv4 uses a page of classes for each /16 and an
+ * LPM trie for longer prefixes; IPv6 uses an LPM trie. Each prefix includes the
+ * conditions of all prefixes that contain it.
  */
 struct table {
 	__u16 lpm4_top[1 << 16];

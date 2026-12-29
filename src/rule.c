@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sets and the rules of the configuration file. Each condition of the rules,
- * whatever it asks for, becomes a bit; a rule is the bits that must be there.
+/* Sets and rules of the configuration file. Each distinct condition is assigned
+ * a bit. A rule consists of the bits that must be set.
  *
- * A condition is one line in the table below, the function that notes who has
- * its bit, and what sets the bit in the kernel.
+ * To add a condition, add an entry to the table below, a function that stores
+ * its values, and the code in the kernel that sets the bit.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "config: " __VA_ARGS__
@@ -26,7 +26,7 @@ struct set {
 	char name[SET_NAME];
 	bool domain;
 	bool used;
-	int line; /* where it is declared */
+	int line; /* line of the declaration */
 	__u64 bits;
 	struct net *nets;
 	size_t nnets;
@@ -38,27 +38,27 @@ static struct conf *into;
 
 static struct set *sets;
 static size_t nsets;
-/* the domains that rules name themselves */
+/* names used directly in rules */
 static struct domain_name *names;
 static size_t nnames;
 
-/* the conditions by their texts, each has the bit of its place */
+/* text of each condition, by bit */
 static char *matches[MATCH_MAX];
 static int nmatches;
 static __u64 domain_matches;
 
-/* What is in front of -> or {. Joined with || it is met in several ways, and
- * each of them makes a rule of its own.
+/* Conditions before -> or {, in disjunctive normal form. Each alternative
+ * becomes a separate rule.
  */
 struct ways {
 	int n;
 	struct way {
 		__u64 match;
-		unsigned int used; /* the kinds of its conditions */
+		unsigned int used; /* kinds of conditions, as a bit mask */
 	} of[RULE_MAX];
 };
 
-/* the lines of the rule at hand and of the first domain() without must */
+/* lines of the current rule and of the first domain() without must */
 static int rule_line, plain_line;
 
 /* set */
@@ -129,7 +129,7 @@ static void add_file(struct set *set, const char *name)
 	lex_at(was_path, was_line);
 }
 
-/* An element of a set, or the name of a file that has some. */
+/* Read an element of a set, or a file with elements. */
 static void read_element(struct set *set)
 {
 	char item[WORD_MAX];
@@ -188,7 +188,7 @@ void read_sets(void)
 	}
 }
 
-/* The conditions. */
+/* conditions */
 
 static void add_id(struct id_bits **ids, size_t *n, __u32 id, __u64 bit)
 {
@@ -427,7 +427,7 @@ static void add_unix(const char *v, __u64 bit)
 	sock->bits = bit;
 }
 
-/* A rule is about a program of this host or about a device, not about both. */
+/* A rule can match either local programs or devices, not both. */
 enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 
 enum {
@@ -450,7 +450,7 @@ enum {
 static const struct kind {
 	const char *name;
 	enum about about;
-	/* one of its values, bit: of the condition */
+	/* add a value for a condition with this bit */
 	void (*add)(const char *v, __u64 bit);
 } kinds[NKINDS] = {
 	[SKUID] = { "skuid", A_PROGRAM, add_skuid },
@@ -468,7 +468,7 @@ static const struct kind {
 	[UNIX] = { "unix", A_PROGRAM, add_unix },
 };
 
-/* the name of the first of these that is about that, or NULL */
+/* name of the first condition of this type, or NULL */
 static const char *first(unsigned int used, enum about about)
 {
 	int i;
@@ -479,7 +479,7 @@ static const char *first(unsigned int used, enum about about)
 	return NULL;
 }
 
-/* What goes together in one rule. */
+/* Check which conditions can be combined. */
 static void check_kinds(unsigned int used)
 {
 	const char *program = first(used, A_PROGRAM),
@@ -494,7 +494,8 @@ static void check_kinds(unsigned int used)
 		lex_fail("unix() cannot be specified with %s()", packet);
 }
 
-/* The bit of a condition by its text, a new one if it is the first of its kind. */
+/* Bit of a condition. Assigns a new one if the text has not been used before.
+ */
 static __u64 match_bit(char *text, bool *known)
 {
 	int i;
@@ -513,10 +514,10 @@ static __u64 match_bit(char *text, bool *known)
 	return 1ull << nmatches++;
 }
 
-/* What is known of an address may come from several names, so that a rule must
- * not find one of its domain() met by one of them and one by another. Those of
- * a rule with must have a bit that no other rule looks at: another rule goes by
- * the last name alone.
+/* An address may be associated with several names, and different names must not
+ * each satisfy one domain() of the same rule. Several domain() are therefore
+ * combined into one condition. Rules with must use separate bits, because all
+ * other rules only consider the most recent name.
  */
 static __u64 join_domains(__u64 match, bool must)
 {
@@ -537,7 +538,7 @@ static __u64 join_domains(__u64 match, bool must)
 	return (match & ~need) | bit;
 }
 
-/* The text of a condition by which it is known again. */
+/* Normalised text of a condition, used to detect duplicates. */
 static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
 {
 	char *text = NULL;
@@ -621,7 +622,7 @@ static struct ways both(const struct ways *a, const struct ways *b)
 
 static struct ways expression(bool dns, bool inside);
 
-/* a condition, or conditions in parentheses */
+/* a single condition or an expression in parentheses */
 static struct ways operand(bool dns, bool inside)
 {
 	struct ways ways = { .n = 1 };
@@ -638,7 +639,9 @@ static struct ways operand(bool dns, bool inside)
 	return ways;
 }
 
-/* Conditions, && before ||. inside: of parentheses. */
+/* An expression, where && has a higher precedence than ||. inside: within
+ * parentheses.
+ */
 static struct ways expression(bool dns, bool inside)
 {
 	struct ways any = { 0 }, all, one;
@@ -662,7 +665,9 @@ static struct ways expression(bool dns, bool inside)
 	return any;
 }
 
-/* The conditions up to -> or {, inside those of a block. */
+/* Read the conditions up to -> or {, combined with those of the enclosing
+ * block.
+ */
 static struct ways read_conditions(bool dns, const struct ways *outer)
 {
 	struct ways ways = expression(dns, false);
@@ -676,8 +681,8 @@ static struct ways read_conditions(bool dns, const struct ways *outer)
 
 /* dns and route */
 
-/* Adds what stands from s to end, or to where the line or its conditions end,
- * with one space where there are more.
+/* Append the text up to end, or up to the end of the line, collapsing white
+ * space.
  */
 static size_t add_text(char *text, size_t n, const char *s, const char *end)
 {
@@ -691,8 +696,8 @@ static size_t add_text(char *text, size_t n, const char *s, const char *end)
 	return n;
 }
 
-/* What is told of a rule: the conditions that stand at from, and the arrow with
- * what follows it. For final in a block they are those of the block.
+/* Text of a rule for display: its conditions, and the arrow with the outbound.
+ * For final in a block, the conditions of the block are used.
  */
 static char *rule_text(const char *from, const char *arrow)
 {
@@ -718,8 +723,8 @@ static void add_rule(bool dns, __u64 match, __u8 out, char *text)
 	rules[(*n)++].out = out;
 }
 
-/* What the clients send goes as it is, or it would come back to them: to their
- * servers, and the answers that they hand on.
+/* Built-in rule that sends the traffic of the Shadowsocks clients directly.
+ * Without it, connections to their servers would be redirected to the clients.
  */
 static void add_client_rule(void)
 {
@@ -744,8 +749,8 @@ static void add_client_rule(void)
 	add_rule(false, bit, out, text);
 }
 
-/* The rules of domain() with must stand above those without, or one of them
- * would lose to a rule that it is meant to win against.
+/* Rules with must have to precede all domain() rules without it, otherwise the
+ * latter could take precedence.
  */
 static bool read_must(bool dns, unsigned int any, unsigned int all)
 {
@@ -799,8 +804,9 @@ static __u8 target(bool dns)
 	return out;
 }
 
-/* A socket of this host has the source for the interface of an outbound before
- * there is a datagram to look into. What an interface in lan brings in has all.
+/* For local sockets, the source address of the interface is chosen before the
+ * first datagram is available, so its content cannot be checked. Packets from
+ * the interfaces in lan are not affected.
  */
 static void check_exit(const struct way *way, __u8 out)
 {
@@ -812,7 +818,7 @@ static void check_exit(const struct way *way, __u8 out)
 			into->outs[out].name);
 }
 
-/* -> and where the line leads. The conditions stand at from. */
+/* Parse -> and the outbound. from is the start of the conditions. */
 static void rule_end(bool dns, const struct ways *ways, const char *from)
 {
 	const char *arrow = lex.from;
@@ -841,8 +847,8 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 		add_rule(dns, join_domains(way->match, stays), out, text);
 }
 
-/* The lines of dns or route, or those of a block in it that begins at head.
- * Says whether the last one is final.
+/* Parse the lines of dns, route or a nested block, whose conditions start at
+ * head. Returns whether the last line is final.
  */
 static bool statements(bool dns, const struct ways *outer, const char *head)
 {
@@ -897,7 +903,7 @@ void rules_start(struct conf *c)
 	domain_matches = 0;
 }
 
-/* The domains of the sets and those that rules name themselves. */
+/* Compress the names of the sets and rules. */
 static void pack_names(void)
 {
 	size_t count = nnames, i, off;

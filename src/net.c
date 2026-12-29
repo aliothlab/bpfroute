@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The interfaces, the addresses, the routing rule and its routes, as rtnetlink
- * tells of them: programs are attached to what appears, and what is removed by
- * others is restored. The rules and routes of an outbound are in exits.c.
+/* Interfaces, addresses and policy routing, monitored through rtnetlink.
+ * Attaches the programs to new interfaces, and restores rules and routes that
+ * were removed by others. Rules and routes of outbounds with an interface are
+ * handled in exits.c.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
@@ -30,7 +31,7 @@
 
 #define MAX_IFACES 256
 
-/* A line about an interface, like netdev_info() in the kernel. */
+/* Log a message about an interface, like netdev_info() in the kernel. */
 #define iface_log(level, name, ...) \
 	log_object(level, pr_fmt(""), name, __VA_ARGS__)
 
@@ -50,7 +51,7 @@ struct iface {
 	struct dev_addrs addrs;
 };
 
-/* what has been said about an interface that is not in use */
+/* warnings already logged about an interface that is not used */
 struct told {
 	__u32 index;
 	unsigned int what;
@@ -63,14 +64,14 @@ static __u32 gen = 1;
 static void retry(struct timer *t);
 static void restore(struct timer *t);
 static struct timers retries = { .ms = NET_RETRY * 1000, .fire = retry };
-/* once, when all has been read that there is to read */
+/* runs once after all pending notifications have been read */
 static struct timers settled = { .ms = 0, .fire = restore };
 static struct timer again, lost;
 static bool routing_failed;
 
-/* The rule and the routes that hand a marked packet to this host, where
- * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
- * removes the rules and routes of others, but not those.
+/* Rule and routes that deliver marked packets locally, where sk_lookup assigns
+ * them to a proxy. They use protocol kernel because systemd-networkd removes
+ * rules and routes of other protocols.
  */
 static int change_rule(int type, int family, const struct routing *a)
 {
@@ -110,7 +111,7 @@ static int change_route(int type, int family, const struct routing *a)
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
-/* Asks for one thing and says what became of it, in the words of ip(8). */
+/* Send one request and log the result, in the format of ip(8). */
 static bool change_routing(int type, int family, const struct routing *a)
 {
 	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
@@ -171,7 +172,7 @@ void net_set_routing(const struct routing *now)
 	routing = *now;
 }
 
-/* The routes stay if what is to be has them in the same table. */
+/* Routes that are also used by the new configuration are kept. */
 void net_remove_routing(const struct routing *a)
 {
 	static const int families[] = { AF_INET, AF_INET6 };
@@ -229,8 +230,8 @@ static struct iface *find_iface(__u32 index)
 	return NULL;
 }
 
-/* Whether this is the first time to say so since the interface appeared, or
- * since it was last in use.
+/* Whether this has not been logged since the interface appeared or was last
+ * used.
  */
 static bool warn_once(__u32 index, unsigned int what)
 {
@@ -275,8 +276,8 @@ static void leave_lan(__u32 index)
 	drop_lan_links(index);
 }
 
-/* Without its entries an interface carries nothing that needs the programs on
- * it, whether they are still attached or not.
+/* Remove the map entries of an interface. The programs then ignore its packets,
+ * even if they are still attached.
  */
 static void forget_iface(struct iface *ifc)
 {
@@ -293,9 +294,7 @@ static void drop_iface(struct iface *ifc)
 	forget_iface(ifc);
 }
 
-/* How a packet leaves an interface of this type: behind an Ethernet header,
- * as it is, or in some other way that is not known here.
- */
+/* Link layer of an interface type: Ethernet, none, or unsupported. */
 static __u8 framing(unsigned short type)
 {
 	switch (type) {
@@ -313,7 +312,7 @@ static __u8 framing(unsigned short type)
 	}
 }
 
-/* The name that a message about a link has, or NULL. */
+/* Interface name in a link message, or NULL. */
 static const char *link_name(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);
@@ -333,8 +332,8 @@ static void remove_iface(struct iface *ifc)
 	drop_iface(ifc);
 }
 
-/* Its links go even if it was not in use: what is there is of another one that had
- * the number.
+/* Remove the links even if the interface was not used, as they belong to a
+ * previous one with the same index.
  */
 static void on_link_gone(const struct ifinfomsg *m, struct iface *ifc)
 {
@@ -345,7 +344,7 @@ static void on_link_gone(const struct ifinfomsg *m, struct iface *ifc)
 	clear_warned(m->ifi_index);
 }
 
-/* Whether the programs know packets as this interface has them. */
+/* Whether the programs support the packet format of the interface. */
 static bool usable(const struct ifinfomsg *m, const char *name, __u32 how)
 {
 	if (how != UPLINK_ETHER && conf_in_lan(conf, name) &&
@@ -389,7 +388,7 @@ static bool attach_iface(struct iface *ifc, __u32 how)
 	       map_set(skel->maps.uplinks, &ifc->index, &how);
 }
 
-/* An interface that is new, or has another name now. */
+/* Handle a new or renamed interface. */
 static void use_iface(struct iface *ifc, const struct ifinfomsg *m,
 		      const char *name)
 {
@@ -438,8 +437,8 @@ static void on_link(struct nlmsghdr *h)
 			remove_iface(ifc);
 		return;
 	}
-	/* It stays as it is until it is changed below: without its entries the
-	 * packets of a LAN host would pass undecided.
+	/* Keep the entries until they are updated below, otherwise packets of
+	 * LAN hosts would pass unchecked.
 	 */
 	if (ifc) {
 		ifc->seen = true;
@@ -455,7 +454,7 @@ static void on_link(struct nlmsghdr *h)
 		use_iface(ifc, m, name);
 }
 
-/* This host's addresses, as they are in the kernel's table as well. */
+/* local addresses, as stored in the map */
 static struct own_addr {
 	struct ip ip;
 	__u32 gen;
@@ -529,7 +528,7 @@ static void on_addr_gone(struct iface *ifc)
 		map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 }
 
-/* The address that a message has, local; false if it has none. */
+/* Get the address of a message, in local. Returns false if there is none. */
 static bool read_addr(struct nlmsghdr *h, struct ip *ip)
 {
 	void *address = NULL, *local = NULL, *broadcast = NULL;
@@ -564,7 +563,7 @@ static bool read_addr(struct nlmsghdr *h, struct ip *ip)
 	return false;
 }
 
-/* Which of the addresses of an interface it is, NULL for one of 169.254.0.0/16. */
+/* The field for an address, NULL for 169.254.0.0/16. */
 static struct ip *kind_of(struct dev_addrs *addrs, const struct ip *ip)
 {
 	if (!is_v4(ip))
@@ -583,7 +582,7 @@ static void on_addr(struct nlmsghdr *h)
 		on_addr_gone(ifc);
 		return;
 	}
-	/* not this host's as long as another one may have it */
+	/* another host may be using it */
 	if ((m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
 	    IFA_F_TENTATIVE)
 		return;
@@ -623,12 +622,12 @@ static void on_netlink(struct nlmsghdr *h)
 	}
 }
 
-/* As much as the kernel puts into one message at most, netlink_dump(). Not static:
- * what is read here may have to be asked about, which reads as well.
+/* Maximum message size of netlink_dump(). Not static, because the handlers may
+ * send requests that read messages themselves.
  */
 #define NL_BUFFER 32768
 
-/* false when the kernel has nothing more to say about a dump */
+/* returns false when a dump is complete */
 static bool nl_read(int fd, int flags, bool *interrupted)
 {
 	struct sockaddr_nl from;
@@ -665,7 +664,7 @@ static bool nl_read(int fd, int flags, bool *interrupted)
 	return true;
 }
 
-/* A list that changed while the kernel sent it is asked for again. */
+/* If a dump is interrupted by a change, repeat it. */
 static void nl_dump(int type)
 {
 	struct {
@@ -750,7 +749,7 @@ void net_links(void)
 	nl_dump(RTM_GETLINK);
 	links = if_nameindex();
 	if (!links)
-		return; /* nothing depends on what is said here */
+		return; /* not needed */
 	for (i = 0; i < conf->nlans; i++)
 		await_link(links, conf->lans[i]);
 	for (i = 0; i < OUT_MAX; i++)

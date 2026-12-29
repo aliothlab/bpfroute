@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* One thread waits for all that a process has to do, in both programs. */
+/* Single-threaded event loop used by both programs. */
 #ifndef LOOP_H
 #define LOOP_H
 
@@ -8,15 +8,14 @@
 #include <sys/epoll.h>
 #include "compiler.h"
 
-/* A descriptor that is waited for as long as events is not 0. Level-triggered.
- */
+/* A watched descriptor, level-triggered. Not watched while events is 0. */
 struct watch {
 	int fd;
 	uint32_t events;
 	void (*ready)(struct watch *w, uint32_t events);
 };
 
-/* Timers that all wait equally long stand in one queue, the next one first. */
+/* Timers with the same timeout share a queue, ordered by expiry. */
 struct timer {
 	struct timer *prev, *next;
 	int64_t at;
@@ -31,15 +30,13 @@ struct timers {
 
 void loop_init(void);
 void __noreturn loop_run(void);
-/* One round, for the tests. */
+/* Run a single iteration, for tests. */
 void loop_once(int64_t ms);
 
-/* False: the kernel has no room for one more. */
+/* Returns false if the kernel is out of memory. */
 bool watch_set(struct watch *w, uint32_t events);
 void watch_close(struct watch *w);
-/* Frees p, which has g in it, once nothing that has already happened can refer
- * to it.
- */
+/* Free p, which contains g, after all pending events have been handled. */
 struct garbage {
 	struct garbage *next;
 	void *p;
@@ -47,12 +44,12 @@ struct garbage {
 
 void loop_free(struct garbage *g, void *p);
 
-/* Milliseconds, as of the last time something happened. */
+/* Time of the last event in milliseconds. */
 int64_t loop_now(void);
-/* That was long ago: this process did something else before it came to wait. */
+/* Update the time after a long operation outside the loop. */
 void loop_tick(void);
 void timers_add(struct timers *q);
-/* From now on; one that is set already starts again. */
+/* Start a timer, or restart it if it is already running. */
 void timer_set(struct timers *q, struct timer *t);
 void timer_stop(struct timers *q, struct timer *t);
 

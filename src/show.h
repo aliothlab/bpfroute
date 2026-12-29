@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The commands that ask what the kernel holds: see show.c. */
+/* Commands that read the state from the kernel, see show.c. */
 #ifndef SHOW_H
 #define SHOW_H
 

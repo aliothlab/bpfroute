@@ -1,31 +1,31 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The interfaces that outbounds have for themselves: see exits.c. */
+/* Interfaces used by outbounds, see exits.c. */
 #ifndef EXITS_H
 #define EXITS_H
 
 #include <linux/netlink.h>
 #include "state.h"
 
-/* Those of this configuration, by the places of their outbounds, and those that
- * the programs before it still go by.
+/* Set the interfaces of the current configuration, indexed by outbound, and
+ * those of the previous one, whose programs are still attached.
  */
 void exits_set(const struct exit_routing *now, const struct exit_routing *was);
-/* The programs before are gone: what was theirs alone goes as well, with the
- * sockets that they gave a mark.
+/* The previous programs are detached. Removes their interfaces and closes the
+ * sockets using their marks.
  */
 void exits_replaced(void);
-/* all of it */
+/* remove everything */
 void exits_remove(void);
-/* what a run that never got its programs attached has left */
+/* remove the remains of a start that failed before attaching the programs */
 void exits_forget(const struct exit_routing *was);
 
 bool exits_any(void);
 bool exits_same(const struct exit_routing *a, const struct exit_routing *b);
-/* Everything as it has to be for what is there now, from now on. */
+/* Apply the current state and keep it up to date. */
 void exits_start(void);
-/* a change that rtnetlink tells of */
+/* handle an rtnetlink notification */
 void exits_noted(struct nlmsghdr *h);
-/* some of what rtnetlink told is lost */
+/* resynchronise after lost rtnetlink notifications */
 void exits_lost(void);
 
 #endif

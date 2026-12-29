@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The outbounds that leave by one interface. Each has a mark, and a table that
- * the mark leads to. In there is the way by that interface, for as long as there
- * is one, and below it a route that says unreachable: the kernel never goes on
- * to the table main. What has the address of the interface already goes by the
- * same table, or, to a LAN, by main.
+/* Outbounds bound to an interface. Each has a mark and a routing table selected
+ * by it. The table contains the routes through the interface, if it is
+ * available, and an unreachable route with a lower priority, so that the lookup
+ * never continues with the main table. Packets that already have the address of
+ * the interface use the same table, or the main table if they are sent to a
+ * LAN.
  *
- * Nothing here follows the changes one by one. Any of them has everything read
- * again and compared with what it has to be, so none can be missed or be told
- * in the wrong order.
+ * Notifications are not processed individually. Any relevant change causes the
+ * complete state to be read again and compared with the desired one, so lost or
+ * reordered notifications do no harm.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
@@ -41,9 +42,11 @@
 #define ROUTES_MAX 256
 #define METRICS_MAX 128
 #define LAST_METRIC 0xffffffffu
-/* what the kernel gives an IPv6 route that has none */
+/* default metric of IPv6 routes */
 #define V6_METRIC 1024
-/* A router is announced a moment after the address: how long that is no news. */
+/* The default route may arrive shortly after the address. No warning is logged
+ * during this time.
+ */
 #define ROUTER_DELAY 2
 
 static const int families[] = { AF_INET, AF_INET6 };
@@ -54,7 +57,8 @@ struct prefix {
 	__u32 family;
 };
 
-/* a rule: from this source, to these addresses, with this mark; zero is any */
+/* A policy routing rule: source, destination and mark. Zero matches anything.
+ */
 struct selector {
 	__u32 family;
 	__u32 priority;
@@ -64,7 +68,7 @@ struct selector {
 	struct prefix to;
 };
 
-/* a route of the table of an exit */
+/* a route in the table of an outbound */
 struct way {
 	__u32 family;
 	__u32 type;
@@ -72,7 +76,7 @@ struct way {
 	__u32 metric;
 	__u32 onlink;
 	__u32 index;
-	__u32 via; /* the family of the router, or 0 */
+	__u32 via; /* address family of the gateway, or 0 */
 	struct prefix to;
 	struct ip router;
 	struct ip from;
@@ -92,9 +96,10 @@ struct selectors {
 
 enum { NEVER_SEEN, IN_USE, MISSED };
 
-/* linked, held: the number and the addresses by which the programs know that it
- * is of an exit. told, said: what the log has said last. no_router: since when
- * an Ethernet interface is without a default route, for each family.
+/* State of the interface of an outbound. linked and held: the interface index
+ * and addresses currently stored in the maps. told and said: what was last
+ * logged. no_router: since when an Ethernet interface has had no default route,
+ * by family.
  */
 struct link {
 	__u32 index;
@@ -117,7 +122,7 @@ static struct exit_routing exits[OUT_MAX], before[OUT_MAX];
 static struct link links[OUT_MAX];
 static __u32 lan_links[LANS_MAX];
 static size_t nlan_links;
-/* every address of this host, and the number of the interface that has it */
+/* all local addresses, with the index of their interface */
 static struct owned {
 	struct ip ip;
 	__u32 index;
@@ -127,16 +132,18 @@ static struct prefix lans[PREFIXES_MAX];
 static size_t nlans;
 static void exits_changed(struct timer *t);
 static void no_router(struct timer *t);
-/* once, when all has been read that rtnetlink had to tell */
+/* runs once after all pending notifications have been read */
 static struct timers changed = { .ms = 0, .fire = exits_changed };
 static struct timers retries = { .ms = NET_RETRY * 1000,
 				 .fire = exits_changed };
-/* a router may take its time to say that it is there */
+/* delay before a missing default route is reported */
 static struct timers routers = { .ms = ROUTER_DELAY * 1000, .fire = no_router };
 static struct timer change, retrying;
-/* that was said, and is not said again with every try */
+/* a failure has been logged and is not repeated on every retry */
 static bool failed;
-/* until then nothing is removed that the programs before may need */
+/* whether the previous programs are gone, before that nothing they may need is
+ * removed
+ */
 static bool replaced;
 
 static int family_of(const struct ip *ip)
@@ -191,8 +198,8 @@ static __u32 number(const struct rtattr *a)
 	return n;
 }
 
-/* Asks for a list. A list that changed while the kernel sent it is asked for
- * again: each begins by forgetting what it had. False if there is none.
+/* Request a dump. If it changes while being read, the request is repeated, so
+ * begin() must reset the result. Returns false on error.
  */
 struct list {
 	void (*begin)(void *ctx);
@@ -228,7 +235,9 @@ static bool ask_once(int protocol, struct nlmsghdr *req,
 				*interrupted = true;
 			done = h->nlmsg_type == NLMSG_DONE ||
 			       h->nlmsg_type == NLMSG_ERROR;
-			/* both begin with what went wrong */
+			/* NLMSG_ERROR and NLMSG_DONE both start with the error
+			 * code
+			 */
 			if (done && NLMSG_PAYLOAD(h, 0) >= sizeof(int))
 				err = -*(int *)NLMSG_DATA(h);
 			if (done)
@@ -257,7 +266,7 @@ static bool ask(int protocol, struct nlmsghdr *req, const struct list *list)
 	return ok && !interrupted;
 }
 
-/* The interfaces, by their names, and whether they carry anything. */
+/* Interfaces, by name, and whether they are up. */
 
 static void begin_links(void *ctx)
 {
@@ -296,7 +305,7 @@ static void on_link(void *ctx, struct nlmsghdr *h)
 	}
 }
 
-/* Their addresses, and what the LANs have. */
+/* Addresses of the interfaces, and prefixes of the LANs. */
 
 static void begin_addrs(void *ctx)
 {
@@ -378,7 +387,7 @@ static void on_addr(void *ctx, struct nlmsghdr *h)
 			l[i].addrs[l[i].naddrs++] = ip;
 }
 
-/* The one that is in use stays, for as long as the interface has it. */
+/* Keep the current address as long as it exists. */
 static struct ip address_of(const struct link *l, int family,
 			    const struct ip *used)
 {
@@ -395,7 +404,7 @@ static struct ip address_of(const struct link *l, int family,
 	return first ? *first : (struct ip){};
 }
 
-/* The rules. Their protocol is kernel, as in net.c. */
+/* Policy routing rules. As in net.c, they use protocol kernel. */
 
 static int change_rule(int type, const struct selector *s, bool again)
 {
@@ -518,8 +527,8 @@ static bool is_by_source(const struct selector *s, const struct exit_routing *e)
 	       (s->table == e->table || s->table == RT_TABLE_MAIN);
 }
 
-/* To a LAN first: these rules have one priority, and the kernel takes the one
- * that was added before.
+/* The rules for LANs are added first. All of these rules have the same
+ * priority, and the kernel uses the one added first.
  */
 static void rules_from(struct selectors *want, const struct ip *ip,
 		       const struct exit_routing *e)
@@ -607,8 +616,8 @@ static bool do_rule(int type, const struct selector *s, bool again)
 			   LOG_DEBUG);
 }
 
-/* The rules for the LANs must stand before the others: if one is new, those that
- * are there already are added once more, and the first of each two goes.
+/* Rules for LANs must precede the others. If a new one is added, add the
+ * existing other rules again and delete the first copy of each.
  */
 static bool move_behind(const struct selectors *there, int family)
 {
@@ -667,7 +676,7 @@ static bool update_rules(void)
 	return ok;
 }
 
-/* The routes. */
+/* Routes. */
 
 static int change_route(int type, __u32 table, const struct way *w)
 {
@@ -738,7 +747,7 @@ static void read_router(struct way *w, const struct rtattr *a)
 	}
 }
 
-/* Of several ways to one place the one by this interface. */
+/* Use the nexthop of a multipath route that belongs to this interface. */
 static bool read_nexthops(struct way *w, struct rtattr *list, __u32 index)
 {
 	struct rtnexthop *n = RTA_DATA(list);
@@ -758,7 +767,7 @@ static bool read_nexthops(struct way *w, struct rtattr *list, __u32 index)
 	return false;
 }
 
-/* the routes of a table by one interface, or the ones that are of the kernel */
+/* selects the routes in a table by interface or by protocol kernel */
 struct wanted {
 	struct ways *ways;
 	__u32 table;
@@ -843,14 +852,14 @@ static bool read_ways(struct ways *ways, int family, __u32 table, __u32 index,
 	nl_put(&req, RTA_TABLE, &table, sizeof(table));
 	if (!own)
 		nl_put(&req, RTA_OIF, &index, sizeof(index));
-	/* the kernel makes a table when the first route is put in */
+	/* the kernel creates a table when the first route is added */
 	if (ask(NETLINK_ROUTE, &req.h,
 		&(struct list){ begin_wanted, on_route, &want }))
 		return true;
 	return errno == ENOENT || nl_absent(errno, family);
 }
 
-/* taken: another one has its place */
+/* taken: set if a different route already exists in its place */
 static bool do_route(int type, __u32 table, const struct way *w, bool *taken)
 {
 	char what[160], router[INET6_ADDRSTRLEN];
@@ -864,7 +873,7 @@ static bool do_route(int type, __u32 table, const struct way *w, bool *taken)
 		 w->to.len ? ip_str(&w->to.ip) : "any", w->to.len, router,
 		 w->metric, table);
 	*taken = type == RTM_NEWROUTE && err == EEXIST;
-	/* the interface went down while this went on, which will be told */
+	/* the interface has just gone down, a notification will follow */
 	if (type == RTM_NEWROUTE && (err == ENETDOWN || err == ENODEV))
 		return true;
 	return log_changed(what, err, w->family, type == RTM_NEWROUTE,
@@ -891,8 +900,8 @@ static bool has_address(const struct link *l, int family)
 	return false;
 }
 
-/* Without an address of a family there is no way by it: the kernel would take one
- * of another interface as the source.
+/* Without an address of the family, no routes are added, because the kernel
+ * would choose a source address from another interface.
  */
 static bool want_ways(struct ways *want, struct link *l, int family)
 {
@@ -957,7 +966,7 @@ static void no_router(struct timer *t)
 		}
 }
 
-/* A router must be there before what goes by it. */
+/* The gateway must be reachable before routes can use it. */
 static bool update_routes(int i, int family)
 {
 	static struct ways there, want;
@@ -992,7 +1001,7 @@ static bool update_routes(int i, int family)
 	return ok;
 }
 
-/* What the programs in the kernel go by. */
+/* Update the maps of the programs. */
 
 static bool publish_exit(__u32 i, const struct exit *e)
 {
@@ -1006,7 +1015,7 @@ static bool publish_exit(__u32 i, const struct exit *e)
 	return true;
 }
 
-/* Of several that leave by one interface the first stands for it. */
+/* Whether this is the first of the outbounds sharing an interface. */
 static bool stands_for_link(int i)
 {
 	int k;
@@ -1045,7 +1054,7 @@ static bool is_among(const struct ip *ip, const struct ip *list, __u32 n)
 	return i < n;
 }
 
-/* whether any other interface has it */
+/* whether another interface has this address */
 static bool on_another_link(const struct ip *ip, __u32 index)
 {
 	size_t i;
@@ -1063,7 +1072,7 @@ static void drop_held(int fd, struct link *l, __u32 n)
 	l->held[n] = l->held[--l->nheld];
 }
 
-/* Forgets the first address that is gone if there is no room for another. */
+/* Remove the first obsolete address if the list is full. */
 static void make_room(int fd, struct link *l)
 {
 	__u32 n;
@@ -1075,10 +1084,10 @@ static void make_room(int fd, struct link *l)
 	drop_held(fd, l, n);
 }
 
-/* What this host sends from an address of the interface leaves by nothing else.
- * An address that is gone stays noted, until another interface has it: when it
- * comes back, the other end may speak at once of what it knows from before, and
- * the kernel answers before anything here has heard of it.
+/* Packets from an address of the interface may only leave through it. An
+ * address that has been removed stays in the map until another interface uses
+ * it. When it returns, the kernel may reply to packets of old connections
+ * before the daemon has processed the notification.
  */
 static bool publish_addrs(void)
 {
@@ -1088,7 +1097,7 @@ static bool publish_addrs(void)
 	__u32 n;
 	__u8 i;
 
-	/* one may have moved from one of them to another */
+	/* an address may have moved from one interface to another */
 	for (i = 0; i < OUT_MAX; i++) {
 		l = &links[i];
 		for (n = 0; n < l->nheld;) {
@@ -1160,7 +1169,7 @@ static void log_exit(int i)
 		l->told_filter = false;
 		return;
 	}
-	/* up, and about to get its addresses */
+	/* the interface is up but has no addresses yet */
 	if (l->told != IN_USE && is_zero(&is->v4) && is_zero(&is->v6))
 		return;
 	if (memcmp(&l->said, is, sizeof(*is))) {
@@ -1227,7 +1236,9 @@ static bool update_exits(void)
 				.v4 = address_of(l, AF_INET, &l->published.v4),
 				.v6 = address_of(l, AF_INET6, &l->published.v6),
 			};
-		/* first nobody is sent there any more, last somebody is */
+		/* disable an interface before, and enable it after, updating
+		 * the rest
+		 */
 		ok &= publish_link(i);
 		if (l->published.ifindex != is[i].ifindex)
 			ok &= publish_exit(i, &(struct exit){});
@@ -1326,7 +1337,7 @@ static bool route_concerns_exits(struct nlmsghdr *h)
 	return concerns;
 }
 
-/* Whether what an exit goes by may be different now. */
+/* Whether a notification may affect one of the interfaces. */
 static bool concerns_exits(struct nlmsghdr *h)
 {
 	switch (h->nlmsg_type) {
@@ -1335,7 +1346,7 @@ static bool concerns_exits(struct nlmsghdr *h)
 		return link_concerns_exits(h);
 	case RTM_NEWADDR:
 	case RTM_DELADDR:
-		/* or one that an exit has had is with another now */
+		/* the name may have been used by one of the interfaces */
 	case RTM_DELRULE:
 		return true;
 	case RTM_NEWROUTE:
@@ -1352,7 +1363,7 @@ void exits_noted(struct nlmsghdr *h)
 		exits_lost();
 }
 
-/* Taking away what an outbound before had. */
+/* Removal of the previous configuration. */
 
 static bool is_kept(const struct exit_routing *e, const struct exit_routing *a,
 		    const struct exit_routing *b,
@@ -1387,7 +1398,7 @@ static bool same_priority(const struct exit_routing *x,
 	return x->priority == y->priority;
 }
 
-/* What several share stays for as long as one of the others has it. */
+/* Keep whatever is still used by another outbound. */
 static void take_away(const struct exit_routing *gone,
 		      const struct exit_routing *a,
 		      const struct exit_routing *b)
@@ -1425,7 +1436,7 @@ static void take_away(const struct exit_routing *gone,
 	}
 }
 
-/* The sockets that have the mark, wherever they are connected to. */
+/* Close all sockets with a mark. */
 
 struct doomed {
 	int protocol;
@@ -1462,7 +1473,7 @@ static void close_sockets(const struct exit_routing *e)
 	} req = {
 		.h = { .nlmsg_len = sizeof(req),
 		       .nlmsg_type = SOCK_DIAG_BY_FAMILY },
-		/* what waits for the last segments of the other end sends none */
+		/* sockets in TIME_WAIT do not send */
 		.r = { .idiag_states = ~(1U << TCP_TIME_WAIT) },
 		.a = { .rta_len = RTA_LENGTH(sizeof(req.op) + sizeof(req.cond)),
 		       .rta_type = INET_DIAG_REQ_BYTECODE },
@@ -1489,7 +1500,7 @@ static void close_sockets(const struct exit_routing *e)
 			     d.closed, d.closed == 1 ? "" : "s");
 }
 
-/* whether what goes by the one goes by the other just the same */
+/* whether two configurations route packets identically */
 bool exits_same(const struct exit_routing *a, const struct exit_routing *b)
 {
 	return a->mark == b->mark && a->table == b->table &&
@@ -1507,9 +1518,7 @@ void exits_replaced(void)
 {
 	int i;
 
-	/* what was noted with another gen counts for nothing any more, and the
-	 * sockets could only try in vain
-	 */
+	/* The sockets can no longer send, because their gen is invalid. */
 	for (i = 0; i < OUT_MAX; i++)
 		if (before[i].mark && (!exits_same(&before[i], &exits[i]) ||
 				       before[i].gen != exits[i].gen))

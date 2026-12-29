@@ -1,22 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What this program keeps in the kernel, from start to stop: see load.c. In the
- * order in which the daemon calls them.
+/* Management of the programs in the kernel, see load.c. The functions are
+ * listed in the order in which the daemon calls them.
  */
 #ifndef LOAD_H
 #define LOAD_H
 
 #include "conf.h"
 
-/* what a run before has left goes on from here */
+/* take over the state of a previous run */
 void prog_recover(void);
-/* Nothing of this host leaves undecided, if the configuration wants it so. */
+/* Block new connections of this host until ready, unless disabled in the
+ * configuration.
+ */
 void prog_block_until_ready(const char *config);
-/* The outbounds of c are in their places afterwards, its prefixes are gone. */
+/* Load the programs. Reorders the outbounds of c and frees its prefixes. */
 void prog_load(struct conf *c, const char *config);
 void prog_attach_all(void);
-/* what a child has of the programs is given back */
+/* close the descriptors in a child process */
 void prog_release(void);
-/* Everything is as it was before the first start. */
+/* Restore the state before the first start. */
 void prog_unload(void);
 
 #endif

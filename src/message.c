@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* DNS messages, as far as the relay and its cache read them. */
+/* Parsing of DNS messages for the relay and the cache. */
 #include <stdbool.h>
 #include <string.h>
 #include "address.h"
@@ -62,7 +62,7 @@ struct found {
 	int n, max;
 };
 
-/* one address or, in a hint, several */
+/* an address record, or a hint with several addresses */
 static void find(struct found *f, const __u8 *a, size_t n, size_t size)
 {
 	struct ip *ip;
@@ -74,8 +74,8 @@ static void find(struct found *f, const __u8 *a, size_t n, size_t size)
 	}
 }
 
-/* RFC 9460 2.2 and 7.3: a client may connect to a hint without asking for an
- * address. The name in the data is never compressed.
+/* RFC 9460 2.2 and 7.3: a client may connect to the addresses in a hint
+ * directly. The target name is never compressed.
  */
 static void find_hints(struct found *f, const __u8 *a, size_t n)
 {

@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Taking out of the kernel what was noted and is of no use any more: of flows
- * that are over or silent for too long, of queries nobody came for. The tables
- * are as large as what is in them, so what goes is given back.
+/* Garbage collection for the maps written by the programs: expired flows, and
+ * queries that were never read. The maps are resizable, so deleted entries free
+ * memory.
  *
- * A connection of a LAN host that is gone would stay for days: a phone that leaves
- * says nothing. It is marked as silent here, for those who tell what is open, and
- * goes on if the phone comes back.
+ * TCP connections of LAN hosts that disappeared without FIN or RST would remain
+ * for days. They are marked as silent, which hides them from the monitor and
+ * the commands. If the host returns, they continue.
  *
- * An entry says itself when it was last of use. That may change until it is
- * gone, so a program in the kernel takes it out, and only as it was read here.
+ * The time of last use may change at any time, so entries are deleted by a
+ * program in the kernel, and only if they have not changed since they were
+ * read.
  *
- * A table takes no more than NOTED_MAX entries. When one is full, whoever has
- * more in it than the others loses the oldest of them, until half of it is
- * free: what somebody begins in great number costs others nothing.
+ * Each map is limited to NOTED_MAX entries. When a map is full, the oldest
+ * entries of the sources with the most entries are evicted until half of it is
+ * free. A source that creates many entries therefore does not affect others.
  */
 #define pr_fmt(...) "sweep: " __VA_ARGS__
 #include <errno.h>
@@ -29,20 +30,22 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* as long as net/netfilter/nf_conntrack_proto_tcp.c gives a connection */
+/* same as in net/netfilter/nf_conntrack_proto_tcp.c */
 #define TCP_IDLE 432000
 
-/* A LAN host is asked whether it is there before a connection of it has been
- * silent for long enough to be judged, at least once.
+/* idle time after which a LAN host is probed, so that this happens at least
+ * once before UDP_IDLE
  */
 #define ASK_AFTER (UDP_IDLE - SWEEP_EVERY - 10)
-/* net.ipv4.neigh.default.gc_thresh3: the kernel knows no more of them at once */
+/* default of net.ipv4.neigh.default.gc_thresh3, the maximum number of
+ * neighbours
+ */
 #define ASK_MAX 1024
 
-/* fewer than this many entries below NOTED_MAX, a table counts as full */
+/* a map is considered full with fewer free entries than this */
 #define FULL_WITHIN (NOTED_MAX / 16)
 
-/* config: it belongs to a configuration alone */
+/* config: the map belongs to a single configuration */
 static const struct {
 	const char *name;
 	size_t key_size, value_size;
@@ -62,14 +65,14 @@ static const struct {
 			    sizeof(struct dns_query_src), true },
 };
 
-/* one entry: whose it is and when it was last of use */
+/* source and time of last use of an entry */
 struct use {
 	__u64 source;
 	__u32 seen;
 };
 
-/* A source that has too many keeps what was seen after since, and of what was
- * seen then, as many as this.
+/* Limit for a source with too many entries: it keeps all entries used after
+ * since, and this many of those used at that time.
  */
 struct limit {
 	__u64 source;
@@ -81,15 +84,15 @@ struct pass {
 	__u32 table;
 	__u32 now;
 	__u32 taken;
-	/* of a table that may be full */
+	/* collect the entries, as the map may be full */
 	bool count;
-	/* there are too many sources to tell them apart */
+	/* too many sources to distinguish them */
 	bool one_source;
 	struct use *uses;
 	size_t n;
 	struct limit *limits;
 	size_t nlimits;
-	/* what is to be taken out once all is read */
+	/* entries to delete after the map has been read */
 	struct expire_query *queries;
 	size_t nqueries;
 	struct silence_query *silences;
@@ -125,7 +128,7 @@ bool sweep_open(int addrs)
 	return ok;
 }
 
-/* seconds without a packet after which nobody misses the entry */
+/* idle time in seconds after which an entry can be deleted */
 static __u32 idle_limit(const struct pass *p, const void *key,
 			const struct noted *n)
 {
@@ -140,7 +143,7 @@ static __u32 idle_limit(const struct pass *p, const void *key,
 	return bits & FLOW_OVER ? TCP_QUIET : TCP_IDLE;
 }
 
-/* room for one more, which doubles when it is full */
+/* make room for one more element, doubling the capacity */
 static void *more_room(void *array, size_t n, size_t size)
 {
 	if (n & (n - 1))
@@ -161,7 +164,9 @@ static void take_out(struct pass *p, const void *key, const struct noted *n)
 	memcpy(query->key, key, tables[p->table].key_size);
 }
 
-/* The table shrinks meanwhile, and who reads it then does not see all. */
+/* Deleting shrinks the map, which would cause entries to be missed while
+ * reading it.
+ */
 static void take_out_all(struct pass *p)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, run);
@@ -203,7 +208,7 @@ static int by_neighbour(const void *a, const void *b)
 	return memcmp(&x->via, &y->via, sizeof(x->via));
 }
 
-/* The kernel finds out which LAN hosts are there, and tells the next time. */
+/* Let the kernel probe the neighbours. The result is used in the next run. */
 static void ask_neighbours(struct pass *p)
 {
 	const struct silence_query *q = p->silences;
@@ -249,8 +254,8 @@ static void find_silent(struct pass *p)
 	ask_neighbours(p);
 }
 
-/* What proxies send to LAN hosts comes from the addresses these spoke to, and
- * from a socket for each: it is all of one source.
+/* Replies of proxies to LAN hosts use a separate socket for each remote
+ * address. They are counted as a single source.
  */
 static __u64 source_of(const struct pass *p, const void *key,
 		       const struct noted *n)
@@ -318,8 +323,8 @@ static size_t end_of_source(const struct pass *p, size_t i)
 	return end;
 }
 
-/* How many entries every source may keep so that room are kept in all; 0 if
- * there are more sources than that.
+/* Maximum number of entries per source to keep room entries in total. Returns 0
+ * if there are more sources than that.
  */
 static __u32 entries_per_source(const struct pass *p, __u32 room)
 {
@@ -343,7 +348,7 @@ static __u32 entries_per_source(const struct pass *p, __u32 room)
 	return each;
 }
 
-/* The uses are in the order of by_source(). */
+/* The uses must be sorted by by_source(). */
 static void find_limits(struct pass *p)
 {
 	__u32 each = entries_per_source(p, NOTED_MAX / 2);

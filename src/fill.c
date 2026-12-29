@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the configuration is in the tables of the programs. */
+/* Conversion of the configuration into the maps of the programs. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <stdlib.h>
@@ -28,7 +28,7 @@ static struct table *build_prefixes(struct conf *c)
 	return t;
 }
 
-/* the conditions that each port meets; returns how many ports meet any */
+/* conditions for each port; returns the number of ports with any */
 static __u32 build_ports(__u64 *ports)
 {
 	__u32 p, n = 0;
@@ -47,9 +47,7 @@ static void set_size(struct bpf_map *map, size_t n)
 	bpf_map__set_max_entries(map, n ? n : 1);
 }
 
-/* A table without an entry is not possible, one with a single place costs next
- * to nothing.
- */
+/* Maps cannot have zero entries, so unused ones get a size of one. */
 static void size_tables(const struct table *t, __u32 nports)
 {
 	__u32 i, nexits = 0;
@@ -78,8 +76,8 @@ static void size_tables(const struct table *t, __u32 nports)
 	set_size(skel->maps.lpm6, t->nlpm6);
 }
 
-/* What this configuration does not use is not loaded, and costs no packet
- * anything.
+/* Programs that the configuration does not need are not loaded, to avoid
+ * overhead for each packet.
  */
 static void choose_programs(void)
 {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Where the programs are attached: see link.h. */
+/* Attachment of the programs, see link.h. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <dirent.h>
 #include <errno.h>
@@ -15,12 +15,14 @@
 
 #define MAX_PINS 1024
 
-/* the links of this configuration, while it is attached */
+/* links of the current configuration, collected while attaching */
 static char *wanted[MAX_PINS];
 static int nwanted;
 static int nexchanged;
 
-/* The kernel lets go of an unpinned link only later; detaching is immediate. */
+/* Detach explicitly, because the kernel releases an unpinned link
+ * asynchronously.
+ */
 void link_unpin(const char *path)
 {
 	struct bpf_link *link = NULL;
@@ -34,7 +36,7 @@ void link_unpin(const char *path)
 	unlink(path);
 }
 
-/* The links of this start, which are the ones to keep. */
+/* Mark a link as used by the current configuration. */
 static void want_pin(const char *path)
 {
 	if (nwanted == MAX_PINS)
@@ -44,7 +46,7 @@ static void want_pin(const char *path)
 		die("out of memory");
 }
 
-/* Puts the program in the place of the one that a pinned link has. */
+/* Replace the program of a pinned link. */
 static bool exchange_program(struct bpf_program *prog, const char *path)
 {
 	struct bpf_link *link;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Queries over TCP. Each connection has a child of its own, that can do nothing
- * but pass messages between the client and one resolver, and tell its parent of
- * the answers.
+/* DNS queries over TCP. Each connection is served by a child process, which can
+ * only forward messages between the client and one resolver, and report the
+ * responses to its parent.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
@@ -34,15 +34,13 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* Half of them are for this host's connections alone, however many come from
- * others.
- */
+/* Half of the connections are reserved for this host. */
 #define MAX_WORKERS 32
 #define LAN_WORKERS (MAX_WORKERS / 2)
 #define TCP_DEADLINE 15
 
-/* What serves one connection. It tells its answers through src before it passes
- * them on.
+/* A child process serving a connection. It reports each response through src
+ * before forwarding it.
  */
 struct worker {
 	struct child child;
@@ -51,7 +49,7 @@ struct worker {
 	struct dns_query_src query;
 };
 
-/* The descriptors of a child that serves a connection. */
+/* descriptors of the child process */
 enum { CLIENT_FD = 3, PARENT_FD, SOCK_INFO_FD, NEXT_FD };
 
 static struct worker workers[MAX_WORKERS];
@@ -83,7 +81,7 @@ static bool write_all(int fd, const __u8 *buf, size_t n)
 	return true;
 }
 
-/* one message with its length before it; 0 at the end of the stream */
+/* Read a message with a length prefix. Returns 0 at the end of the stream. */
 static size_t read_message(int fd)
 {
 	size_t n;
@@ -109,7 +107,7 @@ static bool write_message(int fd, size_t n)
 #error "no system call filter for this architecture"
 #endif
 
-/* to read, to write and to leave */
+/* system calls allowed in the child */
 static const int calls[] = { SYS_read, SYS_write, SYS_exit_group,
 			     SYS_clock_gettime };
 
@@ -142,7 +140,7 @@ static void tell_outcome(const struct outcome *o)
 		_exit(1);
 }
 
-/* The parent has recorded the answer when it says so. */
+/* Report a response and wait until the parent has recorded it. */
 static bool tell_answer(__u8 out, size_t n)
 {
 	struct answer a;
@@ -162,8 +160,8 @@ static void set_timeouts(int fd)
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
-/* The child keeps the client's socket and the way to its parent; what the parent
- * had mapped and open is gone before it reads anything.
+/* Keep only the client socket and the socket to the parent, and release all
+ * other mappings and descriptors before processing any input.
  */
 static bool leave_parent(int client, int parent)
 {
@@ -191,8 +189,9 @@ static bool leave_parent(int client, int parent)
 	return true;
 }
 
-/* The first query decides the outbound; once the resolver is connected the child
- * can only read and write. False if there is nobody to ask.
+/* Connect to the resolver of the outbound for the first query, then restrict
+ * the process to reading and writing. Returns false if no resolver is
+ * reachable.
  */
 static bool settle(__u8 out, int *up, struct outcome *o)
 {
@@ -206,12 +205,14 @@ static bool settle(__u8 out, int *up, struct outcome *o)
 	return confine();
 }
 
-/* What the resolver answers to the message of n bytes; 0 if it does not. */
+/* Forward a message of n bytes and return the length of the response, 0 on
+ * failure.
+ */
 static size_t ask_resolver(int up, size_t n, struct outcome *o)
 {
 	errno = 0;
 	n = write_message(up, n) ? read_message(up) : 0;
-	/* one that has nothing to say ends the connection */
+	/* the resolver closed the connection without a response */
 	o->error = n		   ? 0 :
 		   errno == EAGAIN ? ETIMEDOUT :
 		   errno	   ? errno :
@@ -223,7 +224,7 @@ static size_t ask_resolver(int up, size_t n, struct outcome *o)
 	return n;
 }
 
-/* The child that serves one TCP connection. */
+/* Serve one TCP connection. */
 static void serve(int client, int parent, const struct dns_query_src *query)
 {
 	char name[DNS_NAME];
@@ -253,7 +254,7 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 	_exit(0);
 }
 
-/* Takes one thing that the child tells; false if there is none yet. */
+/* Read a report of the child. Returns false if there is none. */
 static bool hear(struct worker *w)
 {
 	union {
@@ -295,7 +296,7 @@ static void on_worker_exited(struct child *c, int status)
 		pr_ratelimited(LOG_WARNING, "TCP worker %s",
 			       child_status_str(status, text));
 	}
-	/* what it told last may still be there, and behind that is the end */
+	/* read the remaining reports before handling the end of the stream */
 	while (w->src.fd >= 0 && hear(w))
 		;
 }

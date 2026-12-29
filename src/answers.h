@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What becomes of an answer besides that it is given: see answers.c. */
+/* Processing of DNS responses, see answers.c. */
 #ifndef ANSWERS_H
 #define ANSWERS_H
 
@@ -10,7 +10,7 @@
 #define ANSWER_IPS 64
 #define DNS_NOTE_IPS 6
 
-/* what is needed of an answer */
+/* parsed response */
 struct answer {
 	struct ip ips[ANSWER_IPS];
 	int n;
@@ -21,7 +21,7 @@ struct answer {
 	bool cached;
 };
 
-/* an answer that the relay gave, for the monitor */
+/* response reported to the monitor */
 struct dns_note {
 	struct ip client;
 	struct dns_query_src query;
@@ -36,15 +36,17 @@ struct dns_note {
 };
 
 void answers_init(void);
-/* False if the message does not have one question. out: who answered it. */
+/* Returns false if the message does not contain exactly one question. out is
+ * the outbound whose resolver responded.
+ */
 bool answer_read(const __u8 *m, size_t n, __u8 out, bool cached,
 		 struct answer *a);
-/* Before who asked has the answer, its addresses stand for the name asked. The
- * monitor hears of every answer, the refusals too.
+/* Record the addresses before the response is sent to the client, and report it
+ * to the monitor, including refused queries.
  */
 void answer_record(const struct ip *client, const struct dns_query_src *query,
 		   const struct answer *a);
-/* where the monitor hears of each answer; a negative number is nowhere */
+/* descriptor for reports to the monitor, negative to disable them */
 void answers_notes(int fd);
 
 #endif

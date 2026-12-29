@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The servers and the clients of shadowsocks are two processes beside this one:
- * they run another program, each as a user of its own, and know no more of the
- * configuration than they need. What one of them gives away is not in the other,
- * and nothing of what this process holds is in either.
+/* Shadowsocks servers and clients. They run as two processes, each with its own
+ * user, and only receive the part of the configuration they need. If one of
+ * them is compromised, it has no access to the keys of the other or to the
+ * resources of the daemon.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "shadowsocks: " __VA_ARGS__
@@ -38,19 +38,19 @@
 #define RECORD RUN_DIR "/newest-request"
 
 #define CAP(cap) (1u << (cap))
-/* only for these two: this process itself never needs them */
+/* only needed to start these two processes */
 #define CAPS_USER (CAP(CAP_SETUID) | CAP(CAP_SETGID))
 #define CAPS_SERVER CAP(CAP_NET_BIND_SERVICE)
 #define CAPS_CLIENT (CAP(CAP_NET_BIND_SERVICE) | CAP(CAP_NET_RAW))
 
 struct role {
 	const char *name;
-	const char *title; /* what ps shows, and the name of its user */
+	const char *title; /* process title and user name */
 	__u32 caps;
 	void (*put)(int fd);
-	int conf; /* in memory, there is no file with the keys together */
+	int conf; /* memfd with the configuration, as it contains the keys */
 	const char *option;
-	int given; /* the descriptor that it gets with this option, or -1 */
+	int given; /* descriptor passed with this option, or -1 */
 	uid_t uid;
 	gid_t gid;
 	struct supervised process;
@@ -136,24 +136,24 @@ static void put_clients(int fd)
 	}
 }
 
-/* Where the servers are that have a name in /etc/hosts. The client cannot read
- * files, so it is told: the addresses of all, in the order of the configuration,
- * zeros for one that is not there, which the client asks its resolvers for. This
- * process does not: it is root, and what they answer comes from outside.
- * This process has both ends of the pipe, the client that runs reads from it.
+/* Addresses of the servers named in /etc/hosts. The client has no access to
+ * files, so they are sent through a pipe: the addresses of all servers in the
+ * order of the configuration. A zero address means that the client has to
+ * resolve the name. The daemon does not do this itself, because it runs as root
+ * and responses are untrusted. It keeps both ends of the pipe; the running
+ * client reads from it.
  */
 static int addresses = -1;
 
-/* Of the outbounds of type shadowsocks, in the order of the configuration: the
- * client has them by it. Where an outbound stands in conf.outs is another matter,
- * see place.h.
+/* Outbounds of type shadowsocks in the order of the configuration, as known to
+ * the client. The order in conf.outs is different, see place.h.
  */
 static struct server {
 	char name[OUT_NAME];
 	const char *host;
 	char resolver[OUT_NAME];
 	struct ip ip;
-	bool gone; /* that was said */
+	bool gone; /* the missing name has been logged */
 } servers[OUT_MAX];
 static int nservers;
 
@@ -169,7 +169,9 @@ static void tell_client(void)
 		ips[i] = servers[i].ip;
 	if (write(addresses, ips, n) == (ssize_t)n)
 		return;
-	/* full, of what holds no more: nobody has read for long */
+	/* the pipe is full of obsolete addresses, because the client has not
+	 * been reading
+	 */
 	while (read(roles[1].given, old, n) > 0)
 		;
 	if (write(addresses, ips, n) != (ssize_t)n)
@@ -191,7 +193,9 @@ static void log_server(const struct server *s, bool changed)
 			     changed ? "changed" : "resolved", ip_str(&s->ip));
 }
 
-/* A server whose name has gone stays where it is if nobody can be asked. */
+/* If a name is removed from the file and there is no resolver, the server keeps
+ * its address.
+ */
 static void look_up(void)
 {
 	bool changed = false;
@@ -229,9 +233,10 @@ static void look_up_again(struct timer *t)
 	look_up();
 }
 
-/* A file that has been written, or that has come whole. One that is made is
- * empty at first, and an editor may take the old one away before it writes the
- * new one: then a moment later is early enough.
+/* Events after which the file is complete, and events that may be followed by
+ * them. A new file is empty at first, and editors may remove the old file
+ * before writing the new one, so the file is read after a short delay in that
+ * case.
  */
 #define COMPLETE (IN_CLOSE_WRITE | IN_MOVED_TO | IN_Q_OVERFLOW)
 #define UNDERWAY (IN_CREATE | IN_DELETE | IN_MOVED_FROM)
@@ -275,8 +280,8 @@ static void note_servers(void)
 	}
 }
 
-/* An editor puts another file in the place of the old one, so it is the
- * directory that is watched. Without names nothing is.
+/* Watch the directory, because editors replace the file. Not used if no server
+ * has a name.
  */
 static void watch_hosts(void)
 {
@@ -302,12 +307,12 @@ static void watch_hosts(void)
 	for (s = servers; s < servers + nservers; s++)
 		if (s->host)
 			log_server(s, false);
-	/* it may have changed since the configuration was read */
+	/* changes since the configuration was read */
 	look_up();
 }
 
-/* Written once: one that is started again gets what the kernel programs of this
- * run were made from, whatever became of the files.
+/* Written once, so that a restarted process uses the same configuration as the
+ * programs, even if the files have changed.
  */
 static void role_prepare(struct role *r, uid_t uid)
 {
@@ -328,9 +333,9 @@ static void role_prepare(struct role *r, uid_t uid)
 		die("memfd: %s", strerror(errno));
 }
 
-/* How new the requests were that the servers have taken, src/ss/proto.c. It stays
- * when this process ends, and goes with the machine. The user of the servers
- * cannot open it, the server gets it open.
+/* Timestamp of the latest request accepted by the servers, see src/ss/proto.c.
+ * It survives a restart of the daemon, but not a reboot. The server receives
+ * the open file, since its user has no access to it.
  */
 static void open_record(void)
 {
@@ -358,7 +363,7 @@ void shadowsocks_init(void)
 		watch_hosts();
 		role_prepare(&roles[1], conf->client_uid);
 	}
-	/* the monitor has a user of its own too */
+	/* also needed to start the monitor */
 	if (conf->monitor.port)
 		unused &= ~CAPS_USER;
 	for (r = roles; r < end; r++)
@@ -373,7 +378,7 @@ void shadowsocks_init(void)
 		die("capset: %s", strerror(errno));
 }
 
-/* The keys are in its memory. */
+/* The memory of the daemon contains the keys. */
 static void set_limits(void)
 {
 	struct rlimit files, none = {};
@@ -408,10 +413,10 @@ static void drop_privileges(const struct role *r)
 			    strerror(errno));
 }
 
-/* Nothing of this process goes along: no descriptor but its configuration, this
- * process to watch, news of the addresses or the record above, and where it logs
- * to; no memory, no environment. The program shuts itself in once it listens, see
- * src/ss/confine.c.
+/* Start one of the programs. It inherits only the descriptors of its
+ * configuration, a pidfd of the daemon, the pipe or the timestamp file, and
+ * stderr, and an empty environment. It drops its remaining privileges after it
+ * has started to listen, see src/ss/confine.c.
  */
 static void __noreturn exec_role(const struct role *r, int self)
 {
@@ -459,8 +464,8 @@ static bool role_start(struct supervised *s)
 	return pid > 0;
 }
 
-/* Without a client what is meant for it is refused, so that both are always
- * started again.
+/* Both are always restarted. Without the client, connections through it are
+ * refused.
  */
 void shadowsocks_run(void)
 {

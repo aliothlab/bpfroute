@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What outlives the daemon: the programs and tables that it pins, and a file
- * that says what else it changed in the system.
+/* State that outlives the daemon: the pinned objects, and a file that describes
+ * the other changes to the system.
  *
- * Under systemd the pins are in a file system of the service's own, and all that
- * keeps it is a descriptor. The daemon has one, and systemd another in the
- * service's store: it hands that to the next daemon, and closes it once the
- * service is stopped, whether a daemon is there to be told or not. Whoever wants
- * a pin goes through the daemon's descriptor, by a symbolic link.
+ * Under systemd, the pins are in a private bpffs that is only kept alive by its
+ * file descriptors. The daemon holds one, and systemd keeps a copy in the file
+ * descriptor store of the service. It is passed to the next daemon and closed
+ * when the service is stopped, even if no daemon is running. The commands
+ * access the pins through the descriptor of the daemon, using a symbolic link.
  *
- * By hand, the pins are where everybody's are, and stay until the daemon is
- * interrupted.
+ * Without systemd, the shared bpffs is used, and the pins are removed when the
+ * daemon is interrupted.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "load: " __VA_ARGS__
@@ -34,7 +34,7 @@
 #define PINS "bpfroute"
 #define FD_NAME "bpf"
 
-/* the root of the file system for pins */
+/* root of the bpffs used for pins */
 static int pins = -1;
 
 struct state state_read(void)
@@ -68,7 +68,7 @@ bool state_holds(const struct state *s)
 	return s->abi == ABI && !access(PIN_DIR "/records", F_OK);
 }
 
-/* the file system for pins: that of the daemon before, if systemd kept it */
+/* bpffs used for pins, from the file descriptor store if there is one */
 static int find_pins(void)
 {
 	char **names = NULL;
@@ -133,8 +133,8 @@ static bool cgroup_populated(const char *cgroup)
 	return is;
 }
 
-/* Whether a process is in any cgroup below this one that is not on the way to
- * own, which is relative to it.
+/* Whether there are processes in any cgroup below this one, except on the path
+ * to own, which is relative to it.
  */
 static bool others_in(char *cgroup, const char *own)
 {

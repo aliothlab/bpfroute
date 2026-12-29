@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The resolvers of the outbounds: see upstream.c. A question leaves through the
- * outbound whose resolver it goes to, whatever the rules say of this program.
+/* Resolvers of the outbounds, see upstream.c. Queries use the outbound that the
+ * resolver belongs to, regardless of the rules.
  */
 #ifndef UPSTREAM_H
 #define UPSTREAM_H
@@ -10,11 +10,11 @@
 #include "bpf/abi.h"
 #include "lib/loop.h"
 
-/* How long a resolver has for its answer, in seconds. */
+/* timeout of a query in seconds */
 #define UPSTREAM_TIMEOUT 5
 
-/* What came of asking a resolver, by its place in the configuration. error: 0 if
- * it has answered, ETIMEDOUT if it has not.
+/* Result of a query. at is the index of the resolver in the configuration.
+ * error is 0 if it responded, ETIMEDOUT if it did not.
  */
 struct outcome {
 	__u8 out;
@@ -22,43 +22,43 @@ struct outcome {
 	int error;
 };
 
-/* One that waits for its answer. Whoever asks has it in a structure of its own.
- */
+/* A pending query, embedded in a structure of the caller. */
 struct question {
 	struct watch src;
 	struct timer timer;
-	/* It waits no more. m: the answer, with the ID that the query had; n: 0 if
-	 * there is none.
+	/* Called on completion. m is the response with the original ID, n is 0
+	 * on failure.
 	 */
 	void (*done)(struct question *q, __u8 *m, size_t n);
 	char name[DNS_NAME];
 	__u8 type[4]; /* and class */
-	__u8 id[2]; /* of who asks */
-	__u8 asked[2]; /* of what this process asks: RFC 5452 9.2 */
+	__u8 id[2]; /* ID used by the client */
+	__u8 asked[2]; /* random ID used for the query, RFC 5452 9.2 */
 	__u8 out;
 	__u8 at;
 };
 
 void upstream_init(int sock_info);
-/* a child has that descriptor at another place */
+/* set the new descriptor in a child process */
 void upstream_moved(int sock_info);
-/* whether this outbound has resolvers; the rest is only for one that has */
+/* whether the outbound has resolvers; required by all functions below */
 bool upstream_any(__u8 out);
-/* A resolver on this host, such as systemd-resolved, has a cache of its own
- * and knows better when to empty it: the network may have changed.
+/* A resolver on this host, such as systemd-resolved, has its own cache and
+ * clears it when the network changes.
  */
 bool upstream_caches(__u8 out);
-/* Sends this message, whose question ends there; its ID becomes another one.
- * False if that could not be done, which is counted then.
+/* Send a query whose question ends at end. Its ID is replaced. Returns false
+ * and updates the counters on failure.
  */
 bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end);
-/* For the child that serves one connection, which knows only what was so when it
- * began: over TCP to the resolver that o says then, or -1. Each that could not be
- * reached is told of.
+/* Connect to a resolver over TCP, for the child processes that serve a single
+ * connection. o is set to the resolver used. tell is called for each resolver
+ * that could not be reached. Returns -1 if there is none.
  */
 int upstream_connect(__u8 out, struct outcome *o,
 		     void (*tell)(const struct outcome *o));
-/* What such a child has told. False if it cannot be. */
+/* Process a result reported by a child process. Returns false if it is invalid.
+ */
 bool upstream_told(const struct outcome *o);
 
 #endif

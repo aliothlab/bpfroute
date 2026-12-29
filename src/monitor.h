@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The process that serves the web page: see monitor.c. */
+/* Monitor process, see monitor.c. */
 #ifndef MONITOR_H
 #define MONITOR_H
 
@@ -7,8 +7,8 @@
 
 struct child;
 
-/* seen: the ring buffer with the events; release: what the child gives back.
- * False if there was no room for it.
+/* seen is the ring buffer with the events. release() drops the resources of the
+ * parent. Returns false on failure.
  */
 bool monitor_start(struct child *c, int seen, void (*release)(void));
 

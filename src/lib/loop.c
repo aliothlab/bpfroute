@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What a process of this project waits for: its descriptors and its timers. */
+/* Event loop for file descriptors and timers. */
 #include <errno.h>
 #include <malloc.h>
 #include <stdlib.h>
@@ -14,9 +14,9 @@ static int64_t now;
 static struct timers *queues;
 static struct garbage *garbage;
 
-/* What was freed goes back to the kernel a minute later. By itself malloc gives
- * back only what is at the end, and one long connection there keeps all that
- * thousands of others had.
+/* Return freed memory to the kernel after one minute. By default, malloc only
+ * releases memory at the end of the heap, where a single long connection can
+ * prevent it.
  */
 static void trim(struct timer *t);
 static struct timers trims = { .ms = 60000, .fire = trim };
@@ -50,8 +50,8 @@ int64_t loop_now(void)
 	return now;
 }
 
-/* With no events at all epoll would still report that the other end has gone,
- * again and again, so then the descriptor is taken out.
+/* epoll reports EPOLLHUP even if no events are requested, so the descriptor is
+ * removed in that case.
  */
 bool watch_set(struct watch *w, uint32_t events)
 {
@@ -136,7 +136,7 @@ void loop_once(int64_t ms)
 	loop_tick();
 	for (i = 0; i < n; i++) {
 		w = ev[i].data.ptr;
-		/* closed or stopped by one of those before it */
+		/* may have been closed or stopped by a previous handler */
 		if (w->fd >= 0 && w->events)
 			w->ready(w, ev[i].events);
 	}

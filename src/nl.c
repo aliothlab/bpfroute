@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Requests to the kernel by netlink: see nl.h. */
+/* Netlink requests, see nl.h. */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
@@ -53,7 +53,7 @@ int nl_request(int protocol, struct nlmsghdr *h)
 	return err;
 }
 
-/* That one has gone, or that there is no room for it, is nothing to tell. */
+/* Errors are ignored: the interface may be gone, or the table full. */
 void nl_ask_neighbour(const struct neighbour *who)
 {
 	struct nl_req req = {

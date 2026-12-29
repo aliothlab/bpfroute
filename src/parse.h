@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Reads the configuration file: see parse.c. What is wrong in it ends the
- * program, with its line.
+/* Parser of the configuration file, see parse.c. Exits on errors, reporting the
+ * line number.
  */
 #ifndef PARSE_H
 #define PARSE_H
@@ -9,11 +9,12 @@
 #include "conf.h"
 
 void conf_read(const char *path, struct conf *c);
-/* These two come before the rest, and find nothing wrong. */
+/* These settings are read before the rest and never report errors. */
 bool conf_not_ready_reject(const char *path);
 int conf_log_level(const char *path);
-/* What stands in the file of a key, which nobody but root may read. false and what
- * is wrong, never the key. Whoever calls it wipes it.
+/* Read a key file, which must only be accessible by root. On failure, returns
+ * false and sets why, which never contains the key. The caller must wipe the
+ * key.
  */
 bool conf_read_key(const char *path, char key[KEY_TEXT + 1], const char **why);
 

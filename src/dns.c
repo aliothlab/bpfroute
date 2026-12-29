@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The relay: takes the queries that the programs send to it, passes each to
- * the resolvers of the outbound that the rules choose, and records the
- * addresses in the answers for domain(). It resolves nothing itself.
+/* DNS relay. Receives the queries redirected by the programs, forwards them to
+ * the resolvers of the outbound selected by the rules, and records the
+ * addresses in the responses for domain(). It does no recursive resolution.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
@@ -29,20 +29,18 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* Half of what the relay can have open at once is this host's alone, however
- * many queries come from others.
- */
+/* Half of the pending queries are reserved for this host. */
 #define MAX_PENDING 256
 #define LAN_PENDING (MAX_PENDING / 2)
 
-/* who sent a query, and to which address of this host */
+/* client address, and the local address the query was sent to */
 struct asker {
 	struct sockaddr_in6 at;
 	struct in6_pktinfo local;
 	struct dns_query_src query;
 };
 
-/* A query over UDP that waits for its answer. */
+/* pending UDP query */
 struct pending {
 	struct question question;
 	bool waits;
@@ -72,7 +70,7 @@ static bool asked_by(const struct dns_query_key *key,
 	return false;
 }
 
-/* Records what is in the message, then sends it. */
+/* Record the response, then send it. */
 static void answer(const struct asker *to, __u8 *m, size_t n, __u8 out,
 		   bool cached)
 {
@@ -93,7 +91,7 @@ static void answer(const struct asker *to, __u8 *m, size_t n, __u8 out,
 	if (answer_read(m, n, out, cached, &a))
 		answer_record(&client, &to->query, &a);
 
-	/* the same address may be on every link */
+	/* link-local addresses are only unique per link */
 	if (IN6_IS_ADDR_LINKLOCAL(&info.ipi6_addr))
 		info.ipi6_ifindex = to->local.ipi6_ifindex;
 	cm->cmsg_level = IPPROTO_IPV6;
@@ -103,7 +101,7 @@ static void answer(const struct asker *to, __u8 *m, size_t n, __u8 out,
 	sendmsg(udp.fd, &mh, MSG_DONTWAIT);
 }
 
-/* The cache's clock: the time asleep counts. */
+/* Clock of the cache, includes time spent in suspend. */
 static time_t since_boot(void)
 {
 	struct timespec ts;
@@ -112,7 +110,7 @@ static time_t since_boot(void)
 	return ts.tv_sec;
 }
 
-/* `bpfroute flush` empties the cache as well. */
+/* `bpfroute flush` also clears the cache. */
 static void forget_if_told(void)
 {
 	__u32 zero = 0, n = flushes_seen;
@@ -136,7 +134,7 @@ static void on_answer(struct question *q, __u8 *m, size_t n)
 	answer(&p->asker, m, n, q->out, false);
 }
 
-/* NULL if there are too many */
+/* returns NULL if there are too many pending queries */
 static struct pending *free_place(bool lan)
 {
 	struct pending *p;
@@ -149,7 +147,9 @@ static struct pending *free_place(bool lan)
 	return NULL;
 }
 
-/* The next query, into msg; 0 if there is none or nobody knows whose it is. */
+/* Read the next query into msg. Returns 0 if there is none or its sender is
+ * unknown.
+ */
 static size_t receive(struct asker *asker)
 {
 	char control[CMSG_SPACE(sizeof(struct in6_pktinfo)) +
@@ -225,7 +225,7 @@ static void on_query(struct watch *src, uint32_t events)
 	nlan_pending += lan && p->waits;
 }
 
-/* the connection's two ends and what its first packet began with */
+/* addresses and initial sequence number of a connection */
 static bool connected_by(int client, struct dns_query_key *key)
 {
 	struct sockaddr_in6 peer, local;
@@ -258,10 +258,10 @@ static void on_connection(struct watch *src, uint32_t events)
 	close(client);
 }
 
-/* A proxy answers from the address and port the client spoke to: it can bind
- * them only if whoever has a port of that number on every address allows it.
- * The programs in the kernel see to it that nobody else profits from this, so
- * they have to be attached.
+/* A proxy sends its replies from the original destination address. If that uses
+ * the port of the relay, the bind only succeeds if the relay allows it with
+ * SO_REUSEADDR. The programs prevent other processes from using this, so they
+ * must be attached first.
  */
 void dns_share_port(void)
 {
@@ -291,8 +291,8 @@ static void open_sockets(void)
 		die("relay: %s", strerror(errno));
 }
 
-/* Both sockets on this port, or on one that the kernel picks for 0; the port, or
- * 0 if one of them cannot have it.
+/* Open both sockets on the given port, or a random one for 0. Returns the port,
+ * or 0 on failure.
  */
 static __u16 listen_on(__u16 port)
 {
@@ -308,10 +308,9 @@ static __u16 listen_on(__u16 port)
 	return ntohs(a.sin6_port);
 }
 
-/* The relay listens for both protocols on the port it had before, so that the
- * sockets connected to it go on, or on one the kernel picks, that nobody else
- * has; only what the programs sent there reaches it. Queries over UDP are
- * answered from the cache when the configuration asks for one.
+/* Reuse the previous port, so that connected sockets keep working, or choose a
+ * free one. Only packets redirected by the programs are accepted on it. UDP
+ * queries are answered from the cache if enabled.
  */
 __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes,
 		void (*release)(void))

@@ -9,19 +9,19 @@
 #define CACHE_KEY 264
 #define CACHE_ANSWER 4096
 
-/* What an answer is kept under. room: the largest answer its sender takes. */
+/* Cache key. room: maximum response size the client accepts. */
 struct cache_key {
 	__u8 question[CACHE_KEY];
-	size_t len; /* 0: this answer is not kept */
+	size_t len; /* 0: not cached */
 	size_t room;
 	__u8 out;
 	__u8 flags;
 };
 
-/* What the relay keeps of answers: one per outbound, question and the flags
- * of the query that change an answer, for as long as its records say and no
- * longer. Truncated answers and failures are not kept; that a name or a type
- * does not exist is kept for as long as the zone's SOA says.
+/* Response cache of the relay. An entry depends on the outbound, the question
+ * and the flags that affect the response, and expires with its lowest TTL.
+ * Truncated responses and failures are not cached. Negative responses are
+ * cached according to the SOA record.
  */
 void cache_init(unsigned int answers);
 void cache_clear(void);

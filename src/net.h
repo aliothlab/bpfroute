@@ -1,18 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The interfaces, the addresses and the routing of this host: see net.c. */
+/* Interfaces, addresses and policy routing of this host, see net.c. */
 #ifndef NET_H
 #define NET_H
 
 #include "state.h"
 
-/* the routing rule and the routes as they are to be from now on */
+/* set the policy routing to maintain */
 void net_set_routing(const struct routing *now);
 
-/* those of a configuration before */
+/* remove that of a previous configuration */
 void net_remove_routing(const struct routing *a);
-/* From now on what changes is seen to, and what others remove is restored. */
+/* Handle future changes, and restore what is removed by others. */
 void net_watch(void);
-/* what is there now: the addresses, and the interfaces with the programs on them */
+/* read the current addresses, and attach the programs to existing interfaces */
 void net_addrs(void);
 void net_links(void);
 

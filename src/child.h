@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The processes that the daemon starts: who hears of their end, and which of
- * them are started again.
- */
+/* Child processes: notification when they exit, and restarting them. */
 #ifndef CHILD_H
 #define CHILD_H
 
@@ -9,39 +7,39 @@
 #include "lib/loop.h"
 
 struct child {
-	pid_t pid; /* 0 while there is none */
-	/* when it has ended, status as by waitpid(2) */
+	pid_t pid; /* 0 if not running */
+	/* called on exit, status as returned by waitpid(2) */
 	void (*exited)(struct child *c, int status);
 	struct child *next;
 };
 
-/* As fork(2). */
+/* Like fork(2). */
 pid_t child_fork(struct child *c);
-/* On SIGCHLD. */
+/* Call on SIGCHLD. */
 void children_reap(void);
 
 #define CHILD_STATUS 64
-/* How it has ended, in words. */
+/* Describe an exit status. */
 const char *child_status_str(int status, char text[CHILD_STATUS]);
 
-/* One that is to run for as long as this process does. */
+/* A process that runs as long as the daemon. */
 struct supervised {
 	struct child child;
-	const char *name; /* what its lines begin with */
-	/* child_fork() and what goes with it, false if there was no room */
+	const char *name; /* prefix of its log messages */
+	/* calls child_fork(), returns false if that failed */
 	bool (*start)(struct supervised *s);
-	/* what goes with its end, if anything */
+	/* optional cleanup after it has exited */
 	void (*ended)(struct supervised *s);
-	/* Seconds until it is started again, and that if it ran for less than
-	 * CHILD_EARLY; 0 is never.
+	/* Delay in seconds before it is restarted. early is used if it ran for
+	 * less than CHILD_EARLY. 0 means never.
 	 */
 	int again, early;
 	int64_t since;
-	struct timers clock; /* the two times differ */
+	struct timers clock; /* because each delay needs its own queue */
 	struct timer timer;
 };
 
-/* seconds */
+/* in seconds */
 #define CHILD_EARLY 10
 #define CHILD_RETRY 5
 

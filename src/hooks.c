@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The two hooks whose arguments no interface for programs promises. The ones of
- * the running kernel are compared with the ones the programs read, by its own
- * description of its types.
+/* Checks for the two hooks that are not part of a stable interface. The types
+ * of their arguments in the running kernel, taken from BTF, are compared with
+ * those the programs expect.
  */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
@@ -32,10 +32,9 @@ static bool points_to(const struct btf *btf, __u32 id, const char *name)
 	       !strcmp(btf__name_by_offset(btf, t->name_off), name);
 }
 
-/* unix() is judged where the kernel asks its security modules about a
- * connect(). That needs the BPF module among the active ones, or the program
- * would be attached and never asked; and the hook's arguments as this program
- * reads them: the socket, the address, its length.
+/* unix() uses the LSM hook of connect(). This requires bpf to be an active LSM,
+ * otherwise the program would be attached but never called. The arguments must
+ * be the socket, the address and its length.
  */
 void hooks_check_connect(void)
 {
@@ -74,9 +73,8 @@ void hooks_check_connect(void)
 	btf__free(btf);
 }
 
-/* unit() is judged from what the kernel tells of a new cgroup: the cgroup
- * and its path. The verifier holds the program to the first; the second is
- * checked here.
+/* unit() uses the cgroup_mkdir tracepoint, with the arguments cgroup and path.
+ * The verifier checks the first one, the second is checked here.
  */
 void hooks_check_cgroup(void)
 {

@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Taking out of the kernel what was noted and is of no use any more. */
+/* Garbage collection for the maps written by the programs. */
 #ifndef SWEEP_H
 #define SWEEP_H
 
 #include <stdbool.h>
 
-/* seconds from one sweep to the next */
+/* interval in seconds */
 #define SWEEP_EVERY 60
 
-/* The tables of the configuration in use, as they are pinned; false if they are
- * not all there. local_addrs: the table with this host's addresses, or -1.
+/* Open the pinned maps of the current configuration. Returns false if some are
+ * missing. local_addrs: map with the local addresses, or -1.
  */
 bool sweep_open(int local_addrs);
 
-/* full: a table that is full loses more than what has served its time. */
+/* Run once. full: also evict entries from maps that are full. */
 void sweep(bool full);
 
-/* From now on, time and again. */
+/* Run periodically. */
 void sweep_start(void);
 
 #endif

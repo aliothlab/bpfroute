@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The address sets as the tables that the programs look them up in. */
+/* Lookup tables for address sets. */
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <arpa/inet.h>
 #include <stdlib.h>
@@ -26,7 +26,7 @@ static int by_length(const void *a, const void *b)
 	return memcmp(&x->net.ip, &y->net.ip, sizeof(x->net.ip));
 }
 
-/* the address with only its first len bits, counted over all 128 */
+/* address with all but the first len of 128 bits cleared */
 static struct ip masked(const struct ip *ip, unsigned int len)
 {
 	struct ip m = *ip;
@@ -42,8 +42,8 @@ static struct ip masked(const struct ip *ip, unsigned int len)
 	return m;
 }
 
-/* The longest of the n sorted prefixes that holds this one, NULL if none does.
- * present: which lengths there are.
+/* Longest of the n sorted prefixes that contains inner, or NULL. present is a
+ * bitmap of the existing lengths.
  */
 static const struct net_bits *find_outer(const struct net_bits *e, size_t n,
 					 const struct net_bits *inner,
@@ -66,8 +66,8 @@ static const struct net_bits *find_outer(const struct net_bits *e, size_t n,
 	return NULL;
 }
 
-/* Sorts the prefixes, joins the equal ones, and gives each the conditions of
- * the prefixes around it.
+/* Sort the prefixes, merge duplicates, and add to each the conditions of all
+ * prefixes that contain it.
  */
 static size_t enclose(struct net_bits *e, size_t n)
 {
@@ -119,15 +119,14 @@ static size_t new_page(struct table *t)
 	return t->nlpm4_pages++;
 }
 
-/* The address of a net of IPv4 as a number. */
+/* IPv4 network address in host byte order */
 static __u32 host4(const struct net_bits *e)
 {
 	return ntohl(e->net.ip.a[3]);
 }
 
-/* What is known while the tables of IPv4 are built, by the first 16 bits of an
- * address: the sets of nets of up to 16 bits, and where there is a longer one the
- * sets by the next 8 bits.
+/* Intermediate state for IPv4, indexed by the first 16 bits: the conditions of
+ * prefixes up to /16, and for longer ones the conditions by the next 8 bits.
  */
 struct building {
 	__u64 *top;
@@ -148,7 +147,7 @@ static void fill_top(struct building *b, const struct net_bits *nets, size_t n)
 	}
 }
 
-/* The nets of more than 24 bits are left to the table of prefixes. */
+/* Prefixes longer than /24 are handled by the LPM trie. */
 static void fill_detail(struct building *b, const struct net_bits *nets,
 			size_t n, struct table *t)
 {
@@ -180,8 +179,8 @@ static void fill_detail(struct building *b, const struct net_bits *nets,
 	}
 }
 
-/* Each of the longest nets lies in one of 24 bits, which has the sets of all that
- * hold it.
+/* Add the conditions of the /24 that contains each of the prefixes longer than
+ * that.
  */
 static void add_enclosing(const struct building *b, struct table *t)
 {
@@ -200,7 +199,7 @@ static void add_enclosing(const struct building *b, struct table *t)
 	t->nlpm4 = enclose(t->lpm4, t->nlpm4);
 }
 
-/* One page for each class where nothing longer than 16 bits is. */
+/* Share one page per class for all /16 without longer prefixes. */
 static void fill_pages(const struct building *b, struct table *t)
 {
 	int uniform[256];
@@ -285,7 +284,7 @@ static __u64 longest_match(const struct net_bits *e, size_t n,
 	return 0;
 }
 
-/* as the kernel does it */
+/* same algorithm as in the programs */
 __u64 table_lookup(const struct table *t, const struct ip *ip)
 {
 	__u32 host = ntohl(ip->a[3]);

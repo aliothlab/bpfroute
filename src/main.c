@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The daemon from start to stop: the order in which things are done, its
- * children, its signals. The commands that need no daemon are in show.c.
+/* Main program: startup, child processes and signals of the daemon. The
+ * commands that do not need the daemon are in show.c.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -31,9 +31,8 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* Room of this size and more is a mapping of its own, which is gone once it is
- * freed. Unless it is set, glibc takes ever larger pieces from the heap instead
- * once some were freed.
+/* Allocations of at least this size use mmap() and are returned to the kernel
+ * when freed. Setting it disables the dynamic threshold of glibc.
  */
 #define MAPPED_FROM (128 << 10)
 
@@ -41,8 +40,8 @@
 	"usage: bpfroute [run [CONFIG] | check [CONFIG] | stat | flush |" \
 	" route ADDRESS|NAME|URL...]"
 
-/* What it says when it starts is said here in other words; once it runs, this
- * program says itself what a failure means.
+/* libbpf messages are warnings during startup, and debug messages later, when
+ * the callers report the errors themselves.
  */
 static int __printf(2, 0)
 	libbpf_print(enum libbpf_print_level level, const char *fmt, va_list ap)
@@ -59,7 +58,7 @@ static bool start_monitor(struct supervised *s)
 	if (!monitor_start(&s->child, bpf_map__fd(skel->maps.flow_events),
 			   prog_release))
 		return false;
-	/* the first hears of them as the programs are attached */
+	/* the first monitor receives them when the programs are attached */
 	if (before)
 		sockets_tell_listeners();
 	before = true;
@@ -72,7 +71,7 @@ static void monitor_ended(struct supervised *s)
 	answers_notes(-1);
 }
 
-/* What ends as soon as it starts will do so again, and nothing depends on it. */
+/* The monitor is not essential, so it is not restarted if it exits early. */
 static struct supervised monitor = { .name = "monitor",
 				     .start = start_monitor,
 				     .ended = monitor_ended,
@@ -142,8 +141,8 @@ static void __noreturn run(const char *config)
 	sockets_watch();
 	prog_attach_all();
 	dns_share_port();
-	/* only now: until here the rules of the last run hold, and what they send
-	 * to a port may not be what the client there takes now
+	/* Not earlier: until now the previous rules are active, and a port may
+	 * have belonged to another outbound.
 	 */
 	loop_tick();
 	shadowsocks_run();
@@ -165,7 +164,7 @@ int main(int argc, char **argv)
 	static struct conf checked;
 	int i;
 
-	/* a command says what went wrong, the service also what it does */
+	/* commands only print errors, the service also logs its actions */
 	log_init("bpfroute", true,
 		 strcmp(command, "run") ? LOG_WARNING : LOG_INFO);
 	libbpf_set_print(libbpf_print);

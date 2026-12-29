@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What this program pins, by name: see pin.h. */
+/* Pinned objects, see pin.h. */
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>

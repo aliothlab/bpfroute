@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* unit(): the cgroups that exist when the programs are loaded. Those made
- * later are found by the programs of bpf/unit.bpf.c.
+/* unit(): cgroups that exist when the programs are loaded. Later ones are
+ * handled by bpf/unit.bpf.c.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "units: " __VA_ARGS__
@@ -44,8 +44,9 @@ static bool cgroup_id(const char *path, __u64 *id)
 	return true;
 }
 
-/* cgroup_rmdir() may have come for a cgroup before it was put in the table:
- * the kernel takes the directory away first, so it is looked at once more.
+/* The cgroup may have been removed before it was added to the map, in which
+ * case the cgroup_rmdir program did not find it. The kernel removes the
+ * directory first, so check that it still exists.
  */
 static void note_cgroup(const char *path, __u64 bits)
 {
@@ -62,8 +63,8 @@ static void note_cgroup(const char *path, __u64 bits)
 		bpf_map_delete_elem(bpf_map__fd(skel->maps.by_cgroup), &id);
 }
 
-/* As cgroup_mkdir() judges: by the names on the path, and no path that may
- * have been cut short there.
+/* Same matching as the cgroup_mkdir program: by the names in the path, ignoring
+ * paths that may be truncated there.
  */
 static void find_cgroups(char *path, __u64 bits)
 {
@@ -92,10 +93,10 @@ static void find_cgroups(char *path, __u64 bits)
 		closedir(dir);
 }
 
-/* The cgroups of the units that are already there. The kernel makes a cgroup
- * visible a moment after it calls cgroup_mkdir() for it, and holds its cgroup
- * lock from before the one until after the other. The query waits for that
- * lock, so that a cgroup made too early for cgroup_mkdir() is found here.
+/* Find existing cgroups. The kernel calls the cgroup_mkdir tracepoint shortly
+ * before the directory becomes visible, holding cgroup_mutex during both.
+ * Querying the attached programs waits for that mutex, so any cgroup created
+ * before the program was attached is visible afterwards.
  */
 void units_find(int cgroup)
 {

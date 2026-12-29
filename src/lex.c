@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The text of the configuration file: see lex.h. */
+/* Tokenizer of the configuration file, see lex.h. */
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <errno.h>
 #include <stdarg.h>
@@ -12,7 +12,7 @@
 #include "lib/strscpy.h"
 
 struct lex lex;
-/* what follows the token at hand, and its line */
+/* position and line number after the current token */
 static const char *at;
 static int next_line;
 

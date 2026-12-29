@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The relay for DNS queries: see dns.c. */
+/* DNS relay, see dns.c. */
 #ifndef DNS_H
 #define DNS_H
 
 #include <linux/types.h>
 
-/* Listens, on the port that it had before if that is not 0; returns the port. The
- * others are the descriptors of the tables of these names, and what a child gives
- * back before it reads anything.
+/* Start the relay on port before, or on any port if it is 0. Returns the port.
+ * sock_info, dns_query_src and flushes are descriptors of the maps of the same
+ * name. release() is called in child processes to drop what they do not need.
  */
 __u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes,
 		void (*release)(void));
-/* The programs are attached, that keep others from using this. */
+/* Call after the programs are attached, see dns.c. */
 void dns_share_port(void);
 
 #endif
