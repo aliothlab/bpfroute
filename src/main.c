@@ -43,8 +43,8 @@ const struct conf *conf;
 /* What it says when it starts is said here in other words; once it runs, this
  * program says itself what a failure means.
  */
-static int libbpf_print(enum libbpf_print_level level, const char *fmt,
-			va_list ap)
+__attribute__((format(printf, 2, 0))) static int
+libbpf_print(enum libbpf_print_level level, const char *fmt, va_list ap)
 {
 	if (level == LIBBPF_WARN)
 		log_lines(starting ? LOG_WARNING : LOG_DEBUG, fmt, ap);

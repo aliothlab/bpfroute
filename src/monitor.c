@@ -693,7 +693,8 @@ struct js {
 	bool cut;
 };
 
-static void jraw(struct js *j, const char *fmt, ...)
+__attribute__((format(printf, 2, 3))) static void jraw(struct js *j,
+						       const char *fmt, ...)
 {
 	size_t room = sizeof(j->b) - j->n;
 	va_list ap;

@@ -6,11 +6,18 @@ CFLAGS ?= -O2 -g -Wp,-D_FORTIFY_SOURCE=3 -fstack-protector-strong \
 	  -fstack-clash-protection
 LDFLAGS ?= -Wl,-z,relro,-z,now
 
+# gcc and clang differ in what they take for the default
+STD = -std=gnu23
+# the last two lines are what scripts/Makefile.warn of the kernel has as well,
+# with W=1; not -Wmissing-format-attribute, for the callback type of libbpf has
+# no such attribute
 WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
-       -Wold-style-definition -Wundef -Wvla
+       -Wold-style-definition -Wundef -Wvla \
+       -Wcast-function-type -Wdate-time -Wenum-conversion \
+       -Wimplicit-fallthrough -Wunused-const-variable
 
 INCLUDE = -iquote src
-ALL_CFLAGS = $(INCLUDE) $(CPPFLAGS) $(CFLAGS) $(WARN)
+ALL_CFLAGS = $(STD) $(INCLUDE) $(CPPFLAGS) $(CFLAGS) $(WARN)
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || \
 		   echo unknown)
@@ -119,12 +126,12 @@ test/ss/confine: test/ss/confine.c src/ss/confine.c src/lib/log.c $(SS_HEADERS)
 	$(CC) $(ALL_CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS)
 
 test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
-	$(CLANG) $(INCLUDE) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
+	$(CLANG) $(STD) $(INCLUDE) $(SS_SAN) -fsanitize=fuzzer $(WARN) $< $(SS_PARTS) -o $@ \
 		-lcrypto
 
 # finds its own memory errors, and at SIGUSR1 what it has lost
 shadowsocks-san: $(SS_SOURCES) test/ss/leak.c $(SS_HEADERS)
-	$(CC) $(INCLUDE) $(SS_SAN) $(WARN) -DSANITIZED \
+	$(CC) $(STD) $(INCLUDE) $(SS_SAN) $(WARN) -DSANITIZED \
 		-DVERSION='"$(VERSION)"' $(SS_SOURCES) \
 		test/ss/leak.c -o $@ -lcrypto
 
