@@ -741,8 +741,9 @@ static int connects_to(const char *dst)
 	memcpy(&a6.sin6_addr, &to, sizeof(to));
 	if (fd < 0)
 		die("socket: %s", strerror(errno));
-	connect(fd, v4 ? (void *)&a4 : (void *)&a6,
-		v4 ? sizeof(a4) : sizeof(a6));
+	/* The program decides before the kernel looks for a route. */
+	(void)connect(fd, v4 ? (void *)&a4 : (void *)&a6,
+		      v4 ? sizeof(a4) : sizeof(a6));
 	if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.sock_info), &fd, &info))
 		die("map sock_info: %s", strerror(errno));
 	close(fd);
@@ -2350,7 +2351,8 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 		if (setsockopt(fd, SOL_SOCKET, SO_MARK, &on, sizeof(on)) ||
 		    bind(fd, (struct sockaddr *)&from, len))
 			die("%s:%u: %s", p->src, p->sport, strerror(errno));
-		connect(fd, (struct sockaddr *)&to, len);
+		/* Nobody has to answer. */
+		(void)connect(fd, (struct sockaddr *)&to, len);
 		if (p->proto == 17)
 			send(fd, "q", 1, 0);
 	}

@@ -49,13 +49,13 @@ static const struct {
 	bool config;
 } tables[NOTED_TABLES] = {
 	[NOTED_HOST_FLOWS] = { "host_flows", sizeof(struct flow_key),
-			       sizeof(struct flow) },
+			       sizeof(struct flow), false },
 	[NOTED_LAN_FLOWS] = { "lan_flows", sizeof(struct flow_key),
-			      sizeof(struct flow) },
+			      sizeof(struct flow), false },
 	[NOTED_DNS_NAT] = { "dns_nat", sizeof(struct flow_key),
-			    sizeof(struct flow) },
+			    sizeof(struct flow), false },
 	[NOTED_UDP_LOCAL] = { "udp_local_addrs", sizeof(struct udp_local_key),
-			      sizeof(struct udp_local_addr) },
+			      sizeof(struct udp_local_addr), false },
 	[NOTED_FRAGS] = { "frag_verdicts", sizeof(struct frag_key),
 			  sizeof(struct verdict), true },
 	[NOTED_QUERIES] = { "dns_query_src", sizeof(struct dns_query_key),
@@ -115,10 +115,10 @@ static bool open_pin(int *fd, bool config, const char *name)
 
 bool sweep_open(int addrs)
 {
-	bool ok = open_pin(&expire, true, "expire") &
-		  open_pin(&silence, true, "silence");
+	bool ok = open_pin(&expire, true, "expire");
 	int i;
 
+	ok &= open_pin(&silence, true, "silence");
 	for (i = 0; i < NOTED_TABLES; i++)
 		ok &= open_pin(&fds[i], tables[i].config, tables[i].name);
 	local_addrs = addrs;

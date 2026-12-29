@@ -536,7 +536,7 @@ static void rules_by_source(struct selectors *want)
 				.family = family_of(&l->addrs[k]),
 				.priority = exits[i].priority + 1,
 				.table = RT_TABLE_MAIN,
-				.from = { l->addrs[k] },
+				.from.ip = l->addrs[k],
 			};
 			s.from.family = s.family;
 			s.from.len = bits_of(s.family);

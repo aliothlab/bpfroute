@@ -27,12 +27,14 @@ static struct {
 	_Alignas(8) char keys[ENTRIES][KEY];
 	_Alignas(8) char values[ENTRIES][VALUE];
 } tables[TABLES] = {
-	[DOMAINS] = { sizeof(struct domain_key), sizeof(struct known_domain) },
-	[RECORDS] = { sizeof(__u32), sizeof(struct record) },
-	[STRINGS] = { sizeof(__u64), sizeof(struct string_part) },
-	[PROGRAMS] = { sizeof(struct program), sizeof(__u64) },
-	[NUMBERED] = { sizeof(__u32), sizeof(__u64) },
-	[FLUSHES] = { sizeof(__u32), sizeof(__u32) },
+	[DOMAINS] = { .key = sizeof(struct domain_key),
+		      .value = sizeof(struct known_domain) },
+	[RECORDS] = { .key = sizeof(__u32), .value = sizeof(struct record) },
+	[STRINGS] = { .key = sizeof(__u64),
+		      .value = sizeof(struct string_part) },
+	[PROGRAMS] = { .key = sizeof(struct program), .value = sizeof(__u64) },
+	[NUMBERED] = { .key = sizeof(__u32), .value = sizeof(__u64) },
+	[FLUSHES] = { .key = sizeof(__u32), .value = sizeof(__u32) },
 };
 static __u32 places, flushes;
 static bool refuse;
