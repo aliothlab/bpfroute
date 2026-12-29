@@ -84,6 +84,10 @@ class Store(
 	/** Until routing is turned on for the first time. */
 	private var fresh by mutableStateOf(!prefs.getBoolean(USED, chosen))
 
+	/** The groups of apps that the user has folded away. */
+	var folded by mutableStateOf(prefs.getStringSet(FOLDED, null).orEmpty().toSet())
+		private set
+
 	/** Until the routes that this app once set by itself are gone. */
 	private var preset = chosen && !prefs.contains(USED)
 	var status by mutableStateOf<Status?>(null)
@@ -366,6 +370,11 @@ class Store(
 		round++
 	}
 
+	fun fold(group: String) {
+		folded = if (group in folded) folded - group else folded + group
+		prefs.edit { putStringSet(FOLDED, folded) }
+	}
+
 	fun sort(new: Order) {
 		order = new
 		prefs.edit { putString(SORT, new.by.name).putBoolean(REVERSED, new.reversed) }
@@ -389,6 +398,7 @@ class Store(
 		const val TILE = "tile"
 		const val USED = "used"
 		const val SORT = "sort"
+		const val FOLDED = "folded"
 		const val REVERSED = "reversed"
 		/** The module was updated or restarted. */
 		const val RESTART = 1_000L

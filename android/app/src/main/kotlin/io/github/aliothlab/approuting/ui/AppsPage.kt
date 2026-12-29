@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -76,6 +78,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,6 +94,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
@@ -125,6 +130,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val BAR = 48.dp
+/** Below the search field: what the header covers, and what is left before the list. */
+private val HEADER = 8.dp
+private val HEADER_GAP = 6.dp
 /** Chinese is set apart from Latin letters by a space. */
 private val TOUCHING = Regex("([\\u4e00-\\u9fff])(?=[A-Za-z0-9])")
 
@@ -162,7 +170,10 @@ fun AppsPage(ui: Ui) {
 			}
 		}
 	}
-	val shown = remember(sections) { sections.flatMap(Section::apps) }
+	// Only the groups can be folded, and a search looks into all of them.
+	fun folded(section: Section) = section.title != null && section.title.toString() in store.folded
+	// What cannot be seen is not selected with the rest.
+	val shown = remember(sections, store.folded) { sections.filterNot(::folded).flatMap(Section::apps) }
 
 	// The title gives way to the search field as the list scrolls.
 	val density = LocalDensity.current
@@ -173,9 +184,10 @@ fun AppsPage(ui: Ui) {
 	val field = with(density) { fieldPixels.toDp() }
 	fun scrolled() = if (list.firstVisibleItemIndex > 0) travelPixels else list.firstVisibleItemScrollOffset.toFloat().coerceAtMost(travelPixels)
 	LaunchedEffect(list, travelPixels) {
-		snapshotFlow { list.isScrollInProgress }.collect { moving ->
+		// Also when the list has become too short to stay where it was.
+		snapshotFlow { !list.isScrollInProgress && scrolled().let { it > 0 && it < travelPixels } }.collect { between ->
 			val y = scrolled()
-			if (!moving && y > 0 && y < travelPixels) list.animateScrollBy(if (y < travelPixels / 2) -y else travelPixels - y)
+			if (between) list.animateScrollBy(if (y < travelPixels / 2 || !list.canScrollForward) -y else travelPixels - y)
 		}
 	}
 
@@ -193,6 +205,26 @@ fun AppsPage(ui: Ui) {
 	}
 	BackHandler(picked != null) { picked = null }
 
+	// The heading of the group at the top stays below the search field until the next one pushes it away.
+	val edge = with(density) { -HEADER_GAP.roundToPx() }
+	val heads = remember(sections, store.folded) {
+		var at = 2
+		sections.filter { it.title != null }.map { section -> at to section.also { at += 1 + if (folded(it)) 0 else it.apps.size } }
+	}
+	val pinned by remember(heads, edge) {
+		derivedStateOf {
+			val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > edge }
+			first?.let { top -> heads.lastOrNull { (at) -> at < top.index || at == top.index && top.offset < edge } }
+		}
+	}
+
+	fun fold(section: Section) {
+		ui.tick()
+		// What follows comes up to the heading, which does not move.
+		if (pinned?.second?.title == section.title) list.requestScrollToItem(pinned!!.first, -edge)
+		store.fold(section.title.toString())
+	}
+
 	Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer)) {
 		val page = pagePadding()
 		val top = page.calculateTopPadding()
@@ -201,7 +233,7 @@ fun AppsPage(ui: Ui) {
 			list,
 			contentPadding = PaddingValues(
 				start = page.calculateLeftPadding(LayoutDirection.Ltr), end = page.calculateRightPadding(LayoutDirection.Ltr),
-				top = top + BAR + field + 14.dp, bottom = page.calculateBottomPadding() + 80.dp,
+				top = top + BAR + field + HEADER + HEADER_GAP, bottom = page.calculateBottomPadding() + 80.dp,
 			),
 			verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
 		) {
@@ -211,22 +243,17 @@ fun AppsPage(ui: Ui) {
 					if (text.isEmpty()) DefaultRoute(routes.default) { ui.change(emptySet(), it) }
 				}
 			}
-			val control = sections.indexOfFirst { it.title != FAILING }
-			sections.forEachIndexed { s, section ->
-				if (text.isEmpty()) item("section ${section.title}") {
-					Heading(
-						section.title?.let { title(it, routes.default) }, Modifier.moving(this),
-						if (s != control) null else {
-							{
-								SortControl(order) {
-									ui.tick()
-									store.sort(it)
-								}
-							}
-						},
-					)
+			if (text.isEmpty() && sections.isNotEmpty()) item("sort") {
+				SortControl(order, Modifier.moving(this)) {
+					ui.tick()
+					store.sort(it)
 				}
-				itemsIndexed(section.apps, { _, app -> app.uid }) { i, app ->
+			}
+			for (section in sections) {
+				if (section.title != null) item("section ${section.title}") {
+					Heading(title(section.title, routes.default), section.apps.size, folded(section), Modifier.moving(this)) { fold(section) }
+				}
+				if (!folded(section)) itemsIndexed(section.apps, { _, app -> app.uid }) { i, app ->
 					val own = routes.own(app)
 					AppRow(
 						app, own, section.title != null, store.troubles[app.uid], text, order.by == Sort.INSTALLED,
@@ -250,10 +277,21 @@ fun AppsPage(ui: Ui) {
 			}
 		}
 
+		pinned?.let { (at, section) ->
+			Heading(
+				title(section.title!!, routes.default), section.apps.size, folded(section),
+				Modifier.align(Alignment.TopCenter).padding(start = page.calculateLeftPadding(LayoutDirection.Ltr), end = page.calculateRightPadding(LayoutDirection.Ltr), top = top + BAR + field + HEADER)
+					.graphicsLayer {
+						val next = heads.find { it.first > at }?.let { (index) -> list.layoutInfo.visibleItemsInfo.find { it.index == index } }
+						translationY = if (next == null) 0f else (next.offset - edge - size.height).coerceAtMost(0f)
+					}.background(MaterialTheme.colorScheme.surfaceContainer),
+			) { fold(section) }
+		}
+
 		// The header: covers the list above the search field.
 		val y = { scrolled() }
 		Box(
-			Modifier.fillMaxWidth().height(top + travel + BAR + field + 8.dp)
+			Modifier.fillMaxWidth().height(top + travel + BAR + field + HEADER)
 				.graphicsLayer { translationY = -y() }.background(MaterialTheme.colorScheme.surfaceContainer),
 		)
 		Box(Modifier.align(Alignment.TopCenter).widthIn(max = MAX_WIDTH).fillMaxWidth().padding(top = top)) {
@@ -326,18 +364,27 @@ private fun Modifier.moving(item: LazyItemScope) = with(item) {
 	animateItem(MaterialTheme.motionScheme.defaultEffectsSpec(), MaterialTheme.motionScheme.defaultSpatialSpec(), MaterialTheme.motionScheme.fastEffectsSpec())
 }
 
+/** Where the apps below go and how many they are. Folds them away, or shows them again. */
 @Composable
-private fun Heading(text: String?, modifier: Modifier, control: (@Composable () -> Unit)?) = Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-	Box(Modifier.weight(1f)) { if (text != null) GroupLabel(text, padding = if (control == null) GROUP_PADDING else PaddingValues(horizontal = 16.dp)) }
-	control?.invoke()
+private fun Heading(text: String, count: Int, folded: Boolean, modifier: Modifier, onClick: () -> Unit) = Row(
+	modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick).semantics {
+		heading()
+		if (folded) expand { onClick(); true } else collapse { onClick(); true }
+	}.heightIn(min = 52.dp).padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
+	Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+) {
+	val turn by animateFloatAsState(if (folded) 0f else 180f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "fold")
+	Text(text, Modifier.weight(1f), MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMediumEmphasized)
+	Text(pluralStringResource(R.plurals.app_count, count, count), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+	Icon(painterResource(R.drawable.keyboard_arrow_down), null, Modifier.graphicsLayer { rotationZ = turn }, MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** What the list is sorted by, and an arrow that turns it round. */
 @Composable
-private fun SortControl(order: Order, onSort: (Order) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+private fun SortControl(order: Order, modifier: Modifier, onSort: (Order) -> Unit) = Row(modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
 	var open by remember { mutableStateOf(false) }
 	Box {
-		TextButton({ open = true }, ButtonDefaults.shapes(), contentPadding = PaddingValues(start = 12.dp, end = 8.dp)) { Text(stringResource(order.by.label)) }
+		TextButton({ open = true }, ButtonDefaults.shapes(), contentPadding = PaddingValues(start = 16.dp, end = 8.dp)) { Text(stringResource(order.by.label)) }
 		DropdownMenuPopup(open, { open = false }) {
 			DropdownMenuGroup(MenuDefaults.groupShape(0, 1)) {
 				Sort.entries.forEachIndexed { i, sort ->

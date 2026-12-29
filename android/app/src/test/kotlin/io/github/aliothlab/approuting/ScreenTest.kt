@@ -31,6 +31,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -50,11 +51,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.core.Cause
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
@@ -103,6 +107,8 @@ class ScreenTest {
 	private fun button(name: String) = screen.onNodeWithContentDescription(name)
 	private fun back() = screen.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }.also { screen.waitForIdle() }
 	private fun list() = screen.onNode(hasScrollToKeyAction())
+	/** Scrolls to an app, which is then not below the heading that stands still. */
+	private fun find(uid: Int) = list().run { performScrollToIndex(fetchSemanticsNode().config[SemanticsProperties.IndexForKey](uid) - 1) }
 	private fun gone(s: String) = screen.onAllNodesWithText(s).assertCountEquals(0)
 	private fun asked(what: String) = module.asked.count { it.first == what }
 
@@ -381,7 +387,7 @@ class ScreenTest {
 	fun `the route of an app changes`() {
 		apps()
 		screen.shoot("apps")
-		list().performScrollToKey(10_109)
+		find(10_109)
 		tap("GitHub")
 		text("默认").assertIsSelected()
 		screen.shoot("route")
@@ -404,7 +410,7 @@ class ScreenTest {
 	@Test
 	fun `taking the network from what calls need is confirmed`() {
 		apps()
-		list().performScrollToKey(10_207)
+		find(10_207)
 		tap("通话服务")
 		text("com.qti.xdivert").assertIsDisplayed()
 		screen.shoot("route-shared")
@@ -437,7 +443,7 @@ class ScreenTest {
 		button("更多选项").performClick()
 		screen.waitForIdle()
 		tap("显示系统应用")
-		list().performScrollToKey(1_000)
+		find(1_000)
 		tap("Android 系统")
 		text("默认").assertIsSelected()
 		tap("还有 4 个应用")
@@ -446,7 +452,7 @@ class ScreenTest {
 		text("直连").performScrollTo()
 		tap("直连")
 		assertEquals("direct", module.routes["com.android.core0@0"])
-		list().performScrollToKey(1_000)
+		find(1_000)
 		tap("Android 系统")
 		text("拒绝").performScrollTo()
 		tap("拒绝")
@@ -503,13 +509,75 @@ class ScreenTest {
 		screen.shoot("apps-groups")
 	}
 
+	/** The heading of a group, and where its lower edge is. The one that stands still is the last. */
+	private fun head(name: String) = screen.onAllNodes(hasText(name) and hasText("个应用", substring = true)).onLast()
+	private fun SemanticsNodeInteraction.bottom() = getUnclippedBoundsInRoot().bottom
+
+	@Test
+	fun `the heading of a group stays in sight until the next one pushes it away`() {
+		apps()
+		head("拒绝").assert(hasText("1 个应用"))
+		list().performScrollToKey(10_104)
+		val still = head("直连").getUnclippedBoundsInRoot()
+		screen.shoot("apps-heading")
+		list().performScrollToKey(10_105)
+		assertEquals(still, head("直连").getUnclippedBoundsInRoot())
+		// The next one comes from below and takes its place.
+		val next = head("默认（代理）").getUnclippedBoundsInRoot().top
+		list().performTouchInput { swipe(center, center.copy(y = center.y - (next - still.top).toPx() + 20.dp.toPx()), 2000) }
+		screen.waitForIdle()
+		screen.shoot("apps-heading-pushed")
+		val top = head("默认（代理）").getUnclippedBoundsInRoot().top
+		if (top > still.top && top < still.bottom) assertEquals(top.value, head("直连").bottom().value, 1f)
+		list().performScrollToKey(10_111)
+		assertEquals(still.top, head("默认（代理）").getUnclippedBoundsInRoot().top)
+	}
+
+	@Test
+	fun `a group can be folded away, and that is remembered`() {
+		apps()
+		list().performScrollToKey(10_104)
+		val still = head("直连").getUnclippedBoundsInRoot().top
+		head("直连").performClick()
+		screen.waitForIdle()
+		// The next group follows at once, and the heading does not move.
+		assertEquals(still, head("直连").getUnclippedBoundsInRoot().top)
+		gone("淘宝")
+		assertTrue(head("默认（代理）").getUnclippedBoundsInRoot().top - head("直连").bottom() < 8.dp)
+		screen.shoot("apps-folded")
+		// What cannot be seen is not selected.
+		button("更多选项").performClick()
+		screen.waitForIdle()
+		tap("选择多个应用")
+		tap("全选")
+		tap("更改出站")
+		screen.onAllNodes(hasText("仅局域网") and hasAnyAncestor(isDialog())).onLast().performClick()
+		screen.waitForIdle()
+		assertEquals("direct", module.routes["com.example.a10104@0"])
+		tap("撤销")
+		// A search looks into every group.
+		screen.onNode(hasSetTextAction()).performTextInput("淘宝")
+		screen.waitForIdle()
+		screen.onAllNodesWithText("淘宝").onLast().assertIsDisplayed()
+		screen.onNode(hasSetTextAction()).performTextClearance()
+		back()
+		tap("应用")
+		gone("淘宝")
+		head("直连").performClick()
+		screen.waitForIdle()
+		find(10_103)
+		text("淘宝").assertIsDisplayed()
+	}
+
 	@Test
 	fun `the rows below stay where they are when one leaves`() {
 		apps()
 		for (first in listOf("section DIRECT", 10_103)) {
 			list().performScrollToKey(first)
 			val before = top("网易云音乐")
-			tap("淘宝")
+			// Its upper part is below the heading that stands still.
+			text("淘宝").performTouchInput { click(bottomCenter.copy(y = bottom - 4.dp.toPx())) }
+			screen.waitForIdle()
 			screen.onAllNodes(hasText("仅局域网") and hasAnyAncestor(isDialog())).onLast().performClick()
 			screen.waitForIdle()
 			assertEquals("lan-only", module.routes["com.example.a10104@0"])
@@ -557,10 +625,10 @@ class ScreenTest {
 	@Test
 	fun `a system app that is put back to the default stays`() {
 		apps()
-		list().performScrollToKey(10_207)
+		find(10_207)
 		tap("通话服务")
 		tap("默认")
-		list().performScrollToKey(10_207)
+		find(10_207)
 		text("通话服务").assertIsDisplayed()
 		back()
 		tap("应用")
