@@ -1,6 +1,6 @@
-# VPN 模式的测试：每一步的预期
+# App 的测试：每一步的预期
 
-依据是 AOSP 17 的 `Vpn.java`、`VpnManagerService.java`、`ConnectivityService.java`、`ActiveServices.java`、`NetworkController.cpp`、`RouteController.cpp`、`DnsProxyListener.cpp`，RFC 9293（TCP）、768（UDP）、1035 和 7766（DNS），以及 [SIP022](https://shadowsocks.org/doc/sip022.html)。
+转发、分流、泄漏、一直运行四节是 VPN 模式的，BPF 模式的在[模块的测试](../test-plan.md)里。依据是 AOSP 17 的 `Vpn.java`、`VpnManagerService.java`、`ConnectivityService.java`、`ActiveServices.java`、`NetworkController.cpp`、`RouteController.cpp`、`DnsProxyListener.cpp`，RFC 9293（TCP）、768（UDP）、1035 和 7766（DNS），[SIP022](https://shadowsocks.org/doc/sip022.html)，以及 KernelSU 3.3.2 的 `module.rs`、`hot_install.rs`、`init_event.rs` 和 `installer.sh`。
 
 “在哪里”：引擎 = `engine/tests/wire.rs` 和单元测试，真正的 TUN、Linux 的 TCP、真正的 `ssserver`；界面 = `src/test`；设备 = 虚拟的 Android 17 设备（API 37），以应用的 UID 发出，在另一端记录每个连接从哪里来。“真机”是只有手机上才有的，要在 Pixel 上看。
 
@@ -56,6 +56,28 @@
 | A6 | 屏蔽打开时在 App 里关闭 | 所有应用不能联网，首页写明原因 | 设备 |
 | A7 | 别的 VPN 接管、系统设置里断开 | 首页是失去 VPN 权限，不再自己开启 | 界面 |
 | A8 | 锁屏一夜、省电模式、内存紧张 | 一直能用；耗电不突出 | 真机 |
+
+## 模块
+
+BPF 模式下，App 打开时、选择模式时、手机重启后和 App 更新后各核对一次。除了 M1 和 M10 的“安装”，都不用用户做什么。
+
+| 编号 | 情况 | 预期 | 在哪里 |
+| --- | --- | --- | --- |
+| M1 | 没有模块，选择 BPF | `ksud module install`。`init` 还不认识服务，`run` 是 `down`，`module` 是 `restart`。可以先填服务器和出站，首页是“需要重启设备”；重启后自动开启 | 界面、设备 |
+| M2 | 版本相同 | 什么都不做 | 界面 |
+| M3 | 版本不同，新旧都算，包括单独装的模块 | 装上自己的，立即生效，不用重启。配置不变，走代理的没有从外面出去的 | 界面、设备；流量见 K9 |
+| M4 | App 更新 | 同 M3，不用打开 App | 设备 |
+| M5 | 文件不完整、内核加载不了、配置有误 | 安装程序拒绝，原来的继续运行。首页是“模块更新失败”，按“重试”说出原因；不自己反复试 | 界面、设备 |
+| M6 | `ksud` 说成功，但版本没有变 | 同 M5 | 界面 |
+| M7 | 新模块给 `init` 的内容变了 | 不立即换上，原来的继续运行，首页说明重启后更新。不重复安装 | 界面 |
+| M8 | 解包途中 `ksud` 出错，或者空间不够 | 删掉 `modules_update/bpfroute`：KernelSU 开机时会把那里有的都换上。复制用的文件也删掉 | 界面 |
+| M9 | 安装途中 App 被终止、离开 App、又打开 | `ksud` 做完；App 从头核对，和上一次排队，不同时装 | 界面 |
+| M10 | 解包途中断电，或者模块的文件损坏、缺少 | KernelSU 开机时换上不完整的模块，不能运行，App 在解锁后重新安装。整个目录都没有是用户移除的，不自动装回，首页给“安装” | 界面、设备 |
+| M11 | 在 KernelSU 里停用或移除，还没有重启 | 仍在运行。首页说明重启后所有应用均为直连，按“恢复”撤回 | 界面、设备 |
+| M12 | 停用后已经重启 | 首页是“模块已停用，所有应用均为直连”。不自动更新：KernelSU 的安装程序会顺便启用它。按“恢复”后还要重启一次 | 界面、设备 |
+| M13 | 没有 root；root 不是 KernelSU；KernelSU 太旧或者是 late-load | 选择模式处分别说明，不改变任何东西 | 界面 |
+| M14 | 从 VPN 切换到 BPF，模块要重启才能用 | 装上模块，VPN 继续，说明重启后可以切换 | 界面 |
+| M15 | 卸载 App | 模块停止、移除自己，见模块的测试 | 设备 |
 
 ## 界面
 

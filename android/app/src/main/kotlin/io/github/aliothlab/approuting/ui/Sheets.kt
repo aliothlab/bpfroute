@@ -210,7 +210,7 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 			supportingContent = {
 				val problem = failed?.takeIf { it.first == mode }?.second
 				when {
-					checking == mode -> Text(stringResource(if (ui.store.mode == null) R.string.mode_checking else R.string.status_switching))
+					checking == mode -> Text(stringResource(if (ui.store.installing) R.string.status_installing else if (ui.store.mode == null) R.string.mode_checking else R.string.status_switching))
 					problem != null -> Text(stringResource(problem.text ?: R.string.err_start_title), color = MaterialTheme.colorScheme.error)
 					else -> Text(stringResource(if (mode == Mode.VPN) R.string.mode_vpn_summary else R.string.mode_bpf_summary))
 				}

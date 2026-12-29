@@ -85,6 +85,9 @@ fun HomePage(ui: Ui) {
 		Remedy.SERVER -> ui.open(Page.ServerForm())
 		Remedy.RETRY -> store.retry()
 		Remedy.RESUME, Remedy.RECONNECT -> ui.turn(true)
+		Remedy.INSTALL, Remedy.REINSTALL -> ui.attempt(store::install)
+		Remedy.RESTORE -> ui.attempt(store::restore)
+		Remedy.RESTART -> ui.attempt(store::restart)
 	}
 	fun tap() {
 		if (store.problem == Problem.ROOT) {

@@ -2,6 +2,7 @@
 package io.github.aliothlab.approuting
 
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Shell
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -21,7 +22,7 @@ val KEY_FILE = File("/nowhere")
 /** Answers as interface.md says the module does. */
 class FakeModule(var keyFile: File? = null) : Shell {
 	val asked = mutableListOf<Pair<String, String>>()
-	val state = MutableStateFlow(JSONObject("""{"t":"state","v":1,"version":"f4eca8b","run":"off","net":null,"server":null,"key":null,"since":null}"""))
+	val state = MutableStateFlow(JSONObject("""{"t":"state","v":1,"version":"f4eca8b","module":"ok","run":"off","net":null,"server":null,"key":null,"since":null}"""))
 	val troubles = MutableStateFlow(emptyList<String>())
 	var default = "proxy"
 	var routes = sortedMapOf<String, String>()
@@ -29,6 +30,23 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	var port = 8443
 	var mine = true
 	var exit = 0
+
+	/** What is in the app. */
+	var packed = "f4eca8b"
+
+	/** What the installer says when it fails. */
+	var installer = emptyList<String>()
+
+	/** What it does: false if it fails. */
+	var installs: () -> Boolean = {
+		exit = 0
+		set("version" to packed, "module" to "ok")
+		true
+	}
+	var present = false
+
+	/** Until somebody lets go, an installation goes on. */
+	var installed = CompletableDeferred(Unit)
 
 	/** Ends an `app start` that is not done. */
 	private var stopped = CompletableDeferred<Unit>()
@@ -38,8 +56,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 
 	/** What a command answers with instead, by its name. */
 	val errors = mutableMapOf<String, String>()
-	/** Null for an old module. */
-	var options: Map<String, Boolean?>? = mapOf("lan" to false, "network-check" to true)
+	var options = mapOf<String, Boolean?>("lan" to false, "network-check" to true)
 	var rules = listOf("""{"t":"rules","gen":7}""")
 	var flows = listOf(HELLO, NOW)
 	var packages = emptyList<Installed>()
@@ -83,11 +100,10 @@ class FakeModule(var keyFile: File? = null) : Shell {
 			}
 			"app server adopt" -> emptyList<String>().also { mine = true }
 			"app server test" -> listOf("""{"t":"test","ok":true,"ms":86}""")
-			"app options" -> options?.let { listOf("""{"t":"options","lan":${it["lan"]},"network-check":${it["network-check"]}}""") }
-				?: return listOf("""{"t":"error","code":"usage","message":""}""") to 1
+			"app options" -> listOf("""{"t":"options","lan":${options["lan"]},"network-check":${options["network-check"]}}""")
 			"app options set" -> emptyList<String>().also {
 				check(input.endsWith("\nend\n"))
-				options = options!! + words.associate { it[0] to (it[1] == "on") }
+				options += words.associate { it[0] to (it[1] == "on") }
 			}
 			"app start" -> {
 				val stop = CompletableDeferred<Unit>().also { stopped = it }
@@ -108,6 +124,27 @@ class FakeModule(var keyFile: File? = null) : Shell {
 			"app flows clear" -> emptyList<String>().also { flows = listOf(HELLO, NOW) }
 			else -> error(args)
 		} to 0
+	}
+
+	override suspend fun packed() = packed
+
+	override suspend fun install(): Pair<List<String>, Int> {
+		asked += "install" to ""
+		installed.await()
+		return installer to if (exit != Module.NO_ROOT && installs()) 0 else 1
+	}
+
+	override suspend fun present() = present
+
+	override suspend fun restore(): Int {
+		asked += "restore" to ""
+		set("module" to if (state.value.getString("run") == "down") "restart" else "ok")
+		return 0
+	}
+
+	override suspend fun restart(): Int {
+		asked += "restart" to ""
+		return 0
 	}
 
 	override fun follow(args: String): Flow<String> = flow {

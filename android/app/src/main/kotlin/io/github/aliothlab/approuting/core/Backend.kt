@@ -11,7 +11,19 @@ enum class Setting(val word: String) { LAN("lan"), NETWORK_CHECK("network-check"
 
 /** What does the routing: the module, or this app as a VPN. Whatever fails throws a [BackendException]. */
 interface Backend {
+	/**
+	 * As [state], once what does the routing is there and goes with this app. [install] puts it back if
+	 * the user has removed it, and tries again what has failed. [began] is called if that takes a while.
+	 */
+	suspend fun prepare(install: Boolean = false, began: () -> Unit = {}): Status = state()
+
 	suspend fun state(): Status
+
+	/** Takes back that the user has turned it off elsewhere. */
+	suspend fun restore() {}
+
+	/** Restarts the phone. */
+	suspend fun restart() {}
 
 	/** Goes on from what is known. */
 	fun states(from: Status? = null): Flow<Status?>
@@ -21,9 +33,6 @@ interface Backend {
 	suspend fun setRoutes(routes: Routes)
 
 	suspend fun server(): Configured?
-
-	/** Whether a DNS server for the server can be chosen. Known after [server]. */
-	val takesDns: Boolean
 
 	/** The server's key, or nothing when there is none. */
 	suspend fun key(): String

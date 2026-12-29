@@ -16,6 +16,10 @@
 
 更新 App 时模块一起更新，立即生效，无需重启。更新期间代理连接会短暂中断并重新建立，不会改为直连。新版本先核对文件、在内核里试加载、检查配置，有一样不行就不安装，原来的继续运行。
 
+已经单独装过模块的，直接装 App、选择 BPF：模块换成 App 里的版本，配置由 App 接管，见“交给 App 管”。
+
+在 KernelSU 里停用或移除模块，下次重启手机起生效；在那之前 App 会说明，可以恢复。
+
 卸载 App 时，模块停止分流，删掉 App 写的配置，下次重启手机时由 KernelSU 移除。手写并用自己密钥的配置不受影响。
 
 不用 App 时，也可以自己安装模块。没有配置文件时不会启动；`/data/adb/bpfroute/bpfroute.conf` 存在时，随手机启动：
@@ -266,7 +270,7 @@ printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb
 
 [app/](app) 是“分流”App：开关、每个应用的出站、当前的规则、连接。要 Android 17。有两种运行模式：BPF 模式用这个模块，App 只在打开时经 `su` 问它，自己不联网，也没有常驻的程序；VPN 模式不要 root，见 [app/README.md](app/README.md)。
 
-BPF 模式：安装后在 KernelSU 里授予它超级用户权限，然后打开它，选择 BPF。划掉它不影响正在运行的分流。密钥放在它的目录里，所以卸载它、清除它的数据以后，走代理的应用不能联网，直到重新填写密码。
+划掉它不影响正在运行的分流。密钥放在它的目录里，所以清除它的数据以后，走代理的应用不能联网，直到重新填写密码。
 
 `bpfroute app …` 读写状态、服务器、每个应用的出站、当前的规则和连接，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
 
@@ -325,7 +329,7 @@ make -C android NDK=… DEPS=… module
 
 得到 `android/out/aarch64/module.zip`，编译 App 时放进它的安装包。模块的版本和 Linux 版一样是 `git describe` 的输出，例如 `v0.1.0-162-g7730ec7`：标签 0.1.0 之后第 162 个提交，还在开发。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
 
-App 要 JDK 21、Gradle 9.9.4 和 Android SDK 37.2，`ANDROID_HOME` 是 SDK 的目录：
+App 要 JDK 21、Gradle 9.9.4、Android SDK 37.2 和 Rust，见 [app/README.md](app/README.md)，`ANDROID_HOME` 是 SDK 的目录：
 
 ```bash
 gradle -p android/app testDebugUnitTest lintRelease assembleRelease

@@ -43,6 +43,8 @@ android {
 	}
 
 	androidResources {
+		// It is one already.
+		noCompress += "zip"
 		localeFilters += listOf("en", "zh-rCN")
 	}
 
@@ -81,8 +83,9 @@ abstract class Engine @Inject constructor(private val exec: ExecOperations, priv
 	@get:Internal
 	abstract val target: DirectoryProperty
 
+	/** What the kernel calls them. */
 	@get:Input
-	abstract val abis: SetProperty<String>
+	abstract val abis: MapProperty<String, String>
 
 	@get:Input
 	abstract val api: Property<Int>
@@ -93,8 +96,7 @@ abstract class Engine @Inject constructor(private val exec: ExecOperations, priv
 	@TaskAction
 	fun build() = files.sync {
 		into(out)
-		for (abi in abis.get()) {
-			val arch = mapOf("arm64-v8a" to "aarch64", "x86_64" to "x86_64").getValue(abi)
+		for ((abi, arch) in abis.get()) {
 			val triple = "$arch-linux-android"
 			val bin = ndk.dir("toolchains/llvm/prebuilt/linux-x86_64/bin").get()
 			val clang = bin.file("$triple${api.get()}-clang").toString()
@@ -108,6 +110,21 @@ abstract class Engine @Inject constructor(private val exec: ExecOperations, priv
 			}
 			from(target.file("$triple/release/libengine.so")) { into(abi) }
 		}
+	}
+}
+
+/** The module that this app installs: make -C android module. */
+abstract class Packed @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
+	@get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+	abstract val module: RegularFileProperty
+
+	@get:OutputDirectory
+	abstract val out: DirectoryProperty
+
+	@TaskAction
+	fun copy() = files.sync {
+		from(module)
+		into(out)
 	}
 }
 
@@ -150,6 +167,7 @@ abstract class Licenses @Inject constructor(private val exec: ExecOperations) : 
 }
 
 androidComponents {
+	val abis = android.defaultConfig.ndk.abiFilters.associateWith(mapOf("arm64-v8a" to "aarch64", "x86_64" to "x86_64")::getValue)
 	onVariants { variant ->
 		val licenses = tasks.register<Licenses>("${variant.name}Licenses") {
 			manifests.from("engine/Cargo.toml", "engine/Cargo.lock")
@@ -161,9 +179,13 @@ androidComponents {
 			manifests.from("engine/Cargo.toml", "engine/Cargo.lock")
 			ndk = sdkComponents.ndkDirectory
 			target = layout.projectDirectory.dir("engine/target")
-			abis = android.defaultConfig.ndk.abiFilters
+			this.abis = abis
 			api = android.defaultConfig.minSdk
 		}
+		val packed = tasks.register<Packed>("${variant.name}Module") {
+			module = layout.projectDirectory.file("../out/${abis.values.single()}/module.zip")
+		}
+		variant.sources.assets?.addGeneratedSourceDirectory(packed, Packed::out)
 		variant.sources.jniLibs?.addGeneratedSourceDirectory(engine, Engine::out)
 	}
 }

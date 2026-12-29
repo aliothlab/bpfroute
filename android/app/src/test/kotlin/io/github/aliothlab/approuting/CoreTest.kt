@@ -5,10 +5,14 @@ import io.github.aliothlab.approuting.core.*
 import io.github.aliothlab.approuting.vpn.Plan
 import io.github.aliothlab.approuting.vpn.Shape
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -213,8 +217,8 @@ class CoreTest {
 	fun `every reason has its own answer`() {
 		fails(Problem.ROOT) { exit = Module.NO_ROOT }
 		fails(Problem.MISSING) { exit = 127 }
-		fails(Problem.OLD_MODULE) { exit = 1 }
-		fails(Problem.OLD_APP) { set("v" to 2) }
+		fails(Problem.FOREIGN) { exit = 1 }
+		fails(Problem.FOREIGN) { set("v" to 2) }
 		for ((code, problem) in listOf("kernel" to Problem.KERNEL, "custom" to Problem.CUSTOM, "down" to Problem.DOWN, "timeout" to Problem.OTHER, "no-server" to Problem.OTHER)) {
 			fails(problem) { errors["app state"] = code }
 		}
@@ -225,7 +229,94 @@ class CoreTest {
 		val fake = FakeModule()
 		assertEquals(Status("f4eca8b", Run.OFF), Module(fake, KEY_FILE).state())
 		fake.set("run" to "on", "net" to false, "server" to "silent", "key" to "missing")
-		assertEquals(Status("f4eca8b", Run.ON, false, Health.SILENT, false), Module(fake, KEY_FILE).states().first())
+		assertEquals(Status("f4eca8b", Run.ON, net = false, server = Health.SILENT, key = false), Module(fake, KEY_FILE).states().first())
+	}
+
+	/** What [Module.prepare] comes to, how often it installed, and how often it took back what was done in KernelSU. */
+	private fun prepared(install: Boolean = false, module: Module? = null, prepare: FakeModule.() -> Unit) = runBlocking {
+		val fake = FakeModule().apply(prepare)
+		val got = try {
+			(module ?: Module(fake, KEY_FILE)).prepare(install)
+		} catch (e: BackendException) {
+			e.problem
+		}
+		Triple(got, fake.asked.count { it.first == "install" }, fake.asked.count { it.first == "restore" })
+	}
+
+	@Test
+	fun `the module goes with the app`() {
+		val good = Status("f4eca8b", Run.OFF)
+		val fails: () -> Boolean = { false }
+		// the same one
+		assertEquals(Triple(good, 0, 0), prepared {})
+		assertEquals(Triple(good, 0, 0), prepared(true) {})
+		// another one, newer or older, or one that does not know this app
+		assertEquals(Triple(good, 1, 0), prepared { set("version" to "old") })
+		assertEquals(Triple(good, 1, 0), prepared { exit = 1 })
+		// its files are damaged, or some are gone
+		assertEquals(Triple(good, 1, 0), prepared { set("module" to "corrupt") })
+		assertEquals(Triple(good, 1, 0), prepared { exit = 127; present = true })
+		// the user has removed it
+		assertEquals(Triple(Problem.MISSING, 0, 0), prepared { exit = 127 })
+		assertEquals(Triple(good, 1, 0), prepared(true) { exit = 127 })
+		// or has turned it off: whatever its version, that is left alone until the user wants it back
+		for (word in listOf("disabled", "removed")) {
+			val off = good.copy(version = "old", kept = Kept.valueOf(word.uppercase()), stale = true)
+			assertEquals(Triple(off, 0, 0), prepared { set("version" to "old", "module" to word) })
+			assertEquals(Triple(good, 0, 1), prepared(true) { set("module" to word) })
+			assertEquals(Triple(good, 1, 0), prepared(true) { set("version" to "old", "module" to word) })
+		}
+		// init has to learn of the new one first: it is there, and not installed again
+		val later: FakeModule.() -> Boolean = { set("module" to "restart").let { true } }
+		assertEquals(Triple(Status("old", Run.ON, Kept.RESTART, true), 1, 0), prepared { set("version" to "old", "run" to "on"); installs = { later() } })
+		assertEquals(Triple(Status("old", Run.ON, Kept.RESTART, true), 0, 0), prepared { set("version" to "old", "run" to "on", "module" to "restart") })
+		// but nothing runs yet: then it can be replaced
+		assertEquals(Triple(good.copy(run = Run.DOWN, kept = Kept.RESTART), 1, 0), prepared { set("version" to "old", "run" to "down", "module" to "restart"); installs = { set("version" to packed).let { true } } })
+		// without root nothing is tried
+		assertEquals(Triple(Problem.ROOT, 0, 0), prepared(true) { exit = Module.NO_ROOT })
+		// the update fails: the old one goes on, and the user learns why after asking for it
+		assertEquals(Triple(good.copy(version = "old", stale = true), 1, 0), prepared { set("version" to "old"); installs = fails })
+		// KernelSU says it is done, but it is not
+		assertEquals(Triple(good.copy(version = "old", stale = true), 1, 0), prepared { set("version" to "old"); installs = { true } })
+		for ((code, problem) in listOf(
+			"kernelsu" to Problem.KERNELSU, "late-load" to Problem.LATE_LOAD, "kernel" to Problem.KERNEL, "config" to Problem.CONFIG, "corrupt" to Problem.INSTALL, "arch" to Problem.INSTALL,
+		)) {
+			val says = listOf("- Running module installer", """{"t":"error","code":"$code"}""", "- Error: Failed to install module script")
+			assertEquals(Triple(problem, 1, 0), prepared(true) { set("version" to "old"); installs = fails; installer = says })
+			assertEquals(Triple(problem, 1, 0), prepared(true) { exit = 127; installs = fails; installer = says })
+		}
+	}
+
+	@Test
+	fun `an update that failed is tried again only when the user asks for it`() = runBlocking {
+		val fake = FakeModule().apply { set("version" to "old") }
+		val works = fake.installs
+		fake.installs = { false }
+		val module = Module(fake, KEY_FILE)
+		repeat(3) { assertTrue(module.prepare().stale) }
+		assertEquals(1, fake.asked.count { it.first == "install" })
+		fake.installs = works
+		assertFalse(module.prepare(install = true).stale)
+		assertEquals(2, fake.asked.count { it.first == "install" })
+	}
+
+	@Test
+	fun `two that want the module install it once, and to the end`() = runBlocking {
+		val fake = FakeModule().apply {
+			set("version" to "old")
+			installed = CompletableDeferred()
+		}
+		val module = Module(fake, KEY_FILE)
+		var began = 0
+		val gone = launch { module.prepare { began++ } }
+		val waits = async { module.prepare { began++ } }
+		yield()
+		gone.cancel()
+		yield()
+		assertFalse(gone.isCompleted)
+		fake.installed.complete(Unit)
+		assertFalse(waits.await().stale)
+		assertEquals(1, began)
 	}
 
 	@Test
@@ -268,7 +359,21 @@ class CoreTest {
 		assertEquals(Triple(Look.ERROR, R.string.server_err_resolve, Remedy.SERVER), look(on.copy(server = Health.UNRESOLVED)))
 		assertEquals(Triple(Look.ERROR, R.string.err_reply_title, Remedy.SERVER), look(on.copy(server = Health.SILENT)))
 		assertEquals(Triple(Look.ERROR, R.string.err_switch_title, Remedy.RESUME), look(Status("", Run.HOLD)))
-		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RETRY), look(Status("", Run.DOWN)))
+		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RESTORE), look(Status("", Run.DOWN, Kept.DISABLED)))
+		// The server can be set before the phone restarts.
+		val down = Status("", Run.DOWN, Kept.RESTART)
+		assertEquals(Triple(Look.OFF, R.string.setup_server_title, null), look(down, Step.SERVER))
+		assertEquals(Triple(Look.OFF, R.string.restart_title, Remedy.RESTART), look(down))
+		assertEquals(Triple(Look.OFF, R.string.restart_title, Remedy.RESTART), look(down, problem = Problem.DOWN))
+		assertEquals(Triple(Look.WAIT, R.string.status_installing, null), home(null, on, null, null, Routes(), installing = true).let { Triple(it.look, it.title, it.remedy) })
+		// What is wrong now comes before what will be.
+		for ((status, body) in listOf(
+			on.copy(kept = Kept.DISABLED, stale = true) to R.string.on_disabled_body, on.copy(kept = Kept.REMOVED) to R.string.on_removed_body,
+			on.copy(stale = true) to R.string.on_stale_body, on.copy(kept = Kept.RESTART, stale = true) to R.string.on_restart_body, on.copy(kept = Kept.DISABLED, server = Health.SILENT) to R.string.err_reply_body,
+		)) assertEquals(body, home(null, status, null, null, Routes()).body)
+		assertEquals(Triple(Look.ERROR, R.string.err_no_module, Remedy.INSTALL), look(null, problem = Problem.MISSING))
+		assertEquals(R.string.mode_err_kernelsu, home(null, null, Problem.KERNELSU, null, Routes()).body)
+		assertNull(home(null, null, Problem.INSTALL, null, Routes()).body)
 		assertEquals(Triple(Look.ERROR, R.string.err_vpn_title, Remedy.RECONNECT), look(Status(null, Run.REVOKED)))
 		assertEquals(R.string.off_blocked_body, home(null, off.copy(guard = Guard.BLOCKING), null, null, blocked).body)
 		assertEquals(R.string.private_dns_body, home(null, on.copy(privateDns = true), null, null, Routes()).body)

@@ -92,7 +92,7 @@ git diff --stat $(git merge-base main android) android -- src
 
 ## 改给 App 的接口
 
-模块放在 App 的安装包里，由 App 安装和更新。更新 App 之后、更新模块之前，两边的版本会有一会儿不同，靠 [interface.md](interface.md) 对得上。加字段、加命令随时可以：旧的一方跳过不认识的。0.1.0 发布以后，删掉或改变已有的，`v` 加一，两边一起改。
+模块在 App 的 APK 里，由 App 安装和更新，两边总是同一个版本（`app state` 的 `version` 和包里 `module.prop` 的相同），所以 [interface.md](interface.md) 两边一起改，不留旧的写法。只有更新失败时，新的 App 会遇到旧的模块：它靠 `app state` 认出来，这几个字段不能改变含义：`v`、`version`、`run`、`module`。
 
 ## 给人看的文字
 

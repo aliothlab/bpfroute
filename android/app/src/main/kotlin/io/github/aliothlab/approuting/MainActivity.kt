@@ -15,6 +15,8 @@ class MainActivity : ComponentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		enableEdgeToEdge()
 		super.onCreate(savedInstanceState)
+		// Which apps are routed how is nobody else's business.
+		setRecentsScreenshotEnabled(false)
 		// The server's key does not belong in a password manager.
 		window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
 		setContent { Root(rememberUi(app.store), app.icons) }

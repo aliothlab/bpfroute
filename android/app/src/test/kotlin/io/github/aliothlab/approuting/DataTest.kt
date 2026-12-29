@@ -20,12 +20,19 @@ import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.data.Packages
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.data.Su
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,14 +54,29 @@ class DataTest {
 	@get:Rule
 	val folder = TemporaryFolder()
 
-	/** Runs [script] where su would run the module's program. */
-	private fun su(script: String): Su {
-		val program = folder.newFile().apply {
-			writeText("#!/bin/sh\n$script\n")
-			setExecutable(true)
-		}
-		return Su(listOf("sh", "-c", program.path))
+	/** What su runs, without su, where [adb] is /data/adb. */
+	private fun su(adb: File, module: () -> InputStream = { zip("v1") }) = Su(module, folder.root, listOf("sh", "-c"), adb.path)
+
+	private fun File.script(text: String) {
+		parentFile!!.mkdirs()
+		writeText("#!/bin/sh\n$text\n")
+		setExecutable(true)
 	}
+
+	/** Runs [script] where su would run the module's program. */
+	private fun su(script: String) = folder.newFolder().let {
+		File(it, "modules/bpfroute/bin/bpfroute").script(script)
+		su(it)
+	}
+
+	private fun zip(version: String) = ByteArrayOutputStream().also {
+		ZipOutputStream(it).use { zip ->
+			for ((name, text) in listOf("customize.sh" to "x", "module.prop" to "id=bpfroute\nversion=$version\nversionCode=7\n")) {
+				zip.putNextEntry(ZipEntry(name))
+				zip.write(text.toByteArray())
+			}
+		}
+	}.toByteArray().inputStream()
 
 	private fun problem(su: Su) = runBlocking {
 		try {
@@ -67,9 +89,9 @@ class DataTest {
 
 	@Test
 	fun `what su answers`() {
-		assertEquals(Problem.ROOT, problem(Su(listOf("/nonexistent/su", "-c", "x"))))
-		assertEquals(Problem.MISSING, problem(Su(listOf("sh", "-c", "/nonexistent/bpfroute"))))
-		assertEquals(Problem.OLD_MODULE, problem(su("echo 'unknown command: app' >&2; exit 1")))
+		assertEquals(Problem.ROOT, problem(NO_SU))
+		assertEquals(Problem.MISSING, problem(su(folder.newFolder())))
+		assertEquals(Problem.FOREIGN, problem(su("echo 'unknown command: app' >&2; exit 1")))
 		assertEquals(Problem.KERNEL, problem(su("""echo '{"t":"error","code":"kernel","message":"x"}'; exit 1""")))
 		assertNull(problem(su("""echo '{"t":"state","v":1,"version":"x","run":"on","net":true}'""")))
 	}
@@ -95,7 +117,56 @@ class DataTest {
 		for (i in 0..<50) if (!ended.exists()) Thread.sleep(100)
 		assertTrue(ended.exists())
 		assertEquals(listOf("1", "2"), su("echo 1; echo 2").follow("x").toList())
-		assertEquals(emptyList<String>(), Su(listOf("/nonexistent/su", "-c", "x")).follow("x").toList())
+		assertEquals(emptyList<String>(), NO_SU.follow("x").toList())
+	}
+
+	@Test
+	fun `the version of the module is read from it`() = runBlocking {
+		assertEquals("v0.1.0-7-gabc", su(folder.root) { zip("v0.1.0-7-gabc") }.packed())
+	}
+
+	@Test
+	fun `the module is installed by KernelSU, and nothing is left when that fails`() = runBlocking {
+		val adb = folder.newFolder()
+		val file = File(folder.root, "module.zip")
+		val half = File(adb, "modules_update/bpfroute")
+		fun ksud(script: String) = File(adb, "ksud").script("echo \"$*\" >> $adb/asked; $script")
+
+		// not KernelSU
+		assertEquals(127, su(adb).install().second)
+		ksud("cmp $file $adb/packed && echo '- Done'; echo 'to the log' >&2")
+		File(adb, "packed").writeBytes(zip("v1").readBytes())
+		assertEquals(listOf("- Done", "to the log") to 0, su(adb).install())
+		assertEquals("module install $file\n", File(adb, "asked").readText())
+		assertFalse(file.exists())
+		ksud("mkdir -p $half; echo '- Error'; exit 1")
+		assertEquals(listOf("- Error") to 1, su(adb).install())
+		assertFalse(half.exists() || file.exists())
+		// no space for it
+		assertEquals(1, su(adb) { throw IOException() }.install().second)
+		assertFalse(file.exists())
+		assertEquals(Module.NO_ROOT, Su({ zip("v1") }, folder.root, listOf("/nonexistent/su", "-c")).install().second)
+	}
+
+	@Test
+	fun `KernelSU goes on when this app ends, and only one at a time`() {
+		val adb = folder.newFolder()
+		File(adb, "ksud").script("echo begin >> $adb/log; echo said; sleep 1; echo said || exit 1; echo end >> $adb/log")
+		val first = thread { runBlocking { withTimeoutOrNull(300) { su(adb).install() } } }
+		first.join()
+		runBlocking { assertEquals(0, su(adb).install().second) }
+		assertEquals(listOf("begin", "end", "begin", "end"), File(adb, "log").readLines())
+	}
+
+	@Test
+	fun `what the user did in KernelSU is taken back there`() = runBlocking {
+		val adb = folder.newFolder()
+		File(adb, "ksud").script("echo \"$*\" >> $adb/asked")
+		assertFalse(su(adb).present())
+		File(adb, "modules/bpfroute").mkdirs()
+		assertTrue(su(adb).present())
+		assertEquals(0, su(adb).restore())
+		assertEquals(listOf("module undo-uninstall bpfroute", "module enable bpfroute"), File(adb, "asked").readLines())
 	}
 
 	private fun install(name: String, uid: Int, label: String, online: Boolean = true, system: Boolean = false, updated: Boolean = false, icon: Boolean = false, permissions: Int = 0) {
@@ -223,5 +294,9 @@ class DataTest {
 		fake.errors["app routes set"] = "too-many"
 		assertEquals(Problem.OTHER, store.setRoutes(old.copy(default = Route.DIRECT)))
 		assertEquals(old, store.routes)
+	}
+
+	private companion object {
+		val NO_SU = Su({ throw IOException() }, File("/nowhere"), listOf("/nonexistent/su", "-c"))
 	}
 }

@@ -38,8 +38,6 @@ class FakeVpn : Backend {
 
 	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns.ifEmpty { null }) }
 
-	override val takesDns get() = true
-
 	override suspend fun key() = server?.key.orEmpty()
 
 	override suspend fun setServer(server: Server) {

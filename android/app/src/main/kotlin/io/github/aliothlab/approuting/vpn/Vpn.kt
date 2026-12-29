@@ -252,8 +252,6 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)) }
 
-	override val takesDns get() = true
-
 	override suspend fun key() = withContext(Dispatchers.IO) { vault.read().orEmpty() }
 
 	override suspend fun setServer(server: Server) {

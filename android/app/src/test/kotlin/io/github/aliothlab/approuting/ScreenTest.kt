@@ -59,6 +59,7 @@ import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.ui.AppIcon
 import io.github.aliothlab.approuting.ui.LocalIcons
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -113,13 +114,17 @@ class ScreenTest {
 	fun `each problem is explained where the mode is chosen`() {
 		for ((exit, code, says) in listOf(
 			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 root 管理器中授权，然后重试。"),
-			Triple(127, null, "未安装 bpfroute 模块"),
-			Triple(1, null, "bpfroute 模块版本过低，请更新模块"),
+			Triple(127, "kernelsu", "需要 KernelSU 3.3.2 或更高版本"),
+			Triple(127, "late-load", "KernelSU 必须随系统启动加载，不支持延迟加载模式"),
+			Triple(127, "corrupt", "模块安装失败"),
+			Triple(1, null, "模块安装失败"),
 			Triple(0, "kernel", "内核不支持 BPF 模式"),
 		)) {
+			module.installs = { false }
+			module.installer = listOf("""{"t":"error","code":"$code"}""")
 			module.exit = exit
 			module.errors.clear()
-			if (code != null) module.errors["app state"] = code
+			if (exit == 0) module.errors["app state"] = code!!
 			tap("BPF")
 			text(says).assertIsDisplayed()
 			text("选择运行模式").assertIsDisplayed()
@@ -243,7 +248,12 @@ class ScreenTest {
 			Triple("reply", arrayOf("server" to "silent"), "服务器无响应"),
 			Triple("hold", arrayOf("run" to "hold"), "切换未完成"),
 			Triple("config", arrayOf("run" to "bad"), "配置文件有误"),
-			Triple("down", arrayOf("run" to "down"), "bpfroute 模块未运行"),
+			Triple("disabled", arrayOf("run" to "on", "server" to "ok", "module" to "disabled"), "模块已在 KernelSU 中停用，重启后所有应用均为直连"),
+			Triple("removed", arrayOf("module" to "removed"), "模块已在 KernelSU 中移除，重启后所有应用均为直连"),
+			Triple("stale", arrayOf("module" to "ok", "version" to "old"), "模块更新失败，仍在运行旧版本"),
+			Triple("later", arrayOf("module" to "restart"), "模块将在重启后更新"),
+			Triple("off-disabled", arrayOf("run" to "down", "module" to "disabled"), "模块已停用"),
+			Triple("restart", arrayOf("module" to "restart"), "需要重启设备"),
 		)) {
 			module.set(*fields)
 			screen.waitForIdle()
@@ -281,6 +291,76 @@ class ScreenTest {
 		screen.waitForIdle()
 		text("启动失败").assertIsDisplayed()
 		text("内核不支持 BPF 模式").assertIsDisplayed()
+	}
+
+	@Test
+	fun `the first installation, up to the restart`() {
+		module.exit = 127
+		module.installed = CompletableDeferred()
+		module.installs = {
+			module.exit = 0
+			module.set("run" to "down", "module" to "restart", "version" to module.packed)
+			true
+		}
+		text("BPF").performClick()
+		screen.mainClock.advanceTimeBy(300)
+		text("正在安装模块…").assertIsDisplayed()
+		module.installed.complete(Unit)
+		screen.waitForIdle()
+		text("添加服务器").assertIsDisplayed()
+		module.server("sg.example.net")
+		screen.runOnIdle { app.store.retry() }
+		screen.waitForIdle()
+		text("需要重启设备").assertIsDisplayed()
+		text("应用").assertIsDisplayed()
+		tap("重启")
+		assertEquals(1, asked("restart"))
+		assertEquals(1, asked("install"))
+	}
+
+	@Test
+	fun `an update shows while it takes, and what is wrong with it is said when the user asks`() {
+		ready()
+		module.set("version" to "old")
+		module.installed = CompletableDeferred()
+		val works = module.installs
+		module.installs = { false }
+		module.installer = listOf("""{"t":"error","code":"kernelsu"}""")
+		screen.mainClock.autoAdvance = false
+		screen.runOnIdle { app.store.retry() }
+		screen.mainClock.advanceTimeBy(1500)
+		text("正在安装模块…").assertIsDisplayed()
+		screen.shoot("home-installing")
+		module.installed.complete(Unit)
+		screen.mainClock.autoAdvance = true
+		screen.waitForIdle()
+		text("已开启").assertIsDisplayed()
+		text("模块更新失败，仍在运行旧版本").assertIsDisplayed()
+		tap("重试")
+		text("需要 KernelSU 3.3.2 或更高版本").assertIsDisplayed()
+		text("已开启").assertIsDisplayed()
+		module.installs = works
+		tap("重试")
+		gone("模块更新失败，仍在运行旧版本")
+		text("已开启").assertIsDisplayed()
+	}
+
+	@Test
+	fun `what the user did in KernelSU can be taken back`() {
+		ready()
+		module.set("module" to "disabled")
+		screen.waitForIdle()
+		tap("恢复")
+		text("已开启").assertIsDisplayed()
+		gone("恢复")
+		// removed, and the phone has restarted
+		module.exit = 127
+		screen.runOnIdle { app.store.retry() }
+		screen.waitForIdle()
+		text("未安装 bpfroute 模块").assertIsDisplayed()
+		assertEquals(0, asked("install"))
+		tap("安装")
+		text("已开启").assertIsDisplayed()
 	}
 
 	private fun apps() {
@@ -754,7 +834,7 @@ class ScreenTest {
 		button("设置").performClick()
 		screen.waitForIdle()
 		val version = app.packageManager.getPackageInfo(app.packageName, 0).versionName
-		text("$version (bpfroute f4eca8b)").assertIsDisplayed()
+		text("$version").assertIsDisplayed()
 		screen.shoot("settings")
 		tap("语言")
 		screen.shoot("language")
@@ -787,11 +867,6 @@ class ScreenTest {
 		screen.waitForIdle()
 		lan.assertIsOn()
 		gone("网络连通性检测")
-		// an old module
-		module.options = null
-		screen.runOnIdle { app.store.retry() }
-		screen.waitForIdle()
-		gone("绕过局域网")
 	}
 
 	@Test
@@ -893,13 +968,6 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a module that cannot be told who knows the server is not asked to`() {
-		ready()
-		tap("服务器")
-		screen.onAllNodes(hasSetTextAction()).assertCountEquals(3)
-	}
-
-	@Test
 	fun `the mode changes without a gap, and everything comes along`() {
 		ready()
 		button("设置").performClick()
@@ -939,10 +1007,18 @@ class ScreenTest {
 		button("设置").performClick()
 		tap("运行模式")
 		module.exit = 127
+		val works = module.installs
+		module.installs = { false }
 		tap("BPF")
-		text("未安装 bpfroute 模块").assertIsDisplayed()
+		text("模块安装失败").assertIsDisplayed()
 		assertEquals(listOf("start"), app.tunnel.asked)
-		module.exit = 0
+		// It is there now, but only after a restart.
+		module.installs = { works().also { module.set("run" to "down", "module" to "restart") } }
+		tap("BPF")
+		text("模块已安装，重启设备后可切换到 BPF 模式").assertIsDisplayed()
+		assertEquals(listOf("start"), app.tunnel.asked)
+		assertEquals(0, asked("app server set"))
+		module.set("run" to "off", "module" to "ok")
 		module.errors["app start"] = "kernel"
 		tap("BPF")
 		text("内核不支持 BPF 模式").assertIsDisplayed()

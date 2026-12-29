@@ -5,21 +5,34 @@ import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Shell
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.util.Properties
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 
-/** Runs the module's program through su. Data only ever travels on standard input. */
-class Su(private val command: List<String> = listOf("su", "-c", PROGRAM)) : Shell {
-	private fun start(args: String) =
-		ProcessBuilder(command.dropLast(1) + "${command.last()} $args").redirectError(File("/dev/null")).start()
+/**
+ * Runs the module's program, and that of KernelSU, through su. Data only ever travels on standard
+ * input. [module] is what KernelSU installs, for which it needs a file in [dir].
+ */
+class Su(
+	private val module: () -> InputStream,
+	private val dir: File,
+	private val su: List<String> = listOf("su", "-c"),
+	private val adb: String = "/data/adb",
+) : Shell {
+	private fun start(command: String) = ProcessBuilder(su + command).redirectError(File("/dev/null")).start()
 
-	override suspend fun run(args: String, input: String): Pair<List<String>, Int> = runInterruptible(Dispatchers.IO) {
+	private fun program(args: String) = "$adb/modules/$ID/bin/bpfroute $args"
+
+	private suspend fun root(command: String, input: String = ""): Pair<List<String>, Int> = runInterruptible(Dispatchers.IO) {
 		try {
-			val p = start(args)
+			val p = start(command)
 			// The command may fail before it has read everything.
 			try {
 				p.outputStream.use { it.write(input.toByteArray()) }
@@ -32,9 +45,11 @@ class Su(private val command: List<String> = listOf("su", "-c", PROGRAM)) : Shel
 		}
 	}
 
+	override suspend fun run(args: String, input: String) = root(program(args), input)
+
 	override fun follow(args: String): Flow<String> = callbackFlow {
 		val p = try {
-			start(args)
+			start(program(args))
 		} catch (_: IOException) {
 			close()
 			return@callbackFlow
@@ -50,7 +65,45 @@ class Su(private val command: List<String> = listOf("su", "-c", PROGRAM)) : Shel
 		awaitClose { p.outputStream.close() }
 	}
 
+	override suspend fun packed(): String = withContext(Dispatchers.IO) {
+		ZipInputStream(module().buffered()).use { zip ->
+			check(generateSequence(zip::getNextEntry).any { it.name == "module.prop" })
+			Properties().apply { load(zip.reader()) }.getProperty("version")
+		}
+	}
+
+	override suspend fun install(): Pair<List<String>, Int> {
+		val file = File(dir, "module.zip")
+		try {
+			withContext(Dispatchers.IO) { module().use { from -> file.outputStream().use(from::copyTo) } }
+		} catch (_: IOException) {
+			file.delete()
+			return emptyList<String>() to 1
+		}
+		return root(
+			"""
+			# One at a time, also after this app has started again.
+			exec 9< $adb && flock 9
+			# If this app ends meanwhile, KernelSU still finds somebody who reads what it says.
+			said=$($adb/ksud module install $file 2>&1)
+			code=$?
+			rm -f $file
+			# KernelSU puts to use whatever it finds there when the phone starts.
+			[ ${'$'}code = 0 ] || rm -rf $adb/modules_update/$ID
+			echo "${'$'}said"
+			exit ${'$'}code
+			""".trimIndent(),
+		).also { file.delete() }
+	}
+
+	override suspend fun present() = root("[ -e $adb/modules/$ID ]").second == 0
+
+	override suspend fun restore() = root("$adb/ksud module undo-uninstall $ID && $adb/ksud module enable $ID").second
+
+	/** As the app of KernelSU does. */
+	override suspend fun restart() = root("svc power reboot").second
+
 	private companion object {
-		const val PROGRAM = "/data/adb/modules/bpfroute/bin/bpfroute"
+		const val ID = "bpfroute"
 	}
 }

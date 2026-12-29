@@ -4,7 +4,7 @@
 
 | 模式 | 分流由谁做 | 要求 |
 | --- | --- | --- |
-| BPF | [bpfroute 模块](../README.md)，在内核里 | root、KernelSU |
+| BPF | [bpfroute 模块](../README.md)，在内核里。模块在 APK 里，由 App 安装和更新 | root、KernelSU |
 | VPN | App 自己，经系统的 `VpnService` | 没有 |
 
 下面说的都是 VPN 模式。
@@ -51,7 +51,7 @@ AOSP 里，VPN 还没有连上时，应用请系统解析的域名会直接发�
 
 ## 构建
 
-要 JDK 21、Android SDK 37.2、NDK 30.0.16248370，和有 `aarch64-linux-android` 的稳定版 Rust：
+先编译模块，得到 `../out/aarch64/module.zip`，见[模块的说明](../README.md)的“编译”。然后要 JDK 21、Android SDK 37.2、NDK 30.0.16248370，和有 `aarch64-linux-android` 的稳定版 Rust：
 
 ```
 rustup target add aarch64-linux-android

@@ -114,8 +114,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val key = remember { TextFieldState() }
 	val dns = rememberTextFieldState()
 	val typed = Server("${host.text}", "${port.text}", "${key.text}", "${dns.text}")
-	val asks = typed.domain && store.takesDns
-	val count = if (asks) 4 else 3
+	val count = if (typed.domain) 4 else 3
 	var saved by remember { mutableStateOf<Server?>(null) }
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
@@ -184,7 +183,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	LaunchedEffect(typed) { if (typed != refused) error = null }
 
 	ListPage(stringResource(if (adding) R.string.setup_server_title else R.string.server_title), ui::back, action = { TopAction(stringResource(R.string.server_import), import) }) {
-		if (testable) item(key = "latency") { Latency(latency) { ping++ } }
+		if (testable && typed == saved) item(key = "latency") { Latency(latency) { ping++ } }
 		item(key = "host") {
 			Field(host, R.string.server_address, 0, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
 		}
@@ -208,7 +207,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 				shape = ListItemDefaults.segmentedShapes(2, count).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 			)
 		}
-		if (asks) item(key = "dns") {
+		if (typed.domain) item(key = "dns") {
 			Field(dns, R.string.server_dns, 3, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
 		}
 		if (typed.domain) item(key = "domain") { Note(R.string.server_domain_note, MaterialTheme.colorScheme.onSurfaceVariant) }

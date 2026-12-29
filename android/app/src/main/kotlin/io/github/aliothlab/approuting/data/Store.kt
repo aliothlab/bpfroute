@@ -17,6 +17,7 @@ import io.github.aliothlab.approuting.core.FIRST_APP
 import io.github.aliothlab.approuting.core.Flows
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Kept
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Order
 import io.github.aliothlab.approuting.core.PER_USER
@@ -64,6 +65,9 @@ class Store(
 
 	/** While it changes. */
 	private var changing by mutableStateOf(false)
+	/** While the module is installed or updated. */
+	var installing by mutableStateOf(false)
+		private set
 	var tile by mutableStateOf(prefs.getBoolean(TILE, false))
 		private set
 	/** How the user last sorted the apps. */
@@ -113,7 +117,7 @@ class Store(
 			else -> null
 		}
 	val running get() = asked ?: (problem == null && status?.run !in setOf(null, Run.OFF, Run.DOWN, Run.REVOKED))
-	val home get() = home(step, status, problem, asked, routes, fresh, changing)
+	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing)
 
 	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
 	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
@@ -136,7 +140,7 @@ class Store(
 	/** Asks for everything once. */
 	suspend fun sync(): Boolean {
 		problem = attempt {
-			show(backend.state())
+			show(prepare(backend))
 			configured = backend.server()
 			routes = backend.routes()
 			settings = backend.settings()
@@ -156,7 +160,8 @@ class Store(
 		if (old != null && status?.guard != Guard.NONE && new != Mode.VPN) return Problem.ALWAYS_ON
 		changing = old != null
 		val failure = attempt {
-			val now = next.state()
+			val now = prepare(next, install = true)
+			if (old != null && now.kept == Kept.RESTART) throw BackendException(Problem.RESTART)
 			val has = next.server()
 			if (old != null) bring(old, next) else if (has != null) {
 				next.adopt()
@@ -176,9 +181,28 @@ class Store(
 		return null
 	}
 
+	private suspend fun prepare(backend: Backend, install: Boolean = false) = try {
+		backend.prepare(install) { installing = true }
+	} finally {
+		installing = false
+	}
+
+	/** After the phone has restarted, or the app was updated: the module goes with the app. */
+	suspend fun maintain() {
+		if (chosen) attempt { show(prepare(backend)) }
+	}
+
+	/** Installs the module again because the user has asked for it. As [setServer], like the next two. */
+	suspend fun install() = attempt { prepare(backend, install = true) }.also { if (it == null) retry() }
+
+	/** The user wants the module after all. */
+	suspend fun restore() = attempt { backend.restore() }.also { if (it == null) retry() }
+
+	suspend fun restart() = attempt { backend.restart() }
+
 	private suspend fun bring(old: Backend, next: Backend) {
 		val server = server()
-		if (server.complete) next.setServer(if (next.takesDns) server else server.copy(dns = ""))
+		if (server.complete) next.setServer(server)
 		next.setRoutes(routes)
 		if (!running) return
 		next.start()
@@ -253,9 +277,6 @@ class Store(
 	}
 
 	suspend fun server(): Server = configured?.let { Server(it.host, "${it.port}", backend.key(), it.dns.orEmpty()) } ?: Server()
-
-	/** Whether the server's address can be asked from a DNS server of the user's choice. */
-	val takesDns get() = backend.takesDns
 
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)

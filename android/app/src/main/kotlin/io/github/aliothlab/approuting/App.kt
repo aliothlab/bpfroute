@@ -19,12 +19,12 @@ import kotlinx.coroutines.MainScope
 
 open class App : Application() {
 	private val catalog by lazy { catalog() }
-	private val scope = MainScope()
+	val scope = MainScope()
 	val vpn by lazy { Vpn(this, lazy { Native }, SealedFile(this), scope) }
 	val store by lazy { Store(this, backends(), scope, catalog) }
 	val icons by lazy { Icons(catalog) }
 
-	protected open fun backends(): Map<Mode, Backend> = mapOf(Mode.VPN to vpn, Mode.BPF to Module(Su(), File(noBackupFilesDir, "server.key")))
+	protected open fun backends(): Map<Mode, Backend> = mapOf(Mode.VPN to vpn, Mode.BPF to Module(Su({ assets.open("module.zip") }, noBackupFilesDir), File(noBackupFilesDir, "server.key")))
 
 	protected open fun catalog(): Catalog = Packages(this)
 

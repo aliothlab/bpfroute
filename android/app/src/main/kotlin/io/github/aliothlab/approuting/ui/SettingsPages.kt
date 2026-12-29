@@ -96,7 +96,8 @@ fun SettingsPage(ui: Ui) {
 		}
 		item(key = "version") {
 			val app = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-			val module = ui.store.status?.version
+			// The module has the same one, unless its update failed.
+			val module = ui.store.status?.takeIf { it.stale }?.version
 			SegmentedListItem(
 				ListItemDefaults.segmentedShapes(1, 2), colors = rowColors(),
 				supportingContent = { Text(if (module == null) "$app" else "$app (bpfroute $module)") },

@@ -21,6 +21,7 @@ import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.critical
+import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
 import kotlinx.coroutines.CoroutineScope
@@ -81,11 +82,12 @@ class Ui(
 		say(
 			when (problem) {
 				Problem.ROOT -> R.string.root_needed
-				Problem.CUSTOM -> R.string.mode_err_custom
-				else -> R.string.change_failed
+				else -> problem?.text ?: R.string.change_failed
 			},
 		)
 	}
+
+	fun attempt(change: suspend () -> Problem?) = scope.launch { change()?.let(::refuse) }.let {}
 
 	/** False when the user, or the system, does not allow the VPN that [mode] needs. */
 	suspend fun allowed(mode: Mode? = store.mode): Boolean {
