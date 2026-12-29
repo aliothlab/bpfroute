@@ -13,6 +13,15 @@
 /* How long a resolver has for its answer, in seconds. */
 #define UPSTREAM_TIMEOUT 5
 
+/* What came of asking a resolver, by its place in the configuration. error: 0 if
+ * it has answered, ETIMEDOUT if it has not.
+ */
+struct outcome {
+	__u8 out;
+	__u8 at;
+	int error;
+};
+
 /* One that waits for its answer. Whoever asks has it in a structure of its own.
  */
 struct question {
@@ -27,6 +36,7 @@ struct question {
 	__u8 id[2]; /* of who asks */
 	__u8 asked[2]; /* of what this process asks: RFC 5452 9.2 */
 	__u8 out;
+	__u8 at;
 };
 
 void upstream_init(int sock_info);
@@ -42,7 +52,13 @@ bool upstream_caches(__u8 out);
  * False if that could not be done, which is counted then.
  */
 bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end);
-/* for the child that serves one connection: over TCP, or -1 */
-int upstream_connect(__u8 out);
+/* For the child that serves one connection, which knows only what was so when it
+ * began: over TCP to the resolver that o says then, or -1. Each that could not be
+ * reached is told of.
+ */
+int upstream_connect(__u8 out, struct outcome *o,
+		     void (*tell)(const struct outcome *o));
+/* What such a child has told. False if it cannot be. */
+bool upstream_told(const struct outcome *o);
 
 #endif

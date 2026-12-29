@@ -27,6 +27,7 @@ SECTIONS = {
     "answer": t_route.tests_answer,
     "service": t_route.tests_service,
     "dns": t_dns.tests_dns,
+    "resolvers": t_dns.tests_resolvers,
     "unix": t_dns.tests_unix,
     "cache": t_dns.tests_cache,
     "hostile": t_dns.tests_hostile,

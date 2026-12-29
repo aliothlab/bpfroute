@@ -1,7 +1,7 @@
 """What the tests are written with: clients that run as a source, judges of what
 comes back, and the record of what the outside world saw.
 """
-import argparse, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, threading, time
+import argparse, contextlib, ctypes, errno, fcntl, glob, grp, hashlib, json, multiprocessing, os, re, select, signal, socket, struct, subprocess, sys, threading, time
 
 RUN = "/run/bpfroute-test"
 T = 6

@@ -20,6 +20,7 @@
 #include "conf.h"
 #include "dns.h"
 #include "exits.h"
+#include "fault.h"
 #include "fill.h"
 #include "link.h"
 #include "load.h"
@@ -330,6 +331,9 @@ void prog_load(struct conf *c, const char *config)
 	fill_config(cfg);
 	fill_outbounds(cfg);
 	stats_map(bpf_map__fd(skel->maps.relay_stats));
+	fault_maps(bpf_map__fd(skel->maps.outbounds),
+		   bpf_map__fd(skel->maps.proxy_socks),
+		   bpf_map__fd(skel->maps.exits));
 	if (conf->hijacks) {
 		cfg->relay_port = dns_start(
 			attached ? state.relay_port : 0,

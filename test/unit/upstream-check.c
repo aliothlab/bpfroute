@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* upstream-check: which message is the answer to a question, and which resolvers
- * have a cache of their own.
+/* upstream-check: which message is the answer to a question, which resolvers have
+ * a cache of their own, and which one is asked when others do not answer.
  */
 #include "../../src/upstream.c"
 #include "../../src/lib/compiler.h"
 #include <stdio.h>
+#include <stdlib.h>
 
-static const struct conf given;
+static struct conf given;
 const struct conf *conf = &given;
 static int failed;
 static __u8 m[512];
@@ -97,6 +98,210 @@ static void test_own_caches(void)
 	}
 }
 
+/* no program is attached that would need to know */
+int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
+{
+	(void)fd;
+	(void)key;
+	(void)value;
+	(void)flags;
+	return 0;
+}
+
+/* A resolver of outbound 0, on a port of its own. */
+static int resolver_at(int at, int type)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET,
+				 .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+	socklen_t len = sizeof(a);
+	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
+
+	if (fd < 0 || bind(fd, (void *)&a, len) ||
+	    getsockname(fd, (void *)&a, &len) ||
+	    (type == SOCK_STREAM && listen(fd, 8)))
+		abort();
+	given.outs[0].dns[at] = (struct endpoint){
+		.ip = { .a = { 0, 0, MAPPED, a.sin_addr.s_addr } },
+		.port = a.sin_port,
+	};
+	return fd;
+}
+
+static void begin(int resolvers)
+{
+	given.nouts = 1;
+	given.outs[0].ndns = resolvers;
+	snprintf(given.outs[0].name, sizeof(given.outs[0].name), "main");
+	memset(next, 0, sizeof(next));
+	memset(health, 0, sizeof(health));
+	unanswered.ms = 200;
+}
+
+static int ndone, nanswers;
+
+static void on_done(struct question *q, __u8 *answer, size_t n)
+{
+	ndone++;
+	if (!n)
+		return;
+	nanswers++;
+	check("the answer has the ID of the query",
+	      answer[0] == 0x12 && answer[1] == 0x34 && q->name[0]);
+}
+
+static bool ask(struct question *q, char letter)
+{
+	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
+
+	m[13] = letter;
+	*q = (struct question){ .done = on_done };
+	return upstream_ask(q, 0, m, n, n);
+}
+
+/* what this resolver was asked, sent back as an answer */
+static int answer_all(int fd)
+{
+	struct sockaddr_in from;
+	socklen_t len = sizeof(from);
+	__u8 got[512];
+	ssize_t n;
+	int asked = 0;
+
+	while ((n = recvfrom(fd, got, sizeof(got), MSG_DONTWAIT, (void *)&from,
+			     &len)) > 0) {
+		got[2] |= 0x80;
+		sendto(fd, got, n, 0, (void *)&from, len);
+		asked++;
+	}
+	return asked;
+}
+
+static void wait_for(int n)
+{
+	int64_t until;
+
+	loop_tick();
+	until = loop_now() + 2000;
+	while (ndone < n && loop_now() < until)
+		loop_once(100);
+	check("each question comes to an end", ndone == n);
+}
+
+static void test_silent(void)
+{
+	struct question q[5];
+	int silent, good, i;
+
+	begin(2);
+	silent = resolver_at(0, SOCK_DGRAM);
+	good = resolver_at(1, SOCK_DGRAM);
+	ndone = 0;
+	nanswers = 0;
+	for (i = 0; i < 4; i++)
+		check("asked", ask(&q[i], 'a' + i));
+	check("all go to the first", answer_all(good) == 0);
+	wait_for(4);
+	check("none is answered", !nanswers);
+	check("the first is known to be lost, the second is not",
+	      health[0][0].lost && !health[0][1].lost);
+	check("asked again", ask(&q[4], 'e'));
+	check("four that were in vain together move on by one",
+	      answer_all(good) == 1);
+	wait_for(5);
+	check("the second has answered", nanswers == 1);
+	begin(1);
+	health[0][0] = (struct health){ .answered = loop_now(), .lost = true };
+	ndone = 0;
+	nanswers = 0;
+	check("asked", ask(&q[0], 'a'));
+	answer_all(silent);
+	wait_for(1);
+	check("one that answers is not lost any more",
+	      nanswers == 1 && !health[0][0].lost);
+	unanswered.ms = 50;
+	check("asked", ask(&q[0], 'b'));
+	loop_once(20);
+	health[0][0].answered = loop_now();
+	wait_for(2);
+	check("nor is one that has answered others meanwhile",
+	      nanswers == 1 && !health[0][0].lost);
+	close(silent);
+	close(good);
+}
+
+static void test_closed(void)
+{
+	struct question q;
+	int good;
+
+	begin(2);
+	close(resolver_at(0, SOCK_DGRAM));
+	good = resolver_at(1, SOCK_DGRAM);
+	unanswered.ms = 60000;
+	ndone = 0;
+	nanswers = 0;
+	check("asked", ask(&q, 'a'));
+	wait_for(1);
+	check("a port where nobody is: no answer, at once", !nanswers);
+	check("asked again", ask(&q, 'a'));
+	check("the next goes to the second", answer_all(good) == 1);
+	wait_for(2);
+	check("which has answered", nanswers == 1);
+	close(good);
+}
+
+static void test_same(void)
+{
+	struct question q[SAME_QUESTION + 1];
+	int fd, i;
+
+	begin(1);
+	fd = resolver_at(0, SOCK_DGRAM);
+	ndone = 0;
+	nanswers = 0;
+	for (i = 0; i < SAME_QUESTION; i++)
+		check("asked", ask(&q[i], 'a'));
+	check("no more at once with the same question",
+	      !ask(&q[SAME_QUESTION], 'a'));
+	check("but with another", ask(&q[SAME_QUESTION], 'b'));
+	answer_all(fd);
+	wait_for(SAME_QUESTION + 1);
+	check("all are answered", nanswers == SAME_QUESTION + 1);
+	close(fd);
+}
+
+static struct outcome told[4];
+static int ntold;
+
+static void tell(const struct outcome *o)
+{
+	told[ntold++] = *o;
+}
+
+static void test_tcp(void)
+{
+	struct outcome o;
+	int good, fd;
+
+	begin(2);
+	close(resolver_at(0, SOCK_STREAM));
+	good = resolver_at(1, SOCK_STREAM);
+	fd = upstream_connect(0, &o, tell);
+	check("over TCP the second is reached at once", fd >= 0 && o.at == 1);
+	check("and what the first said is told",
+	      ntold == 1 && !told[0].at && told[0].error == ECONNREFUSED);
+	check("what a child tells is taken", upstream_told(&told[0]));
+	check("the next one starts with the second",
+	      next[0] == 1 && health[0][0].lost);
+	told[0].at = 2;
+	check("not about a resolver that there is not",
+	      !upstream_told(&told[0]));
+	told[0] = (struct outcome){ .out = 1, .error = 5 };
+	check("or an outbound that there is not", !upstream_told(&told[0]));
+	close(fd);
+	close(good);
+}
+
 static bool report(const char *what)
 {
 	bool ok = !failed;
@@ -114,5 +319,16 @@ int main(void)
 	ok &= report("[DNS-30] which message is the answer");
 	test_own_caches();
 	ok &= report("[CACHE-08] which resolvers have a cache of their own");
+	loop_init();
+	upstream_init(-1);
+	test_silent();
+	test_closed();
+	ok &= report(
+		"[DNS-26] a resolver that does not answer is left for the next one");
+	test_same();
+	ok &= report(
+		"[DNS-25] one question is asked four times at once at most");
+	test_tcp();
+	ok &= report("[DNS-27] over TCP the next resolver is asked at once");
 	return !ok;
 }

@@ -25,15 +25,28 @@ bool ip_parse(const char *s, struct ip *ip)
 	return inet_pton(AF_INET6, s, ip) == 1;
 }
 
+const char *ip_text(char text[INET6_ADDRSTRLEN], const struct ip *ip)
+{
+	return is_v4(ip) ?
+		       inet_ntop(AF_INET, &ip->a[3], text, INET6_ADDRSTRLEN) :
+		       inet_ntop(AF_INET6, ip->a, text, INET6_ADDRSTRLEN);
+}
+
+const char *endpoint_text(char text[ENDPOINT_TEXT], const struct ip *ip,
+			  __be16 port)
+{
+	char s[INET6_ADDRSTRLEN];
+
+	snprintf(text, ENDPOINT_TEXT, is_v4(ip) ? "%s:%u" : "[%s]:%u",
+		 ip_text(s, ip), ntohs(port));
+	return text;
+}
+
 const char *ip_str(const struct ip *ip)
 {
 	static char buf[INET6_ADDRSTRLEN];
 
-	if (is_v4(ip))
-		inet_ntop(AF_INET, &ip->a[3], buf, sizeof(buf));
-	else
-		inet_ntop(AF_INET6, ip, buf, sizeof(buf));
-	return buf;
+	return ip_text(buf, ip);
 }
 
 const char *device_str(__u64 number)

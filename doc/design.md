@@ -151,6 +151,7 @@ src/
   entry.c  读内核里的程序写的哈希表  publish.c  写守护进程自己的
   sweep.c  删掉没有用了的记录，表满了让谁让位
   stats.c  失败计数：读内核的，记守护进程自己的
+  fault.c  一个出站现在为什么不通：代理没在听，接口停了
   shadowsocks.c 带起服务端和客户端，把配置交给它们  ss/ 它们自己的程序，见 shadowsocks.md
   conf.c   配置读好之后，别处问它的话  parse.c  配置文件：每一节的键，一个键一行
            rule.c 集合和规则：一种条件一行

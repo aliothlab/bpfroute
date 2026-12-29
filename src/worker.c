@@ -51,6 +51,9 @@ struct worker {
 	struct dns_query_src query;
 };
 
+/* The descriptors of a child that serves a connection. */
+enum { CLIENT_FD = 3, PARENT_FD, SOCK_INFO_FD, NEXT_FD };
+
 static struct worker workers[MAX_WORKERS];
 static int sock_info_fd;
 static void (*release)(void);
@@ -133,16 +136,22 @@ static bool confine(void)
 	return !prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
 }
 
+static void tell_outcome(const struct outcome *o)
+{
+	if (write(PARENT_FD, o, sizeof(*o)) != sizeof(*o))
+		_exit(1);
+}
+
 /* The parent has recorded the answer when it says so. */
-static bool tell_parent(int parent, __u8 out, size_t n)
+static bool tell_answer(__u8 out, size_t n)
 {
 	struct answer a;
 	char done;
 
 	if (!answer_read(msg + 2, n, out, false, &a))
 		return true;
-	return write(parent, &a, sizeof(a)) == sizeof(a) &&
-	       read(parent, &done, 1) == 1;
+	return write(PARENT_FD, &a, sizeof(a)) == sizeof(a) &&
+	       read(PARENT_FD, &done, 1) == 1;
 }
 
 static void set_timeouts(int fd)
@@ -152,9 +161,6 @@ static void set_timeouts(int fd)
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
-
-/* The descriptors of a child that serves a connection. */
-enum { CLIENT_FD = 3, PARENT_FD, SOCK_INFO_FD, NEXT_FD };
 
 /* The child keeps the client's socket and the way to its parent; what the parent
  * had mapped and open is gone before it reads anything.
@@ -188,10 +194,10 @@ static bool leave_parent(int client, int parent)
 /* The first query decides the outbound; once the resolver is connected the child
  * can only read and write. False if there is nobody to ask.
  */
-static bool settle(__u8 out, int *up)
+static bool settle(__u8 out, int *up, struct outcome *o)
 {
 	if (out != OUT_REJECT) {
-		*up = upstream_connect(out);
+		*up = upstream_connect(out, o, tell_outcome);
 		if (*up < 0)
 			return false;
 		set_timeouts(*up);
@@ -201,13 +207,19 @@ static bool settle(__u8 out, int *up)
 }
 
 /* What the resolver answers to the message of n bytes; 0 if it does not. */
-static size_t ask_resolver(int up, size_t n)
+static size_t ask_resolver(int up, size_t n, struct outcome *o)
 {
 	errno = 0;
 	n = write_message(up, n) ? read_message(up) : 0;
+	/* one that has nothing to say ends the connection */
+	o->error = n		   ? 0 :
+		   errno == EAGAIN ? ETIMEDOUT :
+		   errno	   ? errno :
+				     ECONNRESET;
 	if (!n)
-		stats_count(errno == EAGAIN ? STAT_RELAY_TIMEOUT :
-					      STAT_RELAY_FAILED);
+		stats_count(o->error == ETIMEDOUT ? STAT_RELAY_TIMEOUT :
+						    STAT_RELAY_FAILED);
+	tell_outcome(o);
 	return n;
 }
 
@@ -215,6 +227,7 @@ static size_t ask_resolver(int up, size_t n)
 static void serve(int client, int parent, const struct dns_query_src *query)
 {
 	char name[DNS_NAME];
+	struct outcome o;
 	__u8 out, first;
 	size_t n, end;
 	int up = -1;
@@ -230,34 +243,45 @@ static void serve(int client, int parent, const struct dns_query_src *query)
 		out = conf_route(conf, query->bits | domain_bits(conf, name));
 		if (!upstream_any(out))
 			out = OUT_REJECT;
-		if (first == OUT_LOCAL ? !settle(out, &up) : out != first)
+		if (first == OUT_LOCAL ? !settle(out, &up, &o) : out != first)
 			break;
 		n = out == OUT_REJECT ? message_refuse(msg + 2, end) :
-					ask_resolver(up, n);
-		if (!n || !tell_parent(PARENT_FD, out, n) ||
-		    !write_message(CLIENT_FD, n))
+					ask_resolver(up, n, &o);
+		if (!n || !tell_answer(out, n) || !write_message(CLIENT_FD, n))
 			break;
 	}
 	_exit(0);
 }
 
+/* Takes one thing that the child tells; false if there is none yet. */
+static bool hear(struct worker *w)
+{
+	union {
+		struct outcome outcome;
+		struct answer answer;
+	} told;
+	struct answer *a = &told.answer;
+	ssize_t n = read(w->src.fd, &told, sizeof(told));
+
+	if (n < 0 && errno == EAGAIN)
+		return false;
+	if (n == sizeof(told.outcome) && upstream_told(&told.outcome))
+		return true;
+	if (n != sizeof(*a) || a->n < 0 || a->n > ANSWER_IPS) {
+		watch_close(&w->src);
+		return true;
+	}
+	a->name[sizeof(a->name) - 1] = '\0';
+	answer_record(&w->client, &w->query, a);
+	if (write(w->src.fd, "", 1) != 1)
+		watch_close(&w->src);
+	return true;
+}
+
 static void on_told(struct watch *src, uint32_t events)
 {
-	struct worker *w = container_of(src, struct worker, src);
-	struct answer a;
-	ssize_t n = read(src->fd, &a, sizeof(a));
-
 	(void)events;
-	if (n < 0 && errno == EAGAIN)
-		return;
-	if (n != sizeof(a) || a.n < 0 || a.n > ANSWER_IPS) {
-		watch_close(&w->src);
-		return;
-	}
-	a.name[sizeof(a.name) - 1] = '\0';
-	answer_record(&w->client, &w->query, &a);
-	if (write(src->fd, "", 1) != 1)
-		watch_close(&w->src);
+	hear(container_of(src, struct worker, src));
 }
 
 static void on_worker_exited(struct child *c, int status)
@@ -271,7 +295,9 @@ static void on_worker_exited(struct child *c, int status)
 		pr_ratelimited(LOG_WARNING, "TCP worker %s",
 			       child_status_str(status, text));
 	}
-	watch_close(&w->src);
+	/* what it told last may still be there, and behind that is the end */
+	while (w->src.fd >= 0 && hear(w))
+		;
 }
 
 void worker_start(int client, const struct ip *from,

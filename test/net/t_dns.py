@@ -256,3 +256,61 @@ def tests_hostile():
         check(f"{who} 6000 datagrams of noise, then a query: answered", SITE[4] in got, got)
     got = sh("systemctl show -p MainPID --value bpfroute")
     check("the same process answers after all of this", got == pid, (pid, got))
+
+
+@contextlib.contextmanager
+def unplugged(resolver):
+    """Whoever is at this address hears nothing from now on, and nobody is told."""
+    sh(f"ip netns exec w nft 'add table inet unplugged; add chain inet unplugged in {{ type filter hook prerouting priority -300; }}; add rule inet unplugged in ip daddr {resolver} drop'")
+    try:
+        yield
+    finally:
+        sh("ip netns exec w nft destroy table inet unplugged")
+
+
+def tests_resolvers():
+    section("resolvers: one that is gone is left for the next, and the log says which")
+    first, second = PUBLIC_DNS
+    line = lambda what: ("info" if "again" in what else "warning", f"dns: outbound main: resolver {what}")
+    dns_log = lambda log: [l for l in log.new() if l[1].startswith("dns: ")]
+
+    def ask(proto="udp"):
+        """The answer, and which of the resolvers saw the query."""
+        qname = unique("example.com"); got = at(HOST_DEFAULT, dns, FOREIGN[4], qname, 1, proto)
+        return got, {e["resolver"] for e in asked(qname)}
+
+    def answered_by(resolver, *got):
+        return all(SITE[4] in text and who == {resolver} for text, who in got)
+
+    case("DNS-26")
+    restart(); log = Journal(); rig.dnslog.mark()
+    with unplugged(first):
+        at(HOST_DEFAULT, flood, FOREIGN[4], 4, lambda n: asking(unique(f"q{n}.example.com"))); time.sleep(WAITS)
+        got = dns_log(log)
+        check("four queries at once to one that is gone: one line, that names the outbound and the resolver", got == [line(f"{first}:53 not responding")], got)
+        got = ask()
+        check("the next query goes to the other one", answered_by(second, got), got)
+        got = [ask() for _ in range(5)]
+        check("and so do all that follow", answered_by(second, *got), got)
+    with unplugged(second):
+        ask(); time.sleep(WAITS); got = ask()
+        check("the other one is gone, the first is there again: it is asked", answered_by(first, got), got)
+        got = dns_log(log)
+        check("the log says both, once", got == [line(f"{second}:53 not responding"), line(f"{first}:53 responding again")], got)
+
+    case("DNS-27")
+    restart(); log.new(); rig.dnslog.mark()
+    with unplugged(first):
+        ask("tcp"); time.sleep(WAITS); got = ask("tcp")
+        check("over TCP the next query goes to the other one as well", answered_by(second, got), got)
+        got = ask()
+        check("and one over UDP knows of that", answered_by(second, got), got)
+        got = dns_log(log)
+        check("one line", got == [line(f"{first}:53 not responding")], got)
+    away(client_of("main"))
+    try:
+        log.new(); got = ask(); time.sleep(WAITS - T); said = dns_log(log)
+        check("the proxy is gone: the line says that it cannot be reached, not that it does not respond",
+              said == [("warning", f"dns: outbound main: failed to reach resolver {second}:53: no proxy is listening on TCP and UDP port 34684")], (got, said))
+    finally:
+        again(client_of("main"))

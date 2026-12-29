@@ -371,13 +371,6 @@ static bool collide(const struct conf_in *a, const struct conf_in *b)
 	return !a->naddrs || !b->naddrs;
 }
 
-static const char *ip_text(char text[INET6_ADDRSTRLEN], const struct ip *ip)
-{
-	return is_v4(ip) ?
-		       inet_ntop(AF_INET, &ip->a[3], text, INET6_ADDRSTRLEN) :
-		       inet_ntop(AF_INET6, ip->a, text, INET6_ADDRSTRLEN);
-}
-
 static void read_in_type(void *to)
 {
 	lex_one_value();
@@ -954,21 +947,10 @@ static void finish(unsigned int seen)
 	rules_finish();
 }
 
-/* An address and a port, with the brackets that IPv6 needs. */
-#define ADDRESS_TEXT (INET6_ADDRSTRLEN + 8)
-
-static void address_text(char *text, const struct ip *ip, __u16 port)
-{
-	char s[INET6_ADDRSTRLEN];
-
-	snprintf(text, ADDRESS_TEXT, is_v4(ip) ? "%s:%u" : "[%s]:%u",
-		 ip_text(s, ip), port);
-}
-
 static void log_summary(void)
 {
-	char resolvers[DNS_MAX * (ADDRESS_TEXT + 2) + 1], text[ADDRESS_TEXT];
-	char at[LISTEN_MAX * (ADDRESS_TEXT + 2) + 1];
+	char resolvers[DNS_MAX * (ENDPOINT_TEXT + 2) + 1], text[ENDPOINT_TEXT];
+	char at[LISTEN_MAX * (ENDPOINT_TEXT + 2) + 1];
 	const struct conf_in *in;
 	const struct conf_out *o;
 	size_t n;
@@ -978,7 +960,7 @@ static void log_summary(void)
 		if (!in->naddrs)
 			snprintf(at, sizeof(at), "port %u", in->port);
 		for (i = 0, n = 0; i < in->naddrs; i++) {
-			address_text(text, &in->addrs[i], in->port);
+			endpoint_text(text, &in->addrs[i], htons(in->port));
 			n += snprintf(at + n, sizeof(at) - n, "%s%s",
 				      i ? ", " : "", text);
 		}
@@ -987,8 +969,7 @@ static void log_summary(void)
 	for (o = into->outs; o < into->outs + into->nouts; o++) {
 		resolvers[0] = '\0';
 		for (i = 0, n = 0; i < o->ndns; i++) {
-			address_text(text, &o->dns[i].ip,
-				     ntohs(o->dns[i].port));
+			endpoint_text(text, &o->dns[i].ip, o->dns[i].port);
 			n += snprintf(resolvers + n, sizeof(resolvers) - n,
 				      "%s%s", i ? ", " : "", text);
 		}
