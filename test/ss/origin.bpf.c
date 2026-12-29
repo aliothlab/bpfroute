@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The other end of src/bpf/origin.h, as short as it can be: takes what is declared
- * and keeps the last ones in a map for the test to read.
+/* Minimal consumer of src/bpf/origin.h: accepts declarations and stores the
+ * last ones in a map read by the test.
  */
 #include <linux/bpf.h>
 #include <linux/types.h>
@@ -50,7 +50,7 @@ int take(struct bpf_sockopt *ctx)
 	e->family = ctx->sk->family;
 	e->protocol = ctx->sk->protocol;
 	__builtin_memcpy(&e->origin, o, sizeof(*o));
-	ctx->optlen = -1; /* the kernel itself does not know it */
+	ctx->optlen = -1; /* do not pass the option to the kernel */
 	return 1;
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the kernel says to a server, a client and its helper that somebody has
- * taken over: each asks for what it must not have. As root, so that nothing is
- * refused only for lack of a capability; the output is KTAP.
+/* Checks that the kernel denies everything a compromised server, client or
+ * resolver helper must not do. Runs as root so that nothing fails merely for
+ * lack of a capability. The output is KTAP.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -30,8 +30,8 @@ static struct {
 } *seen;
 static int whoami, bystander;
 
-/* want: 0, or the error that it has to fail with. By write(2): that is all the
- * helper has.
+/* want is 0 or the expected error. Uses write(2), the only output available to
+ * the helper.
  */
 static void ok(const char *what, long got, int want)
 {
@@ -124,7 +124,7 @@ static void others(void)
 	};
 	struct __user_cap_data_struct caps[2] = { { 1, 1, 1 } };
 
-	/* as fork() would, but the child has to end if there is one */
+	/* same as fork(), but the child has to exit if it is created */
 	long pid = syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
 
 	if (!pid)

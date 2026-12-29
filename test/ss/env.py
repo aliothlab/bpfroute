@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Five machines out of network namespaces, in a throwaway virtual machine:
+"""Test network of five hosts in network namespaces, in a disposable virtual
+machine:
 
-	device -- home -- isp -- out
-	           |
-	          lan
+  device -- home -- isp -- out
+             |
+            lan
 
-A device uses the server at home. What lan sends through home is handed to the
-clients there, by nftables in place of bpfroute. out is the internet: targets,
-a DNS server and the far server that the clients use. isp only passes packets
-on; its link to out can be made narrower."""
+device uses the server on home. home redirects traffic of lan to the clients
+with nftables rules in place of bpfroute. out is the internet with targets, a
+DNS server and the remote server used by the clients. isp only forwards
+packets, and the MTU of its link to out can be reduced.
+"""
 import os, socket, subprocess, threading, time, struct, contextlib, signal, atexit
 
 NAMES = "home", "device", "lan", "isp", "out"
 HOME4, HOME6, DEV4, DEV6 = "10.9.0.2", "fd09::2", "10.9.0.1", "fd09::1"
 T4, T6, FAR, FAR6 = "203.0.113.1", "2001:db8:2::1", "198.51.100.1", "2001:db8:2::3"
-# where the far server can be besides
+# additional addresses of the remote server
 ELSEWHERE = "203.0.113.9"
 FARS, FARS6, FAR_INSIDE = ("198.51.100.2", "198.51.100.3"), ("2001:db8:2::4", "2001:db8:2::5"), "10.77.0.1"
 DNS = "203.0.113.53"
@@ -29,7 +31,7 @@ def sh(cmd, check=True):
 
 @contextlib.contextmanager
 def inside(name):
-    """For this thread."""
+    """Affects only the calling thread."""
     os.setns(_ns[name], os.CLONE_NEWNET)
     try:
         yield
@@ -79,13 +81,13 @@ def up():
 
 
 def narrow(mtu):
-    """Of the link between isp and out."""
+    """Set the MTU of the link between isp and out."""
     sh(f"""ip -n isp link set out mtu {mtu}; ip -n out link set isp mtu {mtu}
     for n in home out; do ip -n $n route flush cache; ip -n $n -6 route flush cache; done""")
 
 
 def unredirect():
-    """Takes back what hands the traffic of lan to the clients."""
+    """Remove the redirection of lan traffic to the clients."""
     sh("""ip netns exec home nft flush ruleset
     ip -n home rule del fwmark 1; ip -n home route flush table 100
     ip -n home -6 rule del fwmark 1; ip -n home -6 route flush table 100""")
@@ -95,7 +97,7 @@ _procs = []
 
 
 def start(ns, *argv, log, wait=None, prefix=(), pass_fds=()):
-    """wait: ports that listen once it is up."""
+    """wait: ports to wait for until they listen."""
     f = open(f"{RUN}/{log}.log", "w")
     p = subprocess.Popen(["ip", "netns", "exec", ns, *prefix, *argv], stdout=f, stderr=f, pass_fds=pass_fds)
     _procs.append(p)
@@ -144,7 +146,7 @@ def udp(ns, v6=False, timeout=5, bind=None):
 
 
 def serve(ns, addr, on_conn, backlog=512):
-    """A TCP server, on_conn(sock) in a thread of its own for each."""
+    """A TCP server that runs on_conn(sock) in a thread per connection."""
     with inside(ns):
         l = socket.socket(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET)
     l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -171,8 +173,8 @@ def serve(ns, addr, on_conn, backlog=512):
 
 
 def serve_udp(ns, addr, on_packet, stamped=False):
-    """stamped: on_packet is told when the packet came too. The kernel knows that, not
-    a thread that has to wait for its turn."""
+    """stamped: pass the receive time to on_packet. It is taken from the
+    kernel, since the thread may be scheduled late."""
     with inside(ns):
         s = socket.socket(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET, socket.SOCK_DGRAM)
     if stamped:
@@ -194,14 +196,14 @@ def serve_udp(ns, addr, on_packet, stamped=False):
 
 
 class Names:
-    """A DNS server. names: name -> list of addresses, or a word that says how
-    it misbehaves, or both. ttls: what is not 60 seconds."""
+    """A DNS server. names maps a name to a list of addresses, a kind of
+    failure, or both. ttls contains TTLs other than 60 seconds."""
     def __init__(self, ns, addr):
         self.names, self.ttls, self.asked, self.sources, self.when = {}, {}, [], [], []
         self.s = serve_udp(ns, addr, self.one, stamped=True)
 
     def times(self, name, kind=1):
-        """When it was asked for that."""
+        """The times of the queries for this name and type."""
         return [t for t, a in zip(self.when, self.asked) if a == (name, kind)]
 
     def one(self, s, q, who, when):
@@ -224,7 +226,8 @@ class Names:
             threading.Timer(float(after), lambda: s.sendto(self.reply(q, question, got, kind, 60), who)).start()
             return
         if got == "forged":
-            # another id, another question, not an answer, noise, then the truth
+            # wrong ID, wrong question, not a response, garbage, then the
+            # correct response
             good = [a for a in truth if ":" not in a]
             bad = self.reply(q, question, ["203.0.113.2"] if kind == 1 else [], kind, 60)
             s.sendto(bytes([bad[0] ^ 1]) + bad[1:], who)

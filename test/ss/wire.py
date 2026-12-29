@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Shadowsocks 2022 once more, written from SIP022 and not from
-../../src, so that a mistake there is not made here as well."""
+"""Independent implementation of Shadowsocks 2022, based on SIP022 rather than
+on src/ss, so that errors there are not repeated here."""
 import base64, ctypes, os, struct, time
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -74,8 +74,8 @@ def parse_address(p):
 
 
 def request(key, to, payload=b"", pad=None, ts=0, kind=0, salt=None, var=None):
-    """ts is an offset from now. Returns the bytes, the stream to go on with and
-    the salt."""
+    """ts is an offset from now. Returns the request, the stream state and the
+    salt."""
     salt = salt or os.urandom(32)
     s = Stream(key, salt)
     if pad is None:
@@ -87,7 +87,7 @@ def request(key, to, payload=b"", pad=None, ts=0, kind=0, salt=None, var=None):
 
 
 class Response:
-    """Fed with what arrives, gives what it means."""
+    """Decodes a response incrementally."""
     def __init__(self, key, salt):
         self.key, self.salt, self.buf, self.s, self.need, self.data = key, salt, b"", None, None, b""
 
@@ -113,7 +113,8 @@ class Response:
 
 
 def answer(key, salt, payload, ts=0, kind=1, to=None):
-    """What a server says: the bytes, and the stream to go on with."""
+    """Encode a response of the server. Returns the bytes and the stream state.
+    """
     mine = os.urandom(32)
     s = Stream(key, mine)
     fixed = struct.pack(">BQ", kind, int(time.time()) + ts) + (to or salt) + struct.pack(">H", len(payload))
@@ -121,7 +122,8 @@ def answer(key, salt, payload, ts=0, kind=1, to=None):
 
 
 def parse_request(key, data):
-    """Returns address, payload, the stream, what is left, salt and padding."""
+    """Returns address, payload, stream state, remaining data, salt and
+    padding."""
     salt, at = data[:32], 32
     s = Stream(key, salt)
     kind, ts, n = struct.unpack(">BQH", s.open(data[at:at + 27]))
@@ -144,7 +146,8 @@ def packet(key, session, n, to, payload, ts=0, kind=0, pad=0, client=None, body=
 
 
 def parse_packet(key, data, answer=False):
-    """Returns session, number, client's session or None, address, payload."""
+    """Returns session ID, packet ID, session ID of the client or None,
+    address, payload."""
     head = block(key, data[:16], False)
     aead = AESGCM(blake3(key + head[:8], "shadowsocks 2022 session subkey"))
     body = aead.decrypt(head[4:], data[16:], None)

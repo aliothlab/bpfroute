@@ -1,12 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# CF: each mistake is refused, with the line and the reason. conf.sh PROGRAM
+# conf.sh PROGRAM: CF, errors in the configuration are reported with line and reason
 key='AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
 dir=$(mktemp -d); trap 'rm -r "$dir"' EXIT
 n=0; failed=0
 echo "KTAP version 1"
 
-# try WHAT EXPECTED < CONFIG; nothing expected: it is good
+# try DESCRIPTION ERROR < CONFIG, with an empty ERROR for a valid configuration
 try() {
 	n=$((n + 1))
 	cat > "$dir/c"
@@ -66,7 +66,7 @@ client a {
 	key      = $key
 }
 END
-# client WHAT EXPECTED LINES: a client, with these besides
+# client DESCRIPTION ERROR LINES: a client section with additional lines
 client() {
 	try "$1" "$2" <<< "client a {
 port = 34684

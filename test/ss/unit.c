@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What can be tested without a network. The names are those of
+/* Tests that do not need a network. The names refer to
  * doc/shadowsocks-test-plan.md, the output is KTAP.
  */
 #define _GNU_SOURCE
@@ -52,11 +52,11 @@ static struct key key_of(uint8_t first)
 	return k;
 }
 
-/* ---- crypto ---- */
+/* ---- cryptography ---- */
 
 static void test_blake3(void)
 {
-	/* test_vectors.json of BLAKE3, those of one block */
+	/* single-block vectors from test_vectors.json of BLAKE3 */
 	static const struct {
 		size_t n;
 		const char *out;
@@ -103,14 +103,14 @@ static void test_blake3(void)
 
 static void test_crypto(void)
 {
-	/* key 00..1f, salt 80..9f; made with the reference implementation of
-	 * BLAKE3 and python-cryptography
+	/* key 00..1f, salt 80..9f, generated with the BLAKE3 reference
+	 * implementation and python-cryptography
 	 */
 	static const char first[] =
 		"26845c543e620461e5de5f7806826948a2cda3ed6f";
 	static const char second[] =
 		"0f2f3612e9a18f2dbcb89333075a7b068ddd749de8";
-	static struct key k, bad; /* they stay, as in the program */
+	static struct key k, bad; /* static, as in the program */
 	uint8_t salt[SALT], p[5 + TAG], q[5 + TAG], want[2][5 + TAG];
 	struct aead a, b;
 	bool good;
@@ -147,7 +147,7 @@ static void test_crypto(void)
 
 	good = !key_set(&bad, "", 0) &&
 	       !key_set(&bad, "AAECAwQFBgcICQoLDA0ODw==", 24) &&
-	       /* bits behind the last byte that are not 0 */
+	       /* non-zero bits after the last byte */
 	       !key_set(&bad,
 			"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh9=", 44) &&
 	       !key_set(&bad, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8A",
@@ -159,11 +159,11 @@ static void test_crypto(void)
 	ok("CF-04", good, "only the base64 of 32 bytes is a key");
 }
 
-/* ---- the window ---- */
+/* ---- replay window ---- */
 
 static void test_window(void)
 {
-	/* the same, in the simplest way there is */
+	/* straightforward reference implementation */
 	static bool seen[1 << 20];
 	struct window w = {};
 	uint64_t top = 0, id;
@@ -202,7 +202,7 @@ static void test_window(void)
 	ok("US-05", good, "it ends where the numbers do");
 }
 
-/* ---- the header ---- */
+/* ---- headers ---- */
 
 static void test_header(void)
 {
@@ -236,9 +236,9 @@ static void test_header(void)
 	ok("TC-02", padded, "padding for what is shorter than 900 only");
 }
 
-/* ---- names ---- */
+/* ---- DNS ---- */
 
-/* An answer with these records behind the question. */
+/* Build a response with these records after the question. */
 static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
 		     const void *records, size_t n, int nrecords)
 {
@@ -252,7 +252,7 @@ static size_t answer(uint8_t *p, const uint8_t *q, size_t qlen,
 	return qlen + n;
 }
 
-/* What the last answer has. */
+/* Result of the last response. */
 static struct in6_addr dns_found[DNS_ADDRS];
 static uint32_t ttl;
 
@@ -270,7 +270,7 @@ static void test_dns(void)
 {
 	static const uint8_t records[] = {
 		0xc0, 12, 0, 5, 0, 1, 0, 1, 0, 9, 0, 4, 1, 'b', 0xc0, 16,
-		/* the name written out, another kind, too short, too long */
+		/* uncompressed name, other type, too short, too long */
 		1, 'b', 2, 't', 't', 0, 0, 1, 0, 1, 0, 1, 0, 8, 0, 4, 192, 0, 2,
 		1, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 9, 0, 3, 2, 'h', 'i', 0xc0,
 		12, 0, 1, 0, 1, 0, 0, 0, 9, 0, 3, 1, 2, 3, 0xc0, 12, 0, 1, 0, 1,
@@ -290,7 +290,9 @@ static void test_dns(void)
 		   IN6_IS_ADDR_V4MAPPED(&dns_found[0]),
 	   "behind an alias, between other records");
 	ok("DN-01", addresses(p, n, q, qlen, 1) == 1, "no more than asked");
-	/* the last record has 9 s, the one before it 65544 s, the alias 65545 s */
+	/* TTLs: 9 s for the last record, 65544 s for the one before, 65545 s
+	 * for the CNAME
+	 */
 	good = addresses(p, n, q, qlen, DNS_ADDRS) == 2 && ttl == 9;
 	good &= addresses(p, n, q, qlen, 1) == 1 && ttl == 65544;
 	p[n - 10] = 0x7f;
@@ -302,7 +304,7 @@ static void test_dns(void)
 	p[n - 10] = 0;
 	good = true;
 	for (i = 0; i <= n; i++) {
-		/* on the heap, where reading too far is noticed */
+		/* on the heap, to detect reads out of bounds */
 		exact = malloc(i ? i : 1);
 		if (!exact)
 			die("no memory");
@@ -323,11 +325,11 @@ static void test_dns(void)
 	ok("DN-06", good, "case, another name, an error");
 }
 
-/* ---- time ---- */
+/* ---- timers and clocks ---- */
 
 static int fired[4], nfired;
 
-/* The clocks of proto.c, when a test sets them. */
+/* Clocks used by proto.c, set by the tests. */
 static time_t real, up;
 
 int clock_gettime(clockid_t which, struct timespec *ts)
@@ -373,7 +375,7 @@ static bool refused(time_t made, enum refusal_reason reason, uint64_t by)
 	return why.reason == reason && why.by == by;
 }
 
-/* A process that starts, with what the one before has left. */
+/* Start a process with the record left by the previous one. */
 static uint64_t *start(uint64_t left)
 {
 	int fd = memfd_create("record", MFD_CLOEXEC);
@@ -415,7 +417,7 @@ static void test_start(void)
 	real += 60;
 	ok("RP-15", taken(real - 29), "after a minute any that is in time");
 
-	/* a machine without a clock of its own: the start was long ago */
+	/* no hardware clock: the system starts with a time in the past */
 	real = 1000;
 	start(0);
 	real = 1800000000;
@@ -446,7 +448,7 @@ static void test_start(void)
 	up = 0;
 }
 
-/* Which of the reasons it is, and by how much. */
+/* Reported reason and difference in time. */
 static void test_time_reasons(void)
 {
 	const time_t now = 1800000000;
@@ -496,7 +498,7 @@ static void test_refusals(void)
 
 	for (x.reason = 1; x.reason < REFUSAL_MAX; x.reason++) {
 		good &= refusal_str(x, a) && *refusal_str(x, a);
-		/* the network cannot bring about a warning */
+		/* the network must not be able to cause warnings */
 		good &= x.reason == REFUSAL_NO_MEMORY ||
 			refusal_level(x) >= LOG_NOTICE;
 		for (y.reason = 1; y.reason < x.reason; y.reason++)
@@ -510,11 +512,11 @@ static void test_refusals(void)
 	   "the longest is whole");
 }
 
-/* Beside a list that forgets nothing. */
+/* Compare with a list that never expires entries. */
 static void test_history(void)
 {
 	enum { SALTS = 200000, PART = 12 };
-	static time_t came[SALTS]; /* 0: not yet */
+	static time_t came[SALTS]; /* 0: not seen */
 	const time_t began = 5000;
 	const struct blake3_context spread = blake3_context("salts");
 	int made = 0, again = 0, lost = 0, x;
@@ -536,7 +538,7 @@ static void test_history(void)
 	   "another one was not there since the start");
 
 	while (made < SALTS) {
-		/* every fourth is one of the last hundred thousand */
+		/* a quarter of them repeats one of the last 100000 */
 		if (made && !(random() % 4))
 			x = made - 1 -
 			    random() % (made < 100000 ? made : 100000);
@@ -562,7 +564,7 @@ static void test_history(void)
 	up = 0;
 }
 
-/* The same for addresses: the last one of each is what counts. */
+/* The same for addresses, where the last occurrence counts. */
 static void test_addresses(void)
 {
 	enum { ADDRESSES = 1000, PLACES = 256 };
@@ -599,7 +601,7 @@ static void test_addresses(void)
 
 	up += 10;
 	for (i = 0; i < 200000; i++) {
-		/* some come often, most do not */
+		/* some addresses are frequent, most are rare */
 		x = random() % (random() % 2 ? 50 : ADDRESSES);
 		s = random() % 2;
 		a.s6_addr[14] = 1 + x / 256;
@@ -609,7 +611,7 @@ static void test_addresses(void)
 			found &= came[s][x] && up - came[s][x] == p.age_s;
 			again++;
 		} else {
-			/* within 0 seconds is not a claim */
+			/* an age of 0 s is not reported */
 			missed &= !came[s][x] || !p.age_s ||
 				  up - came[s][x] > p.age_s;
 			lost += !!came[s][x];
@@ -647,7 +649,7 @@ static struct timer timers[4];
 static void fire(struct timer *t)
 {
 	fired[nfired++] = t - timers;
-	/* one that stops another that is due as well */
+	/* stops another timer that is also due */
 	if (t == &timers[1])
 		timer_stop(&queue, &timers[3]);
 }

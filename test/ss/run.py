@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""What the world sees. As root, in a throwaway virtual machine; the names are
-those of doc/shadowsocks-test-plan.md, the output is KTAP. run.py [SECTION...]"""
+"""run.py [SECTION...]: network tests of the Shadowsocks server and client.
+
+Requires root and a disposable virtual machine. The names refer to
+doc/shadowsocks-test-plan.md, the output is KTAP.
+"""
 import collections, fcntl, hashlib, json, os, random, re, resource, signal, socket, struct, subprocess, sys, termios, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from env import *
@@ -9,7 +12,7 @@ import wire
 
 REPO = os.path.realpath(os.path.dirname(os.path.abspath(__file__)) + "/../..")
 BIN = os.environ.get("SHADOWSOCKS", REPO + "/shadowsocks")
-SAN = BIN.endswith("-san")   # it takes more memory
+SAN = BIN.endswith("-san")   # uses more memory
 KEY, KEY2, FARKEY, FAKEKEY = (wire.new_key() for _ in range(4))
 SERVER, SERVER6 = (HOME4, 10000), (HOME6, 10000)
 FAKE = "2001:db8:2::2"
@@ -54,7 +57,9 @@ def write(name, text):
 
 
 def run_ours(conf=CONF, log="ours", ports=(10000, 34684), ns="home", prefix=(), servers=None, keep=False):
-    """servers: the descriptor from which it learns where the servers of its clients are. "ours" is started again and finds the record of the one before, another only to keep it."""
+    """servers: file descriptor from which the clients read the addresses of
+    their servers. The record of the previous run is kept for "ours", and for
+    others with keep."""
     record = os.open(f"{RUN}/{log}.record", os.O_RDWR | os.O_CREAT | (os.O_TRUNC if log != "ours" and not keep else 0), 0o600)
     os.truncate(record, 8)
     more = ("-r", str(record)) if servers is None else ("-r", str(record), "-s", str(servers))
@@ -85,7 +90,8 @@ def exactly(s, n):
 
 
 def how_it_ends(s, timeout=3):
-    """What a prober sees: bytes and then reset, closed or still open."""
+    """Return the data received, and whether the connection was reset, closed
+    or stays open."""
     s.settimeout(timeout)
     got = b""
     try:
@@ -101,7 +107,7 @@ def how_it_ends(s, timeout=3):
 
 
 class Client:
-    """Speaks to our server by hand."""
+    """A minimal client for our server."""
     def __init__(self, to, payload=b"", server=SERVER, key=KEY, ns="device", **more):
         self.s = tcp(ns, server, bind=more.pop("bind", None))
         data, self.up, self.salt = wire.request(key, to, payload, **more)
@@ -141,7 +147,7 @@ def echo(s):
     s.shutdown(socket.SHUT_WR)
 
 
-seen = collections.defaultdict(list)   # what reached a target, by port
+seen = collections.defaultdict(list)   # data received by the targets, by port
 
 
 def targets():
@@ -151,15 +157,15 @@ def targets():
             seen[port].append(p)
         seen[port].append(b"")
 
-    def first(s):       # speaks first, like SSH
+    def first(s):       # sends first, like SSH
         s.sendall(b"hello")
         echo(s)
 
-    def late(s):        # hears all, then answers
+    def late(s):        # reads until EOF, then responds
         data = read_all(s)
         s.sendall(hashlib.sha256(data).digest() * 1000)
 
-    def early(s):       # says it is done, and goes on listening
+    def early(s):       # sends FIN first and keeps receiving
         s.sendall(b"bye")
         s.shutdown(socket.SHUT_WR)
         seen[13].append(read_all(s))
@@ -180,7 +186,7 @@ def targets():
         serve("out", (a, 13), early)
         serve("out", (a, 15), abort)
         serve("out", (a, 17), slow)
-        serve("out", (a, 19), lambda s: None)                    # nothing to say
+        serve("out", (a, 19), lambda s: None)                    # sends nothing
         serve_udp("out", (a, 7), lambda s, p, w: s.sendto(p, w))
         serve_udp("out", (a, 9), lambda s, p, w: seen["udp"].append((p, w)))
         serve_udp("out", (a, 21), lambda s, p, w: [s.sendto(bytes([i]) + p, w) for i in range(3)])
@@ -251,7 +257,7 @@ def server_tcp():
     for cut in range(59, len(data)):
         c = tcp("device", SERVER)
         c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        # a new salt each time: this one has been seen
+        # with a new salt each time, as this one has been used
         data, s, salt = wire.request(KEY, (T4, 7), b"first", pad=30)
         data += s.chunk(b"second") + s.chunk(b"") + s.chunk(b"third")
         r = wire.Response(KEY, salt)
@@ -336,7 +342,7 @@ def server_tcp():
 
 
 def memory(p):
-    """KB that this process has written to, the helper left out."""
+    """Private memory of the process in KB, without the helper."""
     pid = sh(f"pgrep -f '^{BIN}' -o").strip() if p.poll() is None else None
     pid = p.pid
     return sum(int(l.split()[1]) for l in open(f"/proc/{pid}/smaps_rollup") if l.startswith("Private_Dirty"))
@@ -353,7 +359,8 @@ def replay():
     r.feed(a.recv(4096))
     b.sendall(data)
     ok("RP-01", r.data == b"x" and how_it_ends(b) == (b"", "reset"), "the same request again")
-    # in its first minute it takes nothing from before its start, RP-06
+    # during the first minute, requests with a timestamp before the start are
+    # rejected (RP-06)
     time.sleep(max(0, ours.born + 62 - time.time()))
     for ts, good in (-29, True), (29, True), (-32, False), (32, False), (-3600, False), (1 << 40, False):
         c = Client((T4, 7), b"x", ts=ts)
@@ -399,7 +406,7 @@ def replay():
     b, late = tcp("device", SERVER), time.time() - taken
     b.sendall(early)
     ok("RP-05", first == b"x" and how_it_ends(b) == (b"", "reset") and late < 59, f"a request with the time of 29 s later, again {late:.1f} s after it")
-    # the first and the last moment that a time of whole seconds is in time
+    # start of a second: maximum time during which the timestamp is valid
     time.sleep(1.02 - time.time() % 1)
     early, s, salt = wire.request(KEY, (T4, 7), b"x", ts=30)
     a, taken = tcp("device", SERVER), time.time()
@@ -411,10 +418,10 @@ def replay():
     ok("RP-14", first and how_it_ends(b) == (b"", "reset") and late < 60.9, f"a request with the time of 30 s later, again {late:.1f} s after it")
 
 
-# ---- what the log says of it ----
+# ---- log messages ----
 
 class Lines:
-    """The lines that a process of ours writes, a few at a time."""
+    """Read new lines from the log of a process."""
     def __init__(self, p):
         self.f = open(p.log)
         self.new()
@@ -434,7 +441,7 @@ def reasons():
     log, door = Lines(p), (HOME4, 10010)
     ok("RP-19", open(p.log).read() == "shadowsocks: server ready: door, next\nshadowsocks: client ready: away\n", "who is ready, by name")
 
-    # the address of the device is new only once
+    # log the address of the device now, as only its first use is logged
     Client((T4, 7), b"x", server=door).want(1)
     log.new(1)
 
@@ -444,7 +451,8 @@ def reasons():
         return got
     good, now = wire.address(T4, 7), lambda: int(time.time())
     late, early = r"timestamp is behind local clock by 4[56] s", r"timestamp is ahead of local clock by 4[45] s"
-    # what TCP adds to a timestamp: it is a new connection, with a request that has not been there
+    # details from TCP for a rejected timestamp: new connection, salt not seen
+    # before
     fresh = r", salt not received in the last \d s, 0 SYN-ACK retransmissions"
     full = wire.request(KEY, (T4, 7), b"x")[0]
     for what, data, reason in (
@@ -492,7 +500,7 @@ def reasons():
     d.s.sendto(d.last, door)
     says("udp, twice the same", "RP-19", "dropped packet", "packet ID already used or too old")
 
-    # somebody fills the log with one reason, and somebody else has another
+    # one client floods the log with one reason, others have different reasons
     for i in range(300):
         s = tcp("device", door)
         s.sendall(os.urandom(100))
@@ -506,7 +514,7 @@ def reasons():
         next((l for l in got if "behind" in l), "the line of the clock behind")]), f"300 times noise, once a wrong clock, once another server: {got}")
     stop(p)
 
-    # the record is that of a server that has taken a request just now
+    # the record contains the time of a request accepted just now
     p = run_ours(conf, log="reasons", ports=(10010,))
     kept = wire.request(KEY, (T4, 7), b"x")[0]
     s = tcp("device", door)
@@ -527,7 +535,7 @@ def reasons():
 
 @section
 def users():
-    """From where the key is used."""
+    """Logged addresses from which a key is used."""
     conf = "".join(f"server {name} {{\nlisten = {port}\nkey = {wire.b64(key)}\n}}\n" for name, port, key in (("door", 10010, KEY), ("next", 10011, KEY2)))
     p = run_ours(conf, log="users", ports=(10010, 10011))
     log, door, door6, other = Lines(p), (HOME4, 10010), (HOME6, 10010), (HOME4, 10011)
@@ -572,11 +580,12 @@ def users():
     use("10.9.0.3").want(1)
     said("AD-02", "a connection from there is not")
 
-    # three lines have been written: the next has to wait, and is not lost
+    # the limit of three lines is reached, so the next one is delayed but not
+    # lost
     ok("AD-04", use(addrs[1]).want(1) == b"x" and use(addrs[2]).want(1) == b"x", "two more addresses, within the same half minute")
     said("AD-04", "no line now")
 
-    # who does not have the key
+    # a client without the key
     kept = wire.request(KEY, (T4, 7), b"x")[0]
     first = tcp("device", door)
     first.sendall(kept)
@@ -612,7 +621,7 @@ def users():
 
 @section
 def late():
-    """A request that is too old: was it there before, or is it only now that it comes?"""
+    """Requests with an old timestamp: replayed, or delayed in the network."""
     p = run_ours(f"server door {{\nlisten = 10010\nkey = {wire.b64(KEY)}\n}}\n", log="late", ports=(10010,))
     log, door = Lines(p), (HOME4, 10010)
 
@@ -629,7 +638,7 @@ def late():
     unseen = r"timestamp is behind local clock by (\d+) s, salt not received in the last (\d+) s, (\d+) SYN-ACK retransmissions"
     again = r"salt already used, first received (\d+) s ago"
 
-    # in time after the first minute, and then no longer
+    # accepted at first, expired later
     time.sleep(max(0, p.born + 3 - time.time()))
     kept, began = wire.request(KEY, (T4, 7), b"x", ts=-1)[0], time.time()
     time.sleep(1.1)
@@ -647,14 +656,14 @@ def late():
     ok("RP-21", how_it_ends(send(refused)) == (b"", "reset"), "the one that was refused, again: reset")
     said("RP-21", "it is a copy as well", again)
 
-    # nobody who has no key gets a salt into the memory
+    # clients without the key cannot add a salt to the history
     salt = os.urandom(32)
     how_it_ends(send(salt + os.urandom(100)))
     said("RP-25", "a salt with a wrong tag", "authentication failed")
     how_it_ends(send(wire.request(KEY, (T4, 7), b"x", ts=-45, salt=salt)[0]))
     said("RP-25", "the same salt with a right one was not there", unseen)
 
-    # the way to the server is cut once the SYN has passed
+    # drop everything to the server except the SYN
     nft = lambda rules: subprocess.run(["ip", "netns", "exec", "home", "nft", "-f", "-"], input=rules, text=True, check=True)
     nft("table inet cut { chain c { type filter hook prerouting priority raw; tcp dport 10010 tcp flags & syn == 0 drop\n}\n}\n")
     try:
@@ -666,7 +675,7 @@ def late():
     by, known, times = said("RP-23", "it was not there before, the connection is not new", unseen)
     ok("RP-23", times in (2, 3), f"after 1 and 3 seconds, or 7: {times} retransmissions")
 
-    # after its time has passed, the one that was accepted
+    # the accepted request, after its timestamp has expired
     time.sleep(max(0, began + 32.5 - time.time()))
     ok("RP-21", how_it_ends(send(kept)) == (b"", "reset"), "the one that was accepted, too old by now: reset")
     age, = said("RP-21", "it is a copy, whatever its time is", again)[:1]
@@ -726,7 +735,7 @@ def server_udp():
     c.send((T4, 21), b"x")
     got = {c.get()[1] for _ in range(3)}
     ok("US-02", got == {b"\0x", b"\1x", b"\2x"}, "three answers to one packet")
-    # it is asked at an address that the kernel would not answer from
+    # query addresses other than the default source address
     for at, to in (("192.0.2.3", "203.0.113.2"), ("2001:db8:1::3", FAKE)):
         sh(f"ip -n home addr add {at}/{64 if ':' in at else 24} dev isp {'nodad' if ':' in at else ''}")
         s = udp("out", ":" in at, bind=(to, 0))
@@ -807,9 +816,11 @@ def server_udp():
 
 @section
 def places():
-    """Where a server listens, and by which families it can be reached there."""
+    """Addresses on which a server listens, and the families that reach them.
+    """
     def reached(port, at=(HOME4, HOME6), key=KEY):
-        """Of each address: whether a connection, and whether a packet, gets an answer. A connection that nobody takes is refused at once."""
+        """For each address, whether TCP and UDP get a response. Connections to
+        closed ports have to be refused immediately."""
         out = []
         for a in at:
             start_ = time.time()
@@ -858,7 +869,7 @@ def places():
         c.send((T4, 7), b"x")
     ok("LA-04", [c.get(0.5) for c in wrong] == [None, None], "neither takes the key of the other")
     stop(p)
-    # one session, by one address and then by the other
+    # one session from two addresses in turn
     p = run(server(["0.0.0.0:10010", "[::]:10010"]))
     seen.clear()
     four, six = udp("device"), udp("device", True)
@@ -917,7 +928,7 @@ def names_():
         ok("DN-08", how_it_ends(Client((name, 7), b"x").s) == (b"", "reset"), f"tcp to {name.decode()}")
 
 
-    # the file is another one while it runs, or there was nothing in it at the start
+    # resolv.conf changes while the server runs, or is empty at the start
     path = "/etc/netns/home/resolv.conf"
     was = open(path).read()
     open(path, "w").write("nameserver 203.0.113.99\n")
@@ -930,10 +941,10 @@ def names_():
     stop(p)
 
 
-# ---- client, against a server that is made up ----
+# ---- client, against a simulated server ----
 
 class Fake:
-    """Takes one connection at a time and does what how says."""
+    """Accepts one connection at a time and handles it with `how`."""
     def __init__(self):
         self.how, self.got = None, []
         serve("out", (FAKE, 8444), self.one)
@@ -1036,7 +1047,7 @@ def client_tcp():
     for a in "10.8.0.2", "fd08::2":
         try:
             end = how_it_ends(tcp("lan", (a, 34684)))
-        except ConnectionResetError:    # before connect() had come back
+        except ConnectionResetError:    # before connect() returned
             end = b"", "reset"
         ok("TC-08", end == (b"", "reset"), f"asked for itself, {a}")
 
@@ -1125,7 +1136,7 @@ def client_udp():
 
 
 def leads(proto, port, state=""):
-    """From which port of the client to which address, for each of its sockets."""
+    """Source port and destination address of each socket of the client."""
     lines = sh(f"ip netns exec home ss -H{proto}n {state} dport = {port}").splitlines()
     return {(l.split()[-2].rsplit(":", 1)[1], l.split()[-1].rsplit(":", 1)[0].strip("[]").removeprefix("::ffff:")) for l in lines}
 
@@ -1138,7 +1149,7 @@ def until(what, most=5):
 
 
 def source(s):
-    """Whom the target sees."""
+    """The source address seen by the target."""
     seen.clear()
     s.sendto(b"who", (T4, 9))
     until(lambda: seen["udp"])
@@ -1158,8 +1169,9 @@ def tell(pipe, *addresses):
 
 
 def tell_to_ask(theirs, mine, address=ELSEWHERE):
-    """It is told an address, and then to ask. Of two that wait in the pipe only the last one counts, so it has to have read the
-    first, and to sleep again, before there is another."""
+    """Send an address to the client, then the request to resolve the name.
+    Only the last message in the pipe is used, so wait until the first one has
+    been read and the client sleeps again."""
     tell(mine, address, FAKE)
     until(lambda: struct.unpack("i", fcntl.ioctl(theirs, termios.FIONREAD, bytes(4)))[0] == 0 and open(f"/proc/{ours.pid}/stat").read().rsplit(")", 1)[1].split()[0] == "S")
     tell(mine, "::", FAKE)
@@ -1167,9 +1179,10 @@ def tell_to_ask(theirs, mine, address=ELSEWHERE):
 
 @section
 def moving():
-    """The far server has two addresses. One that hears both through one socket knows a
-    session by its number, wherever it comes from; one with a socket for each, as
-    shadowsocks-rust has when it is given two addresses, takes it for another."""
+    """The remote server has two addresses. A server that uses a single socket
+    for both identifies a session by its ID, regardless of the address. A
+    server with one socket per address, like shadowsocks-rust with two
+    addresses, treats it as a new session."""
     global far, ours
     stop(ours)
     stop(far)
@@ -1180,7 +1193,7 @@ def moving():
         tell(mine, far, fake)
 
     def heard():
-        """It has read all that it was told."""
+        """The client has read all messages."""
         return until(lambda: fcntl.ioctl(theirs, termios.FIONREAD, bytes(4)) == bytes(4))
     at("203.0.113.250", "203.0.113.250")
     at(FAR)
@@ -1243,16 +1256,16 @@ def moving():
     ours = run_ours()
 
 
-HERE = "[::]"      # nobody has told the client where its server is
+HERE = "[::]"      # the client has not received the address of its server
 
 
 def asks(name="vps.test", at=HERE, resolvers=(DNS,), conf=CONF):
-    """The configuration, with a name for the far server."""
+    """The configuration with a name for the remote server."""
     return conf.replace(f"server = {FAR}:8443", f"server = {at}:8443\n\tname   = {name}\n" + "".join(f"\tresolver = {f'[{r}]' if ':' in r else r}:53\n" for r in resolvers))
 
 
 def through(timeout=10, to=(T4, 7), ns="lan"):
-    """What becomes of a new connection by way of the far server."""
+    """The result of a new connection through the remote server."""
     try:
         with tcp(ns, to, timeout=timeout) as s:
             s.sendall(b"x")
@@ -1266,7 +1279,7 @@ def through(timeout=10, to=(T4, 7), ns="lan"):
 def knock():
     try:
         tcp("lan", (T4, 7)).close()
-    except ConnectionResetError:        # sooner than connect() has returned
+    except ConnectionResetError:        # before connect() returned
         pass
 
 
@@ -1275,7 +1288,7 @@ def goes_to(proto="t"):
 
 
 def held_to():
-    """Where a new connection goes, while it is there. None: nowhere."""
+    """The server address used by a new connection, or None if it fails."""
     before = leads("t", 8443, "state established")
     try:
         with tcp("lan", (T4, 7)) as s:
@@ -1289,7 +1302,8 @@ def held_to():
 
 
 def in_steps(times, wanted, late=1.0):
-    """Each so long after the one before, and not more than late more. What was sent late is sooner followed by the next."""
+    """Whether the intervals match, with a delay of up to `late` seconds. The
+    interval after a delayed query is shorter."""
     gaps = [b - a for a, b in zip(times, times[1:])]
     return len(gaps) >= len(wanted) and all(w - 0.2 <= g <= w + late for g, w in zip(gaps, wanted)), [round(g, 1) for g in gaps]
 
@@ -1301,14 +1315,15 @@ SLOW = {"ttl40.test": ([FAR], 40, [40] * 6), "ttl1.test": ([FAR], 1, [30] * 8), 
 
 @section
 def whereabouts():
-    """The far server has a name, and the client asks for its addresses itself."""
+    """The remote server is given by a name that the client resolves."""
     global far, ours
     n, more = names, [Names("out", (a, 53)) for a in MORE_DNS]
     stop(ours)
     stop(far)
     there = run_ours(f"server far {{\nlisten = 8443\nkey = {wire.b64(FARKEY)}\n}}\n", log="where-far", ports=[8443], ns="out")
-    ask_udp("home", (DNS, 53), b"\1\2\1\0\0\1\0\0\0\0\0\0\3way\4test\0\0\1\0\1")      # the way there is known: what comes first is not late
-    # nobody uses these, they only ask: for five minutes, beside the others
+    ask_udp("home", (DNS, 53), b"\1\2\1\0\0\1\0\0\0\0\0\0\3way\4test\0\0\1\0\1")      # resolve the neighbours first, so that the first query is not delayed
+    # these clients only resolve their names, for five minutes in parallel to
+    # the other tests
     for name, (what, ttl, _) in SLOW.items():
         n.names[name], n.ttls[name] = what, ttl
     slow = run_ours("".join(f"client {name.split('.')[0]} {{\nport = {34700 + i}\nserver = [::]:8443\nname = {name}\nresolver = {DNS}:53\nkey = {wire.b64(FARKEY)}\n}}\n"
@@ -1316,7 +1331,7 @@ def whereabouts():
     warned = {}
 
     def watch():
-        """When it warns of each."""
+        """The time of the warning for each client."""
         while slow.poll() is None:
             for l in open(slow.log):
                 if "failed to resolve" in l:
@@ -1342,7 +1357,7 @@ def whereabouts():
     ok("WH-01", len(n.times("vps.test")) == len(n.times("vps.test", 28)) == 1, "one question for each kind")
     u.close()
 
-    # nobody answers, then somebody does
+    # no response at first, then a response
     n.names["vps4.test"] = "silent"
     begin(asks("vps4.test"), "where-4")
     until(lambda: n.times("vps4.test"))
@@ -1382,7 +1397,7 @@ def whereabouts():
     took = time.time() - begun
     ok("WH-06", 30 <= took <= 33, f"nobody comes any more after 6 s: the warning comes after {took:.1f}s all the same")
 
-    # the first three of four are silent
+    # the first three of four resolvers do not respond
     first = [n, *more]
     for r, what in zip(first, ("silent", "silent", "silent", [FAR])):
         r.names["vps8.test"] = what
@@ -1405,7 +1420,7 @@ def whereabouts():
     ports = {w[1] for (a, k), w in zip(n.asked, n.sources) if a == "vps4.test"}
     ok("WH-08", len(ports) >= 3, f"each try from a port of its own: {len(ports)}")
 
-    # is there a way for IPv6
+    # with and without an IPv6 route
     route = "ip -n home -6 route {} default via 2001:db8:1::1"
     n.names["vps.test"] = [FAR, FAR6]
     sh(route.format("del"))
@@ -1429,7 +1444,7 @@ def whereabouts():
     finally:
         sh(route.format("replace"))
 
-    # answers that are none
+    # invalid responses
     n.names["vps11.test"] = ("forged", [FAR])
     begin(asks("vps11.test"), "where-11")
     ok("WH-11", held_to() == FAR and "203.0.113.2" not in open(ours.log).read(), "forged answers are passed over")
@@ -1441,7 +1456,7 @@ def whereabouts():
     begin(asks("vps11.test"), "where-11")
     ok("WH-11", held_to() == FAR_INSIDE, "one of an inside network is good, those beside it are not")
 
-    # someone else's machine, on the way to the far server
+    # another host on the path to the remote server
     how = [lambda s, p: s.sendall(os.urandom(300)), lambda s, p: s.sendall(p), lambda s, p: s.sendall(b"HTTP/1.1 200 OK\r\n\r\n" + bytes(200))]
     other = serve("isp", (ELSEWHERE, 8443), lambda s: how[0](s, s.recv(65536)))
     serve_udp("isp", (ELSEWHERE, 8443), lambda s, p, w: s.sendto(p, w))
@@ -1461,9 +1476,9 @@ def whereabouts():
     ok("WH-12", until(lambda: goes_to("u") <= {FAR} and "resolved to " + FAR + "\n" in open(ours.log).read()) and through() == "ok", "the right one again: all is well")
     other.close()
 
-    # told, and not told
+    # with and without a given address
     n.names["vps13.test"] = [FARS[0]]
-    stop(ours)      # it would read what is meant for the next one
+    stop(ours)      # otherwise it would read the message for the next one
     tell(mine, FAR, FAKE)
     begin(asks("vps13.test", at="203.0.113.251"), "where-13", servers=theirs)
     u = udp("lan")
@@ -1499,7 +1514,7 @@ def whereabouts():
     for x in (s, u, *others):
         x.close()
 
-    # many wait for one answer
+    # several connections wait for one response
     n.names["vps14.test"] = "silent"
     begin(asks("vps14.test"), "where-14")
     waiting = []
@@ -1523,20 +1538,20 @@ def whereabouts():
     for s in rest:
         s.close()
 
-    # one kind is never answered
+    # no response for one record type
     n.names["vps16.test"] = ("silent 28", [FAR])
     begin(asks("vps16.test"), "where-16")
     t = time.time()
     got = through()
     ok("WH-16", got == "ok" and time.time() - t < 3.5, f"nothing about IPv6: after two seconds IPv4 it is, {time.time() - t:.1f}s")
 
-    # another client has another name
+    # another client with another name
     n.names["vps17.test"] = [FAR]
     both = asks("vps17.test").replace(f"server = [{FAKE}]:8444", f"server = [::]:8444\n\tname = no17.test\n\tresolver = {DNS}:53")
     begin(both, "where-17")
     ok("WH-17", through() == "ok" and through(to=("203.0.113.2", 77)) == "reset" and through() == "ok", "one name is found, that of another client is not")
 
-    # what it knows gets old; the shortest time between two questions is 30 seconds
+    # records expire, the minimum interval between queries is 30 seconds
     name = "vps3.test"
     n.names[name], n.ttls[name] = [FAR, FAR6], 1
     begin(asks(name), "where-3")
@@ -1546,7 +1561,7 @@ def whereabouts():
     was = source(u)
 
     def next_answer(what):
-        """It has been asked for once more, and what came of it has happened."""
+        """Wait for the next query and for the result to take effect."""
         n.names[name] = what
         before = len(n.times(name))
         end = time.time() + 40
@@ -1575,7 +1590,7 @@ def whereabouts():
     for what, text in (None, "there is no such name"), ("nothing", "the name has no address"), ("failure", "the resolver fails"):
         good = next_answer(what)
         ok("WH-07", good and held_to() == FAR6 and echo_udp(u, b"7"), f"{text}: it stays where it was")
-        # after a failure it does not wait for so long
+        # the interval is shorter after a failure
         n.names[name] = [FARS[0], FAR6]
         time.sleep(1.5)
     n.names[name] = "silent"
@@ -1609,18 +1624,19 @@ def whereabouts():
     ours = run_ours()
 
 
-# ---- with shadowsocks-rust, sing-box ----
+# ---- interoperability with shadowsocks-rust and sing-box ----
 
 def rust_server(port, key, ns="out", at=(FAR, FAR6)):
-    """On these addresses, not on any: its udp answers come from whichever the
-    kernel takes otherwise."""
+    """Listens on specific addresses, since its UDP responses would otherwise
+    use the default source address."""
     one = {"server_port": port, "method": "2022-blake3-aes-256-gcm", "password": wire.b64(key)}
     conf = {"servers": [{"server": a, **one} for a in at], "mode": "tcp_and_udp", "no_delay": True}
     return start(ns, "ssserver", "-c", write(f"rust-{port}.json", json.dumps(conf)), log=f"rust-{port}", wait=[port])
 
 
 def exchange(name, what, connect, packet, half=True, big=9000):
-    """half: it can be done sending and still listen. big: the largest packet it sends."""
+    """half: supports half-closed connections. big: size of the largest
+    datagram."""
     for n in 1, 1000, 65535, 65536, 3_000_000:
         blob = os.urandom(n)
         s = connect((T4, 7))
@@ -1685,7 +1701,7 @@ def socks_udp(at, to, payload, ns="device"):
 
 
 def with_server(at):
-    """Our clients again, with another address of the far server."""
+    """Restart our clients with another address of the remote server."""
     global ours
     stop(ours)
     ours = run_ours(CONF.replace(f"server = {FAR}:8443", f"server = {at}:8443"))
@@ -1735,20 +1751,21 @@ def ask_udp(ns, to, p):
 
 @section
 def ourselves():
-    """Our client to our server: what lan sends to 203.0.113.2 through a pair of
-    ours. The far server is stopped and ours takes its place."""
+    """Our client with our server: traffic from lan to 203.0.113.2 passes
+    through both. Our server replaces the remote one."""
     global far
     stop(far)
     p = run_ours(f"server far {{\nlisten = 8443\nkey = {wire.b64(FARKEY)}\n}}\n", log="ours-far", ports=[8443], ns="out")
     for v, at in (4, FAR), (6, f"[{FAR6}]"):
         with_server(at)
         ours_as_client("IO-03", f"IPv{v}: our client, our server")
-    # the way to the far server is narrower than the links at both ends
+    # the MTU of the path to the remote server is lower than on the links at
+    # both ends
     narrow(1280)
     for v, at in (4, FAR), (6, f"[{FAR6}]"):
         with_server(at)
         for to in (T4, 7), (T6, 7):
-            # the first ones find out about it and are lost
+            # the first datagrams are lost while the MTU is discovered
             for size in 1300, 9000:
                 good = [ask_udp("lan", to, bytes(size)) == bytes(size) for _ in range(4)]
                 ok("MTU-01", good[-1], f"IPv{v}, udp {size} to {to[0]}, tries: {good}")
@@ -1778,10 +1795,11 @@ def narrow_target():
     narrow(1500)
 
 
-# ---- whose traffic it is, src/bpf/origin.h ----
+# ---- original destination and source, src/bpf/origin.h ----
 
 class Origins:
-    """The BPF program that takes them, on the cgroup of all processes."""
+    """The BPF program that receives the declarations, attached to the root
+    cgroup."""
     def __enter__(self):
         sh(f"mountpoint -q /sys/fs/bpf || mount -t bpf bpf /sys/fs/bpf; rm -rf /sys/fs/bpf/t; mkdir -p /sys/fs/bpf/t;"
            f"bpftool prog loadall {REPO}/test/ss/origin.bpf.o /sys/fs/bpf/t/p pinmaps /sys/fs/bpf/t/m;"
@@ -1798,7 +1816,7 @@ class Origins:
         return bytes(int(b, 16) for b in got["value"])
 
     def new(self):
-        """What was declared since the last time."""
+        """Declarations since the last call."""
         out, end = [], struct.unpack("<I", self.lookup("count", 0))[0]
         for i in range(self.at, end):
             family, protocol, addr, port, mac, inbound = struct.unpack("<II16s2s6s32s", self.lookup("entries", i % 256))
@@ -1881,7 +1899,7 @@ def origin():
     ours = run_ours()
 
 
-# ---- living with it ----
+# ---- operation ----
 
 @section
 def life():
@@ -1908,7 +1926,7 @@ def life():
     ok("LF-01", good and first == (b"", "reset") and how_it_ends(strangers[-1], 0.3)[1] == "open", "1100 say nothing: the oldest make room, one with the key gets in")
     for s in strangers:
         s.close()
-    # descriptors run out
+    # out of file descriptors
     p = run_ours(f"server few {{\nlisten = 10005\nkey = {wire.b64(KEY)}\n}}\n", log="few", ports=[10005], prefix=("prlimit", "--nofile=40"))
     one = Client((T4, 7), b"x", server=(HOME4, 10005))
     one.want(1)
@@ -1925,7 +1943,8 @@ def life():
     ok("LF-03", good and ticks < 40 and Client((T4, 7), b"x", server=(HOME4, 10005)).want(1) == b"x",
        f"no descriptors left: no spinning ({ticks} ticks in 2s), open ones go on, later new ones too")
     stop(p)
-    # a start after which nothing is taken again, however far ahead the clock of the client was
+    # replays are rejected after a restart, even if the clock of the client is
+    # ahead
     ahead, _, _ = wire.request(KEY, (T4, 7), b"x", ts=2)
     s = tcp("device", SERVER)
     s.sendall(ahead)
@@ -1935,7 +1954,7 @@ def life():
     s = tcp("device", SERVER)
     s.sendall(ahead)
     ok("RP-15", taken and how_it_ends(s) == (b"", "reset"), "a request from a clock ahead of ours, again after a restart in the same second")
-    # until it is later than all that was taken before
+    # until the time is later than that of all requests accepted before
     time.sleep(max(0, int.from_bytes(open(f"{RUN}/ours.record", "rb").read(), sys.byteorder) + 1 - time.time()))
     data, _, _ = wire.request(KEY, (T4, 7), b"x")
     s = tcp("device", SERVER)
@@ -1982,7 +2001,7 @@ def cpu(p):
     return int(f[11]) + int(f[12])
 
 
-# ---- with the real bpfroute in place of the rules of env.py ----
+# ---- with bpfroute in place of the rules of env.py ----
 
 ROUTES = f"""
 global {{
@@ -2027,7 +2046,7 @@ def bpfroute():
         return
     unredirect()
     stop(ours)
-    # not by ip netns exec, which hides the cgroups and the pinned programs
+    # ip netns exec would hide the cgroups and pinned objects
     log = open(f"{RUN}/bpfroute.log", "w+")
     p = subprocess.Popen(["nsenter", "--net=/run/netns/home", program, "run", write("bpfroute.conf", ROUTES)], stdout=log, stderr=log)
     try:
@@ -2066,7 +2085,8 @@ if __name__ == "__main__":
     names.names.update({"both.test": [T4, T6], "inside.test": ["127.0.0.1"]})
     targets()
     far = rust_server(8443, FARKEY)
-    # sooner after the machine has started a server takes nothing, RP-06 in unit.c
+    # within 30 seconds after boot, requests with the current time are
+    # rejected, see RP-06 in unit.c
     time.sleep(max(0, 32 - time.clock_gettime(time.CLOCK_BOOTTIME)))
     ours = run_ours()
     for f in sections:
