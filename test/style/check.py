@@ -8,6 +8,9 @@ exception that nothing needs any more.
 check.py [KERNEL]: the kernel's build directory, else the installed one's. It has
 scripts/checkpatch.pl and scripts/Makefile.warn; on Arch Linux linux-headers does.
 With git, the commits that are not in the branch's upstream are checked as well.
+
+../../android/test/style.py has the same checks for the files there, with options() of
+its own.
 """
 import concurrent.futures, fnmatch, os, pathlib, re, subprocess, sys
 
@@ -35,13 +38,17 @@ def installed():
     sys.exit("no scripts/checkpatch.pl: install linux-headers or name the kernel's build directory")
 
 
-kernel = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else installed()
-checkpatch = [kernel / "scripts/checkpatch.pl", "--no-tree", "--strict", "--terse", "--show-types", "--no-summary"]
-DEFINES = ["-std=gnu23", "-iquote", "src", '-DVERSION="x"', '-DSHADOWSOCKS="y"', "-g", "-O2", "-c", "-o", "/dev/null"]
-
-
-def flags(cc):
+def warnings(cc):
     return run("make", "-s", "-f", here / "warn.mk", f"KERNEL={kernel}", f"CC={cc}").split()
+
+
+def options(cc, path):
+    """What a compiler or sparse has to know to read a file."""
+    if cc == "sparse":
+        return ["-gcc-base-dir", gcc_dir, "-I", os.path.dirname(path), "-I", "src", '-DVERSION="x"', '-DSHADOWSOCKS="y"',
+                *(["-D__TARGET_ARCH_x86", "-D__bpf__"] if is_bpf(path) else [])]
+    return ["-std=gnu23", "-iquote", "src", '-DVERSION="x"', '-DSHADOWSOCKS="y"', "-g", "-O2",
+            *(["-target", "bpf"] if is_bpf(path) else [])]
 
 
 def is_bpf(path):
@@ -88,20 +95,18 @@ def check_format(path):
 def check_sparse(path):
     # it has no #embed and names what it reads from a pipe -
     text = re.sub(r"^#embed .*", "0", (root / path).read_text(), flags=re.M)
-    target = ["-D__TARGET_ARCH_x86", "-D__bpf__", "-Wno-decl"] if is_bpf(path) else []
-    output = run("sparse", "-gcc-base-dir", gcc_dir, "-std=gnu17", "-I", here / "sparse", "-I", os.path.dirname(path),
-                 "-I", "src", "-include", here / "sparse/prelude.h", '-DVERSION="x"', '-DSHADOWSOCKS="y"',
-                 *SPARSE, *target, "-", stdin=text)
+    output = run("sparse", "-std=gnu17", "-I", here / "sparse", "-include", here / "sparse/prelude.h",
+                 *options("sparse", path), *SPARSE, *(["-Wno-decl"] if is_bpf(path) else []), "-", stdin=text)
     return messages("sparse", re.sub(r"^-:", path + ":", output, flags=re.M), "sparse")
 
 
 def check_gcc(path):
-    return messages("gcc", run("gcc", *DEFINES, *gcc_flags, path))
+    return messages("gcc", run("gcc", *options("gcc", path), *gcc_flags, "-c", "-o", "/dev/null", path))
 
 
 def check_clang(path):
-    target = ["-target", "bpf"] if is_bpf(path) else []
-    return messages("clang", run("clang", *target, *DEFINES, "-Wno-unknown-warning-option", *clang_flags, path))
+    return messages("clang", run("clang", *options("clang", path), "-Wno-unknown-warning-option", *clang_flags,
+                                 "-c", "-o", "/dev/null", path))
 
 
 def check_tidy(path):
@@ -155,10 +160,10 @@ class Exception_:
         return True
 
 
-def read_exceptions():
+def read_exceptions(path):
     """TOOL PATH CHECK [REGEXP of the source line], after a comment with the reason"""
     found, reason = [], False
-    for number, line in enumerate((here / "exceptions").read_text().splitlines(), 1):
+    for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
             reason = False
         elif line.startswith("#"):
@@ -170,29 +175,38 @@ def read_exceptions():
     return found
 
 
-if not (root / "compile_commands.json").exists():
-    sys.exit("no compile_commands.json: run make compile_commands.json")
-exceptions = read_exceptions()
-gcc_dir = run("gcc", "-print-file-name=").strip()
-gcc_flags, clang_flags = flags("gcc"), flags("clang")
-files = sorted(str(p.relative_to(root)) for sub in ("src", "test") for p in (root / sub).rglob("*.[ch]")
-               if not p.name.endswith(".skel.h") and here not in p.parents)
-sources = [f for f in files if f.endswith(".c")]
-commits = run("git", "rev-list", "--no-merges", "@{upstream}..HEAD").split()
-if not all(re.fullmatch(r"[0-9a-f]{40,64}", c) for c in commits):
-    commits = []
-with concurrent.futures.ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-    jobs = [pool.submit(check, f) for check, on in (
-        (check_tidy, sources), (check_clang, sources), (check_gcc, [f for f in sources if not is_bpf(f)]),
-        (check_sparse, sources), (check_patch, files), (check_format, files), (check_commit, commits)) for f in on]
-    found = sorted({m for job in jobs for m in job.result()}, key=lambda m: (m[1], m[2], m[0]))
-for cache in root.glob(".checkpatch-camelcase*"):
-    cache.unlink()
-left = [m for m in found if m[0] == "commit" or not [e for e in exceptions if e.covers(*m[:4])]]
-unused = [e for e in exceptions if not e.used]
-for tool, path, line, check, text in left:
-    print(f"{path}:{line}: {tool}: {text} [{check}]")
-for e in unused:
-    print(f"test/style/exceptions:{e.number}: nothing needs it any more")
-print(f"{len(files)} files and {len(commits)} commits, {len(left)} findings, {len(found) - len(left)} known")
-sys.exit(bool(left or unused))
+def main(build, subdirectories, known, commits=()):
+    """build: the kernel's build directory; known: the file with the exceptions."""
+    global kernel, checkpatch, gcc_dir, gcc_flags, clang_flags
+    if not (root / "compile_commands.json").exists():
+        sys.exit("no compile_commands.json: run make compile_commands.json")
+    kernel = pathlib.Path(build).resolve() if build else installed()
+    checkpatch = [kernel / "scripts/checkpatch.pl", "--no-tree", "--strict", "--terse", "--show-types", "--no-summary"]
+    exceptions = read_exceptions(known)
+    gcc_dir = run("gcc", "-print-file-name=").strip()
+    gcc_flags, clang_flags = warnings("gcc"), warnings("clang")
+    files = sorted(str(p.relative_to(root)) for pattern in subdirectories for p in root.glob(pattern)
+                   if not p.name.endswith(".skel.h") and here not in p.parents)
+    sources = [f for f in files if f.endswith(".c")]
+    with concurrent.futures.ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        jobs = [pool.submit(check, f) for check, on in (
+            (check_tidy, sources), (check_clang, sources), (check_gcc, [f for f in sources if not is_bpf(f)]),
+            (check_sparse, sources), (check_patch, files), (check_format, files), (check_commit, commits)) for f in on]
+        found = sorted({m for job in jobs for m in job.result()}, key=lambda m: (m[1], m[2], m[0]))
+    for cache in root.glob(".checkpatch-camelcase*"):
+        cache.unlink()
+    left = [m for m in found if m[0] == "commit" or not [e for e in exceptions if e.covers(*m[:4])]]
+    unused = [e for e in exceptions if not e.used]
+    for tool, path, line, check, text in left:
+        print(f"{path}:{line}: {tool}: {text} [{check}]")
+    for e in unused:
+        print(f"{known.relative_to(root)}:{e.number}: nothing needs it any more")
+    print(f"{len(files)} files and {len(commits)} commits, {len(left)} findings, {len(found) - len(left)} known")
+    sys.exit(bool(left or unused))
+
+
+if __name__ == "__main__":
+    own = run("git", "rev-list", "--no-merges", "@{upstream}..HEAD").split()
+    if not all(re.fullmatch(r"[0-9a-f]{40,64}", c) for c in own):
+        own = []
+    main(sys.argv[1] if len(sys.argv) > 1 else None, ["src/**/*.[ch]", "test/**/*.[ch]"], here / "exceptions", own)

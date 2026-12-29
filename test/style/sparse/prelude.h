@@ -45,7 +45,7 @@ static inline __u32 sparse_ntohl(__be32 x)
 #define bpf_ntohs sparse_ntohs
 #define bpf_htonl sparse_htonl
 #define bpf_ntohl sparse_ntohl
-#else
+#elif !defined(__ANDROID__)
 /* "enum name : int64_t" is C23 */
 #include <systemd/sd-bus-protocol.h>
 #undef _SD_ENUM_TYPE_S64
