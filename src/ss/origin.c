@@ -20,7 +20,7 @@ struct origin origin_of(const struct sockaddr_in6 *peer, const char *inbound)
 	return o;
 }
 
-static bool declare(int fd, int option, const void *value, socklen_t n)
+static bool declare_option(int fd, int option, const void *value, socklen_t n)
 {
 	if (!setsockopt(fd, SOL_BPFROUTE, option, value, n))
 		return true;
@@ -31,10 +31,11 @@ static bool declare(int fd, int option, const void *value, socklen_t n)
 
 bool origin_declare(int fd, const struct origin *o)
 {
-	return !conf.origin || declare(fd, BPFROUTE_ORIGIN, o, sizeof(*o));
+	return !conf.origin ||
+	       declare_option(fd, BPFROUTE_ORIGIN, o, sizeof(*o));
 }
 
 bool outbound_declare(int fd, const char name[OUT_NAME])
 {
-	return declare(fd, BPFROUTE_OUTBOUND, name, OUT_NAME);
+	return declare_option(fd, BPFROUTE_OUTBOUND, name, OUT_NAME);
 }

@@ -751,7 +751,7 @@ static int connects_to(const char *dst)
 }
 
 /* Two domains with the same address: each source by what it was told last. */
-static void who_asked(void)
+static void test_who_asked(void)
 {
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
 	struct bpf_program *progs[] = { skel->progs.sock_create,
@@ -825,7 +825,7 @@ static void who_asked(void)
 	forget_domains();
 }
 
-static void route_program(void)
+static void test_route_program(void)
 {
 	static const struct {
 		const char *dst;
@@ -876,7 +876,7 @@ static void route_program(void)
 	}
 }
 
-static void judged(void)
+static void test_judged(void)
 {
 	struct result r;
 	struct flow *f;
@@ -954,7 +954,7 @@ static void judged(void)
 	check(f && f->out == HK, "out %d", f ? f->out : -1);
 }
 
-static void constant(void)
+static void test_constant(void)
 {
 	__u32 now = seconds();
 	struct result r;
@@ -1033,7 +1033,7 @@ static void constant(void)
 	}
 }
 
-static void whose(void)
+static void test_whose(void)
 {
 	struct result r;
 	size_t i;
@@ -1106,7 +1106,7 @@ static void whose(void)
 	}
 }
 
-static void no_connection(void)
+static void test_no_connection(void)
 {
 	static const struct {
 		__u8 flags;
@@ -1205,7 +1205,7 @@ static void no_connection(void)
 	}
 }
 
-static void refused(void)
+static void test_refused(void)
 {
 	static const __u16 sizes[] = { 1,   2,	 3,    4,    100,  519,
 				       520, 521, 1183, 1184, 1185, 1400 };
@@ -1292,7 +1292,7 @@ static void refused(void)
 	}
 }
 
-static void hijacked(void)
+static void test_hijacked(void)
 {
 	struct result r, back;
 	struct flow *f;
@@ -1462,7 +1462,7 @@ static void hijacked(void)
 	}
 }
 
-static void fragments(void)
+static void test_fragments(void)
 {
 	static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
 	struct result r;
@@ -1570,7 +1570,7 @@ static void fragments(void)
 	      r.verdict, r.mark);
 }
 
-static void headers(void)
+static void test_headers(void)
 {
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
 	static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
@@ -1692,7 +1692,7 @@ struct content {
 	__u8 data[1500];
 };
 
-static void stun_shapes(void)
+static void test_stun_shapes(void)
 {
 	static const struct content is[] = {
 		{ "a Binding request, the header alone",
@@ -1749,7 +1749,7 @@ static void stun_shapes(void)
 	}
 }
 
-static void stun_not(void)
+static void test_stun_not(void)
 {
 	static const struct content isnt[] = {
 		{ "the highest bit of the type",
@@ -1838,7 +1838,7 @@ static void stun_not(void)
 	check(now == dropped, "%llu were counted", now - dropped);
 }
 
-static void stun_in_pieces(void)
+static void test_stun_in_pieces(void)
 {
 	static const __u8 large[1480] = { STUN(0x0001, 2980), COOKIE, ID };
 	static const __u8 small[108] = { STUN(0x0001, 88), COOKIE, ID };
@@ -1898,7 +1898,7 @@ static void stun_in_pieces(void)
 	}
 }
 
-static void stun_once(void)
+static void test_stun_once(void)
 {
 	static const __u8 request[] = { STUN(0x0001, 0), COOKIE, ID };
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 };
@@ -1951,7 +1951,7 @@ static void stun_once(void)
 	}
 }
 
-static void stun_route(void)
+static void test_stun_route(void)
 {
 	begin("[STUN-07] the outbound of an address for a flow that begins with STUN");
 	SIDES(s)
@@ -1971,7 +1971,7 @@ static void stun_route(void)
 	}
 }
 
-static void closing(void)
+static void test_closing(void)
 {
 	struct pkt out = { "192.168.50.10", "8.8.8.8", 6, 5500, 80, TH_SYN };
 	struct pkt in = { "8.8.8.8", "192.168.50.10", 6, 80,
@@ -2014,7 +2014,7 @@ static void closing(void)
 	}
 }
 
-static void uplinks(void)
+static void test_uplinks(void)
 {
 	struct pkt p = { "10.99.0.2", "8.8.8.8", 17, 5600, 443, .size = 9 };
 	struct result r;
@@ -2066,7 +2066,7 @@ static void leaves_by_any(void)
 	set_gen(DIRECT, 0, 1);
 }
 
-static void exits(void)
+static void test_exits(void)
 {
 	struct result r;
 	__u8 f[4096];
@@ -2186,7 +2186,7 @@ static void exits(void)
 	forget_flows();
 }
 
-static void kept_blocked(void)
+static void test_kept_blocked(void)
 {
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, 0xff };
 	const struct {
@@ -2374,7 +2374,7 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 	return got;
 }
 
-static void delivered(void)
+static void test_delivered(void)
 {
 	int fds[4], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
 	struct bpf_link *lookup =
@@ -2540,7 +2540,7 @@ static __u32 rnd(void)
 	return seed ^= seed << 5;
 }
 
-static void random_frames(void)
+static void test_random_frames(void)
 {
 	static const __u8 next[] = { 0, 6, 17, 43, 44, 51, 58, 60, 135 };
 	int i, j, bad = 0;
@@ -2625,7 +2625,7 @@ static void *send_packets(void *arg)
 	return (void *)wrong;
 }
 
-static void races(void)
+static void test_races(void)
 {
 	pthread_t changer, senders[4];
 	void *wrong;
@@ -2699,7 +2699,7 @@ static void full_table(void)
 	rmdir(dirs[0]);
 }
 
-static void counted(void)
+static void test_counted(void)
 {
 	struct pkt udp = {
 		"192.168.50.10", "8.8.8.8", 17, 8100, 443, .size = 1
@@ -2840,7 +2840,7 @@ static void run_races(struct bpf_program *const progs[], int nprogs, int n,
 	}
 }
 
-static void replaced(void)
+static void test_replaced(void)
 {
 	begin("[HASH-01] what a program has found stays what it was for as long as it runs, whatever becomes of the key, and another flow is never marked in its place");
 	load_race();
@@ -2882,7 +2882,7 @@ static void *write_tables(void *unused)
 	return NULL;
 }
 
-static void published_reads(void)
+static void test_published_reads(void)
 {
 	pthread_t writer;
 	void *failed;
@@ -2904,7 +2904,7 @@ static void published_reads(void)
 }
 
 /* what the kernel says a table takes, but for its buckets */
-static long memlock(const struct bpf_map *map)
+static long map_memlock(const struct bpf_map *map)
 {
 	char path[64], line[128];
 	long bytes = -1;
@@ -2935,21 +2935,21 @@ static void grow_once(__u32 first, __u32 last)
 /* Every thread puts in and takes out its own share of the table, again and again,
  * while the kernel gives it more and fewer buckets.
  */
-static void grown(void)
+static void test_grown(void)
 {
 	long bare, full;
 
 	begin("[HASH-03] a table that grows to its limit and shrinks to nothing, by four at once, has every entry that was put there, and none after");
 	load_race();
-	bare = memlock(race->maps.many);
+	bare = map_memlock(race->maps.many);
 	grow_once(PUT, FIND);
-	full = memlock(race->maps.many);
+	full = map_memlock(race->maps.many);
 	grow_once(TAKE, TAKE);
 	race->bss->first = PUT;
 	run_races(&race->progs.growing, 1, 4, 12);
 	printf("# %llu entries came and went, %llu were refused; %ld bytes empty, %ld in use, %ld after\n",
 	       race->bss->ngrown, race->bss->nrefused, bare, full,
-	       memlock(race->maps.many));
+	       map_memlock(race->maps.many));
 	check(race->bss->ngrown > NOTED_MAX, "it never grew");
 	check(!race->bss->nlost, "%llu entries were not found",
 	      race->bss->nlost);
@@ -2958,9 +2958,9 @@ static void grown(void)
 	check(race->bss->nrefused < race->bss->ngrown / 100,
 	      "%llu entries were refused", race->bss->nrefused);
 	check(full > bare + 1000 * (long)sizeof(struct flow) &&
-		      memlock(race->maps.many) == bare,
+		      map_memlock(race->maps.many) == bare,
 	      "%ld bytes empty, %ld in use, %ld after", bare, full,
-	      memlock(race->maps.many));
+	      map_memlock(race->maps.many));
 	race_bpf__destroy(race);
 }
 
@@ -2974,7 +2974,7 @@ static int on_wakeup(void *ctx, void *data, size_t size)
 	return 0;
 }
 
-static void filled(void)
+static void test_filled(void)
 {
 	struct pkt udp = {
 		"192.168.50.10", "8.8.8.8", 17, 8200, 443, .size = 1
@@ -3065,7 +3065,7 @@ static void expired_at_once(void)
 	forget_flows();
 }
 
-static void expired(void)
+static void test_expired(void)
 {
 	const struct {
 		struct bpf_map *map;
@@ -3177,7 +3177,7 @@ static void hushed_at_once(void)
 /* 10 is there, 11 may be, 12 is not, 13 is not known, the address of 14 is
  * another device's, 192.168.60.1 is behind 11 and 192.168.61.1 behind 12
  */
-static void silenced(void)
+static void test_silenced(void)
 {
 	static const __u8 mac[] = { 2, 0, 0, 0, 0, 0x50 };
 	const struct {
@@ -3327,35 +3327,35 @@ int main(void)
 	write_policy();
 	check(true, "loaded");
 
-	route_program();
-	who_asked();
-	judged();
-	constant();
-	whose();
-	no_connection();
-	refused();
-	hijacked();
-	fragments();
-	headers();
-	stun_shapes();
-	stun_not();
-	stun_in_pieces();
-	stun_once();
-	stun_route();
-	closing();
-	uplinks();
-	exits();
-	kept_blocked();
-	delivered();
-	random_frames();
-	races();
-	counted();
-	replaced();
-	published_reads();
-	grown();
-	filled();
-	expired();
-	silenced();
+	test_route_program();
+	test_who_asked();
+	test_judged();
+	test_constant();
+	test_whose();
+	test_no_connection();
+	test_refused();
+	test_hijacked();
+	test_fragments();
+	test_headers();
+	test_stun_shapes();
+	test_stun_not();
+	test_stun_in_pieces();
+	test_stun_once();
+	test_stun_route();
+	test_closing();
+	test_uplinks();
+	test_exits();
+	test_kept_blocked();
+	test_delivered();
+	test_random_frames();
+	test_races();
+	test_counted();
+	test_replaced();
+	test_published_reads();
+	test_grown();
+	test_filled();
+	test_expired();
+	test_silenced();
 	end_case();
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", ntests, ntests - failures,
 	       failures);

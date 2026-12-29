@@ -25,7 +25,7 @@ static void starter_gone(struct watch *w, uint32_t events)
 }
 
 /* The addresses of all servers, the last ones hold. */
-static void moved(struct watch *w, uint32_t events)
+static void servers_moved(struct watch *w, uint32_t events)
 {
 	size_t n = conf.nclients * sizeof(struct in6_addr);
 	struct in6_addr *at;
@@ -84,7 +84,7 @@ static void log_ready(void)
 int main(int argc, char **argv)
 {
 	static struct watch parent = { .fd = -1, .ready = starter_gone };
-	static struct watch servers = { .fd = -1, .ready = moved };
+	static struct watch servers = { .fd = -1, .ready = servers_moved };
 	const char *path = NULL;
 	int c, record = -1;
 	bool check = false;
@@ -133,7 +133,7 @@ int main(int argc, char **argv)
 	dns_init("/etc/resolv.conf");
 	where_init();
 	if (servers.fd >= 0) {
-		moved(&servers, EPOLLIN);
+		servers_moved(&servers, EPOLLIN);
 		if (!watch_set(&servers, EPOLLIN))
 			die("-s: %s", strerror(errno));
 	}

@@ -90,7 +90,7 @@ static bool now_at(struct place *p, const struct in6_addr now[KINDS])
 	return true;
 }
 
-static void failed(struct place *p, enum dns_error why)
+static void lookup_failed(struct place *p, enum dns_error why)
 {
 	const struct client *c = p->client;
 	char s[INET6_ADDRSTRLEN];
@@ -154,7 +154,7 @@ static void answered(void *of, const struct found *f)
 		if (f->got[i])
 			any |= choose(f, i, &now[i]);
 	if (!any) {
-		failed(p, f->n ? DNS_ERROR_NOT_USABLE : f->why);
+		lookup_failed(p, f->n ? DNS_ERROR_NOT_USABLE : f->why);
 		return;
 	}
 	moved = now_at(p, now);
@@ -185,7 +185,7 @@ static void ask(struct timer *t)
 	p->lookup = dns_ask(p->client->host, NULL, &p->client->resolvers,
 			    answered, p);
 	if (!p->lookup)
-		failed(p, DNS_ERROR_UNREACHABLE);
+		lookup_failed(p, DNS_ERROR_UNREACHABLE);
 }
 
 /* Now, but at least a moment after the last time that it was in vain. */

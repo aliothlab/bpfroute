@@ -428,10 +428,10 @@ static void sweep_table(__u32 table, bool full)
 	free(p.limits);
 }
 
-static void again(struct timer *t);
-static struct timers every = { .ms = SWEEP_EVERY * 1000, .fire = again };
+static void sweep_again(struct timer *t);
+static struct timers every = { .ms = SWEEP_EVERY * 1000, .fire = sweep_again };
 
-static void again(struct timer *t)
+static void sweep_again(struct timer *t)
 {
 	sweep(false);
 	timer_set(&every, t);

@@ -51,7 +51,7 @@ static const int helper_calls[] = { SYS_read,	   SYS_write,	   SYS_sendmsg,
 /* Another call fails as in a kernel that does not have it: libraries are
  * prepared for that. Sockets are those of IPv6, which take IPv4 too.
  */
-static void only(const int *call, size_t n)
+static void filter_calls(const int *call, size_t n)
 {
 	struct sock_filter f[ARRAY_SIZE(calls) + 9] = {
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
@@ -81,7 +81,7 @@ static void only(const int *call, size_t n)
 		die("seccomp: %s", strerror(errno));
 }
 
-static void allow(int ruleset, const char *path, __u64 access)
+static void allow_access(int ruleset, const char *path, __u64 access)
 {
 	struct landlock_path_beneath_attr rule = {
 		.allowed_access = access,
@@ -108,8 +108,8 @@ static void no_files(bool server)
 	if (ruleset < 0)
 		die("landlock: %s", strerror(errno));
 	if (server) {
-		allow(ruleset, "/etc", LANDLOCK_ACCESS_FS_READ_FILE);
-		allow(ruleset, "/run", LANDLOCK_ACCESS_FS_READ_FILE);
+		allow_access(ruleset, "/etc", LANDLOCK_ACCESS_FS_READ_FILE);
+		allow_access(ruleset, "/run", LANDLOCK_ACCESS_FS_READ_FILE);
 	}
 	if (syscall(SYS_landlock_restrict_self, ruleset, 0))
 		die("landlock: %s", strerror(errno));
@@ -118,11 +118,11 @@ static void no_files(bool server)
 
 /* The sanitizers need what is refused here. */
 #ifdef SANITIZED
-#define only(call, n) ((void)(only), (void)(call), (void)(n))
+#define filter_calls(call, n) ((void)(filter_calls), (void)(call), (void)(n))
 #define no_files(server) ((void)(no_files), (void)(server))
 #endif
 
-static void no_new_privs(void)
+static void set_no_new_privs(void)
 {
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
 		die("no_new_privs: %s", strerror(errno));
@@ -135,17 +135,17 @@ void confine(bool server)
 	};
 	struct __user_cap_data_struct none[2] = {};
 
-	no_new_privs();
+	set_no_new_privs();
 	no_files(server);
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) ||
 	    syscall(SYS_capset, &head, none))
 		die("cannot drop capabilities: %s", strerror(errno));
-	only(calls, ARRAY_SIZE(calls) - (server ? 0 : CALLS_SERVER));
+	filter_calls(calls, ARRAY_SIZE(calls) - (server ? 0 : CALLS_SERVER));
 }
 
 void confine_helper(void)
 {
-	no_new_privs();
+	set_no_new_privs();
 	no_files(false);
-	only(helper_calls, ARRAY_SIZE(helper_calls));
+	filter_calls(helper_calls, ARRAY_SIZE(helper_calls));
 }

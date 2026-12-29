@@ -118,7 +118,7 @@ void state_remove(void)
 	unlink(STATE);
 }
 
-static bool populated(const char *cgroup)
+static bool cgroup_populated(const char *cgroup)
 {
 	char path[PATH_MAX + 32], line[64];
 	bool is = false;
@@ -154,7 +154,7 @@ static bool others_in(char *cgroup, const char *own)
 			found = own[first] &&
 				others_in(cgroup, own + first + 1);
 		else
-			found = populated(cgroup);
+			found = cgroup_populated(cgroup);
 		cgroup[len] = '\0';
 	}
 	if (dir)

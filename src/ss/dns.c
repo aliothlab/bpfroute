@@ -48,8 +48,8 @@ struct lookup {
 static const char *resolv_conf;
 static struct resolvers of_system;
 
-static void again(struct timer *t);
-static struct timers waiting = { .ms = TRY_MS, .fire = again };
+static void lookup_again(struct timer *t);
+static struct timers waiting = { .ms = TRY_MS, .fire = lookup_again };
 
 static bool resolver_add(const char *s)
 {
@@ -225,7 +225,7 @@ static bool reachable(const struct in6_addr *a)
 	return ok;
 }
 
-static bool failed(const struct lookup *l, int i)
+static bool resolver_failed(const struct lookup *l, int i)
 {
 	return l->got[i] && l->rcode[i] && l->rcode[i] != NXDOMAIN;
 }
@@ -246,11 +246,11 @@ static void finish(struct lookup *l)
 	int first = 0, i;
 
 	for (i = 0; i < 2; i++) {
-		f.got[i] = l->got[i] && !failed(l, i);
+		f.got[i] = l->got[i] && !resolver_failed(l, i);
 		if (l->n[i] && l->ttl[i] < f.ttl)
 			f.ttl = l->ttl[i];
 	}
-	if (failed(l, 0) || failed(l, 1))
+	if (resolver_failed(l, 0) || resolver_failed(l, 1))
 		f.why = DNS_ERROR_RESOLVER;
 	else if (!l->got[0] || !l->got[1])
 		f.why = DNS_ERROR_NO_ANSWER;
@@ -337,7 +337,7 @@ static bool ask_next(struct lookup *l)
 	return false;
 }
 
-static void again(struct timer *t)
+static void lookup_again(struct timer *t)
 {
 	struct lookup *l = container_of(t, struct lookup, timer);
 

@@ -638,8 +638,8 @@ static struct text *other_name(const struct domain *d, __u64 bits)
 /* Returns whether to who asked the address stood for other conditions; other: by
  * which name. program: NULL for a LAN host.
  */
-static bool put(const struct domain_key *key, struct text *name,
-		struct text *program, __u64 bits, char other[DNS_NAME])
+static bool record_put(const struct domain_key *key, struct text *name,
+		       struct text *program, __u64 bits, char other[DNS_NAME])
 {
 	struct side *asking = key->kind == ASKED_BY_LAN ? &lan : &host;
 	struct side *beside = asking == &lan ? &host : &lan;
@@ -698,11 +698,11 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 	key->kind = ASKED_BY_PROCESS;
 	key->who = query->noted.source;
 	if (key->who)
-		conflict |= put(key, name, program, bits, other);
+		conflict |= record_put(key, name, program, bits, other);
 	key->kind = ASKED_BY_PROGRAM;
 	key->who = program->number;
 	if (query->program.proc[0])
-		conflict |= put(key, name, program, bits, other);
+		conflict |= record_put(key, name, program, bits, other);
 	text_put(program);
 	return conflict;
 }
@@ -735,7 +735,7 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 	if (from_device(query)) {
 		key.kind = ASKED_BY_LAN;
 		key.who = query->noted.source;
-		conflict = put(&key, name, NULL, bits, other);
+		conflict = record_put(&key, name, NULL, bits, other);
 	} else {
 		conflict = put_host(query, &key, name, bits, other);
 	}

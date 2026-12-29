@@ -54,13 +54,13 @@ void children_reap(void)
 	}
 }
 
-static void start_in(struct supervised *s, int seconds)
+static void supervised_start_in(struct supervised *s, int seconds)
 {
 	s->clock.ms = seconds * 1000;
 	timer_set(&s->clock, &s->timer);
 }
 
-static void start(struct timer *t)
+static void supervised_start(struct timer *t)
 {
 	struct supervised *s = container_of(t, struct supervised, timer);
 
@@ -69,10 +69,10 @@ static void start(struct timer *t)
 		return;
 	pr_ratelimited(LOG_WARNING, "%s: failed to start: %s, retrying in %d s",
 		       s->name, strerror(errno), CHILD_RETRY);
-	start_in(s, CHILD_RETRY);
+	supervised_start_in(s, CHILD_RETRY);
 }
 
-static void exited(struct child *c, int status)
+static void supervised_exited(struct child *c, int status)
 {
 	struct supervised *s = container_of(c, struct supervised, child);
 	bool early = loop_now() - s->since < CHILD_EARLY * 1000;
@@ -87,13 +87,13 @@ static void exited(struct child *c, int status)
 		return;
 	}
 	pr_warn("%s: %s, restarting in %d s", s->name, text, wait);
-	start_in(s, wait);
+	supervised_start_in(s, wait);
 }
 
 void supervise(struct supervised *s)
 {
-	s->child.exited = exited;
-	s->clock.fire = start;
+	s->child.exited = supervised_exited;
+	s->clock.fire = supervised_start;
 	timers_add(&s->clock);
-	start(&s->timer);
+	supervised_start(&s->timer);
 }

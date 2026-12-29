@@ -56,7 +56,7 @@ static size_t record_at(size_t at, int type, int class, const void *data, int n)
 	return bytes(bytes(at, rr, sizeof(rr)), data, n);
 }
 
-static void questions(void)
+static void test_questions(void)
 {
 	char name[DNS_NAME];
 	size_t n, i;
@@ -92,7 +92,7 @@ static void questions(void)
 	check("more than a name can have is refused", !question(m, n, name));
 }
 
-static void answers(void)
+static void test_answers(void)
 {
 	static const __u8 v4[] = { 8, 8, 8, 8 },
 			  v6[16] = { 0x20, 1, 0x48, 0x60 };
@@ -130,7 +130,7 @@ static void answers(void)
 	      addresses(m, n, ips) == MAX_ANSWERS);
 }
 
-static void hints(void)
+static void test_hints(void)
 {
 	static const __u8 v6[16] = { 0x20, 1, 0x48, 0x60 },
 			  v4[] = { 9, 9, 9, 9 };
@@ -175,7 +175,7 @@ static void hints(void)
 	check("those beside another answer do not", !addresses(m, n, ips));
 }
 
-static void accepted(void)
+static void test_accepted(void)
 {
 	struct pending p = { .asked = { 0x12, 0x34 },
 			     .name = "www.example.com",
@@ -208,7 +208,7 @@ static void accepted(void)
 	check("less than a header", !answers_to(&p, 11));
 }
 
-static void refusals(void)
+static void test_refusals(void)
 {
 	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
 
@@ -219,7 +219,7 @@ static void refusals(void)
 		      m[5] == 1 && !m[7] && !m[9] && !m[11] && n == 33);
 }
 
-static void worth(void)
+static void test_worth(void)
 {
 	static const struct {
 		const char *ip;
@@ -250,7 +250,7 @@ static void worth(void)
 	}
 }
 
-static void own_caches(void)
+static void test_own_caches(void)
 {
 	static const struct {
 		const char *ip;
@@ -281,7 +281,7 @@ static void own_caches(void)
 }
 
 /* what the monitor hears of n addresses that begin with the one at from */
-static struct dns_note told(int n, int from)
+static struct dns_note note_told(int n, int from)
 {
 	struct answer a = { .n = n, .name = "www.example.com" };
 	struct dns_query_src query = {};
@@ -305,7 +305,7 @@ static struct dns_note told(int n, int from)
 	return note;
 }
 
-static void turned_round(void)
+static void test_turned_round(void)
 {
 	static const int sizes[] = { 0, 1, DNS_NOTE_IPS, DNS_NOTE_IPS + 1,
 				     MAX_ANSWERS };
@@ -315,18 +315,18 @@ static void turned_round(void)
 
 	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
 		n = sizes[i];
-		first = told(n, 0);
+		first = note_told(n, 0);
 		check("as many addresses as there are, up to six",
 		      first.nips == (n < DNS_NOTE_IPS ? n : DNS_NOTE_IPS));
 		for (from = 1; from < n; from++) {
-			note = told(n, from);
+			note = note_told(n, from);
 			check("turned round, the monitor hears of the same",
 			      !memcmp(&note, &first, sizeof(note)));
 		}
 	}
 }
 
-static void noise(void)
+static void test_noise(void)
 {
 	static const __u8 https[] = { 0, 1, 0, 0,  4, 0, 4, 8, 8, 8, 8,
 				      0, 6, 0, 16, 1, 2, 3, 4, 5, 6, 7,
@@ -374,17 +374,17 @@ int main(void)
 {
 	bool ok;
 
-	questions();
-	answers();
-	hints();
-	accepted();
-	refusals();
-	worth();
-	noise();
+	test_questions();
+	test_answers();
+	test_hints();
+	test_accepted();
+	test_refusals();
+	test_worth();
+	test_noise();
 	ok = report("[DNS-30] what the relay reads from the network");
-	own_caches();
+	test_own_caches();
 	ok &= report("[CACHE-08] which resolvers have a cache of their own");
-	turned_round();
+	test_turned_round();
 	ok &= report("[MON-14] what the monitor hears of an answer");
 	return !ok;
 }

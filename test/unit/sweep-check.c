@@ -221,7 +221,7 @@ static int left_of(__u64 source)
 	return n;
 }
 
-static void lifetimes(void)
+static void test_lifetimes(void)
 {
 	static const struct {
 		const char *what;
@@ -267,7 +267,7 @@ static void lifetimes(void)
 	check("every table is looked at", asked == (1 << NOTED_TABLES) - 1);
 }
 
-static void silent(void)
+static void test_silent(void)
 {
 	static const struct {
 		const char *what;
@@ -355,7 +355,7 @@ static bool oldest_went(__u64 source)
 	return newest_gone <= oldest_left;
 }
 
-static void full(void)
+static void test_full(void)
 {
 	bool foreign = true;
 	int i;
@@ -429,11 +429,11 @@ static void full(void)
 int main(void)
 {
 	sweep_open(0);
-	lifetimes();
+	test_lifetimes();
 	report("[EXP-02] how long what is noted stays, by what it is");
-	silent();
+	test_silent();
 	report("[EXP-08] which connections may be silent, and which LAN hosts are asked whether they are there");
-	full();
+	test_full();
 	report("[EXP-03] when a table is full, whoever has the most in it gives way");
 	return failed != 0;
 }

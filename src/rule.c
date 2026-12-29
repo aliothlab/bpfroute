@@ -535,7 +535,7 @@ static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
 	return text;
 }
 
-static struct way condition(bool dns)
+static struct way read_condition(bool dns)
 {
 	static char values[VALUES_MAX][WORD_MAX];
 	int kind, n = 0, i;
@@ -606,7 +606,7 @@ static struct ways operand(bool dns, bool inside)
 	struct ways ways = { .n = 1 };
 
 	if (lex.tok != T_LPAREN) {
-		ways.of[0] = condition(dns);
+		ways.of[0] = read_condition(dns);
 		return ways;
 	}
 	if (inside)
@@ -642,7 +642,7 @@ static struct ways expression(bool dns, bool inside)
 }
 
 /* The conditions up to -> or {, inside those of a block. */
-static struct ways conditions(bool dns, const struct ways *outer)
+static struct ways read_conditions(bool dns, const struct ways *outer)
 {
 	struct ways ways = expression(dns, false);
 	int i;
@@ -726,7 +726,7 @@ static void add_client_rule(void)
 /* The rules of domain() with must stand above those without, or one of them
  * would lose to a rule that it is meant to win against.
  */
-static bool must(bool dns, unsigned int any, unsigned int all)
+static bool read_must(bool dns, unsigned int any, unsigned int all)
 {
 	unsigned int domain = 1u << DOMAIN;
 	bool found = lex.tok == T_LPAREN;
@@ -814,7 +814,7 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 	out = target(dns);
 	for (way = ways->of; !dns && way < ways->of + ways->n; way++)
 		check_exit(way, out);
-	stays = must(dns, any, all);
+	stays = read_must(dns, any, all);
 	text = dns ? NULL : rule_text(from, arrow);
 	for (way = ways->of; way < ways->of + ways->n; way++)
 		add_rule(dns, join_domains(way->match, stays), out, text);
@@ -843,7 +843,7 @@ static bool statements(bool dns, const struct ways *outer, const char *head)
 			final = true;
 			continue;
 		}
-		ways = conditions(dns, outer);
+		ways = read_conditions(dns, outer);
 		if (lex.tok != T_OPEN) {
 			if (lex.tok != T_ARROW)
 				lex_fail("expected -> or {");
