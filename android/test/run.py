@@ -1213,8 +1213,8 @@ def shown():
     def says():
         with open(said) as f:
             return f.read().splitlines()
-    english = ["Turning on…", "On · Routes by app, domain, and address in the kernel", "Off · All apps are direct", "Proxied traffic is interrupted"]
-    chinese = ["正在开启…", "已开启 · 在内核中按应用、域名和地址分流", "已关闭 · 所有应用均为直连", "代理流量已中断"]
+    english = ["Starting…", "Running · Routes by app, domain, and address in the kernel", "Stopped · All apps connect directly", "Proxied apps can’t access the network"]
+    chinese = ["正在启动…", "运行中 · 在内核中按应用、域名和地址分流", "已停止 · 所有应用直连", "走代理的应用暂时无法联网"]
     start_mark, on, off, held = english
     bpfroute("stop")
     ok("K13", "stopped", says()[-1] == off, says())

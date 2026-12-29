@@ -28,14 +28,17 @@ struct now {
 };
 
 static const char *const texts[][2] = {
-	[SHOWN_STARTING] = { "Turning on…", "正在开启…" },
-	[SHOWN_ON] = { "On · Routes by app, domain, and address in the kernel",
-		       "已开启 · 在内核中按应用、域名和地址分流" },
-	[SHOWN_HOLD] = { "Proxied traffic is interrupted", "代理流量已中断" },
-	[SHOWN_NO_KEY] = { "On · Can’t read the server password. Proxied traffic is interrupted.",
-			   "已开启 · 无法读取服务器密码，代理流量已中断" },
-	[SHOWN_OFF] = { "Off · All apps are direct",
-			"已关闭 · 所有应用均为直连" },
+	[SHOWN_STARTING] = { "Starting…", "正在启动…" },
+	[SHOWN_ON] = { "Running · Routes by app, domain, and address in the kernel",
+		       "运行中 · 在内核中按应用、域名和地址分流" },
+	[SHOWN_HOLD] = { "Proxied apps can’t access the network",
+			 "走代理的应用暂时无法联网" },
+	[SHOWN_NO_KEY] = {
+		"Running · Can’t read the server password. Proxied apps can’t access the network.",
+		"运行中 · 无法读取服务器密码，走代理的应用无法联网",
+	},
+	[SHOWN_OFF] = { "Stopped · All apps connect directly",
+			"已停止 · 所有应用直连" },
 };
 
 /* Seconds that it may take, and those who call wait for it. */

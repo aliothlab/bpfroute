@@ -110,7 +110,7 @@ git diff --stat $(git merge-base main android) android -- src
 
 ## 给人看的文字
 
-KernelSU 模块列表里的说明（`shown.c`、`module/customize.sh`）有简体中文和英文，其余给人看的文字都在 App 里，模块只给它 `code`。用词和写法以 App 的术语表为准：代理、直连、仅局域网、拒绝，出站，已开启，和 sing-box、v2rayNG、Clash Meta、Android 设置的官方译法一致，不用口语。日志和命令行只有英文，和 `main` 一样。
+KernelSU 模块列表里的说明（`shown.c`、`module/customize.sh`）有简体中文和英文，其余给人看的文字都在 App 里，模块只给它 `code`。用词和写法以 App 的术语表为准：代理、直连、仅局域网、拒绝，出站，运行中，和 sing-box、v2rayNG、Clash Meta、Android 设置的官方译法一致，不用口语。日志和命令行只有英文，和 `main` 一样。
 
 ## 依赖 Android 的地方
 
