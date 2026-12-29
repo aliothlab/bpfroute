@@ -1,51 +1,72 @@
 # 开发和测试
 
-## 用编辑器打开
+## 编译和编辑器
 
-编辑器里的 clangd 要知道每个文件怎样编译，还要有从内核程序生成的头文件，这两样都不在仓库里。克隆之后运行一次，新加了文件或者 `make clean` 之后再运行一次：
+```bash
+make
+```
+
+clangd 需要编译数据库和生成的头文件（如 `bpfroute.skel.h`）。首次克隆、增加源文件或执行 `make clean` 后运行：
 
 ```bash
 make compile_commands.json
 ```
 
-没有它，clangd 会对没有错的代码报错，例如找不到 `bpfroute.skel.h`。内核也是这样，见它的 `scripts/clang-tools/`。
-
 ## 测试
 
-先有 `doc/test-plan.md` 里的表，测试按表里的编号报告，格式是 KTAP。`make check-plan KERNEL_SOURCE=内核源码目录` 检查表和测试一一对应，表里引用的每个内核函数都在源码里，`doc/log.md` 和源码里的日志也一一对应，每一条 `#include` 都是 `doc/architecture.md` 的分层允许的。
+测试用例和预期结果在[测试矩阵](test-plan.md)中定义，内置 Shadowsocks 的用例在[单独的文档](shadowsocks-test-plan.md)中。测试输出为 KTAP 格式，使用相同的编号。
 
-| | 测什么 | 在哪里跑 |
+| 命令 | 内容 | 环境 |
 | --- | --- | --- |
-| `make check` | 配置语言、地址表、缓存、DNS 报文的解析、日志的格式，包括随机改坏的输入 | 任何机器，不需要 root |
-| `make check-clangd` | 用 clangd 打开 `src/` 和 `test/` 里的每一个 C 文件和头文件，和编辑器一样；有一条报错或警告就不过 | 有 python3 的机器，不需要 root |
-| `make check-style` | 内核自己的检查：`checkpatch.pl --strict`、sparse、内核用 `W=1` 和 `W=2` 编译时的告警、clang-tidy 的 `linuxkernel-*` 和 clang 静态分析器，还有函数长度、排版、没有推送的提交的说明。例外都在 `test/style/exceptions` 里，每条写着原因；多出一条就不过，用不到的例外也不过 | 有 clang、sparse、linux-headers 的机器，不需要 root |
-| `make check-page` | 网页拿到一份事件之后显示了什么；同一份事件换掉所有程序名再比一遍 | 有 python3 和 chromium 的机器，不需要 root |
-| `make check-completion` | 装到一个空目录，在终端里对着每个 shell 按 Tab，看最后运行的是什么 | 装了 bash 和 bash-completion、zsh、fish 的机器，缺哪个跳过哪个；不需要 root |
-| `make check-bpf` | 装入每个内核程序，用 `BPF_PROG_TEST_RUN` 喂构造好的包，逐字节看结果 | root；自己建网络命名空间，不碰这台机器的网络 |
-| `make fuzz-shadowsocks` | 随机的报文喂给 Shadowsocks 的解析，`FUZZ_SECONDS=` 改时间 | 有 clang 的机器，不需要 root |
-| `make check-shadowsocks` | 服务端和客户端单独跑：按规范另写的一份实现、shadowsocks-rust、sing-box 对着它；`check-shadowsocks-san` 用能发现内存错误的版本 | 用完就扔的虚拟机 |
-| `test/net/run.py` | 外面的世界实际收到了什么。搭环境时 `OWN=1`，服务端和客户端换成自带的 | 用完就扔的虚拟机 |
+| `make check` | 单元测试：配置解析、IP 集合、缓存、DNS 报文、日志，包括随机生成的错误输入 | 任意 |
+| `make check-plan` | 文档与代码、测试是否一致。用 `KERNEL_SOURCE=` 指定内核源代码时，还检查引用的内核函数是否存在 | python3 |
+| `make check-clangd` | clangd 的错误和警告 | python3 |
+| `make check-style` | `checkpatch.pl --strict`、sparse、内核的 `W=1` 和 `W=2` 警告、clang-tidy 和静态分析、函数长度、提交说明。允许的例外列在 `test/style/exceptions` 中 | clang、sparse、linux-headers |
+| `make check-page` | 监控页面显示的内容 | python3、chromium |
+| `make check-completion` | bash、zsh 和 fish 的命令补全，跳过未安装的 shell | bash-completion、zsh、fish |
+| `make check-bpf` | 加载 eBPF 程序，用 `BPF_PROG_TEST_RUN` 检查对包的处理结果 | root，使用单独的网络命名空间 |
+| `make fuzz-shadowsocks` | Shadowsocks 报文解析的模糊测试，用 `FUZZ_SECONDS=` 指定时间 | clang |
+| `make check-shadowsocks` | 内置服务端和客户端，以及与其他实现的互通。`check-shadowsocks-san` 使用 AddressSanitizer 和 UndefinedBehaviorSanitizer | 虚拟机 |
+| `test/net/run.py` | 完整的网络测试 | 虚拟机 |
 
-内存和未定义行为的检查：
+单元测试也可以检查内存错误和未定义行为：
 
 ```bash
 make clean check SANITIZE=address,undefined
 ```
 
-`test/net/` 以 root 改写所在机器的网络配置、防火墙和 `/etc/bpfroute/`，所以只在虚拟机里跑。`test/vm/mkimage.sh` 用 pacstrap 做一个镜像，`test/vm/run.sh` 启动它、搭好环境、跑一条命令、把输出留在给它的目录里；内核日志里有任何抱怨都算失败：
+### 网络测试
 
-```bash
-sudo test/vm/mkimage.sh vm
-```
+`test/net/` 会修改网络配置、防火墙和 `/etc/bpfroute/`，只能在虚拟机中运行。
 
-```bash
-make && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
-```
+1. 用 pacstrap 创建虚拟机镜像：
 
-内核自己的检查（KASAN、lockdep、kmemleak 等）要换一个内核：在 Arch 的内核源码里，把 `test/vm/debug.config` 加到现在这份配置上，编译，模块装进镜像的目录，再做一次镜像。它慢好几倍，跑的时候设 `KSFT_MACHINE_SLOW=yes`：
+   ```bash
+   sudo test/vm/mkimage.sh vm
+   ```
+
+2. 编译，并在虚拟机中运行测试：
+
+   ```bash
+   make && test/vm/run.sh vm/guest.img vm/vmlinuz out 'python3 test/net/run.py'
+   ```
+
+输出保存在 `out` 目录中。内核日志中出现警告或错误时，测试失败。
+
+| 命令 | 内容 |
+| --- | --- |
+| `run.py 名称…` | 只运行指定的部分。`-v` 显示每项检查 |
+| `OWN=1` | 使用内置的服务端和客户端，默认使用外部代理。在搭建环境时设置 |
+| `laptop.py laptop.conf` | 只有两个出站、没有局域网设备的配置 |
+| `wifi.sh up` | 将外网和热点接口换为模拟的无线网卡，之后运行 `run.py` |
+| `bench.py` | 测量 eBPF 程序的指令数 |
+
+### 使用内核调试选项
+
+KASAN、lockdep、kmemleak 等需要重新编译内核。在 Arch Linux 的内核源代码中合并 `test/vm/debug.config`：
 
 ```bash
 zcat /proc/config.gz > .config && scripts/kconfig/merge_config.sh .config ~/bpfroute/test/vm/debug.config && make -j"$(nproc)" bzImage modules
 ```
 
-`run.py` 后面可以跟段名只跑几段，`-v` 打印每一次检查。`test/net/laptop.py test/net/laptop.conf` 在同一个环境上跑一份只有两个出站、没有热点的配置。`test/net/wifi.sh up` 把上联和热点换成模拟无线网卡（WPA2），之后照常跑 `run.py`。`test/net/bench.py` 量内核程序的耗时。
+将模块安装到镜像目录后重新创建镜像。调试内核的速度较慢，运行测试时设置 `KSFT_MACHINE_SLOW=yes`。
