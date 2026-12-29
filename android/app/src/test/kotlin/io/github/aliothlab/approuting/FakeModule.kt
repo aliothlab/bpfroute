@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.selects.select
 import org.json.JSONObject
 
+/** For a module that has none. */
+val KEY_FILE = File("/nowhere")
+
 /** Answers as interface.md says the module does. */
 class FakeModule(var keyFile: File? = null) : Shell {
 	val asked = mutableListOf<Pair<String, String>>()

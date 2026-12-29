@@ -5,6 +5,7 @@
 	<string name="status_on">On</string>
 	<string name="status_off">Off</string>
 	<string name="status_connecting">Connecting…</string>
+	<string name="status_switching">Switching…</string>
 	<string name="setup_mode_title">Choose a mode</string>
 	<string name="setup_server_title">Add a server</string>
 	<string name="setup_ready_title">Ready</string>
@@ -23,8 +24,13 @@
 	<string name="err_switch_title">Switch didn’t finish</string>
 	<string name="err_switch_body">Proxied traffic is interrupted</string>
 	<string name="err_switch_action">Continue</string>
+	<string name="err_vpn_title">VPN disconnected</string>
+	<string name="err_vpn_action">Reconnect</string>
+	<string name="err_always_on">Another app is set as the always-on VPN</string>
+	<string name="private_dns_body">Private DNS is set. All DNS queries use the default outbound.</string>
 	<string name="try_again">Try again</string>
 	<string name="route_reject_summary">Rejects all connections, including LAN</string>
+	<string name="route_reject_summary_vpn">Doesn’t include LAN</string>
 	<string name="route_lan_summary">IP addresses and .local names only</string>
 	<string name="for_app">For %1$s</string>
 	<string name="by_app">Made by %1$s</string>
@@ -60,6 +66,7 @@
 	<string name="critical_call">Calls, messages, and Wi‑Fi calling may stop working.</string>
 	<string name="critical_portal">You may not be able to sign in to public Wi‑Fi.</string>
 	<string name="off_rules_body">Reject applies only while on</string>
+	<string name="off_blocked_body">The system blocks connections without VPN. No app has network access.</string>
 	<string name="trouble_title">Proxy connections are failing</string>
 	<plurals name="trouble_count">
 		<item quantity="one">No response on the last connection</item>
@@ -92,6 +99,7 @@
 	<string name="activity_recent">Recent</string>
 	<string name="process_unknown">Unknown process</string>
 	<string name="activity_none">No connections</string>
+	<string name="activity_direct_hidden">Direct apps bypass the VPN and aren’t shown here</string>
 	<string name="just_now">Just now</string>
 	<string name="minutes_ago">%1$d min ago</string>
 	<string name="hours_ago">%1$d hr ago</string>
@@ -112,6 +120,9 @@
 	<string name="server_err_resolve">Can’t resolve the server’s domain</string>
 	<string name="server_title">Server</string>
 	<string name="settings_title">Settings</string>
+	<string name="mode_title">Mode</string>
+	<string name="mode_vpn">VPN</string>
+	<string name="mode_vpn_summary">Uses the system VPN service. Root not required.</string>
 	<string name="mode_bpf">BPF</string>
 	<string name="mode_bpf_summary">Routes in the kernel. Root required.</string>
 	<string name="mode_checking">Checking…</string>
@@ -120,6 +131,11 @@
 	<string name="mode_err_old_module">The bpfroute module is out of date. Update the module.</string>
 	<string name="mode_err_old_app">App Routing is out of date. Update the app.</string>
 	<string name="mode_err_kernel">The kernel doesn’t support BPF mode</string>
+	<string name="mode_err_always_on">Turn off Always-on VPN in system settings first</string>
+	<string name="always_on_vpn">Always-on VPN</string>
+	<string name="always_on_off">Off</string>
+	<string name="always_on_open">On, but connections without VPN aren’t blocked</string>
+	<string name="always_on_blocking">On, and connections without VPN are blocked</string>
 	<string name="search_apps">Search apps</string>
 	<string name="sort_route">By outbound</string>
 	<string name="clear">Clear</string>
@@ -155,6 +171,7 @@
 	<string name="server_address">Server address</string>
 	<string name="server_port">Port</string>
 	<string name="server_password">Password</string>
+	<string name="server_dns">DNS server (optional)</string>
 	<string name="show_password">Show password</string>
 	<string name="hide_password">Hide password</string>
 	<string name="server_latency">Latency %1$s ms</string>
@@ -162,6 +179,7 @@
 	<string name="server_err_connect">Can’t connect to the server. Check the address and port.</string>
 	<string name="server_err_reply">The server didn’t respond. Check the password and your device’s time.</string>
 	<string name="server_err_password">Invalid password. It must be a 32-byte key in Base64.</string>
+	<string name="server_err_dns">The DNS server must be an IPv4 or IPv6 address</string>
 	<string name="import_none">No ss:// link on the clipboard</string>
 	<string name="import_method">Only 2022-blake3-aes-256-gcm is supported</string>
 	<string name="import_plugin">SIP003 plugins aren’t supported</string>
@@ -186,6 +204,7 @@
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
 	<string name="uid_removed">Uninstalled app (UID %1$d)</string>
+	<string name="uid_none">Unknown app</string>
 	<string name="err_start_title">Couldn’t start</string>
 	<string name="err_config_title">Invalid configuration file</string>
 	<string name="err_config_body">Correct /data/adb/bpfroute/bpfroute.conf, then try again</string>

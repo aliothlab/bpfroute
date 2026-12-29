@@ -4,6 +4,7 @@ package io.github.aliothlab.approuting
 import android.app.LocaleManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -48,7 +50,11 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Module
+import io.github.aliothlab.approuting.core.Run
+import io.github.aliothlab.approuting.core.Server
+import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.ui.AppIcon
 import io.github.aliothlab.approuting.ui.LocalIcons
@@ -64,6 +70,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -475,7 +482,7 @@ class ScreenTest {
 		module.server("sg.example.net")
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).commit()
-		val store = { Store(app, Module(module), CoroutineScope(Dispatchers.Unconfined), app.catalog()) }
+		val store = { Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog()) }
 		fun sync(): Store = runBlocking { store().also { it.sync() } }
 		module.errors["app routes set"] = "syntax"
 		sync()
@@ -491,7 +498,7 @@ class ScreenTest {
 	fun `the first page waits for what it shows`() {
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).putBoolean("used", true).commit()
-		val store = Store(app, Module(module), CoroutineScope(Dispatchers.Unconfined), app.catalog())
+		val store = Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog())
 		assertFalse(store.ready)
 		runBlocking { store.sync() }
 		assertFalse(store.ready)
@@ -761,6 +768,14 @@ class ScreenTest {
 		screen.waitForIdle()
 		tap("第三方许可")
 		screen.shoot("licenses")
+		list().performScrollToKey("Jetpack Compose")
+		tap("Jetpack Compose")
+		screen.waitUntil { screen.onAllNodesWithText("Apache License", substring = true).fetchSemanticsNodes().isNotEmpty() }
+		back()
+		list().performScrollToKey("tokio")
+		tap("tokio")
+		screen.waitUntil { screen.onAllNodesWithText("Permission is hereby granted", substring = true).fetchSemanticsNodes().isNotEmpty() }
+		screen.shoot("license")
 	}
 
 	@Test
@@ -779,5 +794,143 @@ class ScreenTest {
 		ready()
 		screen.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).assertIsOn()
 		assertTrue(screen.onAllNodes(hasContentDescription("分流")).fetchSemanticsNodes().size == 1)
+	}
+
+	/** A phone that runs as a VPN. */
+	private fun vpn() {
+		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
+		tap("VPN")
+		button("分流").performClick()
+		screen.waitForIdle()
+	}
+
+	@Test
+	fun `a VPN needs neither root nor the module`() {
+		text("使用系统 VPN 服务，无需 root 权限").assertIsDisplayed()
+		screen.shoot("home-mode")
+		vpn()
+		text("已开启").assertIsDisplayed()
+		screen.shoot("home-vpn")
+		assertEquals(listOf("start"), app.tunnel.asked)
+		assertEquals(emptyList<Any>(), module.asked)
+		app.tunnel.status.value = app.tunnel.status.value.copy(run = Run.REVOKED)
+		text("VPN 已断开").assertIsDisplayed()
+		tap("重新连接")
+		text("已开启").assertIsDisplayed()
+		app.tunnel.status.value = app.tunnel.status.value.copy(privateDns = true)
+		text("已设置专用 DNS，所有 DNS 查询均使用默认出站").assertIsDisplayed()
+		app.tunnel.status.value = Status(null, Run.OFF, guard = Guard.BLOCKING)
+		text("系统已屏蔽未使用 VPN 的连接，所有应用均无法联网").assertIsDisplayed()
+		screen.shoot("home-vpn-blocked")
+	}
+
+	@Test
+	fun `the system asks before the first VPN`() {
+		app.tunnel.question = Intent("consent")
+		vpn()
+		text("已关闭").assertIsDisplayed()
+		assertEquals("consent", shadowOf(screen.activity).nextStartedActivityForResult.intent.action)
+		assertEquals(emptyList<String>(), app.tunnel.asked)
+	}
+
+	@Test
+	fun `the user chooses who knows the server`() {
+		tap("VPN")
+		tap("手动输入")
+		val fields = screen.onAllNodes(hasSetTextAction())
+		fields.assertCountEquals(3)
+		fields[0].performTextInput("vps.example.com")
+		fields.assertCountEquals(4)
+		screen.shoot("server-dns")
+		fields[1].performTextInput("8443")
+		fields[2].performTextInput(FakeModule.KEY)
+		fields[3].performTextInput("dns.example")
+		tap("保存")
+		text("DNS 服务器应为 IPv4 或 IPv6 地址").assertIsDisplayed()
+		fields[3].performTextReplacement("2606:4700:4700::1111")
+		tap("保存")
+		assertEquals(listOf("test 2606:4700:4700::1111"), app.tunnel.asked)
+		assertEquals(Server("vps.example.com", "8443", FakeModule.KEY, "2606:4700:4700::1111"), app.tunnel.server)
+		tap("服务器")
+		fields[3].assertTextContains("2606:4700:4700::1111")
+		fields[0].performTextReplacement("203.0.113.7")
+		fields.assertCountEquals(3)
+		tap("保存")
+		assertEquals("", app.tunnel.server!!.dns)
+	}
+
+	@Test
+	fun `a module that cannot be told who knows the server is not asked to`() {
+		ready()
+		tap("服务器")
+		screen.onAllNodes(hasSetTextAction()).assertCountEquals(3)
+	}
+
+	@Test
+	fun `the mode changes without a gap, and everything comes along`() {
+		ready()
+		button("设置").performClick()
+		screen.waitForIdle()
+		gone("始终开启的 VPN")
+		tap("运行模式")
+		screen.shoot("modes")
+		module.asked.clear()
+		tap("VPN")
+		assertEquals(listOf("start"), app.tunnel.asked)
+		assertEquals("app stop", module.asked.first().first)
+		assertEquals("sg.example.net", app.tunnel.server!!.host)
+		assertEquals(FakeModule.KEY, app.tunnel.server!!.key)
+		assertEquals(module.routes.size, app.tunnel.routes.apps.size)
+		text("未开启").assertIsDisplayed()
+		screen.shoot("settings-vpn")
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
+		text("已开启，但未屏蔽未使用 VPN 的连接").assertIsDisplayed()
+		tap("运行模式")
+		tap("BPF")
+		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
+		screen.waitForIdle()
+		module.asked.clear()
+		tap("BPF")
+		val order = module.asked.map { it.first }
+		assertTrue("app start" in order && order.indexOf("app server set") < order.indexOf("app start"))
+		assertEquals("stop", app.tunnel.asked.last())
+		gone("始终开启的 VPN")
+	}
+
+	@Test
+	fun `a mode that cannot be used leaves the other one as it is`() {
+		vpn()
+		button("设置").performClick()
+		tap("运行模式")
+		module.exit = 127
+		tap("BPF")
+		text("未安装 bpfroute 模块").assertIsDisplayed()
+		assertEquals(listOf("start"), app.tunnel.asked)
+		module.exit = 0
+		module.errors["app start"] = "kernel"
+		tap("BPF")
+		text("内核不支持 BPF 模式").assertIsDisplayed()
+		assertEquals(listOf("start"), app.tunnel.asked)
+	}
+
+	@Test
+	fun `a VPN shows only what it can do`() {
+		vpn()
+		tap("应用")
+		gone("微信 (999)")
+		tap("微博")
+		gone("仅局域网")
+		text("不包括局域网").assertIsDisplayed()
+		screen.shoot("route-vpn")
+		tap("直连")
+		back()
+		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)
+		tap("连接")
+		text("未知应用").assertIsDisplayed()
+		text("直连应用不经过 VPN，不在此显示").assertIsDisplayed()
+		screen.shoot("connections-vpn")
+		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
+		gone("直连应用不经过 VPN，不在此显示")
 	}
 }

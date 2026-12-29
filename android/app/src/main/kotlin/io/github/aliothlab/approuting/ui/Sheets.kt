@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
@@ -57,6 +58,7 @@ fun Overlays(ui: Ui) {
 	when (val overlay = ui.overlay) {
 		null -> {}
 		Overlay.Language -> LanguageSheet(ui)
+		Overlay.Modes -> ModeSheet(ui)
 		is Overlay.RouteOf -> RouteSheet(ui, overlay.uids)
 		is Overlay.Confirm -> Confirm(ui, overlay)
 	}
@@ -95,12 +97,14 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 	if (one?.shared == true) Members(one)
 	one?.let { ui.store.troubles[it.uid] }?.let { TroubleCard(it) }
 	val own = apps.map(routes::own).distinct()
-	val options = listOf(null) + Route.entries
+	val vpn = ui.store.mode == Mode.VPN
+	// The local network is outside of a VPN, which leaves nothing for this one to do.
+	val options = listOf(null) + Route.entries.filter { it != Route.LAN || !vpn || it in own }
 	options.forEachIndexed { i, route ->
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
-			Route.BLOCK -> Option(stringResource(route.label), stringResource(R.string.route_reject_summary))
+			Route.BLOCK -> Option(stringResource(route.label), stringResource(if (vpn) R.string.route_reject_summary_vpn else R.string.route_reject_summary))
 			else -> Option(stringResource(route.label))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { ui.change(uids, route) } }
@@ -176,31 +180,50 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 	)
 }
 
-/** The first step: root access is only requested once the user has chosen a mode that needs it. */
+/** Root access, or a VPN that runs, is only asked for once the user has chosen a mode that needs it. */
 @Composable
-fun ModeRow(ui: Ui) {
-	var checking by remember { mutableStateOf(false) }
-	var problem by remember { mutableStateOf<Problem?>(null) }
-	SegmentedListItem(
-		onClick = {
-			if (!checking) ui.scope.launch {
-				checking = true
-				problem = ui.store.choose()
-				checking = false
-				if (problem == null) ui.confirm() else ui.reject()
+fun ModeRows(ui: Ui, onDone: () -> Unit) {
+	var checking by remember { mutableStateOf<Mode?>(null) }
+	var failed by remember { mutableStateOf<Pair<Mode, Problem>?>(null) }
+	fun choose(mode: Mode) {
+		if (checking != null) return
+		if (mode == ui.store.mode) return onDone()
+		ui.scope.launch {
+			checking = mode
+			failed = null
+			// Without a VPN to go on there is no need to ask yet.
+			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) else Problem.CONSENT
+			checking = null
+			if (problem == null) {
+				ui.confirm()
+				return@launch onDone()
 			}
-		},
-		shapes = ListItemDefaults.segmentedShapes(0, 1),
-		colors = rowColors(),
-		supportingContent = {
-			val failed = problem
-			when {
-				checking -> Text(stringResource(R.string.mode_checking))
-				failed != null -> Text(stringResource(failed.text ?: R.string.err_start_title), color = MaterialTheme.colorScheme.error)
-				else -> Text(stringResource(R.string.mode_bpf_summary))
-			}
-		},
-	) { Text(stringResource(R.string.mode_bpf)) }
+			ui.reject()
+			if (problem != Problem.CONSENT) failed = mode to problem
+		}
+	}
+	Mode.entries.forEachIndexed { i, mode ->
+		val selected = mode == ui.store.mode
+		SegmentedListItem(
+			selected, onClick = { choose(mode) }, shapes = ListItemDefaults.segmentedShapes(i, Mode.entries.size),
+			colors = rowColors(),
+			supportingContent = {
+				val problem = failed?.takeIf { it.first == mode }?.second
+				when {
+					checking == mode -> Text(stringResource(if (ui.store.mode == null) R.string.mode_checking else R.string.status_switching))
+					problem != null -> Text(stringResource(problem.text ?: R.string.err_start_title), color = MaterialTheme.colorScheme.error)
+					else -> Text(stringResource(if (mode == Mode.VPN) R.string.mode_vpn_summary else R.string.mode_bpf_summary))
+				}
+			},
+			trailingContent = if (selected) ({ Check() }) else null,
+		) { Text(stringResource(mode.label)) }
+	}
+}
+
+@Composable
+private fun ModeSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
+	SheetTitle(stringResource(R.string.mode_title))
+	ModeRows(ui) { close {} }
 }
 
 /** Names of languages are written in the language itself. */

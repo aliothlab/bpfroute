@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting
+
+import android.content.Intent
+import io.github.aliothlab.approuting.core.Backend
+import io.github.aliothlab.approuting.core.BackendException
+import io.github.aliothlab.approuting.core.Configured
+import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Routes
+import io.github.aliothlab.approuting.core.Rules
+import io.github.aliothlab.approuting.core.Run
+import io.github.aliothlab.approuting.core.Server
+import io.github.aliothlab.approuting.core.Status
+import io.github.aliothlab.approuting.vpn.Plan
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asFlow
+
+/** The VPN without the system below it. */
+class FakeVpn : Backend {
+	val status = MutableStateFlow(Status(null, Run.OFF))
+	val asked = mutableListOf<String>()
+	var routes = Routes()
+	var server: Server? = null
+	var question: Intent? = null
+	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
+
+	override suspend fun state() = status.value
+
+	override fun states(from: Status?): Flow<Status?> = status
+
+	override suspend fun routes() = routes
+
+	override suspend fun setRoutes(routes: Routes) {
+		this.routes = routes
+	}
+
+	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns.ifEmpty { null }) }
+
+	override val takesDns get() = true
+
+	override suspend fun key() = server?.key.orEmpty()
+
+	override suspend fun setServer(server: Server) {
+		this.server = server
+	}
+
+	override suspend fun test(server: Server) = 42.also { asked += "test ${server.dns}".trim() }
+
+	override fun consent() = question
+
+	override suspend fun start() {
+		if (question != null) throw BackendException(Problem.CONSENT)
+		asked += "start"
+		status.value = status.value.copy(run = Run.ON)
+	}
+
+	override suspend fun stop() {
+		asked += "stop"
+		status.value = status.value.copy(run = Run.OFF)
+	}
+
+	override suspend fun packages() = emptyList<Installed>()
+
+	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0) { null }.lines)
+
+	override fun flows(): Flow<String> = lines.asFlow()
+
+	override suspend fun clearFlows() {
+		lines = listOf(FakeModule.HELLO, FakeModule.NOW)
+	}
+}

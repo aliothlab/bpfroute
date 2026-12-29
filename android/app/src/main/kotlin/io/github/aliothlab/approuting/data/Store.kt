@@ -7,14 +7,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import android.content.Intent
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Backend
+import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Configured
 import io.github.aliothlab.approuting.core.Connection
 import io.github.aliothlab.approuting.core.FIRST_APP
 import io.github.aliothlab.approuting.core.Flows
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
-import io.github.aliothlab.approuting.core.Module
-import io.github.aliothlab.approuting.core.ModuleException
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Order
 import io.github.aliothlab.approuting.core.PER_USER
 import io.github.aliothlab.approuting.core.Problem
@@ -27,7 +30,6 @@ import io.github.aliothlab.approuting.core.Sort
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.Step
 import io.github.aliothlab.approuting.core.home
-import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,21 +43,26 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * What the app knows, shared by the activity and the tile. The module holds the truth: nothing it
+ * What the app knows, shared by the activity and the tile. The backend holds the truth: nothing it
  * can answer is kept here longer than the screen that shows it. Used on the main thread only.
  */
 class Store(
 	context: Context,
-	private val module: Module,
+	private val backends: Map<Mode, Backend>,
 	private val scope: CoroutineScope,
 	private val catalog: Catalog,
 ) {
 	private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
-	private val keyFile = File(context.noBackupFilesDir, "server.key")
 	private val writing = Mutex()
 
-	var chosen by mutableStateOf(prefs.getBoolean(CHOSEN, false))
+	/** Null until the user has chosen one. The first versions had only [Mode.BPF]. */
+	var mode by mutableStateOf(Mode.entries.find { it.name == prefs.getString(MODE, null) } ?: Mode.BPF.takeIf { prefs.getBoolean(BPF, false) })
 		private set
+	val chosen get() = mode != null
+	private val backend get() = backends.getValue(mode!!)
+
+	/** While it changes. */
+	private var changing by mutableStateOf(false)
 	var tile by mutableStateOf(prefs.getBoolean(TILE, false))
 		private set
 	/** How the user last sorted the apps. */
@@ -81,16 +88,16 @@ class Store(
 	var rules by mutableStateOf<Rules?>(null)
 		private set
 
-	/** What the user asked for last, until the module has done it. */
+	/** What the user asked for last, until it is done. */
 	private var asked by mutableStateOf<Boolean?>(null)
 	private var switching: Job? = null
 	private var taps = 0
 
-	/** Goes up whenever the module should be asked again from the beginning. */
+	/** Goes up whenever the backend should be asked again from the beginning. */
 	var round by mutableIntStateOf(0)
 		private set
 
-	/** False until the module has answered for the first time. */
+	/** False until the backend has answered for the first time. */
 	private var asks by mutableStateOf(chosen)
 
 	/** False until what the first page shows is known. */
@@ -102,16 +109,19 @@ class Store(
 			configured == null || status?.key == false -> Step.SERVER
 			else -> null
 		}
-	val running get() = asked ?: (problem == null && status?.run !in setOf(null, Run.OFF, Run.DOWN))
-	val home get() = home(step, status, problem, asked, routes, fresh)
+	val running get() = asked ?: (problem == null && status?.run !in setOf(null, Run.OFF, Run.DOWN, Run.REVOKED))
+	val home get() = home(step, status, problem, asked, routes, fresh, changing)
+
+	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
+	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
 	/** The apps that cannot get online through the proxy. */
 	val troubles get() = status?.troubles.orEmpty()
 
-	/** Follows the module until cancelled, or until it cannot be asked any more. */
+	/** Follows the backend until cancelled, or until it cannot be asked any more. */
 	suspend fun follow() {
 		while (chosen && sync()) {
-			module.states(status).collect { new ->
+			backend.states(status).collect { new ->
 				if (new == null) return@collect
 				show(new)
 				if (new.run != Run.OFF) problem = null
@@ -123,33 +133,60 @@ class Store(
 	/** Asks for everything once. */
 	suspend fun sync(): Boolean {
 		problem = attempt {
-			show(module.state())
-			configured = module.server()
-			routes = module.routes()
+			show(backend.state())
+			configured = backend.server()
+			routes = backend.routes()
 			if (preset) unset()
 		}
 		asks = false
 		return problem == null
 	}
 
-	/** Asks for root access, and takes over the server the module already has. Null on success. */
-	suspend fun choose(): Problem? = attempt {
-		val now = module.state()
-		if (module.server() != null) {
-			module.adopt()
-			fresh = false
+	/**
+	 * Takes over what the first mode already has, or else brings the server and the routes along. What
+	 * runs goes on: the new mode starts before the old one stops. Null on success.
+	 */
+	suspend fun choose(new: Mode): Problem? {
+		val old = mode?.takeIf { it != new }?.let(backends::getValue)
+		val next = backends.getValue(new)
+		if (old != null && status?.guard != Guard.NONE && new != Mode.VPN) return Problem.ALWAYS_ON
+		changing = old != null
+		val failure = attempt {
+			val now = next.state()
+			val has = next.server()
+			if (old != null) bring(old, next) else if (has != null) {
+				next.adopt()
+				fresh = false
+			}
+			show(if (old == null) now else next.state())
+			configured = next.server()
+			routes = next.routes()
 		}
-		show(now)
-		configured = module.server()
-		routes = module.routes()
-	}.also {
-		if (it == null) {
-			problem = null
-			chosen = true
-			prefs.edit { putBoolean(CHOSEN, true).putBoolean(USED, !fresh) }
-			loadApps()
+		changing = false
+		if (failure != null) return failure
+		problem = null
+		mode = new
+		prefs.edit { putString(MODE, new.name).putBoolean(USED, !fresh) }
+		loadApps()
+		return null
+	}
+
+	private suspend fun bring(old: Backend, next: Backend) {
+		val server = server()
+		if (server.complete) next.setServer(if (next.takesDns) server else server.copy(dns = ""))
+		next.setRoutes(routes)
+		if (!running) return
+		next.start()
+		try {
+			old.stop()
+		} catch (e: BackendException) {
+			next.stop()
+			throw e
 		}
 	}
+
+	/** What the user has to answer before [switch] can turn it on, or before the change to [to]. */
+	fun consent(to: Mode? = mode): Intent? = to?.let(backends::getValue)?.consent()
 
 	private fun show(new: Status) {
 		status = new
@@ -162,7 +199,7 @@ class Store(
 	private suspend fun unset() {
 		val all = apps ?: load()
 		val new = routes.with(all.filter { it.role != null && routes.own(it) == Route.DIRECT }, null)
-		if (new != routes) module.setRoutes(new)
+		if (new != routes) backend.setRoutes(new)
 		routes = new
 		preset = false
 		prefs.edit { putBoolean(USED, !fresh) }
@@ -175,8 +212,8 @@ class Store(
 		problem = null
 		switching = scope.launch {
 			if (on) before?.join()
-			val failure = attempt { if (on) module.start() else module.stop() }
-			val now = attempt { show(module.state()) }
+			val failure = attempt { if (on) backend.start() else backend.stop() }
+			val now = attempt { show(backend.state()) }
 			// A later tap has taken over.
 			if (tap != taps) return@launch
 			problem = failure ?: now
@@ -184,29 +221,29 @@ class Store(
 		}
 	}
 
-	/** Null on success. The new routes show at once, and are taken back when the module refuses. */
+	/** Null on success. The new routes show at once, and are taken back when the backend refuses. */
 	suspend fun setRoutes(new: Routes): Problem? = writing.withLock {
 		val old = routes
 		routes = new
-		attempt { module.setRoutes(new) }.also { if (it != null) routes = old }
+		attempt { backend.setRoutes(new) }.also { if (it != null) routes = old }
 	}
 
 	suspend fun setServer(server: Server): Problem? = attempt {
-		module.setServer(server.trimmed())
-		configured = module.server()
-		show(module.state())
+		backend.setServer(server.trimmed())
+		configured = backend.server()
+		show(backend.state())
 	}
 
 	suspend fun test(server: Server): Result<Int> = try {
-		Result.success(module.test(server))
-	} catch (e: ModuleException) {
+		Result.success(backend.test(server.trimmed()))
+	} catch (e: BackendException) {
 		Result.failure(e)
 	}
 
-	suspend fun server(): Server = withContext(Dispatchers.IO) {
-		val key = if (keyFile.canRead()) keyFile.readText().trim() else ""
-		configured?.let { Server(it.host, "${it.port}", key) } ?: Server()
-	}
+	suspend fun server(): Server = configured?.let { Server(it.host, "${it.port}", backend.key(), it.dns.orEmpty()) } ?: Server()
+
+	/** Whether the server's address can be asked from a DNS server of the user's choice. */
+	val takesDns get() = backend.takesDns
 
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
@@ -220,8 +257,8 @@ class Store(
 		}
 		if (!chosen) return
 		val all = try {
-			module.packages()
-		} catch (_: ModuleException) {
+			backend.packages()
+		} catch (_: BackendException) {
 			return
 		}
 		if (all == installed) return
@@ -234,19 +271,21 @@ class Store(
 
 	private suspend fun load(): List<App> {
 		val all = installed.orEmpty()
-		return withContext(Dispatchers.Default) { catalog.load(all) }.also { apps = it }
+		return withContext(Dispatchers.Default) { catalog.load(all) }
+			// a VPN is only for the user that started it
+			.filter { mode != Mode.VPN || !it.clone }.also { apps = it }
 	}
 
 	fun app(uid: Int): App? = apps?.let { all ->
 		all.find { it.uid == uid } ?: all.find { it.appId == uid % PER_USER }
 	}
 
-	suspend fun loadRules(): Problem? = attempt { rules = module.rules() }
+	suspend fun loadRules(): Problem? = attempt { rules = backend.rules() }
 
 	/** Follows the connections while a page shows them. */
 	suspend fun watch() = coroutineScope {
 		val flows = Flows()
-		val lines = module.flows().produceIn(this)
+		val lines = backend.flows().produceIn(this)
 		try {
 			withContext(Dispatchers.Default) {
 				for (line in lines) {
@@ -263,7 +302,7 @@ class Store(
 		}
 	}
 
-	suspend fun clearConnections(): Problem? = attempt { module.clearFlows() }.also { if (it == null) retry() }
+	suspend fun clearConnections(): Problem? = attempt { backend.clearFlows() }.also { if (it == null) retry() }
 
 	fun retry() {
 		round++
@@ -282,12 +321,13 @@ class Store(
 	private suspend fun attempt(block: suspend () -> Unit): Problem? = try {
 		block()
 		null
-	} catch (e: ModuleException) {
+	} catch (e: BackendException) {
 		e.problem
 	}
 
 	private companion object {
-		const val CHOSEN = "bpf"
+		const val MODE = "mode"
+		const val BPF = "bpf"
 		const val TILE = "tile"
 		const val USED = "used"
 		const val SORT = "sort"

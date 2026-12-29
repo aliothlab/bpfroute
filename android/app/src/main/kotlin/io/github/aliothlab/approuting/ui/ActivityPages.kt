@@ -68,7 +68,10 @@ private const val DNS = "DNS"
 /** All parts of the system that are not apps are shown together, under this uid. */
 private const val SYSTEM = 0
 
-private fun Store.user(uid: Int) = app(uid)?.uid ?: if (uid % PER_USER < FIRST_APP) SYSTEM else uid
+/** The system no longer knew, or did not tell, whose it was. */
+private const val NOBODY = -1
+
+private fun Store.user(uid: Int) = app(uid)?.uid ?: if (uid != NOBODY && uid % PER_USER < FIRST_APP) SYSTEM else uid
 
 /** The app that made a connection, and the one it was made for. */
 private fun Store.users(c: Connection) = setOfNotNull(user(c.uid), c.forUid?.let(::user))
@@ -93,6 +96,7 @@ private fun source(ui: Ui, uid: Int, c: Connection): Source {
 @Composable
 private fun name(ui: Ui, uid: Int) = ui.store.app(uid)?.label ?: when {
 	uid == SYSTEM -> stringResource(R.string.rule_system)
+	uid == NOBODY -> stringResource(R.string.uid_none)
 	ui.store.removed(uid) -> stringResource(R.string.uid_removed, uid)
 	else -> stringResource(R.string.uid_unknown, uid)
 }
@@ -156,6 +160,12 @@ fun ActivityPage(ui: Ui) {
 			) { Text(name(ui, user.uid)) }
 		}
 		if (shown.isEmpty() && ui.store.connections != null) nothing()
+		if (ui.store.hidesDirect) item(key = "direct") {
+			Text(
+				stringResource(R.string.activity_direct_hidden), Modifier.fillMaxWidth().padding(16.dp, 14.dp, 16.dp, 0.dp),
+				MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+			)
+		}
 	}
 }
 

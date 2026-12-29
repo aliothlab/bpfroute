@@ -84,17 +84,17 @@ fun HomePage(ui: Ui) {
 	fun remedy(remedy: Remedy) = when (remedy) {
 		Remedy.SERVER -> ui.open(Page.ServerForm())
 		Remedy.RETRY -> store.retry()
-		Remedy.RESUME -> store.switch(true)
+		Remedy.RESUME, Remedy.RECONNECT -> ui.turn(true)
 	}
 	fun tap() {
 		if (store.problem == Problem.ROOT) {
 			ui.refuse(Problem.ROOT)
 			ui.scope.launch { for (x in listOf(-8f, 8f, 0f)) shake.animateTo(x) }
 		} else if (home.remedy == Remedy.RESUME) {
-			store.switch(true)
+			ui.turn(true)
 		} else {
 			ui.confirm()
-			store.switch(!store.running)
+			ui.turn(!store.running)
 		}
 	}
 	Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer), Alignment.TopCenter) {
@@ -105,7 +105,7 @@ fun HomePage(ui: Ui) {
 			MainSwitch(home.look, store.running, store.step == null, scroll, Modifier.offset { IntOffset(shake.value.dp.roundToPx(), 0) }, ::tap)
 			StatusText(home, ::remedy)
 			when (store.step) {
-				Step.MODE -> ModeRow(ui)
+				Step.MODE -> Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) { ModeRows(ui) {} }
 				Step.SERVER -> {
 					AddServer(ui)
 					if (store.problem == null) Cards(ui, Modifier.padding(top = 24.dp))

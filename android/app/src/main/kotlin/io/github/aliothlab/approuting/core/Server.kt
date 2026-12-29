@@ -10,17 +10,21 @@ import org.json.JSONObject
 const val METHOD = "2022-blake3-aes-256-gcm"
 
 /** A server as the user types it. */
-data class Server(val host: String = "", val port: String = "", val key: String = "") : Serializable {
+data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: String = "") : Serializable {
 	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank()
 	val validKey get() = KEY.matches(key.trim())
 
-	/** Looked up by the DNS of the current network, which can therefore see it. */
+	/** Looked up without the proxy: by [dns], or else by the DNS of the current network. */
 	val domain get() = host.trim().let { h -> ':' !in h && h.any(Char::isLetter) }
 
 	/** The input of `app server set` and `app server test`. */
-	fun text() = "host ${host.trim()}\nport ${port.trim()}\nkey ${key.trim()}\nend\n"
+	fun text() = buildString {
+		append("host $host\nport $port\n")
+		if (dns.isNotEmpty()) append("dns $dns\n")
+		append("key $key\nend\n")
+	}
 
-	fun trimmed() = Server(host.trim(), port.trim(), key.trim())
+	fun trimmed() = Server(host.trim(), port.trim(), key.trim(), if (domain) dns.trim() else "")
 
 	private companion object {
 		val KEY = Regex("[A-Za-z0-9+/]{43}=")

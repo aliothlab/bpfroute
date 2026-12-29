@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.aliothlab.approuting.ui
 
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -30,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.aliothlab.approuting.data.Store
+import kotlinx.coroutines.channels.Channel
 
 @Composable
 fun rememberUi(store: Store): Ui {
@@ -38,7 +42,14 @@ fun rememberUi(store: Store): Ui {
 	val resources = LocalResources.current
 	val stack = rememberSaveable { mutableStateOf(listOf<Page>(Page.Home)) }
 	val overlay = rememberSaveable { mutableStateOf<Overlay?>(null) }
-	return remember(resources) { Ui(store, scope, SnackbarHostState(), view, resources, stack, overlay) }
+	val answers = remember { Channel<Boolean>(Channel.CONFLATED) }
+	val question = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answers.trySend(it.resultCode == Activity.RESULT_OK) }
+	return remember(resources) {
+		Ui(store, scope, SnackbarHostState(), view, resources, stack, overlay) {
+			question.launch(it)
+			answers.receive()
+		}
+	}
 }
 
 @Composable
@@ -48,9 +59,9 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 
 	// Nothing runs while the app is not on the screen.
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
-	LaunchedEffect(store.chosen, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.follow() } }
+	LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.follow() } }
 	LaunchedEffect(Unit) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
-	if (watching) LaunchedEffect(store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() } }
+	if (watching) LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() } }
 
 	CompositionLocalProvider(LocalIcons provides icons) {
 		Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -65,6 +76,7 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 					is Page.ServerForm -> ServerPage(ui, page.paste)
 					Page.Settings -> SettingsPage(ui)
 					Page.Licenses -> LicensesPage(ui)
+					is Page.License -> LicensePage(ui, page.library)
 				}
 			}
 			Box(Modifier.fillMaxSize().safeDrawingPadding(), Alignment.BottomCenter) { SnackbarHost(ui.snacks, Modifier.widthIn(max = MAX_WIDTH)) { Snack(it) } }

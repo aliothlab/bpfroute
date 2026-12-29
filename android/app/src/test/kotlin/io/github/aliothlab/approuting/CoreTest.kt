@@ -2,11 +2,15 @@
 package io.github.aliothlab.approuting
 
 import io.github.aliothlab.approuting.core.*
+import io.github.aliothlab.approuting.vpn.Plan
+import io.github.aliothlab.approuting.vpn.Shape
 import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -119,7 +123,7 @@ class CoreTest {
 		val ok = Server(" 203.0.113.7 ", "8443", " ${FakeModule.KEY}\n")
 		assertTrue(ok.complete && ok.validKey)
 		assertFalse(ok.domain)
-		assertEquals("host 203.0.113.7\nport 8443\nkey ${FakeModule.KEY}\nend\n", ok.text())
+		assertEquals("host 203.0.113.7\nport 8443\nkey ${FakeModule.KEY}\nend\n", ok.trimmed().text())
 		for (port in listOf("", "0", "65536", "x")) assertFalse(ok.copy(port = port).complete)
 		for (key in listOf("short", FakeModule.KEY.dropLast(1), "A${FakeModule.KEY}")) assertFalse(ok.copy(key = key).validKey)
 		assertTrue(Server("vps.example.com").domain)
@@ -197,9 +201,9 @@ class CoreTest {
 
 	private fun fails(problem: Problem, prepare: FakeModule.() -> Unit) = runBlocking {
 		val got = try {
-			Module(FakeModule().apply(prepare)).state()
+			Module(FakeModule().apply(prepare), KEY_FILE).state()
 			null
-		} catch (e: ModuleException) {
+		} catch (e: BackendException) {
 			e.problem
 		}
 		assertEquals(problem, got)
@@ -219,24 +223,24 @@ class CoreTest {
 	@Test
 	fun `the state is read`() = runBlocking {
 		val fake = FakeModule()
-		assertEquals(Status("f4eca8b", Run.OFF), Module(fake).state())
+		assertEquals(Status("f4eca8b", Run.OFF), Module(fake, KEY_FILE).state())
 		fake.set("run" to "on", "net" to false, "server" to "silent", "key" to "missing")
-		assertEquals(Status("f4eca8b", Run.ON, false, Health.SILENT, false), Module(fake).states().first())
+		assertEquals(Status("f4eca8b", Run.ON, false, Health.SILENT, false), Module(fake, KEY_FILE).states().first())
 	}
 
 	@Test
 	fun `apps that cannot connect are read with the state`() = runBlocking {
 		val fake = FakeModule()
 		fake.set("run" to "on")
-		assertEquals(emptyMap<Int, Trouble>(), Module(fake).state().troubles)
+		assertEquals(emptyMap<Int, Trouble>(), Module(fake, KEY_FILE).state().troubles)
 		fake.troubles.value = listOf(FakeModule.trouble(10_100, 5, "example.com"), FakeModule.trouble(10_101, 3, null))
 		val both = mapOf(10_100 to Trouble(1_798_460_000, 5, "example.com"), 10_101 to Trouble(1_798_460_000, 3, null))
-		val now = Module(fake).state()
+		val now = Module(fake, KEY_FILE).state()
 		assertEquals(both, now.troubles)
 		// Nothing flickers when it is followed again: only the module takes one back.
-		assertEquals(listOf(both, both), Module(fake).states(now).take(2).toList().map { it?.troubles })
+		assertEquals(listOf(both, both), Module(fake, KEY_FILE).states(now).take(2).toList().map { it?.troubles })
 		fake.troubles.value = emptyList()
-		assertEquals(listOf(both, emptyMap()), Module(fake).states(now).take(2).toList().map { it?.troubles })
+		assertEquals(listOf(both, emptyMap()), Module(fake, KEY_FILE).states(now).take(2).toList().map { it?.troubles })
 	}
 
 	@Test
@@ -265,9 +269,56 @@ class CoreTest {
 		assertEquals(Triple(Look.ERROR, R.string.err_reply_title, Remedy.SERVER), look(on.copy(server = Health.SILENT)))
 		assertEquals(Triple(Look.ERROR, R.string.err_switch_title, Remedy.RESUME), look(Status("", Run.HOLD)))
 		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RETRY), look(Status("", Run.DOWN)))
+		assertEquals(Triple(Look.ERROR, R.string.err_vpn_title, Remedy.RECONNECT), look(Status(null, Run.REVOKED)))
+		assertEquals(R.string.off_blocked_body, home(null, off.copy(guard = Guard.BLOCKING), null, null, blocked).body)
+		assertEquals(R.string.private_dns_body, home(null, on.copy(privateDns = true), null, null, Routes()).body)
+		assertEquals(R.string.status_switching, home(null, on, null, null, Routes(), changing = true).title)
 		assertEquals(Triple(Look.ERROR, R.string.err_config_title, Remedy.RETRY), look(Status("", Run.BAD)))
 		assertEquals(Triple(Look.ERROR, R.string.err_root_title, Remedy.RETRY), look(on, problem = Problem.ROOT))
 		assertEquals(Triple(Look.ERROR, R.string.err_root_title, Remedy.RETRY), look(null, Step.SERVER, Problem.ROOT))
 		assertEquals(Triple(Look.ERROR, R.string.err_start_title, Remedy.RETRY), look(off, problem = Problem.KERNEL))
+	}
+
+	private val uids = mapOf("a" to 10_100, "b" to 10_101, "c" to 10_102, "c2" to 10_102, "self" to 10_999)
+
+	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0, uids::get)
+
+	private fun shape(routes: Routes, blocking: Boolean = false) = plan(routes, blocking).shape("self" to 10_999)
+
+	@Test
+	fun `a VPN follows the first rule`() {
+		val plan = plan(Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.PROXY, "c2@0" to Route.LAN, "gone@0" to Route.BLOCK, "a@10" to Route.BLOCK)))
+		assertEquals(
+			listOf(
+				"daddr(@private) -> direct", "app(a@10) -> reject", "app(b) -> reject", "app(gone) -> reject", "app(c2) -> reject", "app(a) -> direct", "app(c) -> proxy", "final -> proxy",
+			),
+			plan.lines.map(Line::text),
+		)
+		assertEquals((1..8).toList(), plan.lines.map(Line::n))
+		val policy = JSONObject(plan.policy)
+		assertEquals("[7,[\"proxy\",8]]", JSONArray().put(policy.getInt("gen")).put(policy.getJSONArray("default")).toString())
+		val apps = policy.getJSONObject("apps")
+		assertEquals(mapOf("10100" to """["direct",6]""", "10101" to """["reject",3]""", "10102" to """["reject",5]"""), apps.keys().asSequence().associateWith { key -> "${apps.getJSONArray(key)}" })
+		assertEquals("daddr(@private) -> reject", plan(Routes(), true).lines.first().text)
+	}
+
+	@Test
+	fun `apps that connect directly stay outside of the VPN, unless that is blocked`() {
+		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT))
+		assertEquals(Shape(except = mapOf("a" to 10_100, "c" to 10_102, "self" to 10_999)), shape(some))
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(some, true))
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes()))
+		assertEquals(Shape(only = mapOf("b" to 10_101)), shape(some.copy(default = Route.DIRECT)))
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(some.copy(default = Route.DIRECT), true))
+		// none at all would mean everyone, so everyone it is, and the engine connects for them
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT)))
+		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
+	}
+
+	@Test
+	fun `routes are read as they were written`() {
+		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY))
+		assertEquals(routes, Routes.read(routes.text()))
+		assertEquals(Routes(), Routes.read(""))
 	}
 }

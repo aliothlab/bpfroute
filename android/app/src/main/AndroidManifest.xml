@@ -6,6 +6,13 @@
 	<uses-permission
 		android:name="android.permission.QUERY_ALL_PACKAGES"
 		tools:ignore="QueryAllPackagesPermission" />
+	<!-- For the VPN mode. -->
+	<uses-permission android:name="android.permission.INTERNET" />
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
 	<application
 		android:name=".App"
 		android:allowBackup="false"
@@ -43,5 +50,27 @@
 				android:name="android.service.quicksettings.TOGGLEABLE_TILE"
 				android:value="true" />
 		</service>
+		<!-- lint does not know that VPN apps are exempt too: https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted -->
+		<service
+			android:name=".vpn.Tunnel"
+			android:exported="true"
+			android:foregroundServiceType="systemExempted"
+			android:permission="android.permission.BIND_VPN_SERVICE"
+			tools:ignore="ForegroundServicePermission">
+			<intent-filter>
+				<action android:name="android.net.VpnService" />
+			</intent-filter>
+		</service>
+		<service
+			android:name=".vpn.Keeper"
+			android:exported="false" />
+		<receiver
+			android:name=".vpn.Restart"
+			android:exported="false">
+			<intent-filter>
+				<action android:name="android.intent.action.BOOT_COMPLETED" />
+				<action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+			</intent-filter>
+		</receiver>
 	</application>
 </manifest>

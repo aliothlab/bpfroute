@@ -40,9 +40,19 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 		append("end\n")
 	}
 
-	private companion object {
+	companion object {
 		/** The rules are checked in the opposite order. */
 		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK)
+
+		/** What [text] wrote. */
+		fun read(text: String): Routes {
+			val words = text.lineSequence().map { it.split(' ') }.filter { it.size == 2 }.toList()
+			fun route(word: String) = Route.of(word) ?: Route.BLOCK
+			return Routes(
+				words.find { it[0] == "default" }?.let { route(it[1]) } ?: Route.PROXY,
+				words.filter { it[0] != "default" }.associate { it[1] to route(it[0]) },
+			)
+		}
 	}
 }
 

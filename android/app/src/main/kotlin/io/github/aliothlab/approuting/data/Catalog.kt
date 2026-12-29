@@ -50,9 +50,10 @@ class Packages(private val context: Context) : Catalog {
 	private var hidden = emptyMap<String, ApplicationInfo>()
 
 	override fun load(all: List<Installed>): List<App> {
-		val seen = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+		// Its own connections are those to the server.
+		val seen = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0)).filter { it.packageName != context.packageName }
 		val names = seen.mapTo(HashSet()) { it.packageName }
-		hidden = all.filter { it.packageName !in names }.associate { it.packageName to read(it) }
+		hidden = all.filter { it.packageName !in names && it.packageName != context.packageName }.associate { it.packageName to read(it) }
 		val groups = (seen + hidden.values).groupBy { it.uid }.filterValues { group ->
 			group.any { it.packageName in hidden || pm.checkPermission(Manifest.permission.INTERNET, it.packageName) == PackageManager.PERMISSION_GRANTED }
 		}

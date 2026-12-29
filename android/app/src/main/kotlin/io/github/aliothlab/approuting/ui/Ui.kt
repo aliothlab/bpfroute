@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.aliothlab.approuting.ui
 
+import android.content.Intent
 import android.content.res.Resources
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.annotation.StringRes
@@ -13,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
@@ -25,6 +28,7 @@ import kotlinx.coroutines.launch
 /** What lies over the page. */
 sealed interface Overlay : Serializable {
 	data object Language : Overlay
+	data object Modes : Overlay
 	data class RouteOf(val uids: Set<Int>) : Overlay
 	/** The components in [critical] would no longer connect directly. No [uids] means the default route. */
 	data class Confirm(val uids: Set<Int>, val route: Route?, val critical: Set<Int>) : Overlay
@@ -39,6 +43,8 @@ class Ui(
 	private val resources: Resources,
 	stack: MutableState<List<Page>>,
 	overlay: MutableState<Overlay?>,
+	/** Puts a question of the system to the user. True for yes. */
+	private val ask: suspend (Intent) -> Boolean,
 ) {
 	var stack by stack
 		private set
@@ -80,6 +86,21 @@ class Ui(
 		)
 	}
 
+	/** False when the user, or the system, does not allow the VPN that [mode] needs. */
+	suspend fun allowed(mode: Mode? = store.mode): Boolean {
+		val question = store.consent(mode) ?: return true
+		val began = SystemClock.uptimeMillis()
+		if (ask(question)) return true
+		// Nobody answers that fast: the system did not even ask, because it keeps another VPN on.
+		if (SystemClock.uptimeMillis() - began < READING) {
+			reject()
+			say(R.string.err_always_on)
+		}
+		return false
+	}
+
+	fun turn(on: Boolean) = scope.launch { if (!on || allowed()) store.switch(on) }.let {}
+
 	fun apps(uids: Set<Int>) = store.apps.orEmpty().filter { it.uid in uids }
 
 	/** Sets [route] for [uids], or the default route when there are none. Asks first when calls could be affected. */
@@ -107,7 +128,17 @@ class Ui(
 			undo,
 		)
 	}
+
+	private companion object {
+		const val READING = 400L
+	}
 }
+
+val Mode.label
+	@StringRes get() = when (this) {
+		Mode.VPN -> R.string.mode_vpn
+		Mode.BPF -> R.string.mode_bpf
+	}
 
 val Route.label
 	@StringRes get() = when (this) {

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,10 +69,10 @@ class LayoutTest {
 		app.connections()
 		app.module.troubles.value = listOf(FakeModule.trouble(10_109, 5, "api.github.com"), FakeModule.trouble(10_130, 3, null))
 		screen.runOnIdle { app.store.retry() }
-		screen.onNode(hasText("BPF")).performClickAndWait()
+		screen.onNode(hasText("BPF")).performScrollTo().performClickAndWait()
 		look("$kind-home")
 		val pages = listOf(
-			Page.Apps, Page.CurrentRules(2), Page.Activity, Page.AppActivity(10_130), Page.HostActivity(10_109, "api.github.com", Source()), Page.ServerForm(), Page.Settings, Page.Licenses,
+			Page.Apps, Page.CurrentRules(2), Page.Activity, Page.AppActivity(10_130), Page.HostActivity(10_109, "api.github.com", Source()), Page.ServerForm(), Page.Settings, Page.Licenses, Page.License("tokio"),
 		)
 		for (page in pages) {
 			screen.runOnIdle { ui.open(page) }

@@ -9,8 +9,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Look
+import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Module
-import io.github.aliothlab.approuting.core.ModuleException
+import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
@@ -57,9 +58,9 @@ class DataTest {
 
 	private fun problem(su: Su) = runBlocking {
 		try {
-			Module(su).state()
+			Module(su, KEY_FILE).state()
 			null
-		} catch (e: ModuleException) {
+		} catch (e: BackendException) {
 			e.problem
 		}
 	}
@@ -77,19 +78,19 @@ class DataTest {
 	fun `data travels on standard input, not in the command`() = runBlocking {
 		val seen = folder.newFile()
 		val server = Server("203.0.113.7", "8443", FakeModule.KEY)
-		Module(su("echo \"$*\" > $seen; cat >> $seen")).setServer(server)
+		Module(su("echo \"$*\" > $seen; cat >> $seen"), KEY_FILE).setServer(server)
 		assertEquals("app server set\n${server.text()}", seen.readText())
 	}
 
 	@Test
 	fun `a command that does not read its input is not an error`() {
-		runBlocking { Module(su("exit 0")).setServer(Server("x".repeat(200_000), "1", FakeModule.KEY)) }
+		runBlocking { Module(su("exit 0"), KEY_FILE).setServer(Server("x".repeat(200_000), "1", FakeModule.KEY)) }
 	}
 
 	@Test
 	fun `following ends with the reader and with the command`() = runBlocking {
 		val ended = File(folder.root, "ended")
-		val module = Module(su("""echo '{"t":"state","v":1,"version":"x","run":"on","net":true}'; cat > /dev/null; touch $ended"""))
+		val module = Module(su("""echo '{"t":"state","v":1,"version":"x","run":"on","net":true}'; cat > /dev/null; touch $ended"""), KEY_FILE)
 		assertEquals(Run.ON, module.states().first()?.run)
 		for (i in 0..<50) if (!ended.exists()) Thread.sleep(100)
 		assertTrue(ended.exists())
@@ -178,13 +179,13 @@ class DataTest {
 	}
 
 	private fun store(scope: CoroutineScope, fake: FakeModule) =
-		Store(RuntimeEnvironment.getApplication(), Module(fake), scope, Packages(RuntimeEnvironment.getApplication()))
+		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication()))
 
 	@Test
 	fun `the last tap wins, however long a start takes`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
-		assertNull(store.choose())
+		assertNull(store.choose(Mode.BPF))
 		val slow = CompletableDeferred<Unit>()
 		fake.connected = slow
 		store.switch(true)
@@ -203,7 +204,7 @@ class DataTest {
 	fun `a start that something else stops is not a failure`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
-		assertNull(store.choose())
+		assertNull(store.choose(Mode.BPF))
 		fake.connected = CompletableDeferred()
 		store.switch(true)
 		yield()
@@ -217,7 +218,7 @@ class DataTest {
 	fun `routes that the module refuses are taken back`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
-		store.choose()
+		store.choose(Mode.BPF)
 		val old = store.routes
 		fake.errors["app routes set"] = "too-many"
 		assertEquals(Problem.OTHER, store.setRoutes(old.copy(default = Route.DIRECT)))

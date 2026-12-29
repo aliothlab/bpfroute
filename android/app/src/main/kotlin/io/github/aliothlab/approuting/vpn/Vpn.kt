@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting.vpn
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.provider.Settings
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import androidx.core.content.edit
+import io.github.aliothlab.approuting.core.Backend
+import io.github.aliothlab.approuting.core.BackendException
+import io.github.aliothlab.approuting.core.Configured
+import io.github.aliothlab.approuting.core.Guard
+import io.github.aliothlab.approuting.core.Health
+import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Routes
+import io.github.aliothlab.approuting.core.Rules
+import io.github.aliothlab.approuting.core.Run
+import io.github.aliothlab.approuting.core.Server
+import io.github.aliothlab.approuting.core.Status
+import io.github.aliothlab.approuting.core.text
+import io.github.aliothlab.approuting.core.troubles
+import io.github.aliothlab.approuting.core.word
+import java.io.FileInputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * This app as a VPN. It goes on without the activity, and holds the settings that the module holds
+ * in the other mode. Used on the main thread only.
+ */
+class Vpn(private val context: Context, native: Lazy<Engine>, private val vault: Vault, private val scope: CoroutineScope) : Backend {
+	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
+	private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+	private val packages = context.packageManager
+	private val now = MutableStateFlow(Status(null, Run.OFF))
+	private val applying = Mutex()
+
+	/** What the user asked for last. */
+	private var wanted
+		get() = prefs.getBoolean(ON, false)
+		set(value) = prefs.edit { putBoolean(ON, value) }
+
+	private val engine by lazy { native.value.also { it.open(host) } }
+
+	/** While the VPN runs, or is about to. */
+	private var service: Tunnel? = null
+	private var shape: Shape? = null
+
+	private val host = object : Engine.Host {
+		override fun owner(tcp: Boolean, from: ByteArray, fromPort: Int, to: ByteArray, toPort: Int) = connectivity.getConnectionOwnerUid(
+			if (tcp) OsConstants.IPPROTO_TCP else OsConstants.IPPROTO_UDP,
+			InetSocketAddress(InetAddress.getByAddress(from), fromPort), InetSocketAddress(InetAddress.getByAddress(to), toPort),
+		)
+
+		override fun changed() {
+			scope.launch { refresh() }
+		}
+	}
+
+	/** The network below the VPN. For the owner of a VPN, the default network is that VPN. */
+	private val network = object : ConnectivityManager.NetworkCallback() {
+		private var last: Network? = null
+
+		override fun onAvailable(network: Network) {
+			if (last != null && last != network) engine.moved()
+			last = network
+			now.update { it.copy(net = true) }
+		}
+
+		override fun onLost(network: Network) = now.update { it.copy(net = false) }
+
+		override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+			now.update { it.copy(privateDns = properties.privateDnsServerName != null) }
+	}
+
+	/** The system does not say when it begins or ceases to block what is outside the VPN, but it then makes the VPN's network anew. */
+	private val own = object : ConnectivityManager.NetworkCallback() {
+		override fun onAvailable(network: Network) {
+			scope.launch { state() }
+		}
+	}
+
+	/** An app that was not there may have a route already. */
+	private val installs = object : BroadcastReceiver() {
+		override fun onReceive(context: Context, intent: Intent) {
+			scope.launch { apply() }
+		}
+	}
+
+	override fun consent(): Intent? = VpnService.prepare(context)
+
+	/** The system tells it only to a VPN that runs. Before that, what it keeps of its setting says as much as is needed to begin. */
+	private val guard: Guard
+		get() {
+			if (shape != null) return VpnService().run { if (!isAlwaysOn) Guard.NONE else if (isLockdownEnabled) Guard.BLOCKING else Guard.ALWAYS_ON }
+			if (Settings.Secure.getInt(context.contentResolver, LOCKDOWN, 0) == 1 && consent() == null) return Guard.BLOCKING
+			return now.value.guard.takeIf { it != Guard.BLOCKING } ?: Guard.NONE
+		}
+
+	private fun refresh() {
+		val state = JSONObject(engine.state())
+		now.update { it.copy(server = word<Health>(state.text("server")), troubles = troubles(state.getJSONArray("troubles"))) }
+	}
+
+	// What the service tells.
+
+	fun open(from: Tunnel) {
+		service = from
+		scope.launch {
+			if (!apply()) end(Run.REVOKED)
+		}
+	}
+
+	/** The user, or another VPN, has ended this one. */
+	fun revoked() {
+		wanted = false
+		end(Run.REVOKED)
+	}
+
+	fun closed(from: Tunnel) {
+		if (service == from) end(Run.OFF)
+	}
+
+	/** After the phone or the app has started anew. */
+	fun resume() {
+		if (service == null && wanted && consent() == null) launch()
+	}
+
+	private fun launch() {
+		now.update { it.copy(run = Run.STARTING) }
+		context.startForegroundService(Intent(context, Tunnel::class.java))
+	}
+
+	private fun end(run: Run) {
+		val service = service ?: return
+		this.service = null
+		if (shape != null) {
+			shape = null
+			engine.stop()
+			connectivity.unregisterNetworkCallback(network)
+			connectivity.unregisterNetworkCallback(own)
+			context.unregisterReceiver(installs)
+			context.stopService(Intent(context, Keeper::class.java))
+		}
+		service.stopForeground(VpnService.STOP_FOREGROUND_REMOVE)
+		service.stopSelf()
+		now.value = Status(null, run, key = now.value.key, guard = now.value.guard)
+	}
+
+	/** Brings the engine and the system up to date with the routes. False when the VPN is not allowed. */
+	private suspend fun apply(): Boolean = applying.withLock {
+		val guard = guard
+		now.update { it.copy(guard = guard) }
+		val service = service ?: return true
+		if (shape == null && !ready()) {
+			end(Run.OFF)
+			return true
+		}
+		val plan = plan(guard)
+		// it may have ended meanwhile
+		if (this.service != service) return true
+		check(engine.setPolicy(plan.policy)) { "policy" }
+		val new = plan.shape(context.packageName to Process.myUid())
+		if (new == shape) return true
+		val online = shape?.let { now.value.net } ?: (connectivity.activeNetwork != null)
+		// The one before goes on until this one is there.
+		val tun = service.establish(new) ?: return false
+		check(engine.start(tun.detachFd())) { "interface" }
+		if (shape == null) {
+			connectivity.registerBestMatchingNetworkCallback(BELOW, network, Handler(Looper.getMainLooper()))
+			connectivity.registerNetworkCallback(OWN, own, Handler(Looper.getMainLooper()))
+			context.registerReceiver(installs, INSTALLS, Context.RECEIVER_NOT_EXPORTED)
+			context.startService(Intent(context, Keeper::class.java))
+		}
+		shape = new
+		wanted = true
+		now.update { it.copy(run = Run.ON, net = online) }
+		true
+	}
+
+	/** Gives the engine the server. False when there is none, or its key could not be read and has to be entered again. */
+	private suspend fun ready(): Boolean {
+		now.update { it.copy(run = Run.STARTING) }
+		val server = server() ?: return false
+		val known = engine.setServer(server.host, server.port, key(), server.dns)
+		now.update { it.copy(key = known) }
+		return known
+	}
+
+	private suspend fun plan(guard: Guard): Plan {
+		val routes = routes()
+		val generation = prefs.getLong(GENERATION, 0)
+		return withContext(Dispatchers.Default) {
+			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid())) { name ->
+				try {
+					packages.getPackageUid(name, 0)
+				} catch (_: PackageManager.NameNotFoundException) {
+					null
+				}
+			}
+		}
+	}
+
+	// What the app asks for.
+
+	/** Looks at the system's settings too: nothing tells of a change while the VPN is off. */
+	override suspend fun state(): Status {
+		if (now.value.guard != guard && !apply()) end(Run.REVOKED)
+		return now.value
+	}
+
+	override fun states(from: Status?): Flow<Status?> = now
+
+	override suspend fun routes() = Routes.read(prefs.getString(ROUTES, null).orEmpty())
+
+	override suspend fun setRoutes(routes: Routes) {
+		prefs.edit { putString(ROUTES, routes.text()).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
+		if (!apply()) end(Run.REVOKED)
+	}
+
+	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)) }
+
+	override val takesDns get() = true
+
+	override suspend fun key() = withContext(Dispatchers.IO) { vault.read().orEmpty() }
+
+	override suspend fun setServer(server: Server) {
+		withContext(Dispatchers.IO) { vault.write(server.key) }
+		val dns = server.dns.ifEmpty { null }
+		prefs.edit { putString(HOST, server.host).putInt(PORT, server.port.toInt()).putString(DNS, dns) }
+		now.update { it.copy(key = true) }
+		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, dns)
+	}
+
+	override suspend fun test(server: Server): Int {
+		val ms = runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns.ifEmpty { null }) }
+		if (ms >= 0) return ms
+		throw BackendException(
+			when (ms) {
+				Engine.UNRESOLVED -> Problem.UNRESOLVED
+				Engine.UNREACHABLE -> Problem.UNREACHABLE
+				Engine.SILENT -> Problem.SILENT
+				else -> Problem.OTHER
+			},
+		)
+	}
+
+	override suspend fun start() {
+		if (now.value.run == Run.ON) return
+		if (consent() != null) throw BackendException(Problem.CONSENT)
+		launch()
+		if (now.first { it.run != Run.STARTING }.run == Run.REVOKED) throw BackendException(Problem.CONSENT)
+	}
+
+	override suspend fun stop() {
+		wanted = false
+		end(Run.OFF)
+		now.update { it.copy(run = Run.OFF) }
+	}
+
+	override suspend fun packages(): List<Installed> = withContext(Dispatchers.Default) {
+		packages.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0)).map { Installed(it.packageName, it.uid, it.sourceDir) }
+	}
+
+	override suspend fun rules() = Rules(prefs.getLong(GENERATION, 0), plan(guard).lines)
+
+	override fun flows(): Flow<String> = callbackFlow {
+		val (mine, other) = ParcelFileDescriptor.createSocketPair()
+		engine.follow(other.detachFd())
+		Thread {
+			FileInputStream(mine.fileDescriptor).bufferedReader().forEachLine { trySendBlocking(it) }
+			mine.close()
+			close()
+		}.start()
+		// ends the reading, and the writing with it
+		awaitClose {
+			try {
+				Os.shutdown(mine.fileDescriptor, OsConstants.SHUT_RDWR)
+			} catch (_: ErrnoException) {
+				// the engine was first
+			}
+		}
+	}.flowOn(Dispatchers.Main.immediate)
+
+	override suspend fun clearFlows() = engine.clear()
+
+	private companion object {
+		val BELOW: NetworkRequest = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+
+		/** Also when this app itself is outside, as it always is. */
+		val OWN: NetworkRequest = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+			.addTransportType(NetworkCapabilities.TRANSPORT_VPN).setIncludeOtherUidNetworks(true).build()
+
+		/** `Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN`, which apps may read. */
+		const val LOCKDOWN = "always_on_vpn_lockdown"
+
+		const val HOST = "host"
+		const val PORT = "port"
+		const val DNS = "dns"
+		const val ROUTES = "routes"
+		const val ON = "on"
+		const val GENERATION = "generation"
+		/** The engine has 32 bits for it. */
+		const val MASK = 0x7fffffffL
+
+		val INSTALLS = IntentFilter().apply {
+			addAction(Intent.ACTION_PACKAGE_ADDED)
+			addAction(Intent.ACTION_PACKAGE_REMOVED)
+			addDataScheme("package")
+		}
+	}
+}

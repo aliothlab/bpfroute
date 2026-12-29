@@ -10,7 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 
-/** The Quick Settings tile. Asks the module once each time the panel is opened. */
+/** The Quick Settings tile. Asks for the state once each time the panel is opened. */
 class Tile : TileService() {
 	private val scope = MainScope()
 	private var showing: Job? = null
@@ -40,7 +40,7 @@ class Tile : TileService() {
 
 	private fun toggle() {
 		val store = app.store
-		if (store.step == null && store.problem == null) return store.switch(!store.running)
+		if (store.step == null && store.problem == null && (store.running || store.consent() == null)) return store.switch(!store.running)
 		startActivityAndCollapse(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
 	}
 }

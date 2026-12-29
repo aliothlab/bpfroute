@@ -4,7 +4,9 @@ package io.github.aliothlab.approuting.ui
 import android.app.LocaleManager
 import android.app.StatusBarManager
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.drawable.Icon
+import android.provider.Settings
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,8 +26,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.Tile
+import io.github.aliothlab.approuting.core.Guard
+import io.github.aliothlab.approuting.core.Mode
+import io.github.aliothlab.approuting.core.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 @Composable
 fun SettingsPage(ui: Ui) {
@@ -38,6 +44,33 @@ fun SettingsPage(ui: Ui) {
 	) { if (it == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) ui.store.tileAdded(true) }
 
 	ListPage(stringResource(R.string.settings_title), ui::back) {
+		val mode = ui.store.mode
+		if (mode != null) {
+			val vpn = mode == Mode.VPN
+			item(key = "mode") {
+				SegmentedListItem(
+					{ ui.overlay = Overlay.Modes }, ListItemDefaults.segmentedShapes(0, if (vpn) 2 else 1), colors = rowColors(),
+					supportingContent = { Text(stringResource(mode.label)) },
+				) { Text(stringResource(R.string.mode_title)) }
+			}
+			if (vpn) item(key = "always on") {
+				SegmentedListItem(
+					{ context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }, ListItemDefaults.segmentedShapes(1, 2), colors = rowColors(),
+					supportingContent = {
+						Text(
+							stringResource(
+								when (ui.store.status?.guard) {
+									Guard.BLOCKING -> R.string.always_on_blocking
+									Guard.ALWAYS_ON -> R.string.always_on_open
+									else -> R.string.always_on_off
+								},
+							),
+						)
+					},
+				) { Text(stringResource(R.string.always_on_vpn)) }
+			}
+			item(key = "mode gap") { Spacer(Modifier.height(12.dp)) }
+		}
 		val count = if (ui.store.tile) 1 else 2
 		item(key = "language") {
 			SegmentedListItem(
@@ -62,20 +95,47 @@ fun SettingsPage(ui: Ui) {
 	}
 }
 
-/** Everything that is built into the app. All of it is under the same license. */
-private val LIBRARIES = listOf("Jetpack Compose", "Kotlin", "kotlinx.coroutines", "Material Symbols")
+/** Something built into the app. [text] is null for the Apache license. */
+private class Library(val name: String, val license: String, val text: String?)
+
+@Composable
+private fun libraries(): List<Library> {
+	val resources = LocalResources.current
+	val all by produceState(emptyList()) {
+		value = withContext(Dispatchers.IO) {
+			val engine = JSONArray(resources.openRawResource(R.raw.engine_licenses).bufferedReader().readText())
+			val others = listOf("Jetpack Compose", "Kotlin", "kotlinx.coroutines", "Material Symbols").map { Library(it, "Apache-2.0", null) }
+			(others + (0..<engine.length()).map(engine::getJSONObject).map { Library(it.getString("name"), it.getString("license"), it.text("text")) })
+				.sortedBy { it.name.lowercase() }
+		}
+	}
+	return all
+}
 
 @Composable
 fun LicensesPage(ui: Ui) {
-	val resources = LocalResources.current
-	val text by produceState(emptyList()) {
-		value = withContext(Dispatchers.IO) { resources.openRawResource(R.raw.apache_2_0).bufferedReader().readText().trim('\n').split("\n\n") }
-	}
+	val libraries = libraries()
 	ListPage(stringResource(R.string.licenses), ui::back) {
-		itemsIndexed(LIBRARIES) { i, name ->
-			SegmentedListItem(ListItemDefaults.segmentedShapes(i, LIBRARIES.size), colors = rowColors(), supportingContent = { Text("Apache License 2.0") }) { Text(name) }
+		itemsIndexed(libraries, { _, it -> it.name }) { i, it ->
+			SegmentedListItem(
+				{ ui.open(Page.License(it.name)) }, ListItemDefaults.segmentedShapes(i, libraries.size), colors = rowColors(),
+				supportingContent = { Text(it.license) },
+			) { Text(it.name) }
 		}
-		item { Spacer(Modifier.height(16.dp)) }
+	}
+}
+
+@Composable
+fun LicensePage(ui: Ui, name: String) {
+	val resources = LocalResources.current
+	val library = libraries().find { it.name == name }
+	val text by produceState(emptyList(), library) {
+		if (library == null) return@produceState
+		value = withContext(Dispatchers.IO) {
+			(library.text ?: resources.openRawResource(R.raw.apache_2_0).bufferedReader().readText()).trim('\n').split(BLANK)
+		}
+	}
+	ListPage(name, ui::back) {
 		itemsIndexed(text) { _, paragraph ->
 			Text(
 				paragraph.trimIndent().lineSequence().joinToString(" ") { it.trim() }, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -84,3 +144,5 @@ fun LicensesPage(ui: Ui) {
 		}
 	}
 }
+
+private val BLANK = Regex("\\n\\s*\\n")

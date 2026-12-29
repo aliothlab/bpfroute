@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.aliothlab.approuting.core
+
+import android.content.Intent
+import kotlinx.coroutines.flow.Flow
+
+enum class Mode { VPN, BPF }
+
+/** What does the routing: the module, or this app as a VPN. Whatever fails throws a [BackendException]. */
+interface Backend {
+	suspend fun state(): Status
+
+	/** Goes on from what is known. */
+	fun states(from: Status? = null): Flow<Status?>
+
+	suspend fun routes(): Routes
+
+	suspend fun setRoutes(routes: Routes)
+
+	suspend fun server(): Configured?
+
+	/** Whether a DNS server for the server can be chosen. Known after [server]. */
+	val takesDns: Boolean
+
+	/** The server's key, or nothing when there is none. */
+	suspend fun key(): String
+
+	suspend fun setServer(server: Server)
+
+	/** Takes over what was configured without this app. */
+	suspend fun adopt() {}
+
+	/** Milliseconds for one real request through [server]. */
+	suspend fun test(server: Server): Int
+
+	/** What the user has to answer before [start], or null. Asking for it ends the VPN of another app. */
+	fun consent(): Intent? = null
+
+	suspend fun start()
+
+	suspend fun stop()
+
+	/** Also what the system does not show to this app. */
+	suspend fun packages(): List<Installed>
+
+	suspend fun rules(): Rules
+
+	/** The lines that [Flows] reads. */
+	fun flows(): Flow<String>
+
+	suspend fun clearFlows()
+}

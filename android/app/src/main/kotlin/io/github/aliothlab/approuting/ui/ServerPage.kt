@@ -2,6 +2,7 @@
 package io.github.aliothlab.approuting.ui
 
 import android.content.ClipboardManager
+import android.net.InetAddresses
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
@@ -62,8 +63,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
+import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Import
-import io.github.aliothlab.approuting.core.ModuleException
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Step
@@ -111,7 +112,10 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val host = rememberTextFieldState()
 	val port = rememberTextFieldState()
 	val key = remember { TextFieldState() }
-	val typed = Server("${host.text}", "${port.text}", "${key.text}")
+	val dns = rememberTextFieldState()
+	val typed = Server("${host.text}", "${port.text}", "${key.text}", "${dns.text}")
+	val asks = typed.domain && store.takesDns
+	val count = if (asks) 4 else 3
 	var saved by remember { mutableStateOf<Server?>(null) }
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
@@ -127,6 +131,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		host.setTextAndPlaceCursorAtEnd(server.host)
 		port.setTextAndPlaceCursorAtEnd(server.port)
 		key.setTextAndPlaceCursorAtEnd(server.key)
+		dns.setTextAndPlaceCursorAtEnd(server.dns)
 	}
 
 	fun save(server: Server) {
@@ -136,13 +141,17 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			error = R.string.server_err_password
 			return ui.reject()
 		}
+		if (server.domain && server.dns.isNotBlank() && !InetAddresses.isNumericAddress(server.dns.trim())) {
+			error = R.string.server_err_dns
+			return ui.reject()
+		}
 		saving = true
 		scope.launch {
-			// Without a network there is nothing to test yet. The module knows of one only while it runs.
+			// Without a network there is nothing to test yet. That is only known while it runs.
 			val offline = store.running && store.status?.net == false
 			if (!offline && refused != server) {
 				store.test(server).exceptionOrNull()?.let {
-					error = (it as ModuleException).problem.reason
+					error = (it as BackendException).problem.reason
 					refused = server
 					saving = false
 					return@launch ui.reject()
@@ -170,17 +179,17 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	LaunchedEffect(ping, saved, testable) {
 		val now = saved?.takeIf { testable && it.complete } ?: return@LaunchedEffect
 		latency = Test.Running
-		latency = store.test(now).fold(Test::Done) { Test.Failed((it as ModuleException).problem.reason) }
+		latency = store.test(now).fold(Test::Done) { Test.Failed((it as BackendException).problem.reason) }
 	}
 	LaunchedEffect(typed) { if (typed != refused) error = null }
 
 	ListPage(stringResource(if (adding) R.string.setup_server_title else R.string.server_title), ui::back, action = { TopAction(stringResource(R.string.server_import), import) }) {
 		if (testable) item(key = "latency") { Latency(latency) { ping++ } }
 		item(key = "host") {
-			Field(host, R.string.server_address, 0, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
+			Field(host, R.string.server_address, 0, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
 		}
 		item(key = "port") {
-			Field(port, R.string.server_port, 1, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), DIGITS)
+			Field(port, R.string.server_port, 1, count, KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), DIGITS)
 		}
 		item(key = "key") {
 			SecureTextField(
@@ -196,8 +205,11 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 					}
 				},
 				textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
-				shape = ListItemDefaults.segmentedShapes(2, 3).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
+				shape = ListItemDefaults.segmentedShapes(2, count).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 			)
+		}
+		if (asks) item(key = "dns") {
+			Field(dns, R.string.server_dns, 3, count, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done))
 		}
 		if (typed.domain) item(key = "domain") { Note(R.string.server_domain_note, MaterialTheme.colorScheme.onSurfaceVariant) }
 		error?.let { item(key = "error") { Note(it, MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
@@ -217,9 +229,9 @@ private val Problem.reason
 	}
 
 @Composable
-private fun Field(state: TextFieldState, label: Int, index: Int, keyboard: KeyboardOptions, filter: InputTransformation? = null) = TextField(
+private fun Field(state: TextFieldState, label: Int, index: Int, count: Int, keyboard: KeyboardOptions, filter: InputTransformation? = null) = TextField(
 	state, Modifier.fillMaxWidth().heightIn(min = 72.dp), label = { Text(stringResource(label)) }, inputTransformation = filter,
-	keyboardOptions = keyboard, lineLimits = TextFieldLineLimits.SingleLine, shape = ListItemDefaults.segmentedShapes(index, 3).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
+	keyboardOptions = keyboard, lineLimits = TextFieldLineLimits.SingleLine, shape = ListItemDefaults.segmentedShapes(index, count).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 )
 
 @Composable

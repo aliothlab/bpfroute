@@ -14,8 +14,9 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import io.github.aliothlab.approuting.core.App as Row
 import io.github.aliothlab.approuting.core.Installed
+import io.github.aliothlab.approuting.core.Mode
+import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Role
-import io.github.aliothlab.approuting.core.Shell
 import io.github.aliothlab.approuting.data.Catalog
 import java.io.File
 
@@ -30,7 +31,9 @@ class TestApp : App() {
 		module.packages = apps.filter { !it.clone }.flatMap { a -> a.members.map { Installed(it.packageName, a.uid, null) } }
 	}
 
-	override fun shell(): Shell = module
+	val tunnel = FakeVpn()
+
+	public override fun backends() = mapOf(Mode.VPN to tunnel, Mode.BPF to Module(module, File(noBackupFilesDir, "server.key")))
 
 	public override fun catalog() = object : Catalog {
 		override fun changed() = false

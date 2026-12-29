@@ -5,6 +5,7 @@
 	<string name="status_on">已开启</string>
 	<string name="status_off">已关闭</string>
 	<string name="status_connecting">正在连接…</string>
+	<string name="status_switching">正在切换…</string>
 	<string name="setup_mode_title">选择运行模式</string>
 	<string name="setup_server_title">添加服务器</string>
 	<string name="setup_ready_title">准备就绪</string>
@@ -23,8 +24,13 @@
 	<string name="err_switch_title">切换未完成</string>
 	<string name="err_switch_body">代理流量已中断</string>
 	<string name="err_switch_action">继续</string>
+	<string name="err_vpn_title">VPN 已断开</string>
+	<string name="err_vpn_action">重新连接</string>
+	<string name="err_always_on">其他应用已设为始终开启的 VPN</string>
+	<string name="private_dns_body">已设置专用 DNS，所有 DNS 查询均使用默认出站</string>
 	<string name="try_again">重试</string>
 	<string name="route_reject_summary">拒绝所有连接，包括局域网</string>
+	<string name="route_reject_summary_vpn">不包括局域网</string>
 	<string name="route_lan_summary">仅支持 IP 地址和 .local 域名</string>
 	<string name="for_app">用于“%1$s”</string>
 	<string name="by_app">由“%1$s”建立</string>
@@ -58,6 +64,7 @@
 	<string name="critical_call">通话、短信和 WLAN 通话可能无法使用。</string>
 	<string name="critical_portal">可能无法登录公共 WLAN。</string>
 	<string name="off_rules_body">“拒绝”仅在开启时生效</string>
+	<string name="off_blocked_body">系统已屏蔽未使用 VPN 的连接，所有应用均无法联网</string>
 	<string name="trouble_title">代理连接失败</string>
 	<plurals name="trouble_count">
 		<item quantity="other">最近 %1$d 个连接无响应</item>
@@ -86,6 +93,7 @@
 	<string name="activity_recent">最近</string>
 	<string name="process_unknown">未知进程</string>
 	<string name="activity_none">暂无连接</string>
+	<string name="activity_direct_hidden">直连应用不经过 VPN，不在此显示</string>
 	<string name="just_now">刚刚</string>
 	<string name="minutes_ago">%1$d 分钟前</string>
 	<string name="hours_ago">%1$d 小时前</string>
@@ -104,6 +112,9 @@
 	<string name="server_err_resolve">无法解析服务器域名</string>
 	<string name="server_title">服务器</string>
 	<string name="settings_title">设置</string>
+	<string name="mode_title">运行模式</string>
+	<string name="mode_vpn">VPN</string>
+	<string name="mode_vpn_summary">使用系统 VPN 服务，无需 root 权限</string>
 	<string name="mode_bpf">BPF</string>
 	<string name="mode_bpf_summary">在内核中分流，需要 root 权限</string>
 	<string name="mode_checking">正在检查…</string>
@@ -112,6 +123,11 @@
 	<string name="mode_err_old_module">bpfroute 模块版本过低，请更新模块</string>
 	<string name="mode_err_old_app">“分流”版本过低，请更新应用</string>
 	<string name="mode_err_kernel">内核不支持 BPF 模式</string>
+	<string name="mode_err_always_on">请先在系统设置中关闭“始终开启的 VPN”</string>
+	<string name="always_on_vpn">始终开启的 VPN</string>
+	<string name="always_on_off">未开启</string>
+	<string name="always_on_open">已开启，但未屏蔽未使用 VPN 的连接</string>
+	<string name="always_on_blocking">已开启，并屏蔽未使用 VPN 的连接</string>
 	<string name="search_apps">搜索应用</string>
 	<string name="sort_route">按出站</string>
 	<string name="clear">清除</string>
@@ -145,6 +161,7 @@
 	<string name="server_address">服务器地址</string>
 	<string name="server_port">端口</string>
 	<string name="server_password">密码</string>
+	<string name="server_dns">DNS 服务器（可选）</string>
 	<string name="show_password">显示密码</string>
 	<string name="hide_password">隐藏密码</string>
 	<string name="server_latency">延迟 %1$s ms</string>
@@ -152,6 +169,7 @@
 	<string name="server_err_connect">无法连接服务器。请检查地址和端口。</string>
 	<string name="server_err_reply">服务器无响应。请检查密码和设备时间。</string>
 	<string name="server_err_password">密码无效。应为 Base64 编码的 32 字节密钥。</string>
+	<string name="server_err_dns">DNS 服务器应为 IPv4 或 IPv6 地址</string>
 	<string name="import_none">剪贴板中没有 ss:// 链接</string>
 	<string name="import_method">仅支持 2022-blake3-aes-256-gcm</string>
 	<string name="import_plugin">不支持 SIP003 插件</string>
@@ -175,6 +193,7 @@
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
 	<string name="uid_removed">已卸载的应用（UID %1$d）</string>
+	<string name="uid_none">未知应用</string>
 	<string name="err_start_title">启动失败</string>
 	<string name="err_config_title">配置文件有误</string>
 	<string name="err_config_body">请修改 /data/adb/bpfroute/bpfroute.conf，然后重试</string>

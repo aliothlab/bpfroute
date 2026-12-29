@@ -39,6 +39,7 @@ sealed interface Page : Serializable {
 	data class ServerForm(val paste: Boolean = false) : Page
 	data object Settings : Page
 	data object Licenses : Page
+	data class License(val library: String) : Page
 }
 
 /**
