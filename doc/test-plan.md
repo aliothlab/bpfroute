@@ -8,7 +8,7 @@
 - RFC、手册页、内核的 `Documentation/`。
 - R、W 开头的是 [需求](requirements.md)。凡是“应当走哪个出站”“应当拒绝”的预期只来自需求。
 
-运行的方法见 README 的“测试”一节。
+运行的方法见[开发和测试](testing.md#测试)。
 
 ## 时限
 
