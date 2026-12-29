@@ -66,12 +66,20 @@
 
 ## 数据优先于代码
 
-同样的 `if`、`else if` 超过三个，或者同一串名字要写第二遍，就改成一张表。枚举、名字、说明要对应的，用一个 X 宏生成，像内核的 `include/net/dropreason-core.h`：
+同样的 `if`、`else if` 超过三个，或者同一串名字要写第二遍，就改成一张表。枚举、名字、说明要对应的，写成一个只有列表的文件，用到的地方先定义每一行变成什么，再包含它，像内核的 `include/linux/cgroup_subsys.h`：
 
 ```c
-#define REFUSALS(X)                                             \
-	X(TRUNCATED, LOG_INFO, "truncated header")              \
-	X(NOT_AUTHENTIC, LOG_INFO, "authentication failed")
+/* src/ss/refusal_list.h */
+REFUSAL(TRUNCATED, LOG_INFO, "truncated header")
+REFUSAL(NOT_AUTHENTIC, LOG_INFO, "authentication failed")
+
+/* src/ss/refusal.h */
+enum refusal_reason {
+	REFUSAL_NONE,
+#define REFUSAL(name, ...) REFUSAL_##name,
+#include "refusal_list.h"
+	REFUSAL_MAX
+};
 ```
 
 表的每一行是一个事实。需要一点计算才能得到的，写成函数，不塞进表里。

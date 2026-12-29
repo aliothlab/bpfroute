@@ -5,7 +5,7 @@ Every case of the plan is in a test and every case of a test is in the plan.
 With the source of the kernel at hand, every function the plan rests on is
 where the plan says.
 
-doc/stat.md explains every counter of src/bpf/stats.h, in the same order.
+doc/stat.md explains every counter of src/bpf/stats_list.h, in the same order.
 
 doc/monitor.md has the fields that the tests hold every event against.
 
@@ -48,9 +48,9 @@ if len(sys.argv) > 1:
             wrong.append(f"{name}: has no {function}()")
 wrong += [f"doc/monitor.md: {kind}: {sorted(events.documented().get(kind, set()) ^ set(fields))}" for kind, fields in events.FIELDS.items()
           if events.documented().get(kind) != set(fields)]
-counters = re.findall(r'\bX\(\w+, "(\w+)",', (root / "src/bpf/stats.h").read_text())
+counters = re.findall(r'_STAT\(\w+,\s*"(\w+)",', (root / "src/bpf/stats_list.h").read_text())
 explained = re.findall(r"^\| `(\w+)` \|", (root / "doc/stat.md").read_text(), re.M)
-wrong += [f"doc/stat.md: {a} where src/bpf/stats.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
+wrong += [f"doc/stat.md: {a} where src/bpf/stats_list.h has {b}" for a, b in itertools.zip_longest(explained, counters) if a != b]
 
 
 def ticked(text):
@@ -82,7 +82,7 @@ def layering():
             elif of in ("bpf", "lib"):
                 fine = to.parent.name == of
             elif to.parent.name == "bpf":
-                fine = to.name in ("abi.h", "config.h", "event.h", "stats.h")
+                fine = to.name in ("abi.h", "config.h", "event.h", "stats.h", "stats_list.h")
             else:
                 used.add((module, other))
                 fine = module == other or layer.get(other, 9) < layer.get(module, 0) or (module, other) in allowed | named
@@ -143,7 +143,7 @@ for path in sources:
         said.append((level or LEVELS.get(call[1]), re.compile(own + pattern(f'"{before}"') + pattern(literal.removeprefix("pr_fmt("))),
                      f"{path.name}: {literal}"))
     # the tables of reasons
-    for level, reason in re.findall(r'\bX\(\w+,(?: LOG_(\w+),)?[\s\\]*"([^"]*)"\)', text):
+    for level, reason in re.findall(r'^(?:REFUSAL|DNS_ERROR)\(\w+,(?:\s*LOG_(\w+),)?\s*"([^"]*)"\)', text, re.M):
         said.append((level.lower() or None, re.compile(re.escape(reason) + r"(?: by \d+ s)?"), f"{path.name}: {reason}"))
 shown = re.findall(r"^\| `(\w+)` \| `([^`]+)` \|", (root / "doc/log.md").read_text(), re.M)
 found = [[s for s in said if s[0] in (None, level) and s[1].fullmatch(line)] for level, line in shown]

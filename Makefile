@@ -28,7 +28,7 @@ LIB_HEADERS = $(wildcard src/lib/*.h)
 
 SOURCES = $(wildcard src/*.c) $(LIB_SOURCES)
 HEADERS = $(filter-out %.skel.h,$(wildcard src/*.h)) $(LIB_HEADERS) \
-	  $(addprefix src/bpf/,abi.h config.h event.h origin.h stats.h)
+	  $(addprefix src/bpf/,abi.h config.h event.h origin.h stats.h stats_list.h)
 BPF_CFLAGS = -O2 -g -Wall -Wextra -target bpf -ffile-prefix-map=$(CURDIR)=.
 BPF = data socket host lan proxy older unix unit query
 

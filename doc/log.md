@@ -71,7 +71,7 @@ global {
 | `src/lib/log.c` | 怎样写出去：级别、前缀、换掉控制字符、限速。不知道任何一件具体的事。守护进程和 `shadowsocks` 用同一份 |
 | 各处的 `pr_info()` 等 | 只发生在一个地方的事，格式就写在那里，编译器检查参数，`grep` 找得到出处 |
 | 对象的宏：`server_log()`、`client_log()`、`outbound_log()`、`iface_log()` | 对象怎样称呼。和内核的 `netdev_info()` 一样，每种对象只写一次 |
-| 原因的表：`src/ss/refusal.h` 的 `REFUSALS(X)`、`src/ss/dns.h` 的 `DNS_ERRORS(X)` | 一个原因的名字、级别、文字。协议代码只返回名字，不写日志 |
+| 原因的表：`src/ss/refusal_list.h`、`src/ss/dns_error_list.h` | 一个原因的名字、级别、文字。协议代码只返回名字，不写日志 |
 | `child_status_str()` | 一个子进程是怎样结束的：监测、服务端、客户端、TCP 查询的进程都用它 |
 
 写出去之前，小于空格的字节和 DEL 换成 `?`，所以来自外面的名字不能另起一行，也不能控制终端。DNS 名字里其余不能直接显示的字节照 RFC 1035 5.1 写成 `\DDD`。

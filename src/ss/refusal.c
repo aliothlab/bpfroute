@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <inttypes.h>
 #include <stdio.h>
+#include <syslog.h>
 #include "refusal.h"
 
 static const struct {
 	int level;
 	const char *text;
 } refusals[REFUSAL_MAX] = {
-#define X(name, level, text) [REFUSAL_##name] = { level, text },
-	REFUSALS(X)
-#undef X
+#define REFUSAL(name, severity, words) \
+	[REFUSAL_##name] = { .level = severity, .text = words },
+#include "refusal_list.h"
 };
 
 int refusal_level(struct refusal why)

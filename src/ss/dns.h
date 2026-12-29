@@ -24,18 +24,9 @@ struct resolvers {
 };
 
 /* Why there is no address. */
-#define DNS_ERRORS(X)                             \
-	X(NO_ANSWER, "no answer")                 \
-	X(NO_NAME, "no such name")                \
-	X(NO_ADDRESS, "no address record")        \
-	X(RESOLVER, "resolver reported an error") \
-	X(NOT_USABLE, "no usable address")        \
-	X(UNREACHABLE, "no resolver reachable")
-
 enum dns_error {
-#define X(name, text) DNS_ERROR_##name,
-	DNS_ERRORS(X)
-#undef X
+#define DNS_ERROR(name, ...) DNS_ERROR_##name,
+#include "dns_error_list.h"
 };
 
 const char *dns_error_str(enum dns_error err);

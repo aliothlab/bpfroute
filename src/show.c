@@ -44,9 +44,11 @@ void show_flush(void)
 static const struct {
 	const char *name, *what;
 } stats[STAT_MAX] = {
-#define X(id, name, what) [STAT_##id] = { name, what },
-	KERNEL_STATS(X) RELAY_STATS(X)
-#undef X
+#define KERNEL_STAT(id, label, text) \
+	[STAT_##id] = { .name = label, .what = text },
+#define RELAY_STAT(id, label, text) \
+	[STAT_##id] = { .name = label, .what = text },
+#include "bpf/stats_list.h"
 };
 
 void show_stat(void)

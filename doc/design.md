@@ -121,7 +121,8 @@ src/bpf/
   address.h    地址的运算，不碰表
   entry.h      读写内核里的程序写的哈希表
   publish.h    读守护进程写的哈希表
-  stats.h      失败计数的表：名字和说明，每一种见 stat.md
+  stats.h      失败计数的编号
+  stats_list.h 失败计数的表：名字和说明，每一种见 stat.md
   count.h      给它们加一
   policy.h     条件、规则、出站
   packet.h     把一个包拆开

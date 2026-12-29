@@ -356,9 +356,9 @@ static void again(struct timer *t)
 const char *dns_error_str(enum dns_error err)
 {
 	static const char *const text[] = {
-#define X(name, text) [DNS_ERROR_##name] = text,
-		DNS_ERRORS(X)
-#undef X
+#define DNS_ERROR(error_name, description) \
+	[DNS_ERROR_##error_name] = description,
+#include "dns_error_list.h"
 	};
 
 	return text[err];
