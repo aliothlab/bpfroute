@@ -30,7 +30,7 @@ class FakeVpn : Backend {
 	var routes = Routes()
 	var server: Server? = null
 	var remoteDns = REMOTE_DNS
-	/** Why the server cannot be resolved. */
+	/** Why the server cannot be resolved, or reached. */
 	var reason: Reason? = null
 	var question: Intent? = null
 	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
@@ -61,7 +61,7 @@ class FakeVpn : Backend {
 
 	override suspend fun test(server: Server): Int {
 		asked += listOfNotNull("test", server.dns?.address, server.dns?.bootstrap).joinToString(" ")
-		reason?.let { throw BackendException(Problem.UNRESOLVED, it) }
+		reason?.let { throw BackendException(if (it == Reason.LOCAL) Problem.UNREACHABLE else Problem.UNRESOLVED, it) }
 		return 42
 	}
 

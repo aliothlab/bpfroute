@@ -31,6 +31,8 @@ pub enum Health {
 	Ok,
 	Unresolved(Reason),
 	Unreachable,
+	/// The same, in the local network, which the user may have to open to this app.
+	Local,
 	Silent,
 }
 
@@ -39,15 +41,16 @@ impl Health {
 		match self {
 			Health::Ok => "ok",
 			Health::Unresolved(_) => "unresolved",
-			Health::Unreachable => "unreachable",
+			Health::Unreachable | Health::Local => "unreachable",
 			Health::Silent => "silent",
 		}
 	}
 
-	/// Which step of finding the server has failed.
+	/// Which step of finding the server has failed, or `local`.
 	pub fn reason(self) -> Option<String> {
 		match self {
 			Health::Unresolved(reason) => Some(reason.to_string()),
+			Health::Local => Some("local".into()),
 			_ => None,
 		}
 	}
@@ -293,7 +296,7 @@ impl Journal {
 	/// The server can be reached again, which does not say that it answers.
 	pub fn reached(&self) {
 		let mut i = self.lock();
-		if matches!(i.health, Some(Health::Unreachable | Health::Unresolved(_))) {
+		if matches!(i.health, Some(Health::Unreachable | Health::Local | Health::Unresolved(_))) {
 			i.health = None;
 			drop(i);
 			self.told();

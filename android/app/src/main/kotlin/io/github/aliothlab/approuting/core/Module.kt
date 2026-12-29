@@ -39,7 +39,7 @@ data class Status(
 	val net: Boolean = true,
 	/** Null until something has used the server. */
 	val server: Health? = null,
-	/** Why it is [Health.UNRESOLVED]. */
+	/** Why it is [Health.UNRESOLVED], or [Reason.LOCAL] when it is [Health.UNREACHABLE]. */
 	val reason: Reason? = null,
 	/** False when the app's data, and the server's key with it, were cleared. */
 	val key: Boolean = true,

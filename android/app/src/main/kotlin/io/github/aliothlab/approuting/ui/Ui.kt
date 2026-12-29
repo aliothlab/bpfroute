@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.aliothlab.approuting.ui
 
+import android.Manifest
 import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
@@ -113,10 +114,17 @@ class Ui(
 
 	/** Asks for the list of apps where the user decides who may see it. Once refused, only the system's settings can change it. */
 	suspend fun list(settings: Boolean = false) {
-		if (!store.blind) return
+		if (store.blind && request(AppList.PERMISSION, settings)) store.loadApps()
+	}
+
+	/** Asks for the way to a server in the local network. */
+	suspend fun local() = request(Manifest.permission.ACCESS_LOCAL_NETWORK, settings = true)
+
+	private suspend fun request(permission: String, settings: Boolean): Boolean {
 		val began = SystemClock.uptimeMillis()
-		if (request(AppList.PERMISSION)) return store.loadApps()
+		if (request(permission)) return true
 		if (settings && SystemClock.uptimeMillis() - began < READING) view.context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", view.context.packageName, null)))
+		return false
 	}
 
 	fun turn(on: Boolean) = scope.launch { if (!on || allowed()) store.switch(on) }.let {}

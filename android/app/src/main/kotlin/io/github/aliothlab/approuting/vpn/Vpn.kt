@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.aliothlab.approuting.vpn
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -141,7 +143,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	private fun refresh() {
 		val state = JSONObject(engine.state())
-		now.update { it.copy(server = word<Health>(state.text("server")), reason = Reason.of(state.text("reason")), troubles = troubles(state.getJSONArray("troubles"))) }
+		now.update { it.copy(server = word<Health>(state.text("server")), reason = reason(state), troubles = troubles(state.getJSONArray("troubles"))) }
+	}
+
+	/** That the server is in the local network is only a reason as long as this app may not go there. */
+	private fun reason(o: JSONObject) = Reason.of(o.text("reason")).takeIf {
+		it != Reason.LOCAL || context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 	}
 
 	// What the service tells.
@@ -240,8 +247,13 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	// What the app asks for.
 
-	/** Looks at the system's settings too: nothing tells of a change while the VPN is off. */
+	/** Looks at the system's settings too: nothing tells of a change while the VPN is off, nor of a permission. */
 	override suspend fun state(): Status {
+		if (now.value.reason == Reason.LOCAL) {
+			refresh()
+			// it may be reached now
+			if (now.value.reason != Reason.LOCAL) engine.moved()
+		}
 		if (now.value.guard != guard && !apply()) end(Run.REVOKED)
 		return now.value
 	}
@@ -275,7 +287,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun test(server: Server): Int {
 		val line = parse(runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns?.address, server.dns?.bootstrap) })
-		return line?.int("ms") ?: throw failure(line)
+		return line?.int("ms") ?: throw failure(line).let { if (it.reason == Reason.LOCAL) BackendException(it.problem, reason(line!!)) else it }
 	}
 
 	override suspend fun start() {

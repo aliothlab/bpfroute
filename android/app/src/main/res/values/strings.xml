@@ -184,7 +184,7 @@
 	<string name="no_match">No apps match “%1$s”</string>
 	<string name="list_denied">Can’t read the app list</string>
 	<string name="list_denied_body">Permission to get the list of installed apps isn’t granted. Apps not shown here can’t be given an outbound.</string>
-	<string name="list_allow">Grant permission</string>
+	<string name="grant">Grant permission</string>
 	<string name="no_apps">No apps</string>
 	<string name="role_phone">Handles calls and messages</string>
 	<string name="role_network">Manages mobile networks and Wi‑Fi calling</string>
@@ -204,6 +204,7 @@
 	<string name="server_latency">Latency %1$s ms</string>
 	<string name="server_testing">Testing…</string>
 	<string name="server_err_connect">Can’t connect to the server. Check the address and port.</string>
+	<string name="server_err_local">The server is on the local network. Connecting to it requires the Nearby devices permission.</string>
 	<string name="server_err_reply">The server didn’t respond. Check the password and your device’s time.</string>
 	<string name="server_err_password">Invalid password. It must be a 32-byte key in Base64.</string>
 	<string name="server_err_dns">Invalid DNS server. Examples: 192.0.2.1, tls://dns.example, https://dns.example/dns-query</string>

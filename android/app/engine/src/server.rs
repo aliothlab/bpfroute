@@ -2,6 +2,7 @@
 //! The Shadowsocks 2022 server: how it is reached, and whether it answers.
 
 use crate::journal::Health;
+use crate::policy::in_lan;
 use crate::stream::Stream;
 use resolver::lookup::ROOTS;
 use resolver::{Via, look_up};
@@ -120,7 +121,7 @@ impl Server {
 		}
 		// the name may stand for another address by now
 		*self.known.lock().unwrap() = None;
-		Err(Health::Unreachable)
+		Err(if all.iter().any(|a| in_lan(a.ip())) { Health::Local } else { Health::Unreachable })
 	}
 
 	/// Nothing is sent to `target` before something is written.

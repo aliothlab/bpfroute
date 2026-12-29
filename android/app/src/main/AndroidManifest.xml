@@ -9,6 +9,8 @@
 	<!-- For the VPN mode. The first one is there on phones sold in China only. -->
 	<uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
 	<uses-permission android:name="android.permission.INTERNET" />
+	<!-- Asked for only when the server is there. -->
+	<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />

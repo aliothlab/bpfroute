@@ -72,6 +72,7 @@ import io.github.aliothlab.approuting.core.Failure
 import io.github.aliothlab.approuting.core.Import
 import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Problem
+import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Step
@@ -161,7 +162,9 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			// Without a network there is nothing to test yet. That is only known while it runs.
 			val offline = store.running && store.status?.net == false
 			if (!offline && refused != server) {
-				store.test(server).exceptionOrNull()?.let {
+				var result = store.test(server)
+				if ((result.exceptionOrNull() as? BackendException)?.reason == Reason.LOCAL && ui.local()) result = store.test(server)
+				result.exceptionOrNull()?.let {
 					error = (it as BackendException).failure(server.dns)
 					refused = server
 					saving = false
@@ -242,7 +245,7 @@ private fun Store.wrong(server: Server) = when {
 
 private fun BackendException.failure(dns: Resolver?) = when (problem) {
 	Problem.UNRESOLVED -> Failure.of(reason, dns)
-	Problem.UNREACHABLE -> Failure(R.string.server_err_connect)
+	Problem.UNREACHABLE -> Failure(if (reason == Reason.LOCAL) R.string.server_err_local else R.string.server_err_connect)
 	Problem.SILENT -> Failure(R.string.server_err_reply)
 	else -> Failure(problem.text ?: R.string.server_err_connect)
 }

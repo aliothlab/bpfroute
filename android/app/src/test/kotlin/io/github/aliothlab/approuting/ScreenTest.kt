@@ -2,6 +2,7 @@
 package io.github.aliothlab.approuting
 
 import android.app.LocaleManager
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -1397,6 +1398,41 @@ class ScreenTest {
 		text("系统无法确定连接属于哪个应用，因此拒绝").assertIsDisplayed()
 	}
 
+	/** Answers what the app has asked the system for. */
+	private fun answer(permission: String, yes: Boolean) = screen.activityRule.scenario.onActivity {
+		val asked = shadowOf(it).lastRequestedPermission
+		assertEquals(listOf(permission), asked.requestedPermissions.toList())
+		if (yes) shadowOf(app).grantPermissions(permission)
+		ReflectionHelpers.setField(Activity::class.java, it, "mHasCurrentPermissionsRequest", false)
+		it.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(if (yes) 0 else -1), 0)
+	}.also { screen.waitForIdle() }
+
+	@Test
+	fun `a VPN asks for the way to a server in the local network`() {
+		app.tunnel.reason = Reason.LOCAL
+		vpn()
+		app.tunnel.status.value = app.tunnel.status.value.copy(server = Health.UNREACHABLE, reason = Reason.LOCAL)
+		text("服务器在局域网内，需要“附近的设备”权限才能连接").assertIsDisplayed()
+		screen.shoot("server-local")
+		tap("授权")
+		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, false)
+		// The same when a server is entered.
+		tap("服务器")
+		screen.onNode(hasSetTextAction() and hasText("服务器地址")).performTextReplacement("192.168.1.2")
+		tap("保存")
+		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, false)
+		text("服务器在局域网内，需要“附近的设备”权限才能连接").assertIsDisplayed()
+		text("仍然保存").assertIsDisplayed()
+		screen.shoot("server-local-form")
+		screen.onNode(hasSetTextAction() and hasText("服务器地址")).performTextReplacement("192.168.1.3")
+		app.tunnel.asked.clear()
+		tap("保存")
+		app.tunnel.reason = null
+		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, true)
+		assertEquals(listOf("test", "test"), app.tunnel.asked)
+		assertEquals("192.168.1.3", app.tunnel.server!!.host)
+	}
+
 	/** A phone whose system asks who may see the list of apps. */
 	@Suppress("DEPRECATION")
 	private fun hyperos() = shadowOf(app.packageManager).addPermissionInfo(PermissionInfo().apply {
@@ -1408,13 +1444,7 @@ class ScreenTest {
 	@Test
 	fun `a VPN needs the list of apps, where the user decides who may see it`() {
 		hyperos()
-		fun answer(yes: Boolean) = screen.activityRule.scenario.onActivity {
-			val asked = shadowOf(it).lastRequestedPermission
-			assertEquals(listOf(AppList.PERMISSION), asked.requestedPermissions.toList())
-			if (yes) shadowOf(app).grantPermissions(AppList.PERMISSION)
-			ReflectionHelpers.setField(Activity::class.java, it, "mHasCurrentPermissionsRequest", false)
-			it.onRequestPermissionsResult(asked.requestCode, asked.requestedPermissions, intArrayOf(if (yes) 0 else -1), 0)
-		}.also { screen.waitForIdle() }
+		fun answer(yes: Boolean) = answer(AppList.PERMISSION, yes)
 		// Choosing the mode asks for it.
 		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
 		tap("VPN")

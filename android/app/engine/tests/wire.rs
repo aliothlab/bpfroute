@@ -39,6 +39,8 @@ const SOURCE: u16 = 7003;
 const SINK: u16 = 7004;
 const SILENT: u16 = 7005;
 const CLOSED: u16 = 7009;
+/// In the local network, though there is none here.
+const LAN: &str = "192.168.77.1";
 
 /// The uids of the apps, by the thousands of the port.
 const PROXIED: u16 = 20;
@@ -757,8 +759,12 @@ fn only_what_changes_is_cut(t: &Test) {
 fn a_server_that_is_not_there(t: &Test) {
 	t.server(CLOSED, KEY);
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-	assert_eq!(t.state()["server"], "unreachable");
+	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &Value::Null));
 	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"this one does not need it");
+	// one in the local network, where the system may not let this app go
+	t.engine.set_server(Server::new(LAN, CLOSED, KEY, Via::default()));
+	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &"local".into()));
 	let s = Server::new("no-such-name.invalid", SERVER, KEY, Via::default());
 	t.engine.set_server(s);
 	assert!(tcp(PROXIED, at(V4, ECHO)).is_err());
@@ -936,7 +942,7 @@ fn main() {
 		l.rlim_cur = l.rlim_max;
 		check(libc::setrlimit(libc::RLIMIT_NOFILE, &l));
 	}
-	configure("lo", &[("127.0.0.1", 8), ("203.0.113.1", 24), ("1.1.1.1", 32)], &[V6], false);
+	configure("lo", &[("127.0.0.1", 8), ("203.0.113.1", 24), ("1.1.1.1", 32), (LAN, 32)], &[V6], false);
 	_ = engine::dns::NETWORK.set("203.0.113.9:53".parse().unwrap());
 	let places = places();
 	let mute = TcpListener::bind(("127.0.0.1", MUTE)).unwrap();

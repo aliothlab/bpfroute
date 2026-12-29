@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
@@ -29,6 +30,23 @@ impl Route {
 			_ => return None,
 		})
 	}
+}
+
+/// To all or to one of those on the same link, and never further.
+fn on_link(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(a) => a.is_multicast() || a.is_link_local() || a.is_broadcast(),
+		IpAddr::V6(a) => a.is_multicast() || a.is_unicast_link_local(),
+	}
+}
+
+/// In the network that the phone is in: RFC 1918 and RFC 4193 besides [`on_link`].
+pub fn in_lan(ip: IpAddr) -> bool {
+	on_link(ip)
+		|| match ip {
+			IpAddr::V4(a) => a.is_private(),
+			IpAddr::V6(a) => a.is_unique_local(),
+		}
 }
 
 /// A route, and the number of the rule that it comes from.

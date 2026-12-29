@@ -88,6 +88,7 @@ fun HomePage(ui: Ui) {
 		Remedy.INSTALL, Remedy.REINSTALL -> ui.attempt(store::install)
 		Remedy.RESTORE -> ui.attempt(store::restore)
 		Remedy.RESTART -> ui.attempt(store::restart)
+		Remedy.LOCAL -> ui.scope.launch { if (ui.local()) store.retry() }.let {}
 	}
 	fun tap() {
 		if (store.problem == Problem.ROOT) {

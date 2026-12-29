@@ -365,7 +365,7 @@ private fun ListCard(modifier: Modifier, onAllow: () -> Unit) = Row(
 	Column {
 		Text(stringResource(R.string.list_denied), color = color, style = MaterialTheme.typography.titleMediumEmphasized)
 		Text(stringResource(R.string.list_denied_body), Modifier.padding(top = 4.dp, bottom = 12.dp), color, style = MaterialTheme.typography.bodyMedium)
-		Button(onAllow, ButtonDefaults.shapes(), colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)) { Text(stringResource(R.string.list_allow)) }
+		Button(onAllow, ButtonDefaults.shapes(), colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)) { Text(stringResource(R.string.grant)) }
 	}
 }
 
