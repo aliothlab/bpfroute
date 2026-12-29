@@ -13,7 +13,7 @@ static int clock_now(clockid_t clock, struct timespec *ts)
 }
 
 #define clock_gettime clock_now
-#define pr_fmt(fmt) "part: " fmt
+#define pr_fmt(...) "part: " __VA_ARGS__
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.c"
 #include <sys/wait.h>

@@ -4,7 +4,7 @@
  * addresses in the answers for domain(). It resolves nothing itself.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "dns: " fmt
+#define pr_fmt(...) "dns: " __VA_ARGS__
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>

@@ -9,7 +9,7 @@
  * again and compared with what it has to be, so none can be missed or be told
  * in the wrong order.
  */
-#define pr_fmt(fmt) "net: " fmt
+#define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <net/if.h>
 #include <net/if_arp.h>

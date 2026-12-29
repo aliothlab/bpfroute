@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* The places of the outbounds: see place.h. */
-#define pr_fmt(fmt) "load: " fmt
+#define pr_fmt(...) "load: " __VA_ARGS__
 #include <string.h>
 #include <unistd.h>
 #include <bpf/bpf.h>

@@ -5,7 +5,7 @@
  * A key is one line in the table of its block and a function that reads it.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "config: " fmt
+#define pr_fmt(...) "config: " __VA_ARGS__
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>

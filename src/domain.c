@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Which conditions a domain meets: see domain.h. */
-#define pr_fmt(fmt) "config: " fmt
+#define pr_fmt(...) "config: " __VA_ARGS__
 #include <stdlib.h>
 #include <string.h>
 #include "domain.h"

@@ -203,9 +203,8 @@ extern const struct conf *conf;
 bool conf_not_ready_reject(const char *path);
 
 /* A line about an outbound, like netdev_info() in the kernel. */
-#define outbound_log(level, name, fmt, ...)                      \
-	log_line(level, pr_fmt("outbound %.*s: " fmt), OUT_NAME, \
-		 name __VA_OPT__(,) __VA_ARGS__)
+#define outbound_log(level, name, ...) \
+	log_object(level, pr_fmt("outbound "), name, __VA_ARGS__)
 
 int conf_log_level(const char *path);
 void conf_read(const char *path, struct conf *c);

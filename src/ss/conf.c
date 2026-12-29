@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "conf.h"
+#include "lib/compiler.h"
 #include "lib/log.h"
 
 struct conf conf;
@@ -30,8 +31,17 @@ struct conf conf;
 static const char *path;
 static int line;
 
-#define bad(fmt, ...) \
-	die("config: %s:%d: " fmt, path, line __VA_OPT__(,) __VA_ARGS__)
+/* Ends the program, with the file and the line at hand before what is wrong. */
+static void __noreturn __printf(1, 2) bad(const char *fmt, ...)
+{
+	char text[512];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	die("config: %s:%d: %s", path, line, text);
+}
 
 static void *grow(void *p, int n, size_t size)
 {

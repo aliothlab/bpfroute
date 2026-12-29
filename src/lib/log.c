@@ -134,6 +134,31 @@ bool log_ratelimited(struct ratelimit *limit, int level, const char *fmt, ...)
 	return true;
 }
 
+void log_object(int level, const char *kind, const char *name, const char *fmt,
+		...)
+{
+	char text[TEXT_MAX];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	log_line(level, "%s%s: %s", kind, name, text);
+}
+
+bool log_object_ratelimited(struct ratelimit *limit, int level,
+			    const char *kind, const char *name, const char *fmt,
+			    ...)
+{
+	char text[TEXT_MAX];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	return log_ratelimited(limit, level, "%s%s: %s", kind, name, text);
+}
+
 void log_lines(int level, const char *fmt, va_list ap)
 {
 	char *text, *line, *save;

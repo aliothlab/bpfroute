@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* What the configuration is in the tables of the programs. */
-#define pr_fmt(fmt) "load: " fmt
+#define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

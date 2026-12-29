@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "confine: " fmt
+#define pr_fmt(...) "confine: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>

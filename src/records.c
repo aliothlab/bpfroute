@@ -15,7 +15,7 @@
  * the others ask. This host and its LAN hosts are each sure of half, since a LAN
  * host can be any number of them.
  */
-#define pr_fmt(fmt) "dns: " fmt
+#define pr_fmt(...) "dns: " __VA_ARGS__
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>

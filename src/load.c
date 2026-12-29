@@ -3,7 +3,7 @@
  * another configuration under running traffic, and taking it away.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "load: " fmt
+#define pr_fmt(...) "load: " __VA_ARGS__
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

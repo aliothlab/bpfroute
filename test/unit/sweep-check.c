@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <bpf/bpf.h>
-#define pr_fmt(fmt) "sweep: " fmt
+#define pr_fmt(...) "sweep: " __VA_ARGS__
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"

@@ -2,7 +2,7 @@
 /* What is noted of sockets that the programs do not see being made: see
  * sockets.h.
  */
-#define pr_fmt(fmt) "load: " fmt
+#define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>

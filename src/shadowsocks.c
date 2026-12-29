@@ -5,7 +5,7 @@
  * and nothing of what this process holds is in either.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "shadowsocks: " fmt
+#define pr_fmt(...) "shadowsocks: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>

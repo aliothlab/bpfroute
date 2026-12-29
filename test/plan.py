@@ -124,13 +124,13 @@ def pattern(literal):
 
 sources = [path for sub in ("src", "src/lib", "src/ss") for path in sorted((root / sub).glob("*.[ch]"))]
 # server_log() and the like: what they put before the format
-objects = {name: (named, before) for path in sources
-           for name, named, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*?(pr_fmt\()?"([^"]*)" fmt', path.read_text(), re.M)}
+objects = {name: (named, before + "%s: ") for path in sources
+           for name, named, before in re.findall(r'^#define (\w+_log(?:_ratelimited)?)\([^"]*?(pr_fmt\()?"([^"]*)"\)?, ', path.read_text(), re.M)}
 calls = re.compile(rf"^\t+(?:if \(!)?(?:pr_(err|warn|notice|info|debug|ratelimited)|(log_line|log_ratelimited|{'|'.join(objects)}))(?=\()", re.M)
 said = []
 for path in sources:
     text = path.read_text()
-    prefix = (re.findall(r'^#define pr_fmt\(fmt\) "([^"]*)"', text, re.M) or [""])[0]
+    prefix = (re.findall(r'^#define pr_fmt\(\.\.\.\) "([^"]*)"', text, re.M) or [""])[0]
     own = {"ss": "shadowsocks: ", "lib": "(?:shadowsocks: )?"}.get(path.parent.name, "")
     for call in calls.finditer(text) if path.suffix == ".c" else ():
         args = arguments(text[call.end():])

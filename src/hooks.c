@@ -3,7 +3,7 @@
  * the running kernel are compared with the ones the programs read, by its own
  * description of its types.
  */
-#define pr_fmt(fmt) "load: " fmt
+#define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>

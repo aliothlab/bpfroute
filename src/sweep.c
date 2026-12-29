@@ -14,7 +14,7 @@
  * more in it than the others loses the oldest of them, until half of it is
  * free: what somebody begins in great number costs others nothing.
  */
-#define pr_fmt(fmt) "sweep: " fmt
+#define pr_fmt(...) "sweep: " __VA_ARGS__
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

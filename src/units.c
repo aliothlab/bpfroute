@@ -3,7 +3,7 @@
  * later are found by the programs of bpf/unit.bpf.c.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "units: " fmt
+#define pr_fmt(...) "units: " __VA_ARGS__
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

@@ -6,7 +6,7 @@
  * its bit, and what sets the bit in the kernel.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "config: " fmt
+#define pr_fmt(...) "config: " __VA_ARGS__
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

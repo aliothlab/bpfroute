@@ -3,7 +3,7 @@
  * tells of them: programs are attached to what appears, and what is removed by
  * others is restored. The rules and routes of an outbound are in exits.c.
  */
-#define pr_fmt(fmt) "net: " fmt
+#define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <net/if.h>
 #include <net/if_arp.h>
@@ -31,8 +31,8 @@
 #define MAX_IFACES 256
 
 /* A line about an interface, like netdev_info() in the kernel. */
-#define iface_log(level, name, fmt, ...) \
-	log_line(level, pr_fmt("%s: " fmt), name __VA_OPT__(,) __VA_ARGS__)
+#define iface_log(level, name, ...) \
+	log_object(level, pr_fmt(""), name, __VA_ARGS__)
 
 enum {
 	WARNED_FAILED = 1,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* What the words of the configuration file say: see value.h. */
-#define pr_fmt(fmt) "config: " fmt
+#define pr_fmt(...) "config: " __VA_ARGS__
 #include <grp.h>
 #include <pwd.h>
 #include <stdio.h>

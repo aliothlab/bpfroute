@@ -57,16 +57,14 @@ struct conf {
 extern struct conf conf;
 
 /* A line about a server or a client, like netdev_info() in the kernel. */
-#define server_log(level, s, fmt, ...) \
-	log_line(level, "server %s: " fmt, (s)->name __VA_OPT__(,) __VA_ARGS__)
-#define client_log(level, c, fmt, ...) \
-	log_line(level, "client %s: " fmt, (c)->name __VA_OPT__(,) __VA_ARGS__)
-#define server_log_ratelimited(limit, level, s, fmt, ...) \
-	log_ratelimited(limit, level, "server %s: " fmt,  \
-			(s)->name __VA_OPT__(,) __VA_ARGS__)
-#define client_log_ratelimited(limit, level, c, fmt, ...) \
-	log_ratelimited(limit, level, "client %s: " fmt,  \
-			(c)->name __VA_OPT__(,) __VA_ARGS__)
+#define server_log(level, s, ...) \
+	log_object(level, "server ", (s)->name, __VA_ARGS__)
+#define client_log(level, c, ...) \
+	log_object(level, "client ", (c)->name, __VA_ARGS__)
+#define server_log_ratelimited(limit, level, s, ...) \
+	log_object_ratelimited(limit, level, "server ", (s)->name, __VA_ARGS__)
+#define client_log_ratelimited(limit, level, c, ...) \
+	log_object_ratelimited(limit, level, "client ", (c)->name, __VA_ARGS__)
 
 /* Ends the program if something is wrong. */
 void conf_read(const char *path);

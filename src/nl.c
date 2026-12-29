@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Requests to the kernel by netlink: see nl.h. */
-#define pr_fmt(fmt) "net: " fmt
+#define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>

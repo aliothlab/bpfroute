@@ -6,7 +6,7 @@
  * system before it listens to anyone.
  */
 #define _GNU_SOURCE
-#define pr_fmt(fmt) "monitor: " fmt
+#define pr_fmt(...) "monitor: " __VA_ARGS__
 #include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>

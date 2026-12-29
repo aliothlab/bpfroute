@@ -113,6 +113,4 @@ SpacesInSquareBrackets: false
 Standard: Cpp03
 TabWidth: 8
 UseTab: Always
-WhitespaceSensitiveMacros:
-  - '__VA_OPT__'
 ...
