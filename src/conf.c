@@ -875,7 +875,7 @@ void conf_note_text(struct conf *c, const char *s, size_t n)
 	size_t i;
 
 	for (i = 0; i < n; i++)
-		c->digest = (c->digest ^ (__u8)s[i]) * 0x100000001b3;
+		c->digest = (c->digest ^ (__u8)s[i]) * 0x100000001b3ull;
 }
 
 /* Which of these values the file gives a key of global, or -1, read without
@@ -1066,7 +1066,7 @@ void conf_read(const char *file, struct conf *c)
 
 	memset(c, 0, sizeof(*c));
 	c->log_level = LOG_INFO;
-	c->digest = 0xcbf29ce484222325;
+	c->digest = 0xcbf29ce484222325ull;
 	conf_note_text(c, text, strlen(text));
 	into = c;
 	rules_start(c);

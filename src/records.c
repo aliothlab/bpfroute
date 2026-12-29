@@ -151,7 +151,7 @@ static __u64 hash_of(const void *data, size_t size, __u64 h)
 	size_t i;
 
 	for (i = 0; i < size; i++) {
-		h = (h ^ p[i]) * 0x9fb21c651e98df25;
+		h = (h ^ p[i]) * 0x9fb21c651e98df25ull;
 		h ^= h >> 32;
 	}
 	return h;

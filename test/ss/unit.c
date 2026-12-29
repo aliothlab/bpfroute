@@ -331,7 +331,7 @@ int clock_gettime(clockid_t which, struct timespec *ts)
 static struct refusal ask(time_t made)
 {
 	static uint8_t p[REQUEST_MAX + 1];
-	const struct key key = { 0 };
+	const struct key key = {};
 	const time_t now = real;
 	struct target to = {};
 	uint8_t salt[SALT];

@@ -206,15 +206,15 @@ static int by_neighbour(const void *a, const void *b)
 static void ask_neighbours(struct pass *p)
 {
 	const struct silence_query *q = p->silences;
-	int asked = 0;
+	int nasked = 0;
 	size_t i;
 
 	qsort(p->silences, p->nsilences, sizeof(*q), by_neighbour);
-	for (i = 0; i < p->nsilences && asked < ASK_MAX; i++) {
+	for (i = 0; i < p->nsilences && nasked < ASK_MAX; i++) {
 		if (!q[i].via.ifindex || (i && !by_neighbour(&q[i], &q[i - 1])))
 			continue;
 		nl_ask_neighbour(&q[i].via);
-		asked++;
+		nasked++;
 	}
 }
 
@@ -449,8 +449,8 @@ void sweep_start(void)
 
 void sweep(bool full)
 {
-	__u32 table;
+	__u32 i;
 
-	for (table = 0; table < NOTED_TABLES; table++)
-		sweep_table(table, full);
+	for (i = 0; i < NOTED_TABLES; i++)
+		sweep_table(i, full);
 }

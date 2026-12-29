@@ -176,10 +176,10 @@ static int helper_bind(const struct sockaddr_in6 *at)
 	return -error;
 }
 
-union passed {
+/* a descriptor that goes over a socket */
+struct passed {
 	char buf[CMSG_SPACE(sizeof(int))];
-	struct cmsghdr align;
-};
+} __aligned(alignof(struct cmsghdr));
 
 static void helper_run(int ask)
 {
@@ -188,7 +188,7 @@ static void helper_run(int ask)
 
 	confine_helper();
 	while (read(ask, &at, sizeof(at)) == sizeof(at)) {
-		union passed passed = {};
+		struct passed passed = {};
 		struct iovec v = { &fd, sizeof(fd) };
 		struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1 };
 		struct cmsghdr *c;
@@ -233,7 +233,7 @@ void helper_start(void)
 /* It answers at once: neither call of helper_bind() waits. */
 int helper_socket(const struct sockaddr_in6 *at)
 {
-	union passed passed;
+	struct passed passed;
 	int fd;
 	struct iovec v = { &fd, sizeof(fd) };
 	struct msghdr m = { .msg_iov = &v,

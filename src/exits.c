@@ -963,21 +963,21 @@ static bool update_routes(int i, int family)
 	static struct ways there, want;
 	struct link *l = &links[i];
 	__u32 table = exits[i].table;
-	bool ok = want_ways(&want, l, family), routers, taken, any = false;
+	bool ok = want_ways(&want, l, family), onward, taken, any = false;
 	size_t n;
 
 	if (!read_ways(&there, family, table, l->index, true))
 		return false;
-	for (routers = false;; routers = true) {
+	for (onward = false;; onward = true) {
 		for (n = 0; n < want.n; n++) {
-			if (!want.list[n].via == routers ||
+			if (!want.list[n].via == onward ||
 			    find_way(&there, &want.list[n]))
 				continue;
 			ok &= do_route(RTM_NEWROUTE, table, &want.list[n],
 				       &taken);
 			any |= taken;
 		}
-		if (routers)
+		if (onward)
 			break;
 	}
 	for (n = 0; replaced && n < there.n; n++)
@@ -1265,7 +1265,7 @@ static bool concerns_exits(struct nlmsghdr *h)
 {
 	struct ifinfomsg *link = NLMSG_DATA(h);
 	struct rtmsg *r = NLMSG_DATA(h);
-	bool several = false, changed = false;
+	bool several = false, concerns = false;
 	__u32 table, index = 0;
 	struct rtattr *a;
 	int i, len;
@@ -1275,19 +1275,19 @@ static bool concerns_exits(struct nlmsghdr *h)
 	case RTM_DELLINK:
 		len = IFLA_PAYLOAD(h);
 		for (i = 0; i < OUT_MAX; i++)
-			changed |= exits[i].mark &&
-				   links[i].index == (__u32)link->ifi_index;
+			concerns |= exits[i].mark &&
+				    links[i].index == (__u32)link->ifi_index;
 		for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
 			if (a->rta_type != IFLA_IFNAME)
 				continue;
-			changed |= conf_in_lan(conf, RTA_DATA(a)) !=
-				   in_lans(link->ifi_index);
+			concerns |= conf_in_lan(conf, RTA_DATA(a)) !=
+				    in_lans(link->ifi_index);
 			for (i = 0; i < OUT_MAX; i++)
-				changed |=
+				concerns |=
 					exits[i].mark &&
 					!strcmp(exits[i].oifname, RTA_DATA(a));
 		}
-		return changed;
+		return concerns;
 	case RTM_NEWADDR:
 	case RTM_DELADDR:
 		/* or one that an exit has had is with another now */
@@ -1312,12 +1312,12 @@ static bool concerns_exits(struct nlmsghdr *h)
 	for (i = 0; i < OUT_MAX; i++) {
 		if (!exits[i].mark)
 			continue;
-		changed |= h->nlmsg_type == RTM_DELROUTE &&
-			   table == exits[i].table;
-		changed |= table == RT_TABLE_MAIN && links[i].ether &&
-			   (several || index == links[i].index);
+		concerns |= h->nlmsg_type == RTM_DELROUTE &&
+			    table == exits[i].table;
+		concerns |= table == RT_TABLE_MAIN && links[i].ether &&
+			    (several || index == links[i].index);
 	}
-	return changed;
+	return concerns;
 }
 
 void exits_noted(struct nlmsghdr *h)
