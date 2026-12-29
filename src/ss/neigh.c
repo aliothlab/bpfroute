@@ -63,8 +63,8 @@ static bool ask(struct message *m, size_t body, unsigned short type,
 	return m->h.nlmsg_type != NLMSG_ERROR;
 }
 
-static const struct rtattr *attr(const struct message *m, size_t body,
-				 unsigned short type)
+static const struct rtattr *find_attr(const struct message *m, size_t body,
+				      unsigned short type)
 {
 	const struct rtattr *a = (void *)((char *)m + NLMSG_LENGTH(body));
 	int left = m->h.nlmsg_len - NLMSG_LENGTH(body);
@@ -86,10 +86,10 @@ static int link_of(int family, const void *addr, size_t len)
 
 	if (!ask(&m, sizeof(m.route), RTA_DST, addr, len) ||
 	    m.route.rtm_type != RTN_UNICAST ||
-	    attr(&m, sizeof(m.route), RTA_GATEWAY) ||
-	    attr(&m, sizeof(m.route), RTA_VIA))
+	    find_attr(&m, sizeof(m.route), RTA_GATEWAY) ||
+	    find_attr(&m, sizeof(m.route), RTA_VIA))
 		return 0;
-	a = attr(&m, sizeof(m.route), RTA_OIF);
+	a = find_attr(&m, sizeof(m.route), RTA_OIF);
 	if (a)
 		memcpy(&index, RTA_DATA(a), sizeof(index));
 	return index;
@@ -112,7 +112,7 @@ bool neigh_get(const struct sockaddr_in6 *peer, uint8_t mac[6])
 	    !ask(&m, sizeof(m.neigh), NDA_DST, addr, len) ||
 	    m.neigh.ndm_state & (NUD_INCOMPLETE | NUD_FAILED | NUD_NOARP))
 		return false;
-	a = attr(&m, sizeof(m.neigh), NDA_LLADDR);
+	a = find_attr(&m, sizeof(m.neigh), NDA_LLADDR);
 	if (!a || RTA_PAYLOAD(a) != 6)
 		return false;
 	memcpy(mac, RTA_DATA(a), 6);

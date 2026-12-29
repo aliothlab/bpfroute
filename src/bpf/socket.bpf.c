@@ -50,7 +50,7 @@ static __always_inline __u64 device_number(const struct origin *origin)
 	       bpf_ntohl(origin->addr[1]);
 }
 
-static __always_inline int cannot(int err)
+static __always_inline int fail_with(int err)
 {
 	bpf_set_retval(err);
 	return 0;
@@ -142,14 +142,14 @@ int take_option(struct bpf_sockopt *ctx)
 	if (ctx->level != SOL_BPFROUTE)
 		return 1;
 	if (!ctx->sk)
-		return cannot(err);
+		return fail_with(err);
 	if (ctx->optname == BPFROUTE_ORIGIN)
 		err = uid && uid == cfg.server_uid ? take_origin(ctx) : -EPERM;
 	else if (ctx->optname == BPFROUTE_OUTBOUND)
 		err = uid && uid == cfg.client_uid ? take_outbound(ctx) :
 						     -EPERM;
 	if (err)
-		return cannot(err);
+		return fail_with(err);
 	/* the kernel itself knows nothing of it */
 	ctx->optlen = -1;
 	return 1;
@@ -231,7 +231,7 @@ struct source {
 
 static __always_inline int net_unreachable(void)
 {
-	return cannot(-ENETUNREACH);
+	return fail_with(-ENETUNREACH);
 }
 
 /* The mark of an outbound takes the place of what the socket has of its own, which
@@ -309,8 +309,9 @@ static __noinline int by_exit(struct bpf_sock_addr *ctx,
 }
 
 /* What was decided for a connected socket, for host_egress to go by. */
-static __always_inline void
-hold(struct sock_info *info, const struct endpoint *to, const struct flow *f)
+static __always_inline void hold_decision(struct sock_info *info,
+					  const struct endpoint *to,
+					  const struct flow *f)
 {
 	info->held.to = *to;
 	info->held.gen = f->gen;
@@ -365,7 +366,7 @@ static __noinline int datagrams(struct bpf_sock_addr *ctx,
 	if (connecting && connected && info->marked != (o ? o->mark : 0))
 		return refuse();
 	if (connecting && nf.kind == FLOW_ASKED)
-		hold(info, dst, &nf);
+		hold_decision(info, dst, &nf);
 	if (o && (connecting || nf.kind == FLOW_ASKED))
 		return by_exit(ctx, info, nf.out, is_v4(&dst->ip), from);
 	from->ip = nf.to.ip;
@@ -1138,7 +1139,7 @@ int tcp_sockops(struct bpf_sock_ops *ops)
  * good. A UDP socket bound to an outbound's port: user space has it
  * registered.
  */
-static __always_inline int bound(struct bpf_sock *sk, bool v6)
+static __always_inline int check_bound(struct bpf_sock *sk, bool v6)
 {
 	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 	__u32 uid = bpf_get_current_uid_gid();
@@ -1174,13 +1175,13 @@ static __always_inline int bound(struct bpf_sock *sk, bool v6)
 SEC("cgroup/post_bind4")
 int post_bind4(struct bpf_sock *sk)
 {
-	return bound(sk, false);
+	return check_bound(sk, false);
 }
 
 SEC("cgroup/post_bind6")
 int post_bind6(struct bpf_sock *sk)
 {
-	return bound(sk, true);
+	return check_bound(sk, true);
 }
 
 SEC("cgroup/sock_release")

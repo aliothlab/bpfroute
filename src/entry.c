@@ -9,19 +9,20 @@
 #define KEY_MAX 128
 #define TRIES 16
 
-static bool there(const struct noted *n)
+static bool is_there(const struct noted *n)
 {
 	return !(NOTED_BITS(n->state) & NOTED_GONE);
 }
 
 bool noted_read(int fd, const void *key, void *value)
 {
-	return !bpf_map_lookup_elem(fd, key, value) && there(value);
+	return !bpf_map_lookup_elem(fd, key, value) && is_there(value);
 }
 
 bool noted_take(int fd, const void *key, void *value)
 {
-	return !bpf_map_lookup_and_delete_elem(fd, key, value) && there(value);
+	return !bpf_map_lookup_and_delete_elem(fd, key, value) &&
+	       is_there(value);
 }
 
 /* The kernel goes on from the entry that it stopped at. If that has gone, it

@@ -267,8 +267,9 @@ static __noinline int later_fragment(struct __sk_buff *skb, const struct pkt *p,
 }
 
 /* Whether what is noted decides over this packet. A SYN begins another connection. */
-static __always_inline bool holds(const struct flow *f, const struct pkt *p,
-				  __u64 who, bool syn, __u32 now)
+static __always_inline bool flow_holds(const struct flow *f,
+				       const struct pkt *p, __u64 who, bool syn,
+				       __u32 now)
 {
 	return !syn && flow_valid(f->out, f->gen) && f->noted.source == who &&
 	       !(p->key.proto == IPPROTO_UDP && flow_idle(f, now)) &&
@@ -435,7 +436,7 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 	struct verdict pass = {};
 	__u64 matched;
 
-	if (entry && holds(entry, p, in->who, syn, in->now)) {
+	if (entry && flow_holds(entry, p, in->who, syn, in->now)) {
 		quiet = NOTED_SEEN(noted_state(&entry->noted)) == in->now;
 		flow_note(entry, &p->key, in->now,
 			  tcp ? FLOW_ANSWERED | closing(skb, p, FLOW_FIN_ORIG) :

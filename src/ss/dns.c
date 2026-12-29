@@ -239,14 +239,14 @@ static bool resolver_failed(const struct lookup *l, int i)
 /* The next lookup begins with the one that has answered, or behind one that has
  * not. What resolv.conf has is asked in its order each time.
  */
-static void remember(const struct lookup *l, bool answered)
+static void remember_resolver(const struct lookup *l, bool answered)
 {
 	if (l->from != &of_system)
 		l->from->first =
 			(l->from->first + l->try + !answered) % l->from->n;
 }
 
-static void finish(struct lookup *l)
+static void lookup_finish(struct lookup *l)
 {
 	struct found f = { .ttl = UINT32_MAX };
 	int first = 0, i;
@@ -264,7 +264,7 @@ static void finish(struct lookup *l)
 		f.why = DNS_ERROR_NO_NAME;
 	else
 		f.why = DNS_ERROR_NO_ADDRESS;
-	remember(l, f.got[0] || f.got[1]);
+	remember_resolver(l, f.got[0] || f.got[1]);
 
 	/* IPv6 first if there is any, then in turn */
 	if (!l->n[0] || (l->n[1] && !reachable(&l->addrs[0][0])))
@@ -279,7 +279,7 @@ static void finish(struct lookup *l)
 	l->done(l->of, &f);
 }
 
-static void ready(struct watch *w, uint32_t events)
+static void answer_ready(struct watch *w, uint32_t events)
 {
 	struct lookup *l = container_of(w, struct lookup, w);
 	uint8_t p[4096];
@@ -305,7 +305,7 @@ static void ready(struct watch *w, uint32_t events)
 		l->n[i] = found;
 	}
 	if (l->got[0] && l->got[1])
-		finish(l);
+		lookup_finish(l);
 }
 
 /* A socket of its own for each try, so that its port is a new one too. */
@@ -351,13 +351,13 @@ static void lookup_again(struct timer *t)
 
 	/* one family without an answer does not hold up the other for long */
 	if (l->n[0] || l->n[1]) {
-		finish(l);
+		lookup_finish(l);
 		return;
 	}
 	l->try++;
 	if (!ask_next(l)) {
 		l->try--;
-		finish(l);
+		lookup_finish(l);
 	}
 }
 
@@ -385,7 +385,7 @@ struct lookup *dns_ask(const char *name, const struct origin *o,
 	random_bytes(id, sizeof(id));
 	if (id[0] == id[1])
 		id[1]++;
-	l->w = (struct watch){ .fd = -1, .ready = ready };
+	l->w = (struct watch){ .fd = -1, .ready = answer_ready };
 	l->from = given ? given : &of_system;
 	if (o) {
 		l->declares = true;

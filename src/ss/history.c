@@ -27,7 +27,7 @@ static struct set sets[SETS];
 static struct timespec start;
 
 /* Whole seconds since the start, by a clock that nobody sets. */
-static uint32_t elapsed(void)
+static uint32_t elapsed_s(void)
 {
 	struct timespec now;
 
@@ -44,7 +44,7 @@ struct past history_add(const uint8_t salt[SALT])
 {
 	struct set *s = &sets[(salt[0] << 8 | salt[1]) % SETS];
 	struct entry *oldest = s->entries, *e;
-	uint32_t now = elapsed() + 1;
+	uint32_t now = elapsed_s() + 1;
 
 	for (e = s->entries; e < s->entries + WAYS; e++) {
 		if (e->at && !memcmp(e->salt, salt, PART))
@@ -86,7 +86,7 @@ static void drop(int i)
 
 struct past history_address(const struct server *s, const struct in6_addr *a)
 {
-	uint32_t now = elapsed() + 1;
+	uint32_t now = elapsed_s() + 1;
 	struct past past = { false, now > dropped ? now - 1 - dropped : 0 };
 	int i;
 

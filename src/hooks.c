@@ -14,7 +14,7 @@
 
 #define ACTIVE_LSMS "/sys/kernel/security/lsm"
 
-static const struct btf_type *plain(const struct btf *btf, __u32 id)
+static const struct btf_type *skip_typedefs(const struct btf *btf, __u32 id)
 {
 	const struct btf_type *t = btf__type_by_id(btf, id);
 
@@ -25,9 +25,9 @@ static const struct btf_type *plain(const struct btf *btf, __u32 id)
 
 static bool points_to(const struct btf *btf, __u32 id, const char *name)
 {
-	const struct btf_type *t = plain(btf, id);
+	const struct btf_type *t = skip_typedefs(btf, id);
 
-	t = t && btf_is_ptr(t) ? plain(btf, t->type) : NULL;
+	t = t && btf_is_ptr(t) ? skip_typedefs(btf, t->type) : NULL;
 	return t && btf_is_struct(t) &&
 	       !strcmp(btf__name_by_offset(btf, t->name_off), name);
 }
@@ -66,7 +66,7 @@ void hooks_check_connect(void)
 	if (!t || !btf_is_func_proto(t) || btf_vlen(t) != 3)
 		die("unix(): this kernel's socket_connect hook is not the one this program knows");
 	arg = btf_params(t);
-	t = plain(btf, arg[2].type);
+	t = skip_typedefs(btf, arg[2].type);
 	if (!points_to(btf, arg[0].type, "socket") ||
 	    !points_to(btf, arg[1].type, "sockaddr") || !t || !btf_is_int(t) ||
 	    t->size != sizeof(int))
@@ -88,12 +88,12 @@ void hooks_check_cgroup(void)
 		die("kernel BTF: %s", strerror(errno));
 	id = btf__find_by_name_kind(btf, "btf_trace_cgroup_mkdir",
 				    BTF_KIND_TYPEDEF);
-	t = id > 0 ? plain(btf, id) : NULL;
+	t = id > 0 ? skip_typedefs(btf, id) : NULL;
 	t = t && btf_is_ptr(t) ? btf__type_by_id(btf, t->type) : NULL;
 	if (t && btf_is_func_proto(t) && btf_vlen(t) == 3 &&
 	    points_to(btf, btf_params(t)[1].type, "cgroup"))
-		path = plain(btf, btf_params(t)[2].type);
-	path = path && btf_is_ptr(path) ? plain(btf, path->type) : NULL;
+		path = skip_typedefs(btf, btf_params(t)[2].type);
+	path = path && btf_is_ptr(path) ? skip_typedefs(btf, path->type) : NULL;
 	if (!path || !btf_is_int(path) || path->size != sizeof(char))
 		die("unit(): this kernel's cgroup_mkdir tracepoint is not the one this program knows");
 	btf__free(btf);

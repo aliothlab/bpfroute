@@ -433,7 +433,7 @@ static void count_owner(struct owner *o, int by)
 /* The entry is the latest of this owner from now on. There are never more owners
  * than entries.
  */
-static void own(struct entry *e)
+static void set_latest(struct entry *e)
 {
 	const struct domain_key *key = &e->domain->key;
 	struct side *side = key->kind == ASKED_BY_LAN ? &lan : &host;
@@ -534,8 +534,8 @@ static bool tell(struct domain *d)
 /* The entry is of this name from now on, but nobody's yet; nothing of it is
  * written. It has the caller's hold on the name.
  */
-static void enter(struct entry *e, const struct domain_key *key,
-		  struct text *name, __u64 bits)
+static void set_name(struct entry *e, const struct domain_key *key,
+		     struct text *name, __u64 bits)
 {
 	__u64 hash = hash_of(key, sizeof(*key), seed);
 	struct domain *d = find_domain(key, hash);
@@ -657,14 +657,14 @@ static bool record_put(const struct domain_key *key, struct text *name,
 			lose_one(beside->n > DOMAINS_MAX / 2 ? beside : asking);
 		e = pool_get(&entries);
 		name->refs++;
-		enter(e, key, name, bits);
+		set_name(e, key, name, bits);
 	}
 	if (program)
 		program->refs++;
 	text_put(e->program);
 	e->program = program;
 	e->order = ++last;
-	own(e);
+	set_latest(e);
 	if (!write_record(e) || !tell(e->domain)) {
 		pr_ratelimited(LOG_WARNING, "failed to record address: %s",
 			       strerror(errno));
@@ -800,11 +800,11 @@ static void load_record(__u32 place)
 	key.ip = r.ip;
 	key.who = r.who;
 	key.kind = r.kind;
-	enter(e, &key, name, domain_bits(conf, name->s));
+	set_name(e, &key, name, domain_bits(conf, name->s));
 	e->program = program;
 	e->order = r.order;
 	last = r.order;
-	own(e);
+	set_latest(e);
 	if (e->next != r.next && !write_record(e))
 		die("map records: %s", strerror(errno));
 }

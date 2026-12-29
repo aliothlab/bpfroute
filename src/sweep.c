@@ -126,7 +126,8 @@ bool sweep_open(int addrs)
 }
 
 /* seconds without a packet after which nobody misses the entry */
-static __u32 life(const struct pass *p, const void *key, const struct noted *n)
+static __u32 idle_limit(const struct pass *p, const void *key,
+			const struct noted *n)
 {
 	__u32 bits = NOTED_BITS(n->state);
 
@@ -273,7 +274,7 @@ static void each_use(void *ctx, const void *key, const void *value)
 
 	if (NOTED_BITS(n->state) & NOTED_GONE)
 		return;
-	if ((__s32)(p->now - seen) > (__s32)life(p, key, n)) {
+	if ((__s32)(p->now - seen) > (__s32)idle_limit(p, key, n)) {
 		take_out(p, key, n);
 		return;
 	}
@@ -320,7 +321,7 @@ static size_t end_of_source(const struct pass *p, size_t i)
 /* How many entries every source may keep so that room are kept in all; 0 if
  * there are more sources than that.
  */
-static __u32 share(const struct pass *p, __u32 room)
+static __u32 entries_per_source(const struct pass *p, __u32 room)
 {
 	__u32 *numbers = calloc(p->n, sizeof(*numbers)), n = 0, i, each = 0;
 	size_t at, end;
@@ -345,7 +346,7 @@ static __u32 share(const struct pass *p, __u32 room)
 /* The uses are in the order of by_source(). */
 static void find_limits(struct pass *p)
 {
-	__u32 each = share(p, NOTED_MAX / 2);
+	__u32 each = entries_per_source(p, NOTED_MAX / 2);
 	struct limit *l;
 	size_t i, at, end;
 

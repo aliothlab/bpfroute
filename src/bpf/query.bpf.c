@@ -133,9 +133,10 @@ static __noinline bool reaches(struct __sk_buff *skb,
 }
 
 /* A flow that is still to be asked about leaves its neighbour in via. */
-static __noinline void hush(struct __sk_buff *skb,
-			    const struct silence_query *query __arg_nonnull,
-			    struct neighbour *via __arg_nonnull)
+static __noinline void
+end_silent_flow(struct __sk_buff *skb,
+		const struct silence_query *query __arg_nonnull,
+		struct neighbour *via __arg_nonnull)
 {
 	__s32 idle = seconds() - NOTED_SEEN(query->state);
 	struct flow *f = flow_find(&lan_flows, &query->key);
@@ -166,7 +167,7 @@ static long hush_one(__u64 i, void *ctx)
 	if (bpf_skb_load_bytes(s->skb, i * sizeof(query), &query,
 			       sizeof(query)))
 		return 1;
-	hush(s->skb, &query, &via);
+	end_silent_flow(s->skb, &query, &via);
 	if (bpf_skb_store_bytes(s->skb, i * sizeof(query), &via, sizeof(via),
 				0))
 		return 1;

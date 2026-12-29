@@ -36,7 +36,7 @@ void lex_start(const char *path, const char *text)
 	lex_next();
 }
 
-static enum token sign(void)
+static enum token read_sign(void)
 {
 	switch (*at++) {
 	case '\n':
@@ -90,7 +90,7 @@ void lex_next(void)
 		lex.tok = T_END;
 		return;
 	}
-	lex.tok = sign();
+	lex.tok = read_sign();
 	if (lex.tok != T_WORD)
 		return;
 	while (*at && !strchr(" \t\r\n{}(),=#&", *at) && strncmp(at, "->", 2) &&

@@ -17,7 +17,7 @@ static struct ring_buffer *wakeups;
 static struct bpf_link *udp_iter;
 static bool bound, full;
 
-static bool run(struct bpf_link *iter)
+static bool run_iter(struct bpf_link *iter)
 {
 	int fd = iter ? bpf_iter_create(bpf_link__fd(iter)) : -1;
 	char buf[64];
@@ -48,7 +48,7 @@ static bool run_once(struct bpf_program *prog, struct bpf_map *map)
 		opts.link_info_len = sizeof(info);
 	}
 	iter = bpf_program__attach_iter(prog, &opts);
-	ran = run(iter);
+	ran = run_iter(iter);
 	bpf_link__destroy(iter);
 	return ran;
 }
@@ -71,7 +71,7 @@ static void on_wakeups(struct watch *w, uint32_t events)
 	(void)events;
 	ring_buffer__consume(wakeups);
 	if (bound)
-		run(udp_iter);
+		run_iter(udp_iter);
 	if (full)
 		sweep(true);
 	bound = false;
@@ -90,7 +90,7 @@ void sockets_find(void)
 			bpf_program__attach_iter(skel->progs.udp_sockets, NULL);
 	if (!run_once(skel->progs.socket_files, NULL) ||
 	    !run_once(skel->progs.socket_owners, skel->maps.found) ||
-	    !run(udp_iter) || !run_once(skel->progs.tcp_sockets, NULL) ||
+	    !run_iter(udp_iter) || !run_once(skel->progs.tcp_sockets, NULL) ||
 	    !sockets_tell_listeners())
 		die("failed to iterate over sockets: %s", strerror(errno));
 }

@@ -128,7 +128,7 @@ static struct options read_options(int argc, char **argv)
 /* Everything that needs the loop, or more than the program may do once it is
  * confined.
  */
-static void start(int record)
+static void start_serving(int record)
 {
 	signal(SIGPIPE, SIG_IGN);
 	fresh_init(record);
@@ -164,7 +164,7 @@ int main(int argc, char **argv)
 		die("config: %s: neither server nor client", o.path);
 	if (o.check)
 		return 0;
-	start(o.record);
+	start_serving(o.record);
 	confine(conf.nservers);
 	log_ready();
 	loop_run();

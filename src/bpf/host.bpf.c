@@ -113,7 +113,7 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 /* What a proxy answers in the name of a remote address is for this host and for
  * LAN hosts. When the one who asked has gone, the route may lead outside.
  */
-static __always_inline bool astray(struct __sk_buff *skb)
+static __always_inline bool answer_astray(struct __sk_buff *skb)
 {
 	__u32 ifindex = skb->ifindex;
 
@@ -303,7 +303,7 @@ int host_egress(struct __sk_buff *skb)
 	if (tcp && inside && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-	if (!inside && info && info->remote && astray(skb)) {
+	if (!inside && info && info->remote && answer_astray(skb)) {
 		count(STAT_RP_FILTER);
 		return REFUSED;
 	}

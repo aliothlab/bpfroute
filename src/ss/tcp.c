@@ -86,19 +86,19 @@ struct listener {
 	const struct client *client;
 };
 
-static void expired(struct timer *t);
-static void quiet(struct timer *t);
-static void resume(struct timer *t);
+static void conn_expired(struct timer *t);
+static void conn_quiet(struct timer *t);
+static void accept_again(struct timer *t);
 
 /* until someone has shown that they know a key */
-static struct timers strangers = { .ms = 10000, .fire = expired };
+static struct timers strangers = { .ms = 10000, .fire = conn_expired };
 /* for an address when there is another one, and for the last */
-static struct timers next_try = { .ms = 2000, .fire = expired };
-static struct timers last_try = { .ms = 30000, .fire = expired };
+static struct timers next_try = { .ms = 2000, .fire = conn_expired };
+static struct timers last_try = { .ms = 30000, .fire = conn_expired };
 /* until a request goes out without anything to send */
-static struct timers silent = { .ms = 100, .fire = quiet };
+static struct timers silent = { .ms = 100, .fire = conn_quiet };
 /* until accept() is tried again when there was no descriptor left */
-static struct timers full = { .ms = 1000, .fire = resume };
+static struct timers full = { .ms = 1000, .fire = accept_again };
 
 static int nstrangers;
 static uint8_t scratch[CAP];
@@ -124,7 +124,7 @@ static void flow_free(struct flow *f)
 	free(f->out.p);
 }
 
-static void finish(struct conn *c)
+static void conn_free(struct conn *c)
 {
 	wait_for(c, NULL);
 	if (c->lookup)
@@ -140,7 +140,7 @@ static void finish(struct conn *c)
 /* RST to both, whatever has been read: how much that was is nobody's business,
  * SIP022 3.1.3.
  */
-static void reset(struct conn *c)
+static void conn_reset(struct conn *c)
 {
 	struct linger l = { 1, 0 };
 
@@ -148,7 +148,7 @@ static void reset(struct conn *c)
 		setsockopt(c->ss.fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
 	if (c->plain.fd >= 0)
 		setsockopt(c->plain.fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
-	finish(c);
+	conn_free(c);
 }
 
 /* more: what else is known of it, or empty */
@@ -162,15 +162,15 @@ static void refuse_with(struct conn *c, struct refusal why, const char *more)
 			       "refused connection from %s: %s%s",
 			       net_addr_str(&c->peer), refusal_str(why, text),
 			       more);
-	reset(c);
+	conn_reset(c);
 }
 
-static void refuse(struct conn *c, struct refusal why)
+static void conn_refuse(struct conn *c, struct refusal why)
 {
 	refuse_with(c, why, "");
 }
 
-static void setup(int fd)
+static void set_socket_options(int fd)
 {
 	net_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 	/* finds out about phones that have left without a word */
@@ -181,7 +181,7 @@ static void setup(int fd)
 }
 
 /* What each side is waited for follows from the state alone. */
-static bool arm(struct conn *c)
+static bool conn_wait(struct conn *c)
 {
 	uint32_t ss = 0, plain = 0;
 
@@ -214,7 +214,7 @@ static bool arm(struct conn *c)
 	return watch_set(&c->ss, ss) && watch_set(&c->plain, plain);
 }
 
-static bool hold(struct held *h, const struct iovec *v, int n)
+static bool held_add(struct held *h, const struct iovec *v, int n)
 {
 	size_t len = 0;
 	uint8_t *p;
@@ -238,7 +238,7 @@ static bool hold(struct held *h, const struct iovec *v, int n)
 }
 
 /* Back to the beginning of the shared buffer. */
-static void unhold(struct held *h)
+static void held_take(struct held *h)
 {
 	if (h->n)
 		memcpy(scratch, h->p, h->n);
@@ -247,7 +247,7 @@ static void unhold(struct held *h)
 }
 
 /* Sends what it can and holds the rest. */
-static bool push(struct flow *f, int to, struct iovec *v, int n)
+static bool flow_push(struct flow *f, int to, struct iovec *v, int n)
 {
 	struct msghdr m = { .msg_iov = v, .msg_iovlen = n };
 	ssize_t r;
@@ -256,7 +256,7 @@ static bool push(struct flow *f, int to, struct iovec *v, int n)
 		r = sendmsg(to, &m, MSG_NOSIGNAL);
 		if (r < 0)
 			return errno == EAGAIN &&
-			       hold(&f->out, m.msg_iov, m.msg_iovlen);
+			       held_add(&f->out, m.msg_iov, m.msg_iovlen);
 		while (m.msg_iovlen && (size_t)r >= m.msg_iov->iov_len) {
 			r -= m.msg_iov->iov_len;
 			m.msg_iov++;
@@ -271,7 +271,7 @@ static bool push(struct flow *f, int to, struct iovec *v, int n)
 	return true;
 }
 
-static bool flush(struct flow *f, int to)
+static bool flow_flush(struct flow *f, int to)
 {
 	struct held *h = &f->out;
 	ssize_t r;
@@ -291,7 +291,7 @@ static bool flush(struct flow *f, int to)
 }
 
 /* A chunk of what stands at p, into the room before it and behind it. */
-static struct iovec chunk(struct flow *f, uint8_t *p, size_t n)
+static struct iovec seal_chunk(struct flow *f, uint8_t *p, size_t n)
 {
 	uint8_t *q = p - CHUNK_HEAD;
 
@@ -348,7 +348,7 @@ static bool pump_seal(struct conn *c)
 		if (!f->started && c->client) {
 			/* the other end may still have something to say */
 			n = start_seal(c, NULL, 0, out);
-			return n > 0 && push(f, c->ss.fd, out, n);
+			return n > 0 && flow_push(f, c->ss.fd, out, n);
 		}
 		return true;
 	}
@@ -356,14 +356,14 @@ static bool pump_seal(struct conn *c)
 		p = in[i].iov_base;
 		len = (size_t)r < in[i].iov_len ? (size_t)r : in[i].iov_len;
 		if (f->started) {
-			out[n++] = chunk(f, p, len);
+			out[n++] = seal_chunk(f, p, len);
 			continue;
 		}
 		n = start_seal(c, p, len, out);
 		if (n < 0)
 			return false;
 	}
-	return push(f, c->ss.fd, out, n);
+	return flow_push(f, c->ss.fd, out, n);
 }
 
 /* Opens the chunks that are whole, at p, and passes them on. */
@@ -396,7 +396,7 @@ static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
 		at += f->need + TAG;
 		if (n == 256) {
 			/* very small ones: what cannot go now is held */
-			if (f->out.n || !push(f, c->plain.fd, v, n))
+			if (f->out.n || !flow_push(f, c->plain.fd, v, n))
 				return false;
 			n = 0;
 			if (f->out.n)
@@ -404,7 +404,7 @@ static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
 		}
 	}
 	rest = (struct iovec){ p + at, have - at };
-	return hold(&f->in, &rest, 1) && push(f, c->plain.fd, v, n);
+	return held_add(&f->in, &rest, 1) && flow_push(f, c->plain.fd, v, n);
 }
 
 static bool pump_open(struct conn *c)
@@ -426,7 +426,7 @@ static bool pump_open(struct conn *c)
 		return !held && !f->known;
 	}
 	r += held;
-	unhold(&f->in);
+	held_take(&f->in);
 	if (f->started)
 		return open_chunks(c, scratch, r);
 	/* client: everything up to here comes in one piece, SIP022 3.1.3 */
@@ -453,13 +453,13 @@ static bool pump_open(struct conn *c)
 }
 
 /* What was held can have whole chunks in it, and nothing more may come. */
-static bool drain(struct conn *c)
+static bool open_held(struct conn *c)
 {
 	size_t held = c->open.in.n;
 
 	if (!held || c->open.out.n || !c->open.started)
 		return true;
-	unhold(&c->open.in);
+	held_take(&c->open.in);
 	return open_chunks(c, scratch, held);
 }
 
@@ -473,24 +473,24 @@ static bool end_of(struct flow *f, int to)
 }
 
 /* After anything has happened. */
-static void settle(struct conn *c, bool ok)
+static void conn_settle(struct conn *c, bool ok)
 {
 	bool there, back;
 
 	if (!ok) {
-		reset(c);
+		conn_reset(c);
 		return;
 	}
 	if (c->stage == RELAY) {
 		there = end_of(&c->open, c->plain.fd);
 		back = end_of(&c->seal, c->ss.fd);
 		if (there && back) {
-			finish(c);
+			conn_free(c);
 			return;
 		}
 	}
-	if (!arm(c))
-		reset(c);
+	if (!conn_wait(c))
+		conn_reset(c);
 }
 
 static void no_server(struct conn *c, int err)
@@ -498,12 +498,12 @@ static void no_server(struct conn *c, int err)
 	client_log_ratelimited(&c->client->limits->connect, LOG_WARNING,
 			       c->client, "failed to connect to %s: %s",
 			       net_addr_str(&c->client->server), strerror(err));
-	reset(c);
+	conn_reset(c);
 }
 
 static void try_next(struct conn *c);
 
-static void connected(struct conn *c)
+static void conn_connected(struct conn *c)
 {
 	struct watch *w = c->server ? &c->plain : &c->ss;
 	socklen_t len = sizeof(int);
@@ -523,10 +523,10 @@ static void connected(struct conn *c)
 	c->stage = RELAY;
 	/* a client waits for the first words, to send them with the header */
 	wait_for(c, c->client ? &silent : NULL);
-	settle(c, flush(&c->open, c->plain.fd) && drain(c));
+	conn_settle(c, flow_flush(&c->open, c->plain.fd) && open_held(c));
 }
 
-static bool dial(struct conn *c, const struct sockaddr_in6 *to)
+static bool conn_connect(struct conn *c, const struct sockaddr_in6 *to)
 {
 	struct watch *w = c->server ? &c->plain : &c->ss;
 
@@ -536,7 +536,7 @@ static bool dial(struct conn *c, const struct sockaddr_in6 *to)
 			       strerror(errno));
 		return false;
 	}
-	setup(w->fd);
+	set_socket_options(w->fd);
 	if (c->client)
 		return where_connect(c->client, w->fd, NULL);
 	if (!origin_declare(w->fd, &c->origin))
@@ -554,13 +554,13 @@ static void try_next(struct conn *c)
 	while (c->tried < c->naddrs) {
 		to.sin6_addr = c->addrs[c->tried++];
 		if (net_inside(&to.sin6_addr)) {
-			refuse(c, REFUSED(LOCAL_DESTINATION));
+			conn_refuse(c, REFUSED(LOCAL_DESTINATION));
 			return;
 		}
-		if (dial(c, &to)) {
+		if (conn_connect(c, &to)) {
 			wait_for(c,
 				 c->tried < c->naddrs ? &next_try : &last_try);
-			settle(c, true);
+			conn_settle(c, true);
 			return;
 		}
 		c->err = errno;
@@ -570,10 +570,10 @@ static void try_next(struct conn *c)
 		   c->target.name[0] ? c->target.name :
 				       net_addr_str(&c->target.addr),
 		   strerror(c->err));
-	reset(c);
+	conn_reset(c);
 }
 
-static void resolved(void *of, const struct found *found)
+static void target_resolved(void *of, const struct found *found)
 {
 	struct conn *c = of;
 
@@ -581,7 +581,7 @@ static void resolved(void *of, const struct found *found)
 	if (!found->n) {
 		server_log(LOG_DEBUG, c->server, "failed to resolve %s: %s",
 			   c->target.name, dns_error_str(found->why));
-		reset(c);
+		conn_reset(c);
 		return;
 	}
 	memcpy(c->addrs, found->addrs, sizeof(c->addrs));
@@ -589,7 +589,7 @@ static void resolved(void *of, const struct found *found)
 	try_next(c);
 }
 
-static void go(struct conn *c)
+static void find_target(struct conn *c)
 {
 	c->origin = origin_of(&c->peer, c->server->name);
 	if (!c->target.name[0]) {
@@ -600,12 +600,13 @@ static void go(struct conn *c)
 	}
 	c->stage = RESOLVE;
 	wait_for(c, NULL);
-	c->lookup = dns_ask(c->target.name, &c->origin, NULL, resolved, c);
-	settle(c, c->lookup);
+	c->lookup =
+		dns_ask(c->target.name, &c->origin, NULL, target_resolved, c);
+	conn_settle(c, c->lookup);
 }
 
 /* The rest of the header, once it is there; what follows it is held. */
-static void second(struct conn *c, uint8_t *p, size_t n)
+static void read_second(struct conn *c, uint8_t *p, size_t n)
 {
 	size_t whole = c->request.rest + TAG;
 	struct iovec v = { p, n };
@@ -615,28 +616,28 @@ static void second(struct conn *c, uint8_t *p, size_t n)
 
 	if (n < whole) {
 		c->stage = SECOND;
-		settle(c, hold(&c->open.in, &v, 1));
+		conn_settle(c, held_add(&c->open.in, &v, 1));
 		return;
 	}
 	why = request_second(&c->request, p, &c->target, &payload, &len);
 	if (why.reason) {
-		refuse(c, why);
+		conn_refuse(c, why);
 		return;
 	}
 	c->open.aead = c->request.aead;
 	c->request.aead.ctx = NULL;
 	c->open.started = true;
 	v = (struct iovec){ payload, len };
-	if (!hold(&c->open.out, &v, 1)) {
-		reset(c);
+	if (!held_add(&c->open.out, &v, 1)) {
+		conn_reset(c);
 		return;
 	}
 	v = (struct iovec){ p + whole, n - whole };
-	if (!hold(&c->open.in, &v, 1)) {
-		reset(c);
+	if (!held_add(&c->open.in, &v, 1)) {
+		conn_reset(c);
 		return;
 	}
-	go(c);
+	find_target(c);
 }
 
 /* ---- salts of the last minute, SIP022 3.1.4 ---- */
@@ -647,8 +648,8 @@ struct salt {
 	uint8_t salt[SALT];
 };
 
-static void forget(struct timer *t);
-static struct timers salts = { .ms = REMEMBER_MS, .fire = forget };
+static void salt_expired(struct timer *t);
+static struct timers salts = { .ms = REMEMBER_MS, .fire = salt_expired };
 static struct salt *seen[4096];
 
 /* They are random, so any part of them is a hash. */
@@ -657,7 +658,7 @@ static struct salt **salt_slot(const uint8_t *salt)
 	return &seen[(salt[0] << 8 | salt[1]) % 4096];
 }
 
-static void forget(struct timer *t)
+static void salt_expired(struct timer *t)
 {
 	struct salt *s = container_of(t, struct salt, timer), **at;
 
@@ -667,7 +668,7 @@ static void forget(struct timer *t)
 	free(s);
 }
 
-static struct refusal remember(const uint8_t salt[SALT])
+static struct refusal salt_add(const uint8_t salt[SALT])
 {
 	struct salt **slot = salt_slot(salt), *s;
 
@@ -719,7 +720,7 @@ static void refuse_request(struct conn *c, struct refusal why, struct past past)
 	refuse_with(c, why, more);
 }
 
-static void first(struct conn *c)
+static void read_first(struct conn *c)
 {
 	struct past past = {};
 	struct refusal why = REFUSED(TRUNCATED);
@@ -730,7 +731,7 @@ static void first(struct conn *c)
 	if (n < 0 && errno == EAGAIN)
 		return;
 	if (n <= 0) {
-		reset(c);
+		conn_reset(c);
 		return;
 	}
 	if (n >= REQUEST_FIRST)
@@ -739,18 +740,18 @@ static void first(struct conn *c)
 	if (!why.reason || why.by)
 		past = history_add(c->request.salt);
 	if (!why.reason)
-		why = remember(c->request.salt);
+		why = salt_add(c->request.salt);
 	if (why.by || why.reason == REFUSAL_SALT_USED) {
 		refuse_request(c, why, past);
 	} else if (why.reason) {
-		refuse(c, why);
+		conn_refuse(c, why);
 	} else {
 		net_authenticated(c->server, &c->peer, "connection");
-		second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
+		read_second(c, scratch + REQUEST_FIRST, n - REQUEST_FIRST);
 	}
 }
 
-static void more(struct conn *c)
+static void read_rest(struct conn *c)
 {
 	size_t held = c->open.in.n;
 	ssize_t n;
@@ -759,11 +760,11 @@ static void more(struct conn *c)
 	if (n < 0 && errno == EAGAIN)
 		return;
 	if (n <= 0) {
-		reset(c);
+		conn_reset(c);
 		return;
 	}
-	unhold(&c->open.in);
-	second(c, scratch, held + n);
+	held_take(&c->open.in);
+	read_second(c, scratch, held + n);
 }
 
 static void ss_ready(struct watch *w, uint32_t events)
@@ -773,13 +774,13 @@ static void ss_ready(struct watch *w, uint32_t events)
 
 	switch (c->stage) {
 	case FIRST:
-		first(c);
+		read_first(c);
 		return;
 	case SECOND:
-		more(c);
+		read_rest(c);
 		return;
 	case CONNECT:
-		connected(c);
+		conn_connected(c);
 		return;
 	case RESOLVE:
 	case RELAY:
@@ -787,10 +788,10 @@ static void ss_ready(struct watch *w, uint32_t events)
 		break;
 	}
 	if (c->seal.out.n && events & ~EPOLLIN)
-		ok = flush(&c->seal, w->fd);
+		ok = flow_flush(&c->seal, w->fd);
 	if (ok && w->events & EPOLLIN && events & ~EPOLLOUT)
 		ok = pump_open(c);
-	settle(c, ok);
+	conn_settle(c, ok);
 }
 
 static void plain_ready(struct watch *w, uint32_t events)
@@ -799,22 +800,22 @@ static void plain_ready(struct watch *w, uint32_t events)
 	bool ok = true;
 
 	if (c->stage == CONNECT) {
-		connected(c);
+		conn_connected(c);
 		return;
 	}
 	if (c->open.out.n && events & ~EPOLLIN)
-		ok = flush(&c->open, w->fd) && drain(c);
+		ok = flow_flush(&c->open, w->fd) && open_held(c);
 	if (ok && w->events & EPOLLIN && events & ~EPOLLOUT)
 		ok = pump_seal(c);
-	settle(c, ok);
+	conn_settle(c, ok);
 }
 
-static void expired(struct timer *t)
+static void conn_expired(struct timer *t)
 {
 	struct conn *c = container_of(t, struct conn, timer);
 
 	if (c->stage != CONNECT) {
-		reset(c);
+		conn_reset(c);
 		return;
 	}
 	if (c->client) {
@@ -826,16 +827,16 @@ static void expired(struct timer *t)
 	try_next(c);
 }
 
-static void quiet(struct timer *t)
+static void conn_quiet(struct timer *t)
 {
 	struct conn *c = container_of(t, struct conn, timer);
 	struct iovec v[2];
 	int n = start_seal(c, NULL, 0, v);
 
-	settle(c, n > 0 && push(&c->seal, c->ss.fd, v, n));
+	conn_settle(c, n > 0 && flow_push(&c->seal, c->ss.fd, v, n));
 }
 
-static void resume(struct timer *t)
+static void accept_again(struct timer *t)
 {
 	struct listener *l = container_of(t, struct listener, timer);
 
@@ -845,26 +846,27 @@ static void resume(struct timer *t)
 
 static void to_server(struct conn *c)
 {
-	if (!dial(c, NULL)) {
+	if (!conn_connect(c, NULL)) {
 		no_server(c, errno);
 		return;
 	}
 	c->stage = CONNECT;
 	wait_for(c, &last_try);
-	settle(c, true);
+	conn_settle(c, true);
 }
 
-static void asked(struct waiter *w)
+static void server_found(struct waiter *w)
 {
 	struct conn *c = container_of(w, struct conn, waiter);
 
 	if (where_known(c->client))
 		to_server(c);
 	else
-		reset(c);
+		conn_reset(c);
 }
 
-static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
+static void conn_accept(struct listener *l, int fd,
+			const struct sockaddr_in6 *peer)
 {
 	struct conn *c = calloc(1, sizeof(*c));
 	socklen_t len = sizeof(c->target.addr);
@@ -878,22 +880,22 @@ static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
 	c->server = l->server;
 	c->client = l->client;
 	c->peer = *peer;
-	setup(fd);
+	set_socket_options(fd);
 	if (c->server) {
 		c->ss.fd = fd;
 		/* whoever has waited longest makes room */
 		if (nstrangers >= STRANGERS_MAX)
-			reset(container_of(strangers.first, struct conn,
-					   timer));
+			conn_reset(container_of(strangers.first, struct conn,
+						timer));
 		wait_for(c, &strangers);
-		settle(c, true);
+		conn_settle(c, true);
 		return;
 	}
 	c->plain.fd = fd;
 	/* where it wanted to go before it was redirected */
 	if (getsockname(fd, (void *)&c->target.addr, &len) ||
 	    net_itself(c->client, &c->target.addr)) {
-		reset(c);
+		conn_reset(c);
 		return;
 	}
 	if (where_known(c->client)) {
@@ -902,9 +904,9 @@ static void welcome(struct listener *l, int fd, const struct sockaddr_in6 *peer)
 	}
 	/* nothing is read, and nothing ends it, until there is an answer */
 	c->stage = RESOLVE;
-	c->waiter.ready = asked;
+	c->waiter.ready = server_found;
 	where_ask(c->client, &c->waiter);
-	settle(c, true);
+	conn_settle(c, true);
 }
 
 static void accept_ready(struct watch *w, uint32_t events)
@@ -920,7 +922,7 @@ static void accept_ready(struct watch *w, uint32_t events)
 		fd = accept4(w->fd, (void *)&peer, &len,
 			     SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (fd >= 0) {
-			welcome(l, fd, &peer);
+			conn_accept(l, fd, &peer);
 			continue;
 		}
 		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
