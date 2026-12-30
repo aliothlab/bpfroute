@@ -26,7 +26,7 @@ bpfroute 是基于 eBPF 的 Linux 透明分流工具，按程序、设备、域�
 
 - **DNS 分流**：查询使用同一套规则，由所选出站的 DNS 服务器解析。
 - **Shadowsocks 2022 服务端**：手机等设备连入后，流量同样按规则分流。
-- **监控页面**：在浏览器中实时查看连接及其命中的规则和出站。
+- **监控页面**：在浏览器中实时查看连接及其匹配的规则和出站。
 
 ## 工作原理
 
@@ -119,7 +119,7 @@ dns {
 	dport(53)                                     -> hijack
 }
 
-# 从上到下匹配，第一条命中的规则生效
+# 从上到下匹配，第一条匹配的规则生效
 route {
 	skuid(systemd-resolve, systemd-timesync) -> direct
 	daddr(@private)                          -> direct
