@@ -142,11 +142,11 @@ void prog_count_again(void)
 		at = i < STAT_RELAY ? i : i - STAT_RELAY;
 		if (bpf_map_update_elem(i < STAT_RELAY ? fd : relay, &at, zeros,
 					BPF_ANY))
-			pr_warn("%s is not counted from 0: %s", names[i],
+			pr_warn("failed to reset %s: %s", names[i],
 				strerror(errno));
 	}
 	if (n)
-		pr_info("counts of the version before: %s", text);
+		pr_info("counters of the previous version: %s", text);
 	free(zeros);
 	if (fd >= 0)
 		close(fd);
@@ -170,7 +170,7 @@ static void accept_local_write(char value)
 	int fd = open(ACCEPT_LOCAL, O_WRONLY | O_CLOEXEC);
 
 	if (fd < 0 || write(fd, &value, 1) != 1)
-		pr_warn(ACCEPT_LOCAL ": failed to set to %c: %s", value,
+		pr_warn(ACCEPT_LOCAL ": failed to write %c: %s", value,
 			strerror(errno));
 	if (fd >= 0)
 		close(fd);
@@ -281,7 +281,7 @@ void prog_check_rules(const struct conf *c)
 
 	for (; i < c->nroutes; i++)
 		if (c->routes[i].out == OUT_LAN_ONLY)
-			die("%s: a rule with lan-only takes only app() and uid(), and stands above all others",
+			die("%s: a rule with lan-only can only use app() and uid(), and must precede all other rules",
 			    c->route_text[i]);
 }
 
@@ -304,7 +304,7 @@ static void open_tags(void)
 
 	if (fd < 0 || bpf_map__reuse_fd(skel->maps.tags, fd))
 		pr_warn(TAGS
-			": %s, for whom the apps of the system connect is not known",
+			": %s, connections made by system apps on behalf of other apps are not recognized",
 			strerror(errno));
 	if (fd >= 0)
 		close(fd);

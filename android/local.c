@@ -45,7 +45,7 @@ void local_allow(__u32 uid)
 	if (fd < 0 && errno == ENOENT)
 		return;
 	if (fd < 0 || bpf_map_update_elem(fd, &key, &yes, BPF_ANY))
-		pr_warn("a server in the local network may not be reached: %s",
+		pr_warn("a server in the local network may be unreachable: %s",
 			strerror(errno));
 	if (fd >= 0)
 		close(fd);

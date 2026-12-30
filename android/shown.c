@@ -94,7 +94,7 @@ static void change(const enum shown *what)
 	while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	if (pid < 0 || status)
-		pr_warn("KernelSU does not show the state: %s",
+		pr_warn("failed to update the state shown by KernelSU: %s",
 			pid < 0 ? strerror(errno) :
 				  "ksud module config failed");
 }

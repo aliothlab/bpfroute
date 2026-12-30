@@ -101,7 +101,7 @@ enum trial trial(const struct server *server, const char *key, int *ms,
 	status = run(probe, input, 0, answer, sizeof(answer));
 	explicit_bzero(input, sizeof(input));
 	if (status < TRIAL_OK || status > TRIAL_SILENT)
-		die("probe: ended with %d", status);
+		die("probe: exited with status %d", status);
 	*ms = atoi(answer);
 	return status;
 }

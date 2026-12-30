@@ -384,7 +384,7 @@ def shared():
     """Two packages with one number."""
     write(PACKAGES, LIST + "com.example.twin 10126 0 /data/user/0/x default none 0 1\n", 0o640)
     code, text = bpfroute("check")
-    ok("A13", "check says who is meant as well", code == 0 and "app(com.example.refused): has the same number as com.example.twin," in text, text)
+    ok("A13", "check says who is meant as well", code == 0 and "app(com.example.refused): has the same UID as com.example.twin," in text, text)
     write("/run/both.conf", CONF.replace("app(com.example.refused)", "app(com.example.refused, com.example.twin)"))
     code, text = bpfroute("check", "/run/both.conf")
     ok("A13", "nothing if the rule names both", code == 0 and not text, text)
@@ -813,7 +813,7 @@ def service_killed():
         old = service()
         killed(old)
         ok("K1", "the service is back" + again, wait_for("the service", lambda: service() not in (0, old), 12), parts())
-        ok("K1", "the log goes on and says who it was" + again, by_whom(old) and f"going on as process {service()}" in log(), log()[-1500:])
+        ok("K1", "the log goes on and says who it was" + again, by_whom(old) and f"continuing as process {service()}" in log(), log()[-1500:])
         ok("K1", "the others have not noticed" + again, parts()[1:] == before[1:], (before, parts()))
     with open(f"/proc/{service()}/stat") as f:
         init = f.read().split()[3]
@@ -858,7 +858,7 @@ def all_killed():
         there = parts()
         ok("K3", "until they are back nothing goes outside" + again, all(not g or g.startswith(("error", f"from {WEB[f]} to {WEB[f]} ")) for f, g in zip((4, 6), got)) and not cap.packets(WEB[4], WEB[6]), got)
         ok("K3", "all are back by themselves" + again, wait_for("all", lambda: 0 not in parts() and not set(parts()) & set(old)) and usable(), (there, parts(), log()[-1500:]))
-        ok("K3", "the log says who it was" + again, all(by_whom(p) for p in old[:2]) and "rejecting new" not in log().rsplit("ended by another program", 1)[1], log()[-1500:])
+        ok("K3", "the log says who it was" + again, all(by_whom(p) for p in old[:2]) and "rejecting new" not in log().rsplit("killed by another program", 1)[1], log()[-1500:])
     ok("K3", "what is direct has gone on", stays.alive())
 
 
@@ -1132,7 +1132,7 @@ def updated():
     asking.join()
     ok("K9", "meanwhile nothing went outside", not cap.packets(WEB[4]) and any(by_proxy(4, g) for g in got), got)
     ok("K9", "what is direct has gone on", stays.alive())
-    ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counts of the version before: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
+    ok("K9", "what went wrong is counted from 0 again, and it is said how much that was", stat()["relay_failed"] == 0 and re.search(r"counters of the previous version: .*relay_failed 528", log()[len(was):]), (stat(), log()[len(was):]))
     ok("K9", "the log goes on and does not take it for an end by others", log().startswith(was) and "updated, replacing the daemon" in log()[len(was):] and not [l for l in log()[len(was):].splitlines() if "ended by" in l], log()[len(was):])
 
 
@@ -1156,7 +1156,7 @@ def given_up():
     time.sleep(2.5)
     ok("K10", "without its program init does not start it", not service())
     os.rename(there + "-", there)
-    ok("K10", "the daemon has init do it", wait_for("the service", service, 10) and "init has not started it again" in log(), log()[-1500:])
+    ok("K10", "the daemon has init do it", wait_for("the service", service, 10) and "process is missing" in log(), log()[-1500:])
     was = service()
     ctl("ctl.stop")
     ok("K10", "so it does if something else has stopped the service", wait_for("the service", lambda: service() not in (0, was), 10), log()[-1500:])
@@ -1203,7 +1203,7 @@ def told_by():
     for what in ("start", "stop"):
         ok("K12", f"{what}: which process, of whom, for which user", [l for l in lines if re.search(rf"service: command {what}, process \d+ of busybox {boss} \(user 0\), of \S+ {os.getpid()} \(user 0\)", l)], lines)
     ok("K12", "nothing of what else was in the command", not [l for l in lines if "sleep" in l])
-    ok("K12", "it says when it has stopped, as the last line", lines[-1].endswith("service: stopped, every app is direct"), lines[-3:])
+    ok("K12", "it says when it has stopped, as the last line", lines[-1].endswith("service: stopped, all apps connect directly"), lines[-3:])
     start()
     r = bpfroute("log")[1]
     ok("K12", "and is still there after the next start", "command stop" in r and "command start" in r.split("command stop")[1], r[:1500])
@@ -1527,7 +1527,7 @@ def private_name():
     private_dns("opportunistic")
     ok("D6", "automatic again: what was encrypted ends, nothing else", wait_for("the end", lambda: not stays.alive(), 5) and mine.alive(), time.time() - t)
     ok("D6", "and is refused", dot() == "error ECONNREFUSED")
-    ok("D6", "that is told of", "Private DNS has no host name any more" in log(), log()[-800:])
+    ok("D6", "that is told of", "Private DNS no longer has a host name" in log(), log()[-800:])
     private_dns("hostname")
     reload(CONF)
     ok("D6", "known after a new start as well", wait_for("it", lambda: by_proxy(4, dot()), 8), log()[-800:])
@@ -1535,7 +1535,7 @@ def private_name():
     ok("D6", "a rule for the number alone holds always, and it is said what to do", wait_for("the line", lambda: "set it to Automatic or Off" in log(), 5) and dot() == "error ECONNREFUSED", log()[-800:])
     write("/run/private_dns_mode", "")
     reload(CONF)
-    ok("D6", "it cannot be read: as if it were automatic, and that is said", wait_for("the line", lambda: "Private DNS is not known" in log(), 5) and dot() == "error ECONNREFUSED", log()[-800:])
+    ok("D6", "it cannot be read: as if it were automatic, and that is said", wait_for("the line", lambda: "failed to read Private DNS" in log(), 5) and dot() == "error ECONNREFUSED", log()[-800:])
     os.unlink("/system/bin/cmd")
     reload(CONF)
     usable()
@@ -1690,12 +1690,12 @@ def lists():
     apps_set("straight com.example.app", "tunneled com.example.second")
     held, files = Held(PROXIED, WEB[4]), [open(a).read() for a in at]
     for what, lines, end, says in (
-            ("a set that is not there", ("straight com.example.second", "nowhere com.example.app"), True, "line 2: nowhere: no such set"),
-            ("what is no package", ("straight com.example/x",), True, "line 1: com.example/x: not a package"),
-            ("a user that cannot be", ("straight com.example.app@99999",), True, "line 1: com.example.app@99999: not a package"),
+            ("a set that is not there", ("straight com.example.second", "nowhere com.example.app"), True, "line 2: nowhere: unknown app set"),
+            ("what is no package", ("straight com.example/x",), True, "line 1: com.example/x: invalid package name"),
+            ("a user that cannot be", ("straight com.example.app@99999",), True, "line 1: com.example.app@99999: invalid package name"),
             ("a line without an app", ("straight",), True, "line 1: expected"),
-            ("half a list", ("straight com.example.second",), False, "the last line is not end"),
-            ("nothing", (), False, "the last line is not end"),
+            ("half a list", ("straight com.example.second",), False, "missing end"),
+            ("nothing", (), False, "missing end"),
             ("too many", tuple(f"straight com.example.n{i}" for i in range(4097)), True, "more than 4096")):
         r = apps_set(*lines, end=end)
         ok("N5", f"{what} is refused", r[0] and says in r[1], r)
@@ -1721,7 +1721,7 @@ def lists():
         write(at[i], open(at[i]).read() + "not/one\n")
         for command in ("check", "reload", "apps"):
             code, text = bpfroute(command)
-            ok("N8", f"{command} names the line with a mistake", code and f"{at[i]}:{2 - i}: not/one: not a package" in text, text)
+            ok("N8", f"{command} names the line with a mistake", code and f"{at[i]}:{2 - i}: not/one: not a package, or a package@user" in text, text)
         write(at[i], open(at[i]).read().replace("not/one\n", "# a remark\n\n"))
     ok("N8", "and all goes on", held.alive() and direct(4, app(PROXIED, tcp, WEB[4])))
 
@@ -1867,7 +1867,7 @@ def closed():
                         ("with another condition", CLOSED.replace("app(@lan-only) ->", "app(@lan-only) && dport(80) ->"))):
         write(HOME + "/bpfroute.conf", text)
         r = bpfroute("check")
-        ok("B6", f"lan-only {where} is refused, with the rule", r[0] and "a rule with lan-only takes only app() and uid(), and stands above all others" in r[1] and "-> lan-only" in r[1], r)
+        ok("B6", f"lan-only {where} is refused, with the rule", r[0] and "a rule with lan-only can only use app() and uid(), and must precede all other rules" in r[1] and "-> lan-only" in r[1], r)
     reload(CONF)
     usable()
 
@@ -2321,8 +2321,8 @@ def one_app_alone():
     cap.packets()
     for a in (NEAR[4], WEB[4]) * 2:
         threading.Thread(target=app, args=(SECOND, told, a, 8447, b"hello", 30), daemon=True).start()
-    said_so = lambda: [l for l in log()[len(was):].splitlines() if "server: it" in l]
-    ok("G13", "with a doubt the daemon asks itself", wait_for("it", said_so, 20) and "server: it answers" in said_so()[0], log()[len(was):])
+    said_so = lambda: [l for l in log()[len(was):].splitlines() if " server: " in l]
+    ok("G13", "with a doubt the daemon asks itself", wait_for("it", said_so, 20) and "server: responds, but" in said_so()[0], log()[len(was):])
     time.sleep(15)
     over.set()
     looking.join()
@@ -3095,7 +3095,7 @@ def app_removed():
     ok("S11", "gone for good: it ends, and KernelSU is told to remove the module", wait_for("the end", lambda: marked() and not left(), 20), (left(), log()[-1500:]))
     ok("S11", "everything is direct", direct(4, app(PROXIED, tcp, WEB[4])))
     ok("S11", "nothing that the app has written is left", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
-    ok("S11", "the log says why", "the app is not installed any more" in log() and "stopped, every app is direct" in log(), log()[-1500:])
+    ok("S11", "the log says why", "the app has been uninstalled" in log() and "stopped, all apps connect directly" in log(), log()[-1500:])
     os.unlink(MODULE + "/remove")
     finished = lambda: subprocess.run(["busybox", "sh", MODULE + "/boot-completed.sh"], capture_output=True, text=True)
     r = finished()

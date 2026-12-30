@@ -153,7 +153,7 @@ bool apps_in(const struct app_set *set,
 		if (parse_app(item, &app))
 			each(ctx, &app);
 		else
-			pr_warn("%s:%d: %s: not a package, ignoring it",
+			pr_warn("%s:%d: %s: invalid package name, ignored",
 				set->file, n, item);
 	}
 	free(line);
@@ -261,7 +261,7 @@ static void read_packages(void)
 	free(known);
 	known = now.e;
 	nknown = now.n;
-	pr_debug("%zu numbers in the tables, %zu changed", nknown, n);
+	pr_debug("%zu UIDs, %zu changed", nknown, n);
 	connections_apps_changed(changed, n);
 	free(changed);
 }
@@ -271,7 +271,7 @@ bool apps_changed(void)
 	if (!read_lists())
 		return false;
 	read_packages();
-	pr_info("lists read again, %zu apps in them", nlisted);
+	pr_info("lists reloaded, %zu apps", nlisted);
 	return true;
 }
 
@@ -366,7 +366,7 @@ void apps_check(const struct conf *c)
 		}
 		apps_installed(find_others, &s);
 		if (*s.others)
-			pr_warn("app(%s): has the same number as %s, which the rule means as well",
+			pr_warn("app(%s): has the same UID as %s, the rule applies to them as well",
 				a->name, s.others);
 	}
 }

@@ -109,14 +109,14 @@ static int probe_server(void)
 	if (!fgets(line, sizeof(line), stdin) ||
 	    sscanf(line, "%63s %7s %63s", address, port, text) != 3 ||
 	    !key_set(&key, text, strlen(text)))
-		die("probe: ADDRESS PORT KEY expected");
+		die("probe: expected ADDRESS PORT KEY");
 	explicit_bzero(line, sizeof(line));
 	explicit_bzero(text, sizeof(text));
 	if (inet_pton(AF_INET, address, &v4) == 1) {
 		to.sin6_addr.s6_addr32[2] = htonl(0xffff);
 		to.sin6_addr.s6_addr32[3] = v4.s_addr;
 	} else if (inet_pton(AF_INET6, address, &to.sin6_addr) != 1) {
-		die("probe: %s: not an address", address);
+		die("probe: %s: invalid address", address);
 	}
 	to.sin6_port = htons(atoi(port));
 	fd = reach(&to);

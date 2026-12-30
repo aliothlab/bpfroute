@@ -104,18 +104,18 @@ static void read_lists(const struct conf *c, struct text *lists)
 			if (!strcmp(c->app_sets[i].name, line))
 				break;
 		if (i == c->napp_sets)
-			die("line %d: %s: no such set of apps", at, line);
+			die("line %d: %s: unknown app set", at, line);
 		if (!parse_app(app, &a))
-			die("line %d: %s: not a package, or a package@user", at,
+			die("line %d: %s: invalid package name", at,
 			    app);
 		free(a.name);
 		if (has(&lists[i], app))
 			continue;
 		if (++n > APPS_MAX)
-			die("line %d: more than %d", at, APPS_MAX);
+			die("line %d: more than %d apps", at, APPS_MAX);
 		append(&lists[i], app);
 	}
-	die("the last line is not end, nothing is changed");
+	die("missing end, nothing was changed");
 }
 
 void lists_set(const struct conf *c)
@@ -127,7 +127,7 @@ void lists_set(const struct conf *c)
 		die("out of memory");
 	if (!c->napp_sets)
 		die(CONF_PATH
-		    ": no set of apps, which is: set { app NAME { file(FILE) } }");
+		    ": no app set, expected: set { app NAME { file(FILE) } }");
 	read_lists(c, lists);
 	replace_alone();
 	for (i = 0; i < c->napp_sets; i++) {
@@ -138,5 +138,5 @@ void lists_set(const struct conf *c)
 	for (i = 0; i < c->napp_sets; i++)
 		replace_done(c->app_sets[i].file);
 	if (!control_apps_changed())
-		pr_warn("bpfroute is not running, this holds once it is");
+		pr_warn("bpfroute is not running, changes take effect when it is started");
 }

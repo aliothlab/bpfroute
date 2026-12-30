@@ -315,25 +315,25 @@ App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是
 | `net: tun0: not in uplink, not routing its traffic` | 有一个接口不归它管，通常是别的 VPN |
 | `names: failed to resolve server …` | 解析不到代理服务器的域名，后面是原因，过几秒再问 |
 | `apps: app(…): not installed` | 配置里写的应用没有装，装上后自动生效 |
-| `apps: app(…): has the same number as …` | 后面这几个和它共用一个 UID，规则里没有写，但对它们也成立 |
+| `apps: app(…): has the same UID as …` | 后面这几个和它共用一个 UID，规则里没有写，但对它们也成立 |
 | `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
 | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
-| `rejecting what is for a proxy: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
+| `rejecting proxy traffic: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
 | `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
 | `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、UID。上级里有应用时，UID 在 10000 以上的那个就是它，名字是包名 |
-| `service: stopped, every app is direct` | 停止做完了，从这时起所有应用均为直连 |
+| `service: stopped, all apps connect directly` | 停止做完了，从这时起所有应用均为直连 |
 | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
-| `service: gone, and init has not started it again: asking init to` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
-| `service: KernelSU does not show the state: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
-| `settings: Private DNS has no host name any more` | “私人 DNS”改回“自动”或“关闭”，加密查询重新被拒绝 |
-| `settings: Private DNS is not known, …` | 读不到系统的“私人 DNS”设置，当作没有填主机名 |
+| `service: process is missing, asking init to start it` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
+| `service: failed to update the state shown by KernelSU: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
+| `settings: Private DNS no longer has a host name` | “私人 DNS”改回“自动”或“关闭”，加密查询重新被拒绝 |
+| `settings: failed to read Private DNS: …` | 读不到系统的“私人 DNS”设置，当作没有填主机名 |
 | `settings: inotify: /data/system/users/0: …` | 看不到设置改变，换网时才重新读“私人 DNS” |
 | `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
 | `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
-| `load: counts of the version before: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
-| `service: ended by another program, going on as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
+| `load: counters of the previous version: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
+| `service: killed by another program, continuing as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
 | `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、UID、父进程，多少秒以前 |
-| `service: /sys/fs/cgroup/cgroup.procs: …, this ends with who started it` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
+| `service: /sys/fs/cgroup/cgroup.procs: …, may be killed together with its parent process` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
 
 **被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
 

@@ -43,7 +43,7 @@ static void on_request(struct watch *w, uint32_t events)
 		request[n] = '\0';
 		if (!strcmp(request, APPS))
 			answer = apps_changed() ? "ok" :
-						  "the lists cannot be read";
+						  "failed to read the lists";
 		if (!strcmp(request, DOUBT)) {
 			server_try();
 			answer = "ok";
@@ -122,7 +122,7 @@ bool control_apps_changed(void)
 		if (!service_pid())
 			return false;
 		if (time(NULL) >= end)
-			die("the daemon does not answer: " LOG_FILE);
+			die("no response from the daemon: " LOG_FILE);
 		nanosleep(&pause, NULL);
 	}
 	if (strcmp(answer, "ok"))

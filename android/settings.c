@@ -39,12 +39,12 @@ bool settings_private_dns_automatic(void)
 static void say(void)
 {
 	if (!named)
-		pr_info("Private DNS has no host name any more");
+		pr_info("Private DNS no longer has a host name");
 	else if (conf->private_dns)
 		pr_notice(
-			"Private DNS has a host name: the system encrypts all queries, they go by the rules for the system; no domain() holds for any app, and an app without network can still resolve names");
+			"Private DNS has a host name: all queries are encrypted and routed as system traffic; domain() does not match, and apps without network access can still resolve names");
 	else
-		pr_warn("Private DNS has a host name: its queries are encrypted, no domain() holds for any app; set it to Automatic or Off");
+		pr_warn("Private DNS has a host name: all queries are encrypted and domain() does not match; set it to Automatic or Off");
 }
 
 static void answered(struct child *c, int status)
@@ -57,7 +57,7 @@ static void answered(struct child *c, int status)
 		mode[0] = '\0';
 	close(answer);
 	if (status || !mode[0])
-		pr_warn("Private DNS is not known, cmd settings %s",
+		pr_warn("failed to read Private DNS: cmd settings %s",
 			child_status_str(status, how));
 	now = !strncmp(mode, "hostname", 8);
 	if (now != named) {
@@ -109,7 +109,7 @@ void settings_start(void)
 
 	if (!written_watch(&settings, SETTINGS_DIR))
 		pr_warn("inotify: " SETTINGS_DIR
-			": %s, a change of Private DNS is seen when the network changes",
+			": %s, changes of Private DNS are only detected when the network changes",
 			strerror(errno));
 	settings_check();
 }

@@ -69,10 +69,10 @@ static void came(struct child *c, int status)
 	if (what == TRIAL_OK) {
 		h.answered = ticks_now();
 		h.nsilent = 0;
-		pr_info("it answers: some connections had no answer from what is behind it");
+		pr_info("responds, but some destinations do not");
 	} else if (what == TRIAL_SILENT) {
 		h.tried = ticks_now();
-		pr_warn("it does not answer: the key or the time is not the same there");
+		pr_warn("no response, the key or the time does not match");
 	} else {
 		return;
 	}

@@ -121,7 +121,7 @@ void connections_settle(void)
 		return;
 	memset(skel->bss->listening, 0, sizeof(skel->bss->listening));
 	if (!end_by(bpf_program__fd(skel->progs.settle)))
-		pr_warn("failed to end the ones from before: %s",
+		pr_warn("failed to close existing connections: %s",
 			strerror(errno));
 	skel->bss->settled = 1;
 }
@@ -179,7 +179,7 @@ void connections_apps_changed(const struct changed_app *apps, size_t n)
 		map_set(skel->maps.changed, &key, &yes);
 	}
 	if (!end_by(bpf_program__fd(skel->progs.settle_apps)))
-		pr_warn("failed to end those of apps that changed: %s",
+		pr_warn("failed to close connections of changed apps: %s",
 			strerror(errno));
 	for (i = 0; i < n; i++) {
 		key = apps[i].all ? CHANGED_ALL(apps[i].uid) :
@@ -225,7 +225,7 @@ static void look(struct timer *t)
 	if (++tries < TRIES)
 		timer_set(&looks, t);
 	else
-		pr_warn("client does not listen: %u of %u sockets found",
+		pr_warn("client is not listening: %u of %u sockets found",
 			skel->bss->registered, wanted());
 }
 
@@ -255,7 +255,7 @@ void connections_end_proxied(void)
 	if (prog < 0 && errno == ENOENT)
 		return;
 	if (prog < 0 || !end_by(prog))
-		pr_warn("failed to end those through a proxy: %s",
+		pr_warn("failed to close proxy connections: %s",
 			strerror(errno));
 	if (prog >= 0)
 		close(prog);

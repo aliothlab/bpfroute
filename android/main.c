@@ -121,10 +121,10 @@ static void say_start(const char *config)
 static void start_client(bool held)
 {
 	if (held) {
-		pr_notice("rejecting what is for a proxy: %s",
+		pr_notice("rejecting proxy traffic: %s",
 			  conf->key_missing ?
-				  "the key of a server cannot be read" :
-				  "told to hold");
+				  "failed to read a server key" :
+				  "block mode");
 		return;
 	}
 	if (conf->client_uid)
@@ -216,7 +216,7 @@ static void reload(const char *config)
 	if (!service_pid())
 		die("bpfroute is not running");
 	if (!check_good(config))
-		die("still running with the configuration before");
+		die("still running with the previous configuration");
 	service_reload();
 }
 
@@ -224,8 +224,8 @@ static void reload(const char *config)
 static void __noreturn not_yet(void)
 {
 	if (service_wanted() == WANT_OFF)
-		die("stopped meanwhile by another command: bpfroute log");
-	die("init has not started it yet, it goes on: bpfroute log");
+		die("stopped by another command, see bpfroute log");
+	die("init has not started the service yet, see bpfroute log");
 }
 
 /* As the user left it: of service.sh, when the phone starts. */
@@ -233,7 +233,7 @@ static void start(void)
 {
 	prog_check_kernel();
 	if (!check_good(CONF_PATH))
-		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
+		pr_warn("starting with an invalid configuration, correct it and run: bpfroute reload");
 	if (!service_start())
 		not_yet();
 }
@@ -301,7 +301,7 @@ static void run_here(char **args)
 
 	prog_check_kernel();
 	if (!check_good(config))
-		pr_warn("starting nevertheless, correct it and run: bpfroute reload");
+		pr_warn("starting with an invalid configuration, correct it and run: bpfroute reload");
 	service_run(config, false);
 }
 

@@ -132,7 +132,7 @@ static void on_daemon_ended(struct watch *w, uint32_t events)
 	watch_close(w);
 	/* what it ended with only its parent is told */
 	if (!daemon_.restarts)
-		pr_warn("daemon: ended, restarting");
+		pr_warn("daemon: exited, restarting");
 	daemon_.restarts = true;
 	daemon_.child.pid = 0;
 	daemon_.child.exited(&daemon_.child, 0);
@@ -373,7 +373,7 @@ bool service_stop(void)
 	if (!access(PIN_DIR, F_OK))
 		prog_unload();
 	if (ran)
-		note("stopped, every app is direct");
+		note("stopped, all apps connect directly");
 	shown_set(SHOWN_OFF);
 	return ran;
 }
@@ -397,7 +397,7 @@ static void leave_group(const char *none)
 	int fd = open(none, O_WRONLY | O_CLOEXEC);
 
 	if (fd < 0 || write(fd, "0", 1) != 1)
-		pr_warn("%s: %s, this ends with who started it", none,
+		pr_warn("%s: %s, may be killed together with its parent process", none,
 			strerror(errno));
 	if (fd >= 0)
 		close(fd);
@@ -440,7 +440,7 @@ void service_run(const char *path, bool background)
 	 * start it again if it only ended.
 	 */
 	if (background && service_wanted() == WANT_OFF) {
-		note("told to stop before it had started");
+		note("stopped before startup was complete");
 		__system_property_set("ctl.stop", INIT_NAME);
 		exit(0);
 	}
@@ -466,7 +466,7 @@ void service_run(const char *path, bool background)
 		pr_info("updated, replacing the daemon, programs still attached");
 		prog_count_again();
 	} else if (again) {
-		pr_warn("ended by another program, going on as process %d",
+		pr_warn("killed by another program, continuing as process %d",
 			getpid());
 	}
 	if (again)
@@ -579,7 +579,7 @@ static bool ask_init(const char *what, pid_t but)
 	read_line(BOOT_ID, boot, sizeof(boot));
 	write_line(UNKNOWN, boot);
 	note("init does not know the service");
-	die("init does not start it: it learns of a new module when the phone starts, unless KernelSU was installed with --no-custom-rc");
+	die("init does not know the service: reboot the phone, and check that KernelSU was not installed with --no-custom-rc");
 }
 
 bool service_start(void)
@@ -626,7 +626,7 @@ static void look_for_service(struct timer *t)
 			return;
 	} else if (service_wanted() != WANT_OFF) {
 		if (!said)
-			pr_warn("gone, and init has not started it again: asking init to");
+			pr_warn("process is missing, asking init to start it");
 		said = true;
 		__system_property_set("ctl.start", INIT_NAME);
 	}

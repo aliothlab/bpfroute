@@ -67,22 +67,22 @@ enum failure {
 static const struct {
 	const char *word, *text;
 } failures[] = {
-	[FAILED] = { "failed", "something else went wrong, see bpfroute log" },
+	[FAILED] = { "failed", "failed, see bpfroute log" },
 	[SYNTAX] = { "syntax",
-		     "a line of the input is wrong, or end is missing" },
-	[TOO_MANY] = { "too-many", "more apps than the tables take" },
-	[NO_SERVER] = { "no-server", "there is no server yet" },
-	[CUSTOM] = { "custom", "the configuration has rules of its own" },
-	[CONFIG] = { "config", "the configuration has a mistake" },
-	[NO_APP] = { "no-app", "the directory of the app is not there" },
-	[LOCKED] = { "locked", "the phone has not been unlocked yet" },
+		     "invalid or incomplete input" },
+	[TOO_MANY] = { "too-many", "too many apps" },
+	[NO_SERVER] = { "no-server", "no server configured" },
+	[CUSTOM] = { "custom", "the configuration was changed manually and has additional rules" },
+	[CONFIG] = { "config", "invalid configuration" },
+	[NO_APP] = { "no-app", "the data directory of the app does not exist" },
+	[LOCKED] = { "locked", "the phone has not been unlocked since boot" },
 	[DOWN] = { "down", "init does not know the service" },
-	[KERNEL] = { "kernel", "the kernel cannot run it" },
-	[STOPPED] = { "stopped", "another command has stopped it meanwhile" },
-	[UNRESOLVED] = { "unresolved", "the name of the server is not found" },
-	[UNREACHABLE] = { "unreachable", "no connection to the server" },
-	[SILENT] = { "silent", "the server does not answer to this key" },
-	[TIMEOUT] = { "timeout", "not done within 30 seconds, it goes on" },
+	[KERNEL] = { "kernel", "the kernel is not supported" },
+	[STOPPED] = { "stopped", "stopped by another command" },
+	[UNRESOLVED] = { "unresolved", "failed to resolve the server name" },
+	[UNREACHABLE] = { "unreachable", "failed to connect to the server" },
+	[SILENT] = { "silent", "no response from the server with this key" },
+	[TIMEOUT] = { "timeout", "not completed within 30 seconds, still in progress" },
 };
 
 /* What is at fault if the program ends from here on. */
@@ -480,7 +480,7 @@ static void set_network_check(bool on)
 
 	free(cmd_says(on ? delete : put, CMD_WITHIN));
 	if (network_check() != on)
-		die("the settings of the system did not change");
+		die("failed to change the system settings");
 }
 
 static void show_options(void)

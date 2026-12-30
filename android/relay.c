@@ -200,7 +200,7 @@ void relay_answer(int fd, const struct asker *asker, __u8 *msg, size_t n)
 	    bind(s, (struct sockaddr *)&from, sizeof(from)) ||
 	    sendto(s, msg, n, MSG_DONTWAIT, (struct sockaddr *)&asker->client,
 		   sizeof(asker->client)) < 0)
-		pr_ratelimited(LOG_WARNING, "failed to answer: %s",
+		pr_ratelimited(LOG_WARNING, "failed to send response: %s",
 			       strerror(errno));
 	if (s >= 0)
 		close(s);

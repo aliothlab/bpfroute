@@ -171,7 +171,7 @@ void remove_orphan(void)
 {
 	if (useful_alone() || !is_gone())
 		return;
-	note("the app is not installed any more, removing the module");
+	note("the app has been uninstalled, removing the module");
 	remove_module();
 }
 
