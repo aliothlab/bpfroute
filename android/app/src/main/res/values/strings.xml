@@ -44,7 +44,7 @@
 	<string name="try_again">Try again</string>
 	<string name="route_reject_summary">No network access, including LAN</string>
 	<string name="route_reject_summary_bypass">No internet access. LAN isn’t restricted.</string>
-	<string name="route_lan_summary">Private IP addresses only. No DNS.</string>
+	<string name="route_lan_summary">LAN access by IP address only</string>
 	<string name="for_app">Opened for %1$s</string>
 	<string name="by_app">Opened by %1$s</string>
 	<string name="by_others">Opened by other apps</string>

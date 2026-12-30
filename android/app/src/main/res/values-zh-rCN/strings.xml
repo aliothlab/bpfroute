@@ -44,7 +44,7 @@
 	<string name="try_again">重试</string>
 	<string name="route_reject_summary">禁止联网，包括局域网</string>
 	<string name="route_reject_summary_bypass">禁止访问互联网，不限制局域网</string>
-	<string name="route_lan_summary">只能访问私有 IP 地址，DNS 不可用</string>
+	<string name="route_lan_summary">只能通过 IP 地址访问局域网</string>
 	<string name="for_app">为“%1$s”发起</string>
 	<string name="by_app">由“%1$s”发起</string>
 	<string name="by_others">由其他应用发起</string>
