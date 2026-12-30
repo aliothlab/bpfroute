@@ -3,7 +3,7 @@
 //! problems. The format is that of `app flows` and `app state` in android/interface.md, with an
 //! additional field `why`: the reason why traffic was blocked although its route allows it.
 
-use crate::policy::Verdict;
+use crate::policy::{Verdict, Why};
 use resolver::Reason;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -41,31 +41,6 @@ impl Protocol {
 			Protocol::Udp => "udp".into(),
 			Protocol::Other(1 | 58) => "icmp".into(),
 			Protocol::Other(n) => format!("ip-{n}"),
-		}
-	}
-}
-
-/// Why traffic was rejected although its route allows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-	/// The destination is only valid on the link, and cannot be reached through a proxy.
-	Link,
-	/// The destination is in the local network, for which this app would bypass the permission of
-	/// the other app.
-	Lan,
-	/// Neither TCP nor UDP.
-	Protocol,
-	/// Too many connections.
-	Full,
-}
-
-impl Why {
-	fn word(self) -> &'static str {
-		match self {
-			Why::Link => "link",
-			Why::Lan => "lan",
-			Why::Protocol => "protocol",
-			Why::Full => "full",
 		}
 	}
 }

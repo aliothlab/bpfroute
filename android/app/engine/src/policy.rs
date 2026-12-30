@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Routes of apps, as configured by the app.
 
-use crate::journal::Why;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -75,6 +74,31 @@ fn within(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
 	}
 }
 
+/// Why traffic was rejected although its route allows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+	/// The destination is only valid on the link, and cannot be reached through a proxy.
+	Link,
+	/// The destination is in the local network, for which this app would bypass the permission of
+	/// the other app.
+	Lan,
+	/// Neither TCP nor UDP.
+	Protocol,
+	/// Too many connections.
+	Full,
+}
+
+impl Why {
+	pub fn word(self) -> &'static str {
+		match self {
+			Why::Link => "link",
+			Why::Lan => "lan",
+			Why::Protocol => "protocol",
+			Why::Full => "full",
+		}
+	}
+}
+
 /// A route and the ID of the matching rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
@@ -83,15 +107,16 @@ pub struct Verdict {
 }
 
 impl Verdict {
-	/// Reason why the traffic is blocked although the route allows it.
-	pub fn bars(self, dst: IpAddr, links: &Links) -> Option<Why> {
+	/// Whether traffic to `dst` is allowed. The error is None if the route itself rejects it.
+	pub fn admits(self, dst: IpAddr, links: &Links) -> Result<(), Option<Why>> {
 		match self.route {
-			Route::Reject => None,
+			Route::Reject => Err(None),
 			// the server cannot reach the link of the phone
-			Route::Proxy => on_link(dst).then_some(Why::Link),
+			Route::Proxy if on_link(dst) => Err(Some(Why::Link)),
 			// Android requires a permission for access to the local network. Without this check,
 			// apps could bypass it.
-			Route::Direct => links.local(dst).then_some(Why::Lan),
+			Route::Direct if links.local(dst) => Err(Some(Why::Lan)),
+			Route::Proxy | Route::Direct => Ok(()),
 		}
 	}
 }
@@ -146,21 +171,23 @@ mod tests {
 	#[test]
 	fn access_to_the_local_network_is_restricted() {
 		let links = Links::parse("100.64.0.0/10 2001:db8:1::/64").unwrap();
-		let bars = |route, ip: &str, links: &Links| Verdict { route, rule: None }.bars(ip.parse().unwrap(), links);
-		let why = |route, ip: &str| bars(route, ip, &links);
+		const LINK: Result<(), Option<Why>> = Err(Some(Why::Link));
+		const LAN: Result<(), Option<Why>> = Err(Some(Why::Lan));
+		let admits = |route, ip: &str, links: &Links| Verdict { route, rule: None }.admits(ip.parse().unwrap(), links);
+		let all = |ip: &str| [Route::Proxy, Route::Direct, Route::Reject].map(|r| admits(r, ip, &links));
 		for ip in ["224.0.0.251", "239.255.255.250", "255.255.255.255", "169.254.1.1", "ff02::fb", "ff05::c", "fe80::1"] {
-			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [Some(Why::Link), Some(Why::Lan), None], "{ip}");
+			assert_eq!(all(ip), [LINK, LAN, Err(None)], "{ip}");
 		}
 		for ip in ["10.0.0.1", "172.31.0.1", "192.168.1.1", "fd00::1"] {
-			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
+			assert_eq!(all(ip), [Ok(()), LAN, Err(None)], "{ip}");
 		}
 		for ip in ["203.0.113.1", "172.32.0.1", "100.128.0.1", "2001:db8:2::1", "::100.64.0.1"] {
-			assert_eq!([Route::Proxy, Route::Direct].map(|r| why(r, ip)), [None, None], "{ip}");
+			assert_eq!(all(ip), [Ok(()), Ok(()), Err(None)], "{ip}");
 		}
 		// prefixes only apply to the network they belong to
 		for ip in ["100.64.0.1", "100.127.255.255", "2001:db8:1::9"] {
-			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
-			assert_eq!(bars(Route::Direct, ip, &Links::default()), None, "{ip}");
+			assert_eq!(all(ip), [Ok(()), LAN, Err(None)], "{ip}");
+			assert_eq!(admits(Route::Direct, ip, &Links::default()), Ok(()), "{ip}");
 		}
 		for wrong in ["10.0.0.0", "10.0.0.0/33", "x/8", "2001:db8::/129"] {
 			assert_eq!(Links::parse(wrong), None, "{wrong}");

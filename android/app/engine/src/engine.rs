@@ -2,9 +2,9 @@
 //! Reads packets from the interface and passes them to their connections.
 
 use crate::dns::Dns;
-use crate::journal::{Health, Journal, Protocol, Why};
+use crate::journal::{Health, Journal, Protocol};
 use crate::packet::{self, Head, Kind, Parts};
-use crate::policy::{Links, Policy, Route, Verdict};
+use crate::policy::{Links, Policy, Route, Verdict, Why};
 use crate::server::Server;
 use crate::{tcp, udp};
 use bytes::{Bytes, BytesMut};
@@ -268,7 +268,7 @@ impl Tun {
 				} else if let Some((entry, _)) = self.open(|t| &t.tcp, key) {
 					tokio::spawn(tcp::run(entry, head, p));
 				} else {
-					self.beyond(Protocol::Tcp, head, p);
+					self.beyond(head, p);
 				}
 			}
 			Kind::Udp if head.dst == RESOLVER => {
@@ -283,14 +283,13 @@ impl Tun {
 					_ = first.try_send(p);
 					tokio::spawn(udp::run(entry, key));
 				} else {
-					self.beyond(Protocol::Udp, head, p);
+					self.beyond(head, p);
 				}
 			}
 			// The system can only look up the owners of TCP and UDP sockets.
-			Kind::Other(n) => {
+			Kind::Other(_) => {
 				let policy = self.engine.world.borrow().policy.clone();
-				self.engine.journal.refuse(Protocol::Other(n), -1, head.dst, policy.of(-1), Some(Why::Protocol), policy.generation);
-				self.refuse(&head, &p);
+				self.reject(&policy, -1, Some(Why::Protocol), &head, &p);
 			}
 		}
 	}
@@ -306,21 +305,31 @@ impl Tun {
 	}
 
 	/// Rejects packets above the connection limit.
-	fn beyond(self: &Arc<Self>, protocol: Protocol, head: Head, p: Bytes) {
+	fn beyond(self: &Arc<Self>, head: Head, p: Bytes) {
 		let Ok(permit) = self.beyond.clone().try_acquire_owned() else { return self.refuse(&head, &p) };
 		let tun = self.clone();
 		tokio::spawn(async move {
-			let uid = tun.engine.owner(protocol == Protocol::Tcp, head.src, head.dst).await;
+			let uid = tun.engine.owner(matches!(head.kind, Kind::Tcp { .. }), head.src, head.dst).await;
 			let policy = tun.engine.world.borrow().policy.clone();
-			let verdict = policy.of(uid);
-			tun.engine.journal.refuse(protocol, uid, head.dst, verdict, (verdict.route != Route::Reject).then_some(Why::Full), policy.generation);
-			tun.refuse(&head, &p);
+			let why = (policy.of(uid).route != Route::Reject).then_some(Why::Full);
+			tun.reject(&policy, uid, why, &head, &p);
 			drop(permit);
 		});
 	}
 
 	pub fn is_over(&self) -> bool {
 		self.stopped.has_changed().is_err()
+	}
+
+	/// Rejects a packet of an app and records it.
+	pub fn reject(&self, policy: &Policy, uid: i32, why: Option<Why>, head: &Head, p: &[u8]) {
+		let protocol = match head.kind {
+			Kind::Tcp { .. } => Protocol::Tcp,
+			Kind::Udp => Protocol::Udp,
+			Kind::Other(n) => Protocol::Other(n),
+		};
+		self.engine.journal.refuse(protocol, uid, head.dst, policy.of(uid), why, policy.generation);
+		self.refuse(head, p);
 	}
 
 	/// Sends an error to the app, so that it does not wait for a timeout.

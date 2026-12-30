@@ -128,21 +128,19 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						unknown = Some(Instant::now() + REPEAT);
 						continue;
 					}
-					let why = verdict.bars(head.dst.ip(), &world.links);
-					if verdict.route == Route::Reject || why.is_some() {
+					if let Err(why) = verdict.admits(head.dst.ip(), &world.links) {
+						if port.is_some() {
+							tun.reject(&world.policy, uid, why, &head, &p);
+							continue;
+						}
 						// a connection that was migrated to the VPN
-						if port.is_none() && Quic::is_set_up(head.payload(&p)) {
+						if Quic::is_set_up(head.payload(&p)) {
 							silence(&mut entry.queue).await;
 						}
-						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, why, world.policy.generation);
-						if port.is_none() {
-							// the app may send again as soon as it receives the error
-							drop(entry);
-							tun.refuse(&head, &p);
-							return;
-						}
-						tun.refuse(&head, &p);
-						continue;
+						// the app may send again as soon as it receives the error
+						drop(entry);
+						tun.reject(&world.policy, uid, why, &head, &p);
+						return;
 					}
 					// the port may be used by another app now
 					if port.as_ref().is_none_or(|port| port.uid != uid) {
@@ -284,8 +282,7 @@ impl Port {
 		let tun = entry.tun.clone();
 		let world = tun.engine.world.borrow().clone();
 		let verdict = world.policy.of(self.uid);
-		let refused = |dst: &&SocketAddr| verdict.route == Route::Reject || verdict.bars(dst.ip(), &world.links).is_some();
-		let refused: Vec<_> = self.places.keys().filter(refused).collect();
+		let refused: Vec<_> = self.places.keys().filter(|dst| verdict.admits(dst.ip(), &world.links).is_err()).collect();
 		if refused.is_empty() || tun.is_over() {
 			return;
 		}
