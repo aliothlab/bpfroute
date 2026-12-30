@@ -168,6 +168,8 @@ sudo bpfroute flush
 | 程序在 bpfroute 启动前已打开套接字，监控页面可能显示为“未知进程” | 重启该程序 |
 | 停止 bpfroute 或重启系统后，域名映射清空。使用已缓存地址的程序和设备不匹配域名规则，重新查询后恢复 | 重新打开程序，或让设备重新连接网络 |
 | 设备位于另一台路由器之后时，该路由器后的所有设备视为同一设备 | 将该路由器改为桥接（AP）模式 |
+| 允许网站使用摄像头或麦克风后，Chromium 会通过 WebRTC 向该网站提供所有网卡的地址，包括公网 IPv6 地址。流量仍按规则分流 | 将浏览器的策略 `WebRtcIPHandling` 设为 `default_public_interface_only` |
+| 局域网设备使用 Android 版 Chrome 时，网站可以通过 WebRTC 得到该设备自己的公网 IPv6 地址，即使流量走代理 | 只为局域网分配私有 IPv6 地址（ULA，`fd00::/8`） |
 | 外部代理使用 MPTCP 监听时，连接失败 | 在代理的配置中关闭 MPTCP |
 | 为 `bpfroute.service` 设置 `MemoryMax=` 后，新连接可能失败 | 不设置 `MemoryMax=` |
 
