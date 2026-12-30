@@ -1561,7 +1561,7 @@ class ScreenTest {
 		await("微博")
 		tap("微博")
 		for ((host, why) in listOf(
-			"239.255.255.250" to "多播、广播和链路本地地址无法通过代理访问", "192.168.1.9" to "此应用无法排除在 VPN 之外，因此不能访问局域网", "203.0.113.8" to "同时连接数已达上限",
+			"239.255.255.250" to "组播、广播和链路本地地址无法通过代理访问", "192.168.1.9" to "此应用无法排除在 VPN 之外，因此不能访问局域网", "203.0.113.8" to "同时连接数已达上限",
 		)) {
 			tap(host)
 			screen.onNodeWithText(why, substring = true).assertIsDisplayed()
