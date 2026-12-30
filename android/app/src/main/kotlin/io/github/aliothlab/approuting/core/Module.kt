@@ -50,6 +50,8 @@ data class Status(
 	val key: Boolean = true,
 	/** By UID. */
 	val troubles: Map<Int, Trouble> = emptyMap(),
+	/** Whether the system supports [Route.OFFLINE]. Null if this is unknown, or in the other mode. */
+	val offline: Boolean? = null,
 	/** Settings of the system for this app as a VPN. Null in the other mode. */
 	val guard: Guard? = null,
 ) {
@@ -289,6 +291,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 			word<Health>(o.text("server")),
 			Reason.of(o.text("reason")),
 			o.text("key") != "missing",
+			offline = o.opt("no-network") as? Boolean,
 		)
 	}
 }

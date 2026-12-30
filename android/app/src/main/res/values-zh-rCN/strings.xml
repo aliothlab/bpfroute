@@ -44,6 +44,9 @@
 	<string name="try_again">重试</string>
 	<string name="route_reject_summary">禁止联网，包括局域网</string>
 	<string name="route_reject_summary_bypass">禁止访问互联网，不限制局域网</string>
+	<string name="route_offline_summary">禁止联网，应用会认为设备没有网络</string>
+	<string name="route_offline_summary_open">目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。</string>
+	<string name="route_offline_summary_unsupported">当前系统不支持，效果与“拒绝”相同</string>
 	<string name="route_lan_summary">只能通过 IP 地址访问局域网</string>
 	<string name="for_app">为“%1$s”发起</string>
 	<string name="by_app">由“%1$s”发起</string>
@@ -61,6 +64,7 @@
 	<string name="route_direct">直连</string>
 	<string name="route_lan">仅局域网</string>
 	<string name="route_reject">拒绝</string>
+	<string name="route_offline">断网</string>
 	<string name="change">更改出站</string>
 	<string name="app_changed">“%1$s”已改为%2$s</string>
 	<plurals name="bulk_changed">

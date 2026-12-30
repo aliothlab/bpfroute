@@ -1060,6 +1060,39 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `the outbound that reports no network`() {
+		apps()
+		tap("微博")
+		text("禁止联网，应用会认为设备没有网络").assertIsDisplayed()
+		screen.shoot("route-reject")
+		tap("断网")
+		assertEquals("no-network", module.routes["com.example.a10107@0"])
+		back()
+		text("断网").assertIsDisplayed()
+	}
+
+	@Test
+	fun `no network cannot be selected if the system does not support it`() {
+		apps()
+		module.set("no-network" to false)
+		val note = "当前系统不支持，效果与“拒绝”相同"
+		tap("微博")
+		text(note).assertIsDisplayed()
+		text("断网").assertIsNotEnabled()
+		screen.shoot("route-unsupported")
+		tap("断网")
+		assertEquals("block", module.routes["com.example.a10107@0"])
+		// it can still be replaced where it was selected before
+		module.routes["com.example.a10107@0"] = "no-network"
+		screen.runOnIdle { app.store.retry() }
+		screen.waitForIdle()
+		text("断网").assertIsSelected()
+		text(note).assertIsDisplayed()
+		tap("代理")
+		assertEquals("proxy", module.routes["com.example.a10107@0"])
+	}
+
+	@Test
 	fun `routes that affect Wi-Fi calling`() {
 		apps()
 		list("系统应用")
@@ -1473,8 +1506,11 @@ class ScreenTest {
 		tap("微博")
 		text("禁止访问互联网，不限制局域网").assertIsDisplayed()
 		screen.shoot("route-vpn-bypass")
+		text("目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		text("禁止联网，包括局域网").assertIsDisplayed()
+		text("禁止联网，应用会认为设备没有网络").assertIsDisplayed()
+		screen.shoot("route-vpn-blocking")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
 		tap("直连")
 		back()

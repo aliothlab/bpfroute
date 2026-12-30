@@ -49,21 +49,25 @@ class Plan(
 
 	/**
 	 * Direct apps are excluded from the VPN. If the system blocks connections without VPN, they must be included, and
-	 * the engine connects directly on their behalf. Apps that are not visible to this one can neither be excluded nor
-	 * be the only ones included.
+	 * the engine connects directly on their behalf. Apps without network are only excluded in this case, as the system
+	 * then reports to them that there is no network. Otherwise the engine rejects their traffic. Apps that are not
+	 * visible to this one can neither be excluded nor be the only ones included.
 	 */
 	fun shape(self: Pair<String, Int>): Shape {
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
 		val shape = when {
-			blocking || other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
+			blocking -> Shape(except = seen(all(Route.OFFLINE)) + self)
+			other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
-			else -> Shape(except = seen(first.filterValues { rules[it].route == Route.DIRECT }.keys) + self)
+			else -> Shape(except = seen(all(Route.DIRECT)) + self)
 		}
 		// If all apps are direct, the VPN still includes all of them, as an empty list of apps is not possible.
 		val direct = !blocking && other == Route.DIRECT && inside.isEmpty()
 		return shape.copy(lan = !bypass && !direct)
 	}
+
+	private fun all(route: Route) = first.filterValues { rules[it].route == route }.keys
 
 	/** One visible package for each of [uids], if there is one. */
 	private fun seen(uids: Set<Int>) = uids.mapNotNull { uid ->

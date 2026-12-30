@@ -232,7 +232,7 @@ private fun Cards(ui: Ui, modifier: Modifier = Modifier) = Column(modifier.fillM
 	val groups = remember(store.apps, routes, locale) {
 		store.apps.orEmpty().filterNot(App::disabled).sorted(Order(Sort.NAME), routes, locale).groupBy(routes::own)
 	}
-	val special = listOf(Route.DIRECT, Route.PROXY, Route.LAN, Route.BLOCK).filter { it != routes.default && it in groups }
+	val special = listOf(Route.DIRECT, Route.PROXY, Route.LAN, Route.BLOCK, Route.OFFLINE).filter { it != routes.default && it in groups }
 	val server = store.configured
 	val failing = store.apps.orEmpty().count { it.uid in store.troubles }
 	SegmentedListItem(

@@ -149,6 +149,9 @@ class Store(
 	/** Whether the local network is excluded from the VPN, which also applies to rejected apps. */
 	val lan get() = status?.open == true && options.switches[Setting.LAN] == true
 
+	/** Whether [Route.OFFLINE] can be selected. */
+	val offline get() = status?.offline != false
+
 	/** Apps whose connections through the proxy fail. */
 	val troubles get() = status?.troubles.orEmpty()
 

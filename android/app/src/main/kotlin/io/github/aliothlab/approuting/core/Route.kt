@@ -3,10 +3,13 @@ package io.github.aliothlab.approuting.core
 
 /** Route of the traffic of an app. [word] is its name in the interface of the module. */
 enum class Route(val word: String) {
-	PROXY("proxy"), DIRECT("direct"), LAN("lan-only"), BLOCK("block");
+	PROXY("proxy"), DIRECT("direct"), LAN("lan-only"), BLOCK("block"),
+
+	/** Like [BLOCK], but the system also reports to the app that there is no network. */
+	OFFLINE("no-network");
 
 	/** Parts of the system do not work with these routes. */
-	val denies get() = this == LAN || this == BLOCK
+	val denies get() = this == LAN || this == BLOCK || this == OFFLINE
 
 	companion object {
 		fun of(word: String) = entries.find { it.word == word }
@@ -45,7 +48,7 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 
 	companion object {
 		/** In reverse order of the rules. */
-		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK)
+		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK, Route.OFFLINE)
 
 		/** Parses the result of [text]. */
 		fun read(text: String): Routes {

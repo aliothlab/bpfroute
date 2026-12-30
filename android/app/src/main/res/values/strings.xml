@@ -44,6 +44,9 @@
 	<string name="try_again">Try again</string>
 	<string name="route_reject_summary">No network access, including LAN</string>
 	<string name="route_reject_summary_bypass">No internet access. LAN isn’t restricted.</string>
+	<string name="route_offline_summary">No network access. Apps see the device as offline.</string>
+	<string name="route_offline_summary_open">Same as Reject until “Block connections without VPN” is turned on in Android’s VPN settings</string>
+	<string name="route_offline_summary_unsupported">Not supported by this system. Same as Reject.</string>
 	<string name="route_lan_summary">LAN access by IP address only</string>
 	<string name="for_app">Opened for %1$s</string>
 	<string name="by_app">Opened by %1$s</string>
@@ -61,6 +64,7 @@
 	<string name="route_direct">Direct</string>
 	<string name="route_lan">LAN only</string>
 	<string name="route_reject">Reject</string>
+	<string name="route_offline">No network</string>
 	<string name="change">Change outbound</string>
 	<string name="app_changed">%1$s changed to %2$s</string>
 	<plurals name="bulk_changed">
