@@ -96,7 +96,7 @@ static void end(struct supervised *s)
 	nended++;
 }
 
-/* It has run for this long when this signal ends it. */
+/* Terminated by sig after running for ms. */
 static void die_after(struct supervised *s, int64_t ms, int sig)
 {
 	pid_t pid = s->child.pid;

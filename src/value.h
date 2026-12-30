@@ -16,7 +16,9 @@ bool parse_endpoint(const char *s, struct endpoint *e);
 /* converts to lower case without trailing dot; name must hold a whole word */
 bool parse_domain(const char *s, char *name);
 
-/* com.example.app, or com.example.app@10 for that user alone; the name is a copy */
+/* Parse com.example.app, or com.example.app@10 for a single user. The name is
+ * copied.
+ */
 bool parse_app(const char *s, struct app_bits *app);
 
 /* name or number */

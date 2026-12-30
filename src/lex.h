@@ -82,7 +82,7 @@ struct key {
 #define KEY_TO_ALL(name, read) { name, read, 0, NULL }
 #define OLD_KEY(name, now) { name, NULL, 0, now }
 
-/* Whether this system has the word: see platform.h. */
+/* Whether this platform supports the word, see platform.h. */
 bool lex_exists(const char *what, const char *name);
 
 /* Read all keys of an open block. Returns a bit mask of the keys that were

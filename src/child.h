@@ -30,8 +30,8 @@ struct supervised {
 	bool (*start)(struct supervised *s);
 	/* optional cleanup after it has exited */
 	void (*ended)(struct supervised *s);
-	/* Seconds until it is started again, and that if it ran for less than
-	 * CHILD_EARLY, unless something else has killed it; 0 is never.
+	/* Delay in seconds before it is restarted. early is used if it ran for
+	 * less than CHILD_EARLY, unless it was killed. 0 means never.
 	 */
 	int again, early;
 	bool restarts;
@@ -45,7 +45,7 @@ struct supervised {
 #define CHILD_RETRY 5
 
 void supervise(struct supervised *s);
-/* It is to end, if it has not, and is started again at once. */
+/* Terminate it if it is running, and restart it immediately. */
 void supervise_again(struct supervised *s);
 
 #endif

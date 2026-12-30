@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* This host's addresses, in the table that the programs have of them: see
- * addrs.h.
- */
+/* Addresses of this host in the map of the programs, see addrs.h. */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <string.h>
 #include <arpa/inet.h>

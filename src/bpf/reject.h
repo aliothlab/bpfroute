@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What a sender is told of a packet that goes nowhere. The packet itself is made
- * into the answer, and stands behind an Ethernet header; to send it is left to
- * the caller.
+/* Responses to rejected packets. The packet is rewritten into the response,
+ * with an Ethernet header. Sending it is up to the caller.
  */
 #ifndef BPF_REJECT_H
 #define BPF_REJECT_H
@@ -197,9 +196,9 @@ static __always_inline bool unreachable_header(struct icmp *icmp,
 	return true;
 }
 
-/* Port unreachable, from this address. If it leaves this host, the packet is
- * first cut down to its IP header: that drops a checksum left to the device,
- * which would otherwise be written into the quote later.
+/* Write port unreachable from the given address. If the response leaves this
+ * host, the packet is first trimmed to its IP header. This drops
+ * CHECKSUM_PARTIAL, which would otherwise modify the quoted packet later.
  */
 static __always_inline bool write_unreachable(struct __sk_buff *skb,
 					      const struct pkt *p,
@@ -268,8 +267,8 @@ static __always_inline bool one_host(const struct ip *ip)
 	return bpf_ntohl(ip->a[0]) >> 24 != 0xff;
 }
 
-/* RFC 1122 3.2.2 and RFC 4443 2.4: no answer to what was not sent by one host to
- * one host.
+/* No response is sent for broadcast and multicast: RFC 1122 3.2.2, RFC 4443
+ * 2.4.
  */
 static __always_inline bool answerable(struct __sk_buff *skb,
 				       const struct pkt *p)
@@ -278,9 +277,7 @@ static __always_inline bool answerable(struct __sk_buff *skb,
 	       one_host(&p->key.daddr);
 }
 
-/* a reset answers a TCP segment that is there as a whole, port unreachable
- * anything else
- */
+/* whether to respond with an RST: only to complete TCP segments */
 static __always_inline bool resets(const struct pkt *p, int kind)
 {
 	__u32 plain = p->v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);

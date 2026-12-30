@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Where something goes, in the tables of the programs: see dest.h. */
+/* Destination conditions in the maps of the programs, see dest.h. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +10,7 @@
 
 #define PORTS 65536
 
-/* from dest_size() to dest_fill() */
+/* set by dest_size(), released by dest_fill() */
 static struct table *table;
 static __u64 *ports;
 

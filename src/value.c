@@ -9,7 +9,7 @@
 #include "lex.h"
 #include "value.h"
 
-/* UserHandle.java: a user has this many numbers for apps, in 32 bits with sign */
+/* UserHandle.java: UIDs of a user, in a signed 32-bit integer */
 #define USER_MAX (0x7fffffff / 100000)
 
 bool parse_net(const char *s, struct net *net)

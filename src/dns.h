@@ -5,9 +5,9 @@
 
 #include <linux/types.h>
 
-/* Listens, on the port that it had before if that is not 0; returns the port. After
- * relay_init(). flushes: the descriptor of the table of this name. release: what a
- * child gives back before it reads anything.
+/* Start the relay on port before, or on any port if it is 0. Returns the port.
+ * Call relay_init() first. flushes is the descriptor of the map of the same
+ * name. release() is called in child processes to drop what they do not need.
  */
 __u16 dns_start(__u16 before, int flushes, void (*release)(void));
 /* Call after the programs are attached, see dns.c. */

@@ -24,12 +24,14 @@
 #define LAN_MAX 16
 #define LISTEN_MAX 8
 
-/* key: the path of the file. An outbound of type shadowsocks is an outbound whose
- * proxy is this program's own. host: the name of its server, if that is not an
- * address; what it stands for can change while the daemon runs. server: zeros if
- * only the client can find it out. resolver: the outbound whose dns it asks then,
- * and through which, or empty. url: who is asked in the place of dns, by a program
- * of the platform; only for a server_resolver. resolver is then for the name in it.
+/* An outbound. For type shadowsocks, the proxy is the built-in client.
+ * key: path of the key file.
+ * host: name of the server, unless it is an address.
+ * server: address of the server, zero if the client has to resolve the name.
+ * resolver: outbound whose dns and route the client uses to resolve it, may be
+ * empty. With url, it resolves the name in the URL.
+ * url: encrypted resolver used instead of dns, only for server_resolver.
+ * Handled by a program of the platform.
  */
 struct conf_out {
 	char name[OUT_NAME];
@@ -50,7 +52,7 @@ struct conf_out {
 	int ndns;
 	struct endpoint dns[DNS_MAX];
 	char *url;
-	/* a query goes to the resolver that it was sent to */
+	/* forward queries to the resolver they were sent to */
 	bool original;
 };
 
@@ -71,22 +73,22 @@ struct id_bits {
 	__u64 bits;
 };
 
-/* the users from this one to that */
+/* range of UIDs */
 struct range_bits {
 	__u32 from;
 	__u32 to;
 	__u64 bits;
 };
 
-/* user: of the numbers that Android gives to people, or -1 for all of them */
+/* user: Android user ID, or -1 for all users */
 struct app_bits {
 	char *name;
 	int user;
 	__u64 bits;
 };
 
-/* Apps that a file names, a line each: it may change while the configuration is in
- * use.
+/* List of apps in a file, one per line. It can change while the configuration
+ * is in use.
  */
 struct app_set {
 	char *name;
@@ -164,7 +166,7 @@ struct conf {
 	size_t nuplinks;
 
 	struct conf_out outs[OUT_MAX];
-	bool key_missing; /* of one of them, and it may come */
+	bool key_missing; /* one of the keys is missing but may appear later */
 	int nouts;
 	struct conf_in *ins;
 	size_t nins;
@@ -198,8 +200,8 @@ struct conf {
 	size_t nports;
 	struct unix_bits *unixes;
 	size_t nunixes;
-	__u64 essential; /* the bit of system(essential) */
-	__u64 private_dns; /* the bit of private-dns(automatic) */
+	__u64 essential; /* bit of system(essential) */
+	__u64 private_dns; /* bit of private-dns(automatic) */
 
 	/* Domain names, reversed and sorted, so that common suffixes become
 	 * common prefixes. Each entry consists of its class, the length of the

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A query was sent to the port of the relay by the programs, which note who asks:
- * see relay.h. One over UDP is known by its number, which it carries as its
- * priority, one over TCP by what the connection began with.
+/* Receiving queries that the programs redirect to the port of the relay. The
+ * client is looked up in dns_query_src: by the packet's priority for UDP, and
+ * by the initial sequence number of the connection for TCP. See relay.h.
  */
 #define _GNU_SOURCE
 #include <string.h>
@@ -46,7 +46,7 @@ bool relay_options(int udp, int tcp)
 	       !setsockopt(udp, SOL_SOCKET, SO_RCVPRIORITY, &on, sizeof(on));
 }
 
-/* The programs know it by its port. */
+/* The programs only need the port. */
 void relay_listening(int udp, int tcp)
 {
 	(void)udp;

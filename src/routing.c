@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The routing rule and its routes, which are restored if others remove them: see
- * routing.h.
+/* Policy routing rule and its routes. They are restored if they are removed by
+ * others. See routing.h.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <stdio.h>

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* This host's addresses, in the table local_addrs: see addrs.c. */
+/* Addresses of this host in the map local_addrs, see addrs.c. */
 #ifndef ADDRS_H
 #define ADDRS_H
 
@@ -7,12 +7,12 @@
 #include <linux/netlink.h>
 #include "bpf/abi.h"
 
-/* All there are now, each of which goes to addrs_note(); what is not among them is
- * no longer in the table.
+/* Read all current addresses, passing each message to each(), which must call
+ * addrs_note(). Addresses that are gone are removed from the map.
  */
 void addrs_read(void (*each)(struct nlmsghdr *h));
-/* One that rtnetlink tells of by RTM_NEWADDR. ip: which it is; false if it is none
- * that this host has now.
+/* Handle an RTM_NEWADDR message. Sets ip to the address. Returns false if it is
+ * not a usable local address.
  */
 bool addrs_note(struct nlmsghdr *h, struct ip *ip);
 

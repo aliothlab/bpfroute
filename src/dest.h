@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Where something goes, in the tables of the programs: its port, and its address
- * as table.h has it.
+/* Destination conditions in the maps of the programs: ports, and addresses as
+ * built by table.h.
  */
 #ifndef DEST_H
 #define DEST_H
@@ -8,8 +8,7 @@
 #include <bpf/libbpf.h>
 #include "conf.h"
 
-/* The maps that maps.h has under these names; the arrays are there once the
- * programs are loaded.
+/* Maps with these names in maps.h. The arrays are only available after loading.
  */
 struct dest_maps {
 	struct bpf_map *by_port;
@@ -20,11 +19,11 @@ struct dest_maps {
 	__u64 *class_bits;
 };
 
-/* Before the programs are loaded: the tables are as large as this configuration
- * needs. The prefixes of the configuration are gone afterwards.
+/* Set the size of the maps before the programs are loaded. This releases the
+ * prefixes of the configuration.
  */
 void dest_size(struct conf *c, const struct dest_maps *maps);
-/* and when they are */
+/* fill the maps after loading */
 void dest_fill(const struct dest_maps *maps);
 
 #endif

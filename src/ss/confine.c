@@ -40,7 +40,7 @@ static const int calls[] = {
 	SYS_getrandom, SYS_clock_gettime, SYS_restart_syscall, SYS_rt_sigreturn,
 	SYS_rt_sigprocmask, SYS_getpid, SYS_gettid, SYS_tgkill, SYS_exit_group,
 #ifdef __BIONIC__
-	/* exit() of Android's C library writes to a list that it keeps read-only */
+	/* exit() of Android's C library writes to a list that is read-only */
 	SYS_mprotect,
 #endif
 /* the last four are only for servers, to read files */
@@ -86,8 +86,8 @@ static void filter_calls(const int *call, size_t n)
 		die("seccomp: %s", strerror(errno));
 }
 
-/* The kernels of Android phones have no landlock. A client opens no file anyway: the
- * calls for it are among those refused below.
+/* Android kernels do not support Landlock. The seccomp filter of the client
+ * already rejects opening files.
  */
 #ifdef __BIONIC__
 #define no_files(server) ((void)(server))

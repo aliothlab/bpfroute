@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The interfaces and the addresses of this host: see net.c. */
+/* Interfaces and addresses of this host, see net.c. */
 #ifndef NET_H
 #define NET_H
 

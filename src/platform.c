@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A machine with systemd, which may be the router of others: see platform.h. */
+/* Linux with systemd, optionally acting as a router. See platform.h. */
 #include "platform.h"
 
 const struct missing missing[] = {
@@ -34,8 +34,8 @@ const char *platform_resolver(const char *url)
 	return NULL;
 }
 
-/* The marks, the priority and the table are the user's to choose: what else has
- * rules here is not known.
+/* There are no defaults for marks, priority and table, because other software
+ * may use the same values.
  */
 void platform_defaults(struct conf *c)
 {

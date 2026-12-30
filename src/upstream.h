@@ -14,9 +14,9 @@
 /* timeout of a query in seconds */
 #define UPSTREAM_TIMEOUT 5
 
-/* What came of asking a resolver, by its place in the configuration, or 0 if it is
- * the one that the query was sent to. error: 0 if it has answered, ETIMEDOUT if it
- * has not.
+/* Result of a query. at is the index of the resolver in the configuration, 0
+ * for the original resolver. error is 0 if it responded, ETIMEDOUT if it did
+ * not.
  */
 struct outcome {
 	__u8 out;
@@ -47,8 +47,8 @@ bool upstream_any(__u8 out);
  * clears it when the network changes.
  */
 bool upstream_caches(__u8 out, const struct asker *asker);
-/* Sends this message, whose question ends there, through q->out; its ID becomes
- * another one. False if that could not be done, which is counted then.
+/* Send a query whose question ends at end through q->out. Its ID is replaced.
+ * Returns false and updates the counters on failure.
  */
 bool upstream_ask(struct question *q, const struct asker *asker, __u8 *m,
 		  size_t n, size_t end);

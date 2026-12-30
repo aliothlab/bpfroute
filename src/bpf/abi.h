@@ -17,7 +17,7 @@
 
 #define OUT_MAX 32
 #define OUT_REJECT 0xfe
-/* of a rule alone, on Android: what it lets through leaves as it is */
+/* only in rules, on Android: allowed packets are not modified */
 #define OUT_LAN_ONLY 0xfd
 #define OUT_LOCAL 0xff
 

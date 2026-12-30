@@ -182,7 +182,7 @@ static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
 	noted_add(&udp_local_addrs, &key, &at);
 }
 
-/* The answer goes back by the interface that the packet came in on. */
+/* Send the response through the ingress interface. */
 static __always_inline int send_back(struct __sk_buff *skb,
 				     const struct mac *mac)
 {
@@ -196,8 +196,8 @@ static __always_inline int send_back(struct __sk_buff *skb,
 	return bpf_redirect(skb->ifindex, 0);
 }
 
-/* The LAN host is told that its packet goes nowhere, by a reset or, from this
- * host's address on the interface, port unreachable.
+/* Reject a packet of a LAN host with an RST, or with port unreachable from the
+ * address of this host on the interface.
  */
 __noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 		      int kind, const struct mac *mac __arg_nonnull)

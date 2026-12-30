@@ -1,16 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the configuration of this system does not have, and what it need not say.
- * The parser knows all there is on any system. A word that means nothing on
- * this one is as unknown there as one that means nothing anywhere.
+/* Differences in the configuration between the platforms. The parser contains
+ * the syntax for all platforms, and reports words that do not exist on the
+ * current one as unknown.
  */
 #ifndef PLATFORM_H
 #define PLATFORM_H
 
 #include "conf.h"
 
-/* what: the section or the block that the word stands in, or what kind of word it
- * is. The list ends with one without a name.
- */
+/* what: section, block or kind of the word. The last entry has no name. */
 struct missing {
 	const char *what;
 	const char *name;
@@ -18,8 +16,8 @@ struct missing {
 
 extern const struct missing missing[];
 
-/* What system(essential) means besides what the programs of this system see in a
- * packet: any of these conditions, each with one value. The list ends as that one.
+/* Conditions of system(essential), in addition to those checked by the programs
+ * of the platform. Any of them is sufficient. The last entry has no condition.
  */
 struct essential {
 	const char *condition;
@@ -28,19 +26,21 @@ struct essential {
 
 extern const struct essential essential[];
 
-/* Whether a file with a key may belong to this user, besides root and who runs this. */
+/* Whether a key file may be owned by this user, besides root and the user
+ * running the program.
+ */
 bool platform_owns_key(__u32 uid);
-/* Whether this file with a key may come later. Until then nobody is served by the
- * outbound that it is for.
+/* Whether a missing key file may appear later. Until then, the outbound that
+ * uses it rejects its connections.
  */
 bool platform_key_comes(const char *file);
 
-/* Whom a program of this system can ask besides an address, for a server_resolver.
- * Returns the host in it, or NULL if this is no such thing.
+/* Parse the URL of an encrypted resolver for server_resolver. Returns its host,
+ * or NULL if it is not a valid URL.
  */
 const char *platform_resolver(const char *url);
 
-/* before the file is read */
+/* set defaults before the file is parsed */
 void platform_defaults(struct conf *c);
 
 #endif

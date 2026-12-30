@@ -10,12 +10,13 @@
 #define CACHE_KEY 264
 #define CACHE_ANSWER 4096
 
-/* Whose answers. An outbound whose queries go where they were sent has those of
- * many networks: one resolver may say other things than the next, or be another
- * behind the same address.
+/* Whose responses these are. For an outbound that forwards queries to their
+ * original resolver, entries depend on the resolver and the network: resolvers
+ * may give different responses, and different networks may use the same
+ * resolver address.
  */
 struct cache_of {
-	struct endpoint to; /* zero if the outbound has resolvers of its own */
+	struct endpoint to; /* zero if the outbound has its own resolvers */
 	__u32 mark;
 	__u32 out;
 };
@@ -29,10 +30,10 @@ struct cache_key {
 	__u8 flags;
 };
 
-/* What the relay keeps of answers: one per cache_of, question and the flags
- * of the query that change an answer, for as long as its records say and no
- * longer. Truncated answers and failures are not kept; that a name or a type
- * does not exist is kept for as long as the zone's SOA says.
+/* Response cache of the relay. An entry depends on cache_of, the question and
+ * the flags that affect the response, and expires with its lowest TTL.
+ * Truncated responses and failures are not cached. Negative responses are
+ * cached according to the SOA record.
  */
 void cache_init(unsigned int answers);
 void cache_clear(void);

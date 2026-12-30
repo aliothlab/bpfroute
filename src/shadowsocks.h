@@ -6,8 +6,8 @@
 /* prepare their configuration, and drop the capabilities needed only for them
  */
 void shadowsocks_init(void);
-/* From now on they run. started: whenever one of them is, NULL if nobody needs to
- * know.
+/* Start the processes. started is called whenever one of them has started, and
+ * may be NULL.
  */
 void shadowsocks_run(void (*started)(void));
 

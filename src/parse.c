@@ -272,7 +272,7 @@ static void check_lan(const char *s)
 	}
 }
 
-/* The interfaces that lead to the network. */
+/* Interfaces that provide network access. */
 static void read_uplink(void *to)
 {
 	size_t i;
@@ -693,7 +693,8 @@ static void check_oifname(const struct conf_out *o)
 				o->name, o->oifname);
 }
 
-/* Nobody else is asked for the name in it than who the file says. */
+/* The name in the URL is only resolved through the configured server_resolver.
+ */
 static void check_url(const struct conf_out *o)
 {
 	const bool named = !ip_parse(platform_resolver(o->url), &(struct ip){});

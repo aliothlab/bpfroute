@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The interfaces and their addresses, as rtnetlink tells of them: programs are
- * attached to what appears. The rule and the routes that others may remove are
- * in routing.c, those of an outbound in exits.c.
+/* Interfaces and their addresses, monitored through rtnetlink. Attaches the
+ * programs to new interfaces. Policy routing is handled in routing.c, and rules
+ * and routes of outbounds with an interface in exits.c.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
@@ -350,7 +350,7 @@ static void on_netlink(struct nlmsghdr *h)
 	}
 }
 
-/* what rtnetlink told is lost, some of it */
+/* some rtnetlink notifications were lost */
 static void on_lost(void)
 {
 	addrs_read(on_netlink);

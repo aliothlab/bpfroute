@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The rule and the routes that hand a marked packet to this host, where sk_lookup
- * gives it to a proxy: see routing.c.
+/* Policy routing rule and routes that deliver marked packets locally, where
+ * sk_lookup assigns them to a proxy. See routing.c.
  */
 #ifndef ROUTING_H
 #define ROUTING_H
@@ -9,26 +9,26 @@
 #include <linux/netlink.h>
 #include <linux/types.h>
 
-/* of a configuration, none if table is 0 */
+/* rule and routes of a configuration, unused if table is 0 */
 struct routing {
 	__u32 mark;
 	__u32 priority;
 	__u32 table;
 };
 
-/* How it is to be from now on, and which bits of a mark count. */
+/* Set the policy routing to maintain, and the mask for the mark. */
 void routing_set(const struct routing *now, __u32 mask);
-/* whether there is to be one */
+/* whether there is any */
 bool routing_wanted(void);
 
-/* From now on it is there, and what others remove is restored. */
+/* Add the rule and routes, and restore them if they are removed. */
 void routing_start(void);
 /* remove that of a previous configuration */
 void routing_remove(const struct routing *a);
 
 /* handle an rtnetlink notification */
 void routing_noted(struct nlmsghdr *h);
-/* some of what rtnetlink told is lost, or lo has changed, which has the routes */
+/* call when rtnetlink notifications were lost or lo has changed */
 void routing_lost(void);
 
 #endif

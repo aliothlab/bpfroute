@@ -45,7 +45,7 @@ bool upstream_any(__u8 out)
 	       (conf->outs[out].ndns || conf->outs[out].original);
 }
 
-/* the one of an outbound at this place */
+/* resolver of an outbound by index */
 static const struct endpoint *resolver(__u8 out, __u8 at,
 				       const struct asker *asker)
 {
@@ -103,9 +103,9 @@ static int connect_to(const struct endpoint *e, __u8 out,
 	return fd;
 }
 
-/* One line when a resolver is lost and one when it is back, however many queries
- * there are. The next query goes to the next one, unless it does already. Of one
- * that the query was sent to nothing is kept: whoever asked goes to another.
+/* Log once when a resolver fails and once when it recovers. After a failure,
+ * switch to the next resolver, unless that has already happened. Original
+ * resolvers have no state, because the application selects another one itself.
  */
 static void take_note(const struct outcome *o)
 {
@@ -153,7 +153,7 @@ bool upstream_told(const struct outcome *o)
 	return true;
 }
 
-/* The mark says which network it belongs to. */
+/* The mark identifies the network of the resolver. */
 static void original_failed(const struct outcome *o, const struct asker *asker)
 {
 	char text[ENDPOINT_TEXT];

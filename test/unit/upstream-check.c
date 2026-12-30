@@ -305,7 +305,7 @@ static void test_tcp(void)
 	close(good);
 }
 
-/* an outbound with dns = original */
+/* outbound with dns = original */
 static void test_original(void)
 {
 	size_t n = ends(bytes(12, "\3www\7example\3com", 16));

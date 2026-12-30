@@ -27,7 +27,7 @@ enum set_kind { IPSET, DOMAINS, APPS, SET_KINDS };
 
 static const char *const set_words[SET_KINDS] = { "ipset", "domain", "app" };
 
-/* file: of apps, which are read again when it changes and stay there */
+/* file: list of apps, read again when it changes */
 struct set {
 	char name[SET_NAME];
 	enum set_kind kind;
@@ -257,7 +257,7 @@ static void add_skgid(const char *v, __u64 bit)
 	add_id(&into->gids, &into->ngids, group_id(v), bit);
 }
 
-/* a number, a name, or two numbers with a dash between them */
+/* a UID or a range of UIDs */
 static void add_uid(const char *v, __u64 bit)
 {
 	struct range_bits *range = array_push(into->ranges, into->nranges);
@@ -277,7 +277,7 @@ static void add_uid(const char *v, __u64 bit)
 	range->bits = bit;
 }
 
-/* Of the app whether it is there or not: it may be installed later. */
+/* The app may not be installed yet. */
 static void add_app(const char *v, __u64 bit)
 {
 	struct app_bits *app;
@@ -485,7 +485,7 @@ static void add_unix(const char *v, __u64 bit)
 	sock->bits = bit;
 }
 
-/* the traffic of the system itself that nothing else can carry, see platform.h */
+/* system traffic that cannot use a proxy, see platform.h */
 static void add_system(const char *v, __u64 bit)
 {
 	if (strcmp(v, "essential"))
@@ -493,7 +493,7 @@ static void add_system(const char *v, __u64 bit)
 	into->essential |= bit;
 }
 
-/* the resolver of the system, while it is free to ask without encryption */
+/* DNS over TLS of the system resolver while Private DNS is set to automatic */
 static void add_private_dns(const char *v, __u64 bit)
 {
 	if (strcmp(v, "automatic"))

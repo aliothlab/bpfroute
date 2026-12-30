@@ -15,9 +15,10 @@
  *     outbound = NAME
  *     key = BASE64
  * }
- * With a name there are up to four resolvers, and an address of zeros is one that
- * is to be asked for, or, without any, that the daemon will tell. outbound: what
- * they are asked through.
+ *
+ * If the address of server is zero, the client resolves name and sends the
+ * queries through outbound. Without resolver, it waits for the address from the
+ * daemon.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
