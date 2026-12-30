@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What this program keeps in the kernel: loading it, exchanging it for that of
- * another configuration under running traffic, and taking it away. The pins,
- * and what they hold, are gone when the phone starts again.
+/* Loading the programs, replacing them when the configuration changes, and
+ * removing them. The pins and the state in the maps are lost on reboot.
  */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <dirent.h>
@@ -39,7 +38,7 @@
 
 #define ACCEPT_LOCAL "/proc/sys/net/ipv4/conf/lo/accept_local"
 
-/* The first with tcx, which lets others have programs on the same interface. */
+/* required for tcx */
 #define LINUX_MAJOR 6
 #define LINUX_MINOR 6
 
@@ -129,8 +128,8 @@ void prog_count_again(void)
 	__u64 count;
 	__u32 i, at;
 
-	/* of a version that had other ones they are gone when this one is
-	 * loaded
+	/* if the previous version had different counters, its maps are
+	 * discarded when the programs are loaded
 	 */
 	for (i = 0; zeros && fd >= 0 && relay >= 0 && i < STAT_MAX; i++) {
 		count = stats_read(fd, relay, i);
@@ -176,8 +175,8 @@ static void accept_local_write(char value)
 		close(fd);
 }
 
-/* What a proxy answers to an app comes in by lo from an address of this device:
- * the kernel lets that in only if it is told so.
+/* Responses from the proxies to the apps arrive on lo with a local source
+ * address, which the kernel only accepts with this setting.
  */
 static void change_system(struct before b)
 {
@@ -197,7 +196,7 @@ static void set_size(struct bpf_map *map, size_t n)
 	bpf_map__set_max_entries(map, n ? n : 1);
 }
 
-/* maps.h has the tables of every system */
+/* maps.h also contains maps for other platforms */
 static void leave_out(void)
 {
 	struct bpf_map *const maps[] = {
@@ -237,8 +236,8 @@ void prog_try(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-/* The conditions that are on who sends alone. system(essential) also is on
- * what.
+/* Conditions that only depend on the sender. system(essential) also depends on
+ * the destination.
  */
 static __u64 who_bits(const struct conf *c)
 {
@@ -256,8 +255,8 @@ static __u64 who_bits(const struct conf *c)
 	return bits & ~c->essential;
 }
 
-/* The first rules that ask nothing else. closing: up to the last of them that
- * closes the network, or 0.
+/* Number of rules at the start of route that only depend on the sender.
+ * closing: number up to the last one with reject or lan-only, or 0.
  */
 static int first_rules(const struct conf *c, int *closing)
 {
@@ -296,7 +295,7 @@ static void fill_first(void)
 	skel->bss->to_lan = i < conf->nouts ? i : OUT_LOCAL;
 }
 
-/* Android has that table, or it is empty. */
+/* Reuse the map of Android. If it is not available, the map remains empty. */
 static void open_tags(void)
 {
 	LIBBPF_OPTS(bpf_obj_get_opts, opts, .file_flags = BPF_F_RDONLY);
@@ -345,7 +344,7 @@ static void fill_outbounds(void)
 	}
 }
 
-/* What the commands read is that of the configuration in use. */
+/* Update the pins of maps that commands read. */
 static void pin_again(struct bpf_map *map)
 {
 	char path[64];
@@ -374,7 +373,7 @@ static void make_dirs(void)
 		die(PIN_DIR ": %s", strerror(errno));
 }
 
-/* The programs, and tables that are large enough. */
+/* Load the programs, after setting the size of the maps. */
 static void load_skel(struct conf *c)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
@@ -469,7 +468,7 @@ void prog_attach(void (*changed)(void))
 	if (ns < 0)
 		die("/proc/self/ns/net: %s", strerror(errno));
 	routing_set(&routing, MARK);
-	/* what an interface sends back needs the rule and the sockets */
+	/* responses need the policy routing rule and the sockets */
 	net_watch(changed);
 	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");
 	net_read();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See app.h. The commands that change something read all of it first, check it,
- * and write each file beside the one that is there: only then do they take
- * their places.
+/* See app.h. Commands that modify files read and check the complete input
+ * first. The new files are written next to the current ones, which are replaced
+ * at the end.
  */
 #define pr_fmt(...) "app: " __VA_ARGS__
 #include <errno.h>
@@ -41,8 +41,8 @@
 #include "lib/log.h"
 #include "lib/strscpy.h"
 
-/* Why a command has failed: the word for the program, and what its log may say,
- * which has no address and no key. What it has printed besides may have.
+/* Error codes, and additional information for the log. The latter does not
+ * contain addresses or keys, unlike the messages printed before.
  */
 enum failure {
 	FAILED,
@@ -56,7 +56,7 @@ enum failure {
 	DOWN,
 	KERNEL,
 	STOPPED,
-	/* in the order of enum trial */
+	/* same order as enum trial */
 	UNRESOLVED,
 	UNREACHABLE,
 	SILENT,
@@ -85,18 +85,18 @@ static const struct {
 	[TIMEOUT] = { "timeout", "not completed within 30 seconds, still in progress" },
 };
 
-/* What is at fault if the program ends from here on. */
+/* code reported if the program exits now */
 static enum failure blame;
-/* more about it, or empty */
+/* additional reason, or empty */
 static char reason[REASON_MAX];
 static pid_t self;
-/* What the user wants is written before it is known that it can be. */
+/* Output that was changed before it was known whether the command succeeds. */
 static struct {
 	bool open;
 	enum wanted was, want;
 } wanted;
 
-/* Whatever ends the program does so by exit(). A child has its own end. */
+/* Registered with atexit(). Child processes use _exit(). */
 static void say_failure(void)
 {
 	if (getpid() != self)
@@ -135,7 +135,7 @@ void app_string(const char *s)
 	for (; *s; s += n) {
 		n = mbrlen(s, MB_CUR_MAX, &(mbstate_t){});
 		if (n > MB_CUR_MAX)
-			n = 1; /* not UTF-8: a name can have any bytes */
+			n = 1; /* invalid UTF-8, a name can contain any bytes */
 		if (*s == '"' || *s == '\\')
 			printf("\\%c", *s);
 		else if (n == 1 && (*s < 0x20 || *s > 0x7e))
@@ -170,7 +170,7 @@ bool app_goes_on(void)
 	}
 }
 
-/* ---- the configuration as it is ---- */
+/* ---- current configuration ---- */
 
 static struct conf now;
 
@@ -179,7 +179,7 @@ static bool there(const char *path)
 	return !access(path, F_OK);
 }
 
-/* False if there is none. */
+/* Returns false if there is none. */
 static bool read_now(void)
 {
 	static bool was_read;
@@ -257,10 +257,10 @@ static void write_common(const struct common *c)
 	replace_write(DEFAULT_PATH, text, strlen(text));
 }
 
-/* ---- which app goes where ---- */
+/* ---- outbounds of apps ---- */
 
 struct entry {
-	char name[256]; /* as the lists have it, with the user */
+	char name[256]; /* as in the lists, including the user */
 	int list;
 };
 
@@ -280,7 +280,7 @@ static const struct entry *find_entry(const struct entries *all,
 	return NULL;
 }
 
-/* Of a rule that comes later it is not. */
+/* If an app is in several lists, the first rule applies. */
 static void add_entry(void *ctx, int list, const char *name, int user)
 {
 	struct entries *all = ctx;
@@ -342,8 +342,8 @@ static void show_routes(void)
 	puts("]}");
 }
 
-/* The next line of the input as WORD VALUE. False at its end, which has to be
- * said: half of it must not be taken for the whole.
+/* Read a line of the form WORD VALUE. Returns false at the end of the input,
+ * which must be marked by "end", so that truncated input is not accepted.
  */
 static bool next_line(const char **word, char **value)
 {
@@ -365,7 +365,7 @@ static bool next_line(const char **word, char **value)
 	return true;
 }
 
-/* Whether what is not in a list goes by the proxy. */
+/* Returns whether apps that are not in a list use the proxy. */
 static bool read_routes(struct entries *all)
 {
 	const char *word;
@@ -397,8 +397,7 @@ static bool read_routes(struct entries *all)
 	return proxy;
 }
 
-/* What was written is used by whoever runs: nobody, if it is stopped meanwhile.
- */
+/* Apply new files, unless the service was stopped in the meantime. */
 static void exchange(void)
 {
 	if (!service_pid())
@@ -409,7 +408,7 @@ static void exchange(void)
 	blame = FAILED;
 }
 
-/* text is given back. */
+/* text is freed. */
 static void write_conf(char *text)
 {
 	replace_write(CONF_PATH, text, strlen(text));
@@ -428,7 +427,7 @@ static void set_routes(void)
 
 	replace_alone();
 	if (!read_now()) {
-		/* put_server() goes by it */
+		/* used by put_server() */
 		write_lists(&all);
 		common = common_now();
 		common.proxy = proxy;
@@ -452,16 +451,15 @@ static void set_routes(void)
 	}
 }
 
-/* ---- what holds for all apps ---- */
+/* ---- global options ---- */
 
-/* Android's own, NetworkStackUtils.java: 0 is that no network is asked whether
- * it leads anywhere. Unless it is that one the networks are asked. A network
- * goes by what it was when the phone joined it.
+/* Android's connectivity check, see NetworkStackUtils.java. 0 disables it, any
+ * other value enables it. A change applies to networks connected afterwards.
  */
 #define CHECK "global", "captive_portal_mode"
 #define CMD_WITHIN 5000 /* ms */
 
-/* 1, 0, or -1 if the system does not answer. */
+/* Returns 1 or 0, or -1 if the system does not respond. */
 static int network_check(void)
 {
 	const char *const argv[] = { "cmd", "settings", "get", CHECK, NULL };
@@ -522,8 +520,8 @@ static void set_common(const struct common *c)
 	exchange();
 }
 
-/* Whether it can be the address of a resolver. One of the link is of no use
- * without the link.
+/* Whether this can be the address of a resolver. Link-local addresses are not
+ * supported, because the interface is not known.
  */
 static bool one_host(const struct ip *ip)
 {
@@ -545,7 +543,7 @@ static void read_dns(const char *value, char dns[INET6_ADDRSTRLEN])
 	strscpy(dns, ip_str(&ip), INET6_ADDRSTRLEN);
 }
 
-/* The same, or one that is asked by TLS or HTTPS. */
+/* Same, but also accepts encrypted resolvers. */
 static void read_resolver(const char *value, char *dns, size_t size)
 {
 	const char *host = platform_resolver(value);
@@ -560,7 +558,7 @@ static void read_resolver(const char *value, char *dns, size_t size)
 	strscpy(dns, value, size);
 }
 
-/* What is not said stays as it is. */
+/* Options that are not specified are not changed. */
 static void set_options(void)
 {
 	int lan = -1, check = -1, *which;
@@ -592,7 +590,7 @@ static void set_options(void)
 	set_common(&common);
 }
 
-/* ---- the server ---- */
+/* ---- server ---- */
 
 static void show_server(void)
 {
@@ -613,8 +611,8 @@ static void show_server(void)
 	puts("}");
 }
 
-/* What the user has typed. The name or the address stands in the configuration
- * as it is here, so it may have nothing in it that means something there.
+/* Read and validate user input. The name is written to the configuration, so it
+ * must not contain characters with a special meaning.
  */
 static void read_server(struct server *server, char key[KEY_TEXT + 1])
 {
@@ -671,7 +669,7 @@ static void need_app(void)
 		fail_with(NO_APP);
 }
 
-/* As the app itself would have written it. */
+/* Write the key file with the owner and permissions of the app. */
 static void write_key(const char *key)
 {
 	char label[256];
@@ -698,7 +696,7 @@ static void key_done(void)
 		die("the key: %s", strerror(errno));
 }
 
-/* The one before is still there as FILE.old. */
+/* The previous file is kept as FILE.old. */
 static void keep_old(void)
 {
 	unlink(CONF_PATH ".old");
@@ -706,8 +704,8 @@ static void keep_old(void)
 		die(CONF_PATH ".old: %s", strerror(errno));
 }
 
-/* A configuration with this server and its key, in the place of the one before,
- * which may be none. What it says besides stays.
+/* Write a configuration with this server and its key. Other settings of the
+ * previous configuration, if any, are kept.
  */
 static void put_server(const struct server *server, const char *key)
 {
@@ -752,7 +750,7 @@ static void set_server(void)
 	explicit_bzero(key, sizeof(key));
 }
 
-/* The same server, with its key where only an unlocked phone has it. */
+/* Move the key of the current server to the storage of the app. */
 static void adopt_server(void)
 {
 	struct server server;
@@ -763,7 +761,7 @@ static void adopt_server(void)
 	replace_alone();
 	o = server_now();
 	need_server();
-	/* one of several */
+	/* there are several */
 	if (!o)
 		fail_with(CUSTOM);
 	if (managed(&now) && !strcmp(o->key, APP_KEY))
@@ -791,7 +789,7 @@ static void test_server(void)
 	printf("{\"t\":\"test\",\"ok\":true,\"ms\":%d}\n", ms);
 }
 
-/* ---- after an update ---- */
+/* ---- upgrade after an update ---- */
 
 void app_renew(void)
 {
@@ -820,10 +818,10 @@ void app_renew(void)
 		CONF_PATH ".old");
 }
 
-/* ---- on and off ---- */
+/* ---- start and stop ---- */
 
-/* A stop that comes while this takes its time is later than this, and holds: so
- * what is wanted is written first, and nothing here writes it again.
+/* The requested state is written first and not modified afterwards, so that a
+ * stop command that is run in the meantime takes effect.
  */
 static void go(enum wanted want)
 {
@@ -884,14 +882,14 @@ static void state(void)
 	show_state(false);
 }
 
-/* The user may have chosen another language for the app meanwhile. */
+/* The language of the app may have been changed in the meantime. */
 static void state_follow(void)
 {
 	show_state(true);
 	shown_language();
 }
 
-/* and the list of modules should have the same */
+/* also update the description of the module */
 static void show_language(void)
 {
 	printf("{\"t\":\"language\",\"tag\":\"%s\"}\n",
@@ -905,7 +903,7 @@ void app_command(char **argv)
 	static const struct {
 		const char *words[2];
 		void (*run)(void);
-		const char *noted; /* if it changes something */
+		const char *noted; /* whether it has an effect */
 	} commands[] = {
 		{ { "state" }, state, NULL },
 		{ { "state", "--follow" }, state_follow, NULL },

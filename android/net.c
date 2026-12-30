@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The interfaces that lead to the network, by the names that the configuration
- * gives, come and go with the network. Each has the programs before anything of
- * an app leaves by it, or what was begun before that ends.
+/* Attaches the programs to the uplinks, selected by the interface names in the
+ * configuration, as they appear. Connections established before that are closed
+ * if necessary.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <string.h>
@@ -30,7 +30,7 @@
 #define iface_log(level, name, ...) \
 	log_object(level, pr_fmt(""), name, __VA_ARGS__)
 
-/* told: what was said last of one that is not in use */
+/* told: last message logged about an unused interface */
 enum { TOLD_NOTHING, TOLD_OTHER, TOLD_TYPE, TOLD_FAILED };
 
 static struct iface {
@@ -58,7 +58,7 @@ static bool is_uplink(const char *name)
 	return false;
 }
 
-/* The kernel gives an interface that is there no number that is taken. */
+/* Index numbers of existing interfaces are unique. */
 static struct iface *place(__u32 index)
 {
 	struct iface *i, *free = NULL;
@@ -72,9 +72,9 @@ static struct iface *place(__u32 index)
 	return free;
 }
 
-/* The route of routing.c is one of lo, and a link-local address is looked for
- * on its own link alone. The kernel removes this one with the interface, and
- * whenever that goes down.
+/* The route in routing.c is on lo, but a link-local destination is only looked
+ * up on its own interface. The kernel removes this route when the interface is
+ * removed or set down.
  */
 void net_take_link_local(__u32 index, bool take)
 {
@@ -95,7 +95,7 @@ void net_take_link_local(__u32 index, bool take)
 	nl_put(&req, RTA_DST, prefix, sizeof(prefix));
 	nl_put(&req, RTA_OIF, &index, sizeof(index));
 	err = nl_request(NETLINK_ROUTE, &req.h);
-	/* without IPv6 on the link there is no such address either */
+	/* not possible if IPv6 is disabled on the interface */
 	if (err && !nl_absent(err, AF_INET6))
 		pr_debug("interface %u: route local fe80::/10 table %u: %s",
 			 index, TABLE, strerror(err));
@@ -119,7 +119,7 @@ static void drop(struct iface *i)
 	i->attached = false;
 }
 
-/* Once for as long as nothing about it changes. */
+/* Returns true if this message has not been logged since the last change. */
 static bool tell(struct iface *i, __u8 what)
 {
 	bool new = i->told != what;
@@ -134,7 +134,7 @@ static void attach_uplink(struct iface *i, __u32 how)
 					   skel->progs.uplink_ether :
 					   skel->progs.uplink_ip;
 
-	/* settle() goes by the table */
+	/* used by settle() */
 	if (map_set(skel->maps.uplinks, &i->index, &how) &&
 	    link_attach(prog, AT_TCX, i->index, "uplink_%u", i->index)) {
 		i->attached = true;
@@ -167,7 +167,7 @@ static const char *link_name(struct nlmsghdr *h)
 	return name;
 }
 
-/* It has not been attached, or not by this name. */
+/* Attach to a new or renamed interface. */
 static void use(struct iface *i, const struct ifinfomsg *m)
 {
 	const __u8 how = nl_framing(m->ifi_type);
@@ -195,7 +195,7 @@ static void on_link(struct nlmsghdr *h)
 	const char *name = link_name(h);
 	struct iface *i;
 
-	/* an address of a bridge's port comes as a link too */
+	/* bridge ports are also reported as links */
 	if (m->ifi_family != AF_UNSPEC || m->ifi_type == ARPHRD_LOOPBACK) {
 		if (m->ifi_index == LOOPBACK_IFINDEX &&
 		    !(h->nlmsg_flags & NLM_F_MULTI))
@@ -251,8 +251,8 @@ static void on_netlink(struct nlmsghdr *h)
 		addrs_read(on_netlink);
 		break;
 	case RTM_NEWRULE:
-		/* so netd makes a network the default, which may have been
-		 * there for long: RouteController::modifyDefaultNetwork()
+		/* netd makes an existing network the default one this way, see
+		 * RouteController::modifyDefaultNetwork()
 		 */
 		nets_read();
 		if (on_change)
@@ -295,7 +295,7 @@ static void on_lost(void)
 void net_read(void)
 {
 	addrs_read(on_netlink);
-	/* before a program is on an interface: it goes by this */
+	/* the programs need the types of the networks */
 	nets_read();
 	read_links();
 }

@@ -23,7 +23,7 @@ static bool is_address(const char *word, size_t n)
 	       inet_pton(AF_INET6, text, &a) == 1;
 }
 
-/* What an address or a name consists of. */
+/* Length of a word consisting of characters of addresses and names. */
 static size_t word_length(const char *s)
 {
 	size_t n = 0;
@@ -35,7 +35,7 @@ static size_t word_length(const char *s)
 
 static void show_line(const char *s)
 {
-	bool server = false; /* the word before was "server" */
+	bool server = false; /* previous word was "server" */
 	const char *port;
 	size_t n, m;
 
@@ -45,7 +45,7 @@ static void show_line(const char *s)
 			putchar(*s++);
 			continue;
 		}
-		/* without what only follows it */
+		/* remove trailing punctuation */
 		for (m = n; m && strchr(".:", s[m - 1]); m--)
 			;
 		port = memrchr(s, ':', m);

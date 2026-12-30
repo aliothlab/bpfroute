@@ -23,18 +23,19 @@
 const char *const list_words[LISTS] = { "block", "lan-only", "direct",
 					"proxy" };
 
-/* The system tries encrypted queries first, see README.md. If the user has named who
- * is asked so, they go as what the system sends itself.
+/* In automatic mode, the system tries encrypted DNS first, see configuration.md.
+ * With a host name in Private DNS, its queries are routed like other system
+ * traffic.
  */
 #define DNS_REJECT_TEXT "private-dns(automatic) && dport(853, 443) -> reject"
-/* until v0.1.0-197, whatever the user has set */
+/* up to v0.1.0-197, regardless of the setting */
 #define DNS_BEFORE_TEXT "uid(1051) && dport(853, 443) -> reject"
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
-/* only if the user wants it */
+/* optional */
 #define LAN_TEXT "daddr(@lan) -> " OUT_DIRECT
-/* until v0.1.0-180 it was there for everybody, with a set of its own */
+/* up to v0.1.0-180, always present, with a separate set */
 #define LAN_BEFORE_TEXT "daddr(@private) -> " OUT_DIRECT
-/* what stood there until v0.1.0-171, as the last one */
+/* up to v0.1.0-171, last rule before final */
 #define SYSTEM_TEXT "uid(0-9999) -> " OUT_DIRECT
 
 #define BLOCK_TEXT "app(@block) -> reject"
@@ -42,7 +43,7 @@ const char *const list_words[LISTS] = { "block", "lan-only", "direct",
 #define DIRECT_TEXT "app(@direct) -> " OUT_DIRECT
 #define PROXY_TEXT "app(@proxy) -> " OUT_PROXY
 
-/* the rules, in their order; final comes after them */
+/* rules in the required order, followed by final */
 static const char *const shape[] = {
 	BLOCK_TEXT, LAN_ONLY_TEXT, DNS_REJECT_TEXT, EXEMPT_TEXT, DIRECT_TEXT,
 	PROXY_TEXT, NULL
@@ -80,8 +81,8 @@ const char *managed_list(int list)
 	return path;
 }
 
-/* The first lines of the file. In one that has the others the rule for the LAN
- * is not of the user's own will.
+/* First lines of the file. In files with the previous header, the rule for the
+ * LAN was not added by the user.
  */
 #define FORMAT \
 	"# Format 2, by the app of the phone. It can be changed by hand: it needs"
@@ -90,10 +91,10 @@ const char *managed_list(int list)
 #define FORMAT_REST \
 	"# the rules that are here, in this order, and others may stand between them."
 
-/* What a new file has that the one before does not say. */
+/* Defaults for a new file. */
 #define UPLINKS "wlan*, rmnet_data*, v4-*, eth*"
-/* What only the devices of the same network have: RFC 1918, 4193, 3927, 4291;
- * and what is sent to several of them. No proxy could reach any of it.
+/* Addresses that are only valid in the local network (RFC 1918, 4193, 3927 and
+ * 4291), and multicast and broadcast. They cannot be reached through a proxy.
  */
 #define PRIVATE "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 #define LAN \
@@ -101,7 +102,7 @@ const char *managed_list(int list)
 #define LAN_SET "ipset lan { " LAN " }"
 #define CACHE 4096
 
-/* What this program itself had put on the list for direct until v0.1.0-171. */
+/* Apps that were on the direct list by default up to v0.1.0-171. */
 static const char *const was_needed[] = {
 	"com.google.android.captiveportallogin",
 	"com.android.captiveportallogin",
@@ -113,7 +114,7 @@ static const char *const was_needed[] = {
 	"com.qualcomm.qcrilmsgtunnel",
 };
 
-/* but for the spaces */
+/* compare without spaces */
 static bool same(const char *a, const char *b)
 {
 	for (;; a++, b++) {
@@ -169,7 +170,9 @@ bool managed(const struct conf *c)
 	return shaped(c, shape);
 }
 
-/* Each line of a text, without the spaces before it. False at the end. */
+/* Iterate over the lines of a text, without leading whitespace. Returns false
+ * at the end.
+ */
 static bool each_line(const char **text, const char **from, char **line)
 {
 	size_t len;
@@ -187,13 +190,14 @@ static bool each_line(const char **text, const char **from, char **line)
 	return true;
 }
 
-/* As same(), but for the tabs before it too. */
+/* Same as same(), also ignoring leading tabs. */
 static bool is_line(const char *line, const char *what)
 {
 	return same(line + strspn(line, " \t"), what);
 }
 
-/* Whether a line is this one; or with a part, whether one has it that is not.
+/* Whether the text contains a line. With part, whether it contains another line
+ * with that part.
  */
 static bool has(const char *text, const char *what, const char *part)
 {
@@ -268,13 +272,13 @@ bool managed_default_proxy(const struct conf *c)
 	return last < OUT_MAX && c->outs[last].shadowsocks;
 }
 
-/* Who is asked for the name in this one, or -1. */
+/* Index of the outbound that resolves the name of the server, or -1. */
 static int resolver_of(const struct conf *c, int out)
 {
 	return out < 0 ? -1 : conf_find_out(c, c->outs[out].resolver);
 }
 
-/* What goes past the proxy goes by this one. -1: there are others besides. */
+/* Index of the direct outbound, or -1 if there are several. */
 static int direct_of(const struct conf *c)
 {
 	const int server = managed_server(c), resolver = resolver_of(c, server),
@@ -317,7 +321,7 @@ void managed_says(const struct conf *c, struct server *server)
 			sizeof(server->dns_resolver));
 }
 
-/* The apps of a rule that asks for nothing else. */
+/* Whether a rule only consists of app conditions. */
 static bool only_apps(const struct conf *c, __u64 match)
 {
 	size_t i;
@@ -333,7 +337,7 @@ static bool only_apps(const struct conf *c, __u64 match)
 	return false;
 }
 
-/* dport(53) -> hijack */
+/* whether dns consists of dport(53) -> hijack */
 static bool takes_queries(const struct conf *c)
 {
 	const __u64 match = c->dns[0].match;
@@ -370,7 +374,7 @@ bool managed_can(const struct conf *c)
 	return true;
 }
 
-/* What somebody has written into their set besides. */
+/* Additional addresses that the user has added to the set. */
 static void put_others(FILE *f, const struct conf *was)
 {
 	const char *ip;
@@ -397,9 +401,9 @@ static void put_resolvers(FILE *f, const struct conf_out *o, const char *other)
 	fputc('\n', f);
 }
 
-/* For the client. One that is known could be looked for by an app: the port is
- * as one that nobody has, but it cannot be bound. The kernel picks from the
- * same range for every connection.
+/* Select a random port for the client. With a fixed port, apps could detect the
+ * client: connections are refused, but the port cannot be bound. The kernel
+ * assigns ports from the same range to outgoing connections.
  */
 static const char *a_port(void)
 {
@@ -416,8 +420,8 @@ static const char *a_port(void)
 	return text;
 }
 
-/* Whether the server needs an outbound of its own to say who is asked for it.
- * d: the one named OUT_DIRECT, or NULL if it is made anew.
+/* Whether the server name needs a separate outbound for its resolver. d:
+ * outbound OUT_DIRECT, or NULL if it is created.
  */
 static bool needs_resolver(const struct server *server,
 			   const struct conf_out *d)
@@ -425,7 +429,9 @@ static bool needs_resolver(const struct server *server,
 	return *server->dns || (d && !d->original);
 }
 
-/* With who is asked for its own name, if that is one. */
+/* Write that outbound, and another one for the host name of the resolver if
+ * necessary.
+ */
 static void put_resolver(FILE *f, const struct server *server,
 			 const struct conf_out *d)
 {
@@ -521,9 +527,8 @@ char *managed_new(const struct conf *was, const struct server *server,
 	return text;
 }
 
-/* Where the word is that follows name in this block, or in the section itself
- * if block is NULL. NULL: it is not there. The text has been read without a
- * mistake.
+/* Find the value of an option in a block, or in the section itself if block is
+ * NULL. Returns NULL if there is none. The text must be valid.
  */
 static const char *find(const char *text, const char *section,
 			const char *block, const char *name)
@@ -551,8 +556,8 @@ static const char *find(const char *text, const char *section,
 	return lex.from;
 }
 
-/* Where this block of a section begins, or where the section ends if it has
- * none. end: after the block.
+/* Find the start of a block in a section, or the end of the section if there is
+ * no such block. end: set to the end of the block.
  */
 static const char *find_block(const char *text, const char *section,
 			      const char *block, const char **end)
@@ -594,14 +599,14 @@ static char *put(char *text, const char *section, const char *block,
 	return with;
 }
 
-/* What stands before an outbound and what follows it. Without it, before and
- * after the end of the last one.
+/* Remove an outbound from the text. from: its position, or the end of the last
+ * outbound if it does not exist.
  */
 static void without_block(char *text, const char *block, size_t *from)
 {
 	const char *end = NULL, *at = find_block(text, "outbound", block, &end);
 
-	/* with what stands before it in its line */
+	/* including the indentation */
 	while (at > text && at[-1] != '\n')
 		at--;
 	*from = at - text;
@@ -609,7 +614,7 @@ static void without_block(char *text, const char *block, size_t *from)
 		memmove(text + *from, end, strlen(end) + 1);
 }
 
-/* The blocks that say who is asked as this server needs them, or none. */
+/* Replace the outbounds of the resolver with those that this server needs. */
 static char *with_resolver(char *text, const struct server *server,
 			   const struct conf_out *d)
 {
@@ -671,8 +676,9 @@ static bool is_set(const char *line, const char *name)
 	       line[6 + len] == ' ';
 }
 
-/* Line for line: others may stand between those that change. A set that no rule
- * has is a mistake. renew: it is one of an older version.
+/* Rewrite the text line by line, keeping lines added by the user. Unused sets
+ * are removed, because they are errors. renew: the file was written by an older
+ * version.
  */
 static char *rewritten(const char *text, bool renew, bool lan)
 {
@@ -749,7 +755,7 @@ char *managed_with_proxy_dns(char *text, const char *address)
 
 	if (!at)
 		die(CONF_PATH ": no dns");
-	/* all that are there: they are separated by commas */
+	/* replace the whole list */
 	do {
 		if (lex.tok == T_COMMA)
 			lex_next();
@@ -767,7 +773,7 @@ struct importing {
 	void (*each)(void *ctx, int list, const char *name, int user);
 	void *ctx;
 	int list;
-	bool before; /* it is of a version that had was_needed */
+	bool before; /* written by a version that had was_needed */
 };
 
 static bool of_before(const struct importing *to, const char *name)
@@ -782,8 +788,8 @@ static bool of_before(const struct importing *to, const char *name)
 	return false;
 }
 
-/* The directories of the users of the phone, which can be read before the first
- * one has unlocked it: Environment.getDataUserDeDirectory().
+/* Device-encrypted data of each user, which is readable before the first
+ * unlock, see Environment.getDataUserDeDirectory().
  */
 #define USERS "/data/user_de"
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The commands that ask what the kernel holds: those of src/show.c, and flows.
- * It prints as they do, with what is static there.
+/* Commands that display kernel state: those of src/show.c, and flows. The file
+ * is included because flows uses its static functions.
  */
 #include "../src/show.c"
 #include <arpa/inet.h>
@@ -47,7 +47,8 @@ static void each_refusal(void *ctx, const void *k, const void *value)
 	cell(&at[4], "%u s ago", flows->now - r->seen);
 }
 
-/* What was decided of late. Of TCP it is when a connection began. */
+/* Recent flows. For TCP, idle is the time since the connection was established.
+ */
 void show_flows(void)
 {
 	struct flows flows = { .names = pin_open("config/outbound_names") };

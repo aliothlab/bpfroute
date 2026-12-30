@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which networks there are, which one is the default, and which the system
- * keeps for itself, as that for calls. netd says it by its rules,
- * RouteController.cpp: each network has one for the sockets that have chosen
- * it, and the default one has another for all others.
+/* Existing networks, the default network, and networks restricted to the
+ * system, such as IMS. This is read from the policy routing rules of netd, see
+ * RouteController.cpp: each network has a rule for sockets that have selected
+ * it, and the default network has another one for all other sockets.
  */
 #define pr_fmt(...) "networks: " __VA_ARGS__
 #include <stdbool.h>
@@ -82,9 +82,7 @@ static void on_rule(struct nlmsghdr *h)
 	};
 }
 
-/* A network may have several interfaces, all of which are the default ones
- * then.
- */
+/* A default network can have several interfaces. */
 static void find_defaults(void)
 {
 	struct network *n, *m;
@@ -119,7 +117,7 @@ void nets_read(void)
 	find_defaults();
 	for (i = 0; i < found.nnets; i++) {
 		for (of = 0; of < 2; of++) {
-			/* both families have the same rules */
+			/* the rules are the same for IPv4 and IPv6 */
 			key = of ? found.nets[i].table - NETD_TABLES :
 				   NET_OF(found.nets[i].netid);
 			if ((of && found.nets[i].table <= NETD_TABLES) ||

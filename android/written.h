@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* A file that the system writes anew, or puts another one in the place of. */
+/* Notification when a file is written or replaced. */
 #ifndef WRITTEN_H
 #define WRITTEN_H
 
@@ -12,8 +12,8 @@ struct written {
 	void (*again)(void);
 };
 
-/* Calls again() whenever that has been done, from the loop. False and errno if it
- * cannot be seen.
+/* Call again() from the event loop after each change. Returns false and sets
+ * errno if the file cannot be watched.
  */
 bool written_watch(struct written *w, const char *directory);
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute on Android: its commands, and the daemon from start to end. The
- * process that starts it is in service.c.
+/* bpfroute on Android: command line, and startup of the daemon. The process
+ * that runs the daemon is in service.c.
  */
 #include <errno.h>
 #include <limits.h>
@@ -51,8 +51,8 @@
 	"       bpfroute start|stop|reload|stat|flows|log|flush\n" \
 	"       bpfroute apps [set]"
 
-/* What holds until a configuration does: there are calls, messages and the
- * check whether a network leads anywhere, and nothing else.
+/* Configuration of the guard, used until the real one is loaded: only calls,
+ * messages and the connectivity check are allowed.
  */
 #define GUARD                                                            \
 	"global {\n\tuplink = wlan*, rmnet_data*, v4-*, eth*\n}\n"       \
@@ -117,7 +117,7 @@ static void say_start(const char *config)
 		config);
 }
 
-/* What goes to the server, or why nothing does. */
+/* Start the client, or log why it is not started. */
 static void start_client(bool held)
 {
 	if (held) {
@@ -145,7 +145,7 @@ static void say_ready(bool held, bool background)
 				      SHOWN_ON);
 }
 
-/* background: it goes on if the service is ended by something else */
+/* background: keep running if the service process is terminated */
 static void __noreturn run(const char *config, pid_t guard, bool background)
 {
 	bool held;
@@ -156,7 +156,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	if (!background)
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
 	service_daemon(background);
-	/* before the lists are read: who changes one after that is heard */
+	/* before reading the lists, so that no change is missed */
 	control_start();
 	check_read(config, &in_use);
 	conf = &in_use;
@@ -170,7 +170,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	prog_load(&in_use, held);
 	loop_tick();
 	apps_start();
-	/* It would put its programs on what comes next. */
+	/* otherwise it would attach its programs to new interfaces */
 	if (guard && kill(guard, SIGKILL) && errno != ESRCH)
 		die("guard: %s", strerror(errno));
 	prog_attach(network_changed);
@@ -186,7 +186,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	loop_run();
 }
 
-/* done: a descriptor that is told when the programs are attached */
+/* done: descriptor to write to once the programs are attached */
 static void __noreturn hold(int done, bool background)
 {
 	int fd = memfd_create("guard", MFD_CLOEXEC);
@@ -220,7 +220,7 @@ static void reload(const char *config)
 	service_reload();
 }
 
-/* It was told to start, and has not within a while. */
+/* The service has not started before the timeout. */
 static void __noreturn not_yet(void)
 {
 	if (service_wanted() == WANT_OFF)
@@ -228,7 +228,9 @@ static void __noreturn not_yet(void)
 	die("init has not started the service yet, see bpfroute log");
 }
 
-/* As the user left it: of service.sh, when the phone starts. */
+/* Start according to the state requested by the user. Called by service.sh
+ * during boot.
+ */
 static void start(void)
 {
 	prog_check_kernel();
@@ -238,7 +240,7 @@ static void start(void)
 		not_yet();
 }
 
-/* The files are root's alone, the keys are among them. */
+/* Create the directories, accessible only by root because they contain keys. */
 static void directories(void)
 {
 	static char path[4096];
@@ -250,8 +252,8 @@ static void directories(void)
 	if ((mkdir(CONF_DIR, 0700) && errno != EEXIST) ||
 	    (mkdir(RUN_DIR, 0700) && errno != EEXIST))
 		die(RUN_DIR ": %s", strerror(errno));
-	/* the program for the clients is beside this one, where only root can
-	 * go: its user can start it from here
+	/* the client is in the same directory and is executed relative to it,
+	 * as its user has no access to the parent directories
 	 */
 	n = readlink("/proc/self/exe", path, sizeof(path) - 1);
 
@@ -261,7 +263,7 @@ static void directories(void)
 		die("%s: %s", path, strerror(errno));
 }
 
-/* Each has the arguments behind its own name. */
+/* The arguments follow the name of the command. */
 
 static void run_daemon(char **args)
 {
@@ -305,7 +307,7 @@ static void run_here(char **args)
 	service_run(config, false);
 }
 
-/* of service.sh */
+/* called by service.sh */
 static void run_boot(char **args)
 {
 	(void)args;
@@ -350,7 +352,7 @@ static void run_reload(char **args)
 	reload(args[0] ?: CONF_PATH);
 }
 
-/* of hotinstall.sh */
+/* called by hotinstall.sh */
 static void run_renew(char **args)
 {
 	(void)args;
@@ -360,21 +362,21 @@ static void run_renew(char **args)
 		not_yet();
 }
 
-/* of customize.sh */
+/* called by customize.sh */
 static void run_try(char **args)
 {
 	(void)args;
 	prog_try();
 }
 
-/* of boot-completed.sh, and of the daemon */
+/* called by boot-completed.sh and by the daemon */
 static void run_orphan(char **args)
 {
 	(void)args;
 	remove_orphan();
 }
 
-/* of uninstall.sh */
+/* called by uninstall.sh */
 static void run_forget(char **args)
 {
 	(void)args;
@@ -402,7 +404,7 @@ static void run_apps(char **args)
 	}
 	if (strcmp(args[0], "set"))
 		die(USAGE);
-	/* that a list is not there yet is why this is run */
+	/* no warning about a missing list, which this command creates */
 	log_set_level(LOG_ERR);
 	check_read(CONF_PATH, &in_use);
 	log_set_level(LOG_WARNING);
@@ -421,8 +423,8 @@ static void run_flush(char **args)
 	show_flush();
 }
 
-/* least, most: how many arguments it takes. part: it is one of the processes
- * that go on, not what a user has typed.
+/* least, most: number of arguments. part: internal command that runs a process
+ * of the service.
  */
 static const struct command {
 	const char *name;
@@ -469,7 +471,7 @@ int main(int argc, char **argv)
 {
 	const struct command *c = find_command(argc, argv);
 
-	/* else it is "exe": run_self() of service.c */
+	/* the name would be "exe" after run_self() of service.c */
 	if (c && c->part)
 		prctl(PR_SET_NAME, "bpfroute");
 	log_init("bpfroute", false, c && c->part ? LOG_INFO : LOG_WARNING);

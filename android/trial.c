@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Two programs of this module do it, as the user of the client, whose packets
- * are not judged: resolve asks the network for the address, and probe.c makes
- * one connection. What comes from outside is not read here but for an address
- * and a number.
+/* Runs two programs of the module as the user of the client, whose traffic is
+ * not routed: resolve resolves the server name, and shadowsocks probe sends a
+ * request, see probe.c. Only an address and a number are parsed from their
+ * output.
  */
 #define pr_fmt(...) "trial: " __VA_ARGS__
 #include <errno.h>
@@ -21,15 +21,16 @@
 #include "value.h"
 #include "lib/log.h"
 
-/* android_filesystem_config.h: who may ask netd */
+/* android_filesystem_config.h: group required to use netd */
 #define AID_INET 3003
-/* seconds: netd asks the second resolver of a network 5 after the first,
- * RES_TIMEOUT of resolv_private.h. With what probe.c takes, 17 is the most.
+/* Timeout in seconds. netd queries the second resolver of a network after 5
+ * seconds, see RES_TIMEOUT in resolv_private.h. Together with probe.c, the
+ * maximum is 17 seconds.
  */
 #define RESOLVE_WITHIN 8
 
-/* The first line of its answer. Returns its status,
- * or -1.
+/* Run a program and return the first line of its output. Returns its exit
+ * status, or -1.
  */
 static int run(const char *const argv[], const char *input,
 	       unsigned int seconds, char *answer, size_t size)
@@ -56,11 +57,12 @@ static int run(const char *const argv[], const char *input,
 	}
 	close(in[0]);
 	close(out[1]);
-	/* a pipe holds it all */
+	/* fits into the pipe */
 	if (pid < 0 || write(in[1], input, strlen(input)) < 0)
 		die("%s: %s", argv[0], strerror(errno));
 	close(in[1]);
-	/* all of it: who writes to a pipe that nobody reads ends */
+	/* read all output, otherwise the process would be terminated by SIGPIPE
+	 */
 	while ((n = read(out[0], answer + len, size - 1 - len)) > 0)
 		len += n;
 	answer[len] = '\0';
@@ -74,7 +76,7 @@ static int run(const char *const argv[], const char *input,
 enum trial trial(const struct server *server, const char *key, int *ms,
 		 char reason[REASON_MAX])
 {
-	/* a line for each address, as long as a name can be */
+	/* one line per address, with the maximum length of a name */
 	char address[INET6_ADDRSTRLEN], input[512], answer[8192];
 	const char *const resolve[] = {
 		"./resolve", server->host,	   "",

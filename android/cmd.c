@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* cmd hands what it writes to over to system_server, and is done when that is.
- * What it writes to is a pipe for the reason in settings.c. Whoever has the
- * other end then may never close it, so it is the end of cmd that is waited
- * for.
+/* cmd passes its output descriptor to system_server and exits when the command
+ * is complete. The output must be a pipe, for the reason described in
+ * settings.c. As system_server may never close its end, this waits for cmd to
+ * exit instead of the end of the output.
  */
 #define pr_fmt(...) "cmd: " __VA_ARGS__
 #include <errno.h>
@@ -25,7 +25,7 @@ struct said {
 	size_t n, size;
 };
 
-/* What is there now. */
+/* Read the available data. */
 static void drain(int fd, struct said *said)
 {
 	ssize_t n;

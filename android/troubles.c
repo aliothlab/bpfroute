@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See troubles.h. Whether a connection over TCP had no answer is seen by
- * look_at_app() of bpf/android.bpf.c when it ends, or while somebody asks for
- * this. One over QUIC has no end that the kernel could see. What is known of it
- * stands with its flow, and is only put together here, with the same rules.
+/* See troubles.h. TCP connections without a response are recorded by
+ * look_at_app() in bpf/android.bpf.c when they are closed or while the state is
+ * displayed. For QUIC, the kernel cannot detect the end of a connection. Its
+ * state is stored in the flow and evaluated here, using the same rules.
  */
 #define pr_fmt(...) "troubles: " __VA_ARGS__
 #include <errno.h>
@@ -21,10 +21,10 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* How it is with one app. */
+/* State of an app. */
 struct app {
 	__u32 uid;
-	__u32 heard; /* the last answer, in ticks; 0 if there was none */
+	__u32 heard; /* time of the last response in ticks, 0 if none */
 	struct trouble tcp;
 	struct trouble quic;
 };
@@ -33,9 +33,9 @@ struct apps {
 	struct app all[TROUBLES_MAX];
 	size_t n;
 	__u32 now;
-	/* When it last answered anybody, in ticks. One that takes no TCP is said
-	 * to be what is wrong, no app is. Of one that takes no UDP nothing else
-	 * is said.
+	/* Time of the last response from the server in ticks. If the server
+	 * does not respond over TCP, no apps are reported. If it does not
+	 * support UDP, QUIC is ignored.
 	 */
 	__u32 server_tcp;
 	__u32 server_quic;
@@ -76,8 +76,9 @@ static __u32 max(__u32 a, __u32 b)
 	return a > b ? a : b;
 }
 
-/* After the answers of all, as count_trouble(), but they come in no order. Only
- * of the last one it can still be that it counts later.
+/* Same as count_trouble(). Called after the responses of all flows have been
+ * collected, in no particular order. Only the last connection can still be
+ * undecided.
  */
 static void add_quic(void *ctx, const void *key, const void *value)
 {
@@ -108,7 +109,7 @@ static void add_quic(void *ctx, const void *key, const void *value)
 	}
 }
 
-/* An open one that counts now after all. */
+/* Count the last connection if the server has responded in the meantime. */
 static void settle(struct trouble *t, __u32 server)
 {
 	if (t->open && server > t->last) {
@@ -131,8 +132,7 @@ struct list {
 	size_t n;
 };
 
-/* An app that asks for one name again and again may ask for one that is gone.
- */
+/* The app may have been uninstalled, so failed lookups are stored as well. */
 static void add_said(struct list *l, struct app *a, const struct apps *apps)
 {
 	struct trouble *tcp = &a->tcp, *quic = &a->quic;

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sets of apps of the configuration are files, and these are the two
- * commands that show and replace them. What is written is a line for each
- * thing, with tabs between; what is read is a line for each app, SET
- * PACKAGE[@USER], and "end": half a list, of a program that has ended, must not
- * be taken for a whole one.
+/* Commands to show and replace the app sets of the configuration, which are
+ * stored in files. The output has one line per item with fields separated by
+ * tabs. The input has one line per app, SET PACKAGE[@USER], followed by "end",
+ * so that truncated input is not accepted.
  */
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>

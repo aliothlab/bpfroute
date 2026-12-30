@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Whether it is the server that does not answer, or what is behind it: see
- * doubt.c.
- */
+/* Tests whether the server or its destinations do not respond, see doubt.c. */
 #ifndef DOUBT_H
 #define DOUBT_H
 
@@ -9,12 +7,14 @@
 
 struct server_health;
 
-/* By that table so many had no answer that it may be the server. */
+/* Whether there are enough connections without a response to suspect the
+ * server.
+ */
 bool server_doubted(const struct server_health *h);
-/* It is, and that was tried. */
+/* Whether the server failed the test as well. */
 bool server_silent(const struct server_health *h);
-/* In the daemon: tries it, if it was not a short while ago. What came of it is
- * in the table some seconds later.
+/* Test the server, unless that was done recently. Called in the daemon. The
+ * result is written to the map after some seconds.
  */
 void server_try(void);
 

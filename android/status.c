@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app state: how it is with the service, the network and the server,
- * by what is there without asking anybody. The server is judged by the
- * connections that the apps have made anyway, and tried only if they leave a
- * doubt: doubt.c.
+/* bpfroute app state: state of the service, the network and the server, derived
+ * from existing information. The server is evaluated from the connections of
+ * the apps, and is only tested if the result is unclear, see doubt.c.
  */
 #define pr_fmt(...) "state: " __VA_ARGS__
 #include <errno.h>
@@ -35,8 +34,8 @@
 #include "bpf/android.h"
 #include "lib/log.h"
 
-/* What the file says that matters here. host: empty if there is no server of
- * the user, or an address.
+/* Relevant parts of the configuration. host: address or name of the server,
+ * empty if there is none.
  */
 struct facts {
 	bool good;
@@ -45,7 +44,7 @@ struct facts {
 	char key[256];
 };
 
-/* Whatever is wrong with it ends a process of its own. */
+/* Uses a child process, because an invalid configuration exits. */
 static struct facts facts_read(void)
 {
 	static struct conf c;
@@ -85,7 +84,7 @@ static const char *run_state(enum wanted wanted, const struct facts *facts)
 
 	if (wanted == WANT_OFF)
 		return "off";
-	/* what is wanted may not be so yet */
+	/* the requested state may not have been applied yet */
 	if (service_ready() && rules_in_use(&in_use) &&
 	    (wanted == WANT_ON || in_use.held))
 		return wanted == WANT_HOLD ? "hold" : "on";
@@ -96,9 +95,7 @@ static const char *run_state(enum wanted wanted, const struct facts *facts)
 
 enum known { UNKNOWN, NO, YES };
 
-/* An interface to the network that is up and has an address of more than its
- * link.
- */
+/* Whether an uplink is up and has an address that is not link-local. */
 static enum known has_network(void)
 {
 	int uplinks = bpf_obj_get(CONFIG_DIR "/uplinks");
@@ -155,7 +152,7 @@ static const char *server_state(const struct facts *facts)
 	return h.answered ? "ok" : NULL;
 }
 
-/* Why its name is not found, or empty if that is not known. */
+/* Reason why the server name cannot be resolved, or empty. */
 static void read_reason(char reason[REASON_MAX])
 {
 	FILE *f = fopen(REASON_PATH, "re");
@@ -190,7 +187,8 @@ static bool same(const char *a, const char *b)
 	return a == b || (a && b && !strcmp(a, b));
 }
 
-/* Read again if the file is another one, or if what is wrong may be elsewhere.
+/* Read the configuration again if the file has changed, or if a problem may be
+ * caused by other files.
  */
 static const struct facts *facts_now(void)
 {

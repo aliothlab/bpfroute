@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The packages and their numbers, as Android's package manager writes them to
- * packages.list: PackageManagerService, Settings.writePackageListLPr(). It puts
- * another file in the place of the old one whenever something is installed or
- * removed, before the app can run.
+/* UIDs of the packages, read from packages.list, which is written by
+ * Settings.writePackageListLPr() of PackageManagerService. It is replaced
+ * whenever a package is installed or removed, before the app can be started.
  */
 #define pr_fmt(...) "apps: " __VA_ARGS__
 #include <errno.h>
@@ -27,7 +26,7 @@
 #endif
 #define PACKAGES "packages.list"
 
-/* A user is none if it is -1. The number is without the user's. */
+/* user is -1 for all users. uid is the app ID. */
 struct entry {
 	__u32 uid;
 	bool all;
@@ -37,8 +36,8 @@ struct entry {
 static struct entry *known;
 static size_t nknown;
 
-/* NAME UID DEBUGGABLE DIRECTORY SELINUX GROUPS and more: Settings.java. No word
- * of it has a space in it.
+/* Format of a line: NAME UID DEBUGGABLE DIRECTORY SELINUX GROUPS and more, see
+ * Settings.java. The fields do not contain spaces.
  */
 bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
 			      const char *groups),
@@ -104,7 +103,7 @@ static void add(struct table *t, __u32 uid, bool all, __u64 bits)
 	t->e[t->n++] = (struct entry){ uid, all, bits };
 }
 
-/* those of the lists, besides conf->apps */
+/* apps of the lists, in addition to conf->apps */
 static struct app_bits *listed;
 static size_t nlisted;
 
@@ -129,8 +128,8 @@ static void add_listed(void *ctx, const struct app_bits *app)
 	listed[nlisted++].bits = set->bits;
 }
 
-/* A mistake in a line is a mistake in the configuration when that is read. Here
- * it is in use, and the others hold.
+/* Invalid lines are skipped, because the list is already in use. They are
+ * reported as errors when a configuration is checked.
  */
 bool apps_in(const struct app_set *set,
 	     void (*each)(void *ctx, const struct app_bits *app), void *ctx)
@@ -161,7 +160,7 @@ bool apps_in(const struct app_set *set,
 	return true;
 }
 
-/* A list that cannot be read is as it was. */
+/* If a list cannot be read, the previous one is kept. */
 static bool read_lists(void)
 {
 	struct app_bits *was = listed;
@@ -228,7 +227,7 @@ static void read_packages(void)
 	struct table now = {};
 	size_t i, n = 0;
 
-	/* those that the configuration names by their number stay */
+	/* keep the entries of uid() */
 	for (i = 0; i < conf->nuids; i++)
 		add(&now, conf->uids[i].id, false, conf->uids[i].bits);
 	if (conf->private_dns && settings_private_dns_automatic())
@@ -298,7 +297,7 @@ void apps_start(void)
 	on_packages();
 }
 
-/* The packages that have the number of one, among all. */
+/* All packages with the same UID. */
 struct sharing {
 	const char *name;
 	const struct conf *conf;
@@ -318,7 +317,8 @@ static void find_number(void *ctx, const char *name, __u32 uid)
 	s->found = true;
 }
 
-/* Whether a package is named wherever another one is. */
+/* Whether a package is also listed in all conditions that contain another one.
+ */
 static bool named_too(const struct conf *c, const struct app_bits *app,
 		      const char *name)
 {
@@ -351,7 +351,7 @@ void apps_check(const struct conf *c)
 	for (a = c->apps; a < c->apps + c->napps; a++) {
 		for (b = c->apps; b < a && strcmp(b->name, a->name); b++)
 			;
-		/* what system(essential) names need not be there */
+		/* apps of system(essential) do not have to be installed */
 		if (b < a || a->bits == c->essential)
 			continue;
 		s = (struct sharing){ .name = a->name, .conf = c, .app = a };

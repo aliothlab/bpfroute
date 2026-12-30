@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A query turns back into this device as it was sent, and sk_lookup gives it to
- * the relay: so it still says where it was going, and with its two ends and its
- * ID the programs have noted who asks. See relay.h.
+/* Queries are redirected to lo and delivered to the relay by sk_lookup, so the
+ * original destination is preserved. The programs have recorded the client by
+ * addresses, ports and ID. See relay.h.
  */
 #define pr_fmt(...) "dns: " __VA_ARGS__
 #include <errno.h>
@@ -39,7 +39,7 @@ int relay_needs(int fd)
 	return choices_fd;
 }
 
-/* for SO_MARK */
+/* required by SO_MARK */
 __u32 relay_caps(void)
 {
 	return 1u << CAP_NET_RAW;
@@ -52,9 +52,9 @@ static bool set(int fd, int level, int option)
 	return !setsockopt(fd, level, option, &on, sizeof(on));
 }
 
-/* Of a link-local address where it was going says the link too, which is kept
- * in asker->local. These take IPv4 too: IPV6_TRANSPARENT is the same bit, where
- * it was going has an option for each.
+/* Transparent sockets receive the original destination, including the interface
+ * for link-local addresses, which is stored in asker->local. IPV6_TRANSPARENT
+ * also applies to IPv4, but the original destination needs a separate option.
  */
 bool relay_options(int udp, int tcp)
 {
@@ -91,8 +91,8 @@ static bool asked_by(struct dns_query_key *key, struct asker *asker)
 	return false;
 }
 
-/* Who asked again with the same ID has one query noted, and may have two
- * answers of which it takes the first.
+/* If a query is sent again with the same ID, there is one entry for both. The
+ * client uses the first response.
  */
 size_t relay_receive(int fd, struct asker *asker, __u8 *msg, size_t size)
 {
@@ -155,11 +155,11 @@ bool relay_accepted(int fd, struct asker *asker)
 	return asked_by(&key, asker);
 }
 
-/* netd has one cache for all apps, and the next one who asks would not be heard
- * of here. It keeps nothing whose time is 0: resolv_cache_add() in
- * res_cache.cpp, which goes by the least time in an answer, or by that of the
- * SOA record if there is none in it. What was really said is in the cache of
- * the relay. The record OPT has something else in this place, RFC 6891 6.1.3.
+/* Set all TTLs to 0, so that netd does not cache the response for all apps:
+ * queries of other apps would not be seen here. netd uses the lowest TTL of the
+ * response, or that of the SOA record if there is no answer, see
+ * resolv_cache_add() in res_cache.cpp. The cache of the relay keeps the
+ * original TTL. OPT records use the field for other data, RFC 6891 6.1.3.
  */
 void relay_prepare(__u8 *m, size_t n)
 {
@@ -183,7 +183,8 @@ void relay_prepare(__u8 *m, size_t n)
 	}
 }
 
-/* From where the query was sent to, which is not an address of this device. */
+/* The source address is the original destination, which is not a local address.
+ */
 void relay_answer(int fd, const struct asker *asker, __u8 *msg, size_t n)
 {
 	struct sockaddr_in6 from = { .sin6_family = AF_INET6,
@@ -206,7 +207,7 @@ void relay_answer(int fd, const struct asker *asker, __u8 *msg, size_t n)
 		close(s);
 }
 
-/* The mark of who asked says which network the resolver belongs to. */
+/* The mark of the client selects the network of the resolver. */
 bool relay_bind(int fd, __u8 out, const struct asker *asker)
 {
 	struct choice c = { .way = CHOICE_LEAVES, .forced = out + 1 };

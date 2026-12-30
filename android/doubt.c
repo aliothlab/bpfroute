@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A server of Shadowsocks 2022 says nothing before the one behind it does. So
- * to whoever looks at the connections, a server that does not know the key or
- * has another time is the same as a place that takes a request and does not
- * answer. One app that tries such a place again and again on a phone that is
- * idle would make a good server look bad.
+/* A Shadowsocks 2022 server does not send anything until the destination does.
+ * From the connections alone, a server that rejects the key or the timestamp
+ * cannot be distinguished from a destination that accepts a request and does
+ * not respond. A single app that keeps connecting to such a destination would
+ * make a working server look broken.
  *
- * So when there is a doubt this program makes a request of its own, as "app
- * server test" does. Nothing is sent as long as there is none, or nobody wants
- * to know.
+ * In this case, the daemon sends a request of its own through the server, like
+ * "app server test". This only happens if the server is suspected and the app
+ * is displaying the state.
  */
 #define pr_fmt(...) "server: " __VA_ARGS__
 #include <errno.h>
@@ -31,9 +31,9 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* So many connections without an answer after one that had one. */
+/* number of consecutive connections without a response */
 #define DOUBT_TIMES 3
-/* seconds from one try to the next */
+/* minimum interval between tests in seconds */
 #define TRY_EVERY 60
 
 static struct child child;

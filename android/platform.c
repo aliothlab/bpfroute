@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* An Android phone: see src/platform.h. */
+/* Android, see src/platform.h. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,16 +30,15 @@ const struct missing missing[] = {
 	{ "condition", "inbound" },
 	{ "condition", "smac" },
 	{ "condition", "saddr" },
-	/* resolver/ asks for the servers, and says it in the file for hosts(5)
-	 */
+	/* the server name is resolved by resolver/ through the hosts file */
 	{ "client", "resolver" },
 	{},
 };
 
-/* android_filesystem_config.h: AID_CLAT translates packets that were judged
- * before it had them, AID_NETWORK_STACK looks whether a network leads anywhere.
- * Then the page on which one signs in to a network, with the services of Google
- * and without. See README.md for what each one is for.
+/* android_filesystem_config.h: AID_CLAT sends translated packets that were
+ * already routed before the translation, and AID_NETWORK_STACK runs the
+ * connectivity check. The two apps show the login page of captive portals, with
+ * and without Google services. See configuration.md for the reasons.
  */
 const struct essential essential[] = {
 	{ "uid", "1029" },
@@ -49,20 +48,22 @@ const struct essential essential[] = {
 	{},
 };
 
-/* The app of APP_KEY, which has its own user. */
+/* The app owns APP_KEY. */
 bool platform_owns_key(__u32 uid)
 {
 	return uid >= FIRST_APP;
 }
 
-/* Not before the phone was unlocked, or not until the app has it again. */
+/* The key is unavailable until the phone is unlocked or the app writes it
+ * again.
+ */
 bool platform_key_comes(const char *file)
 {
 	return !strcmp(file, APP_KEY) && access(file, F_OK);
 }
 
-/* resolver/ asks these: tls://HOST[:PORT] as RFC 7858 has it, and
- * https://HOST[:PORT]/PATH as RFC 8484.
+/* Supported by resolver/: tls://HOST[:PORT], RFC 7858, and
+ * https://HOST[:PORT]/PATH, RFC 8484.
  */
 const char *platform_resolver(const char *url)
 {
@@ -94,15 +95,14 @@ const char *platform_resolver(const char *url)
 			return NULL;
 		end = rest;
 	}
-	/* a file cannot have the others in a word */
+	/* other characters are not valid in a word of the configuration */
 	return *end == (tls ? '\0' : '/') &&
 			       !end[strcspn(end, " \t\r\n{}(),=#&|>\"\\")] ?
 		       host :
 		       NULL;
 }
 
-/* What else has rules here is known, so these are not for the user to choose.
- */
+/* These values are fixed, as the rules of the system are known. */
 void platform_defaults(struct conf *c)
 {
 	c->mark_tproxy = MARK;

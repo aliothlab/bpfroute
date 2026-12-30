@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A socket in a directory that only root can enter. One message is what is
- * asked, one is the answer: "ok", or what is wrong.
+/* Requests through a Unix socket in a directory that is only accessible by
+ * root. Each request and response is a single message. The response is "ok" or
+ * an error message.
  */
 #define pr_fmt(...) "control: " __VA_ARGS__
 #include <errno.h>
@@ -78,7 +79,7 @@ void control_start(void)
 {
 	static struct watch asking = { .ready = on_asking };
 
-	/* the one of a daemon before */
+	/* left by a previous daemon */
 	unlink(address.sun_path);
 	asking.fd = socket(AF_UNIX,
 			   SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
@@ -88,8 +89,8 @@ void control_start(void)
 		die("%s: %s", address.sun_path, strerror(errno));
 }
 
-/* The length of the answer, 0 if there is none: the daemon ended or has not
- * begun.
+/* Returns the length of the response, or 0 if the daemon has exited or is not
+ * ready yet.
  */
 static size_t ask(const char *request, char *answer, size_t size)
 {
@@ -115,9 +116,7 @@ bool control_apps_changed(void)
 	time_t end = time(NULL) + TIMEOUT;
 	char answer[128];
 
-	/* one that is being started reads them as they are now, but may be past
-	 * that
-	 */
+	/* a daemon that is starting may already have read the old lists */
 	while (!ask(APPS, answer, sizeof(answer))) {
 		if (!service_pid())
 			return false;

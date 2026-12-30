@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the app of the phone does with this program: bpfroute app WHAT. It
- * answers in JSON, an object each line, and reads from the standard input. See
- * interface.md.
+/* Commands for the app: bpfroute app COMMAND. The output is one JSON object per
+ * line, the input is read from stdin. See interface.md.
  */
 #ifndef APP_H
 #define APP_H
@@ -10,25 +9,23 @@
 #include <linux/types.h>
 #include "records.h"
 
-/* argv: what comes after "app" */
+/* argv: arguments after "app" */
 void app_command(char **argv);
-/* Before anything starts after an update: a configuration that this program
- * wrote for the app is written as this version does.
+/* Run after an update, before anything is started: upgrade a configuration
+ * written for the app to the current format.
  */
 void app_renew(void);
 
-/* A string of JSON, or null for NULL, to the standard output. */
+/* Print a JSON string, or null for NULL. */
 void app_string(const char *s);
-/* Hands on what was printed and waits a while. False once nobody reads any
- * more, or the other end has closed the standard input.
+/* Flush the output and wait until the next iteration. Returns false if the
+ * output has no reader any more or stdin was closed.
  */
 bool app_goes_on(void);
 
-/* The time by the clock of what was so many seconds since the phone started. */
+/* Convert seconds since boot to wall-clock time. */
 long long app_clock(__u32 seconds);
-/* Under which name this app has asked for that address last, as a string of
- * JSON.
- */
+/* Domain name that this app last resolved to the address, as a JSON string. */
 struct record_maps app_names_open(void);
 void app_names_close(struct record_maps *names);
 void app_name_of(const struct record_maps *names, __u32 uid,

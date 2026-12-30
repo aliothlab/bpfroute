@@ -12,7 +12,9 @@
 #include "bpf/android.h"
 #include "lib/log.h"
 
-/* By their names, as the service loads nothing. */
+/* Uses the pinned maps by path, because the service process does not load the
+ * programs.
+ */
 void endings_say(void)
 {
 	static const struct ending none;
@@ -24,7 +26,7 @@ void endings_say(void)
 	if (fd < 0)
 		return;
 	clock_gettime(CLOCK_BOOTTIME, &now);
-	/* the oldest of those that are left, until there is none */
+	/* log the entries in order of time */
 	for (;;) {
 		first.at = 0;
 		for (i = 0; i < ENDINGS; i++)

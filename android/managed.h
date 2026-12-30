@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The configuration as the app of the phone keeps it: one server, a list of
- * apps for each thing that can be done with one, and what every phone needs. A
- * file that somebody has written can have more rules between; what it must have
- * is here.
+/* Configuration files managed by the app: one server, a list of apps for each
+ * action, and the rules that every phone needs. The user may add rules to the
+ * file, as long as these parts are present.
  */
 #ifndef MANAGED_H
 #define MANAGED_H
@@ -13,94 +12,95 @@
 
 struct conf;
 
-/* the sets of apps, in the order in which their rules stand */
+/* app sets, in the order of their rules */
 enum { LIST_BLOCK, LIST_LAN, LIST_DIRECT, LIST_PROXY, LISTS };
 extern const char *const list_words[LISTS];
-/* what final and the lists for them lead to */
+/* outbounds used by final and by the lists */
 #define OUT_DIRECT "direct"
 #define OUT_PROXY "proxy"
-/* what says who is asked for the server, if not those that OUT_DIRECT asks */
+/* outbound that resolves the server name, if it is not resolved through
+ * OUT_DIRECT
+ */
 #define OUT_RESOLVER "server-dns"
-/* and who for the name of that one, if it has one */
+/* outbound that resolves the host name of an encrypted resolver */
 #define OUT_BOOTSTRAP "server-dns-resolver"
 
-/* What kind of rule this is: RULE_* of bpf/android.h. set: that of an app_set,
- * if this is of it and of nothing else, or -1.
+/* Type of a rule, RULE_* in bpf/android.h. set: index of the app set if that is
+ * the only condition of the rule, or -1.
  */
 int managed_kind(const struct conf *c, int route, int *set);
 
-/* Whether it has all that is needed. */
+/* Whether the configuration has all required parts. */
 bool managed(const struct conf *c);
-/* The same, but as this program wrote it until v0.1.0-171: all that is the
- * system's was direct, and so were some apps that nobody had chosen; or until
- * v0.1.0-180, when the LAN was open to all that go by the proxy. text: the
- * file.
+/* Same for files of older versions. Up to v0.1.0-171, all system traffic and
+ * some apps were direct by default. Up to v0.1.0-180, the LAN was accessible to
+ * proxied apps. text: content of the file.
  */
 bool managed_before(const struct conf *c, const char *text);
-/* Whether this program wrote the file for the app, whatever else was put into
- * it.
- */
+/* Whether the file was written for the app, even if it has been modified. */
 bool managed_written(const char *path);
-/* The text of such a file as it is written now. */
+/* Upgrade such a file to the current format. Returns the new text. */
 char *managed_renewed(const char *text);
-/* The outbound that a server of the user is for, or -1. */
+/* Index of the outbound for the server, or -1. */
 int managed_server(const struct conf *c);
-/* Whether one that is not could be written so, with the same meaning. */
-bool managed_can(const struct conf *c);
-/* What becomes of an app that no list has. */
-bool managed_default_proxy(const struct conf *c);
-/* Whether what goes by the proxy may still reach the devices of the LAN. */
-bool managed_lan(const struct conf *c);
-/* The first that is asked for the names of what goes by the proxy, or NULL if
- * nobody is.
+/* Whether a file that is not managed can be converted without changing its
+ * meaning.
  */
+bool managed_can(const struct conf *c);
+/* Whether apps that are not in a list use the proxy. */
+bool managed_default_proxy(const struct conf *c);
+/* Whether proxied apps can access the LAN. */
+bool managed_lan(const struct conf *c);
+/* First resolver for proxied apps, or NULL if there is none. */
 const char *managed_proxy_dns(const struct conf *c);
-/* The text of a file that is managed, where that is so or not, and where this
- * one alone is asked. text is given back.
+/* Change LAN access or the resolver for proxied apps in a managed file. text is
+ * freed. Returns the new text.
  */
 char *managed_with_lan(char *text, bool lan);
 char *managed_with_proxy_dns(char *text, const char *address);
 
-/* The file of a list. */
+/* Path of the file of a list. */
 const char *managed_list(int list);
-/* What the user has chosen for all apps. As long as there is no configuration
- * to say it a file does, a line for each: where that goes which no list has,
- * "lan" if that is open, and the address of who knows the names of what goes by
- * the proxy.
+/* Global settings. They are kept in a file until a configuration exists, one
+ * per line: the default outbound, "lan" if LAN access is allowed, and the
+ * resolver for proxied apps.
  */
 #define DEFAULT_PATH CONF_DIR "/default"
 
 struct common {
 	bool proxy, lan;
-	char dns[INET6_ADDRSTRLEN]; /* empty: nobody */
+	char dns[INET6_ADDRSTRLEN]; /* empty if there is none */
 };
 
-/* who that is unless the user names another one */
+/* default resolver for proxied apps */
 #define PROXY_DNS "1.1.1.1"
 
 struct server {
 	char host[256];
 	char port[8];
-	/* who is asked where it is, an address or as platform_resolver() has
-	 * it; then who is asked where that one is; empty: those of the network
+	/* resolver for the server name: an address or a URL accepted by
+	 * platform_resolver(), and the resolver for the host in that URL.
+	 * Empty: resolvers of the network.
 	 */
 	char dns[256];
 	char dns_resolver[INET6_ADDRSTRLEN];
-	const char *key; /* the path of its file */
+	const char *key; /* path of the key file */
 };
 
-/* The one that is there. */
+/* Read the current server. */
 void managed_says(const struct conf *c, struct server *server);
-/* A whole file. was: what the rest is taken from, or NULL. */
+/* Create a new file. was: configuration to copy settings from, or NULL. */
 char *managed_new(const struct conf *was, const struct server *server,
 		  const struct common *common);
-/* The text of c, which is managed, with these in it. server may be NULL. */
+/* Change the server, unless it is NULL, and the default outbound in the text of
+ * the managed configuration c.
+ */
 char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy);
-/* Each app that a rule of one that can be written so names, with the list that
- * it comes to. One without a user is there once for each user of the phone.
- * What nobody had chosen is left out. Without a file, those of the lists that
- * are there.
+/* Call each() for every app in the rules of a configuration that can be
+ * converted, with its list. Apps without a user are passed once for each user.
+ * Apps added by default in older versions are omitted. If was is NULL, the
+ * existing list files are read.
  */
 void managed_import(const struct conf *was,
 		    void (*each)(void *ctx, int list, const char *name,

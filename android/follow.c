@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app flows: what the kernel has decided of late, and from then on
- * what is new, by looking once in a while. Nothing is noted for this that is
- * not there anyway.
+/* bpfroute app flows: recent flows, followed by new ones. The maps are polled,
+ * so that no additional events have to be recorded.
  */
 #define pr_fmt(...) "flows: " __VA_ARGS__
 #include <fcntl.h>
@@ -25,17 +24,18 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* A flow as it was told. Another one between the same two ends is another flow.
+/* A flow that has been printed. The same addresses and ports may be used by
+ * another flow later.
  */
 struct told {
 	struct flow_key key;
 	struct flow_choice choice;
 	__u32 id;
-	__u32 began; /* the choice stays while a silent one goes on */
+	__u32 began; /* kept when a UDP flow continues after a timeout */
 	bool ended, again;
 };
 
-/* What was refused, as it was told. */
+/* A rejected flow that has been printed. */
 struct refused {
 	struct refusal_key key;
 	struct refusal value;
@@ -55,7 +55,7 @@ static struct {
 	struct refused *refused;
 	size_t nrefused;
 	struct rule_lines rules;
-	/* everything that is told from now on is new */
+	/* initial output is complete, further flows are new */
 	bool live;
 } now;
 
@@ -89,7 +89,9 @@ static int by_number(const void *a, const void *b)
 	return *x < *y ? -1 : *x > *y;
 }
 
-/* Room for one more than n. It doubles whenever n is a power of two. */
+/* Ensure that there is space for one more element. The size is doubled whenever
+ * n is a power of two.
+ */
 static void *room(void *array, size_t n, size_t size)
 {
 	if (n & (n - 1))
@@ -105,7 +107,9 @@ struct collected {
 	__u32 cleared;
 };
 
-/* This program's own, and queries that it has taken over, have no rule. */
+/* Flows of the service itself and hijacked queries have no rule and are
+ * skipped.
+ */
 static void collect(void *ctx, const void *key, const void *value)
 {
 	const struct flow_choice *f = value;
@@ -136,9 +140,9 @@ static void add_cookie(void *ctx, __u64 cookie)
 	cookies->c[cookies->n++] = cookie;
 }
 
-/* What the clock showed when the phone started, in milliseconds. The two clocks do
- * not go on at the same moment, so it is kept until the clock is set: what is told
- * twice has the same time both times.
+/* Wall-clock time at boot in milliseconds. It is only updated when the clock is
+ * set, because the two clocks are read at slightly different times and the same
+ * event must always have the same time.
  */
 static long long started(void)
 {
@@ -221,10 +225,9 @@ static bool read_proc(__u32 pid, const char *what, char *text, size_t size)
 	return n > 0;
 }
 
-/* The whole name of the process, which of an app begins with its package, or
- * NULL if it has gone. Its number may be another one's by now, which was
- * started later: that is the 20th word after the name in brackets,
- * proc_pid_stat(5).
+/* Command line of the process, which starts with the package name for apps, or
+ * NULL if it has exited. Its start time, field 22 of proc_pid_stat(5), is
+ * compared in case the PID has been reused.
  */
 static const char *process_of(const struct flow_choice *f)
 {
@@ -243,7 +246,7 @@ static const char *process_of(const struct flow_choice *f)
 	return text;
 }
 
-/* What there is to say of a flow and of a refusal. */
+/* Fields common to flows and rejected flows. */
 static void tell_rest(const struct flow_key *key, const struct flow_choice *f)
 {
 	int line = f->config == now.in_use.id ?
@@ -285,8 +288,8 @@ static void tell_end(const struct told *t)
 		printf("{\"t\":\"end\",\"id\":%u,\"ts\":null}\n", t->id);
 }
 
-/* The new ones, the oldest first. Those that are over by now have ended at
- * once.
+/* Print new flows, oldest first. If a flow has already ended, that is printed
+ * as well.
  */
 static void tell_new(struct told **news, size_t n, const struct cookies *open)
 {
@@ -294,7 +297,7 @@ static void tell_new(struct told **news, size_t n, const struct cookies *open)
 
 	if (!n)
 		return;
-	/* a list may have changed since the last time */
+	/* the lists may have changed */
 	rules_read(&now.rules);
 	qsort(news, n, sizeof(*news), by_time);
 	for (i = 0; i < n; i++) {
@@ -306,7 +309,7 @@ static void tell_new(struct told **news, size_t n, const struct cookies *open)
 	}
 }
 
-/* Sorted by the flow. The same may be there twice: see entry.h. */
+/* Sort by flow. Iterating the map can return an entry twice, see entry.h. */
 static void sort_told(struct told *told, size_t n)
 {
 	struct told *t;
@@ -318,8 +321,8 @@ static void sort_told(struct told *told, size_t n)
 		t->again = !by_flow(t, t - 1);
 }
 
-/* One that was there the last time. True if it is to be told as a new one: a
- * datagram may come long after the last one.
+/* Update a known flow. Returns true if it must be printed again, because a
+ * datagram was sent after the timeout.
  */
 static bool goes_on(struct told *t, const struct told *was,
 		    const struct cookies *open)
@@ -338,7 +341,7 @@ static bool goes_on(struct told *t, const struct told *was,
 	return false;
 }
 
-/* Tells which ones have ended, and returns how many are new. */
+/* Print flows that have ended. Returns the number of new ones. */
 static size_t compare(const struct tolds *all, const struct cookies *open,
 		      struct told **news)
 {
@@ -374,7 +377,9 @@ static void look(void)
 		free(found.all.t);
 		return;
 	}
-	/* after the flows, or one that has just begun would be over */
+	/* read after the flows, so that new connections are not considered
+	 * closed
+	 */
 	connections_each_open(add_cookie, &open);
 	if (open.n)
 		qsort(open.c, open.n, sizeof(*open.c), by_number);
@@ -442,8 +447,8 @@ static void tell_refused(const struct refused *r)
 	tell_rest(&key, &f);
 }
 
-/* Each once, and again whenever there are more of it. One that counts less than
- * it did is another one: those from before were cleared.
+/* Print rejected flows once, and again when the count increases. If the count
+ * has decreased, the entry was cleared and is new.
  */
 static void look_at_refusals(void)
 {
@@ -468,7 +473,7 @@ static void look_at_refusals(void)
 		r->id = was && was->value.count <= r->value.count ? was->id :
 								    ++last_id;
 		if (r > all.r && !by_refusal(r, r - 1))
-			r->id = r[-1].id; /* the same twice: see entry.h */
+			r->id = r[-1].id; /* duplicate, see entry.h */
 		else if (!was || was->id != r->id ||
 			 was->value.count != r->value.count)
 			more[n++] = r;
@@ -529,7 +534,7 @@ static void tell_outbounds(void)
 		close(outbounds);
 }
 
-/* Of the configuration in use, whose tables are others than those before. */
+/* The maps are replaced when the configuration changes. */
 static void open_all(void)
 {
 	now.flows = bpf_obj_get(CONFIG_DIR "/flows");
@@ -563,7 +568,7 @@ void show_app_flows(void)
 	} while (app_goes_on());
 }
 
-/* Nothing goes by them. */
+/* The entries are only used for display. */
 void app_refusals_clear(void)
 {
 	struct refusals all = {};

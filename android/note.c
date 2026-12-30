@@ -35,7 +35,7 @@ void note(const char *format, ...)
 	close(fd);
 }
 
-/* A file of /proc, as text. */
+/* Read a file in /proc as text. */
 static bool read_proc(pid_t pid, const char *name, char *text, size_t size)
 {
 	char path[64];
@@ -51,7 +51,7 @@ static bool read_proc(pid_t pid, const char *name, char *text, size_t size)
 	return n > 0;
 }
 
-/* Its program alone: the rest of a command line may have a key. */
+/* Name of the program only, as its arguments may contain a key. */
 static const char *program(pid_t pid, char *text, size_t size)
 {
 	char *slash;
@@ -63,7 +63,7 @@ static const char *program(pid_t pid, char *text, size_t size)
 	return slash ? slash + 1 : text;
 }
 
-/* false once there is none */
+/* returns false if there is no parent */
 static bool parent_and_user(pid_t pid, pid_t *parent, unsigned int *uid)
 {
 	char status[1024];
@@ -84,7 +84,7 @@ void note_command(const char *what)
 	pid_t pid, parent;
 	size_t n = 0;
 
-	/* the first process has started all of them */
+	/* stop at init */
 	for (pid = getppid(); pid > 1 && n < sizeof(by); pid = parent) {
 		if (!parent_and_user(pid, &parent, &uid))
 			break;

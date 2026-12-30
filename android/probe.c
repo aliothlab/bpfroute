@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* shadowsocks probe: one request as the client makes it, from ADDRESS PORT KEY
- * on the standard input. It ends as enum trial of trial.h says, and prints how
- * many milliseconds it took. It is in the program of the client, which has all
- * that it takes; whatever else that one does is as in src/ss.
+/* shadowsocks probe: sends a single request through the client code. Reads
+ * ADDRESS PORT KEY from stdin, prints the duration in milliseconds, and exits
+ * with a value of enum trial in trial.h. It is part of the client program,
+ * which contains the required code. All other commands are those of src/ss.
  */
 #include "trial.h"
 #define main shadowsocks_main
@@ -13,8 +13,8 @@
 #include <arpa/inet.h>
 #include "proto.h"
 
-/* It answers with nothing but its headers, and is what the phone itself asks
- * when a network has come: NetworkStack, config_captive_portal_http_url.
+/* Responds with headers only. Also used by the connectivity check of Android,
+ * see config_captive_portal_http_url in NetworkStack.
  */
 #define HOST "connectivitycheck.gstatic.com"
 #define REQUEST                                     \
@@ -39,7 +39,7 @@ static bool wait_for(int fd, short events, long long until)
 	       poll(&(struct pollfd){ fd, events, 0 }, 1, left) == 1;
 }
 
-/* -1 if there is none within that time */
+/* returns -1 on failure or timeout */
 static int reach(const struct sockaddr_in6 *to)
 {
 	int fd =
@@ -59,7 +59,7 @@ static int reach(const struct sockaddr_in6 *to)
 	return fd;
 }
 
-/* All of it, or false. */
+/* Read exactly size bytes. Returns false on failure. */
 static bool read_all(int fd, __u8 *in, size_t size, long long until)
 {
 	size_t got = 0;
@@ -76,7 +76,7 @@ static bool read_all(int fd, __u8 *in, size_t size, long long until)
 	return true;
 }
 
-/* Only who has the key can make the head of the answer. */
+/* The response header can only be created with the key. */
 static bool answered(int fd, const struct key *key)
 {
 	struct target target = { .name = HOST, .addr.sin6_port = htons(80) };
@@ -87,7 +87,7 @@ static bool answered(int fd, const struct key *key)
 	size_t len, next;
 
 	len = request_make(key, &there, &target, request, out);
-	/* the first of a connection has room */
+	/* fits into the send buffer of a new connection */
 	if (!len || send(fd, out, len, MSG_NOSIGNAL) != (ssize_t)len)
 		return false;
 	return read_all(fd, in, sizeof(in), until) &&

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the user has chosen for the app is known to LocaleManagerService alone,
- * which answers cmd (LocaleManagerShellCommand.java). It is not there yet when
- * the phone starts. That of the phone is in a property, which
- * ActivityTaskManagerService writes whenever it is changed; until then it is
- * the one of the maker.
+/* The language selected for the app is managed by LocaleManagerService and read
+ * with cmd (LocaleManagerShellCommand.java). The service is not available early
+ * during boot. The system language is in a property that
+ * ActivityTaskManagerService updates when it is changed. Until then, the
+ * default of the vendor applies.
  */
 #include <stdbool.h>
 #include <stdlib.h>
@@ -17,8 +17,8 @@
 
 #define WITHIN 2000 /* ms */
 
-/* "Locales for APP for user 0 are [zh-CN]", with nothing in [] if there is no
- * choice.
+/* Parse "Locales for APP for user 0 are [zh-CN]". The brackets are empty if no
+ * language was selected.
  */
 static void of_app(char *tags, size_t size)
 {
@@ -37,8 +37,8 @@ static void of_app(char *tags, size_t size)
 	free(text);
 }
 
-/* zh-CN, zh-Hans-SG, zh; but not zh-TW or zh-Hant-HK. Only the first one
- * counts.
+/* Matches zh-CN, zh-Hans-SG and zh, but not zh-TW or zh-Hant-HK. Only the first
+ * language is considered.
  */
 static bool chinese(char *tags)
 {

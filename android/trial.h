@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* One request through a server that is not in use yet: see trial.c. */
+/* Test request through a server, see trial.c. */
 #ifndef TRIAL_H
 #define TRIAL_H
 
-/* SILENT: it was there but has not answered as one that has the key does. The
- * end of probe.c says the same.
+/* SILENT: connected, but without a valid response, for example because the key
+ * is wrong. Also used at the end of probe.c.
  */
 enum trial { TRIAL_OK, TRIAL_UNRESOLVED, TRIAL_UNREACHABLE, TRIAL_SILENT };
 
@@ -12,13 +12,13 @@ enum trial { TRIAL_OK, TRIAL_UNRESOLVED, TRIAL_UNREACHABLE, TRIAL_SILENT };
 
 struct server;
 
-/* ms: how long it took, if it went well. reason: why it is not resolved, or
+/* ms: duration if successful. reason: why the name could not be resolved, or
  * empty.
  */
 enum trial trial(const struct server *server, const char *key, int *ms,
 		 char reason[REASON_MAX]);
 
-/* src/ss/main.c, when probe.c has it. */
+/* main() of src/ss/main.c, renamed by probe.c */
 int shadowsocks_main(int argc, char **argv);
 
 #endif

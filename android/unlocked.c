@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A phone starts with most of the files of its apps encrypted with what the
- * user types. A process of its own waits for that, as the C library can wait
- * for a property but not together with anything else. It wakes nobody.
+/* After boot, the files of apps are encrypted until the user has unlocked the
+ * phone for the first time. This is indicated by a property. The C library
+ * cannot wait for a property together with other events, so a separate process
+ * is used. It does not wake the phone.
  */
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
@@ -60,7 +61,7 @@ void unlocked_wait_here(void)
 {
 	__u32 serial = 0;
 
-	/* of any property: this one may not be there yet */
+	/* wait for a change of any property, as this one may not exist yet */
 	while (!unlocked())
 		__system_property_wait(NULL, serial, &serial, NULL);
 }

@@ -1,19 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The end of it all: the module comes with the app of the phone and goes with
- * it.
- */
+/* Removing the module together with the app. */
 #ifndef REMOVE_H
 #define REMOVE_H
 
-/* Stops it, removes what the app has written and has KernelSU remove the module
- * when the phone starts again. What the user has written stays.
+/* Stop the service, delete files written for the app, and mark the module for
+ * removal by KernelSU on the next boot. Files written by the user are kept.
  */
 void remove_module(void);
-/* What the app has written, once nothing runs. */
+/* Delete the files written for the app. The service must be stopped. */
 void remove_files(void);
-/* remove_module() if the app is gone for good and nothing works without it. */
+/* Call remove_module() if the app was uninstalled and the configuration depends
+ * on it.
+ */
 void remove_orphan(void);
-/* In the daemon, whenever the packages are others: has another process do so.
+/* Check for this in a child process. Called by the daemon when the packages
+ * have changed.
  */
 void remove_look(void);
 

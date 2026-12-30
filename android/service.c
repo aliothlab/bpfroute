@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* This starts the daemon, starts it again if it ends, and has its lines in a
- * file, since Android has no journal for others. It reads nothing from outside
- * and holds nothing of the kernel's, so there is little in it that can fail.
+/* Service process. It starts the daemon, restarts it if it exits, and writes
+ * the log file, as Android does not provide a persistent log for other
+ * software. It does not process external data and does not use BPF, to keep it
+ * unlikely to fail.
  *
- * But a phone ends processes that it does not know, and nothing refuses that:
- * what would, a program at security_task_kill(), needs CONFIG_FUNCTION_TRACER
- * on arm64, which the kernels of phones do not have. So init has this as a
- * service of its own, see module/initrc, and starts it again. A daemon that
- * still runs is taken over then, and goes on meanwhile. If init gives that up,
- * which it does for good when it does not find the program or something else
- * has told it to stop, the daemon asks for it. Only bpfroute stop ends both.
+ * Android kills processes that it does not know. This could only be prevented
+ * by an LSM program for security_task_kill(), which requires
+ * CONFIG_FUNCTION_TRACER on arm64, and kernels for phones do not have it.
+ * Therefore the process is a service of init, see module/initrc, and is
+ * restarted by it. The new process takes over the running daemon, which is not
+ * interrupted. If init gives up, because the executable was not found or
+ * another program has stopped the service, the daemon asks init to start it.
+ * Only bpfroute stop ends both.
  */
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
@@ -38,32 +40,34 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* held by the service, the guard and the daemon for as long as they run */
+/* locks held by the service, the guard and the daemon while they are running */
 #define LOCK RUN_DIR "/lock"
 #define GUARD_LOCK RUN_DIR "/guard"
 #define DAEMON_LOCK RUN_DIR "/daemon"
-/* by the daemon, once its configuration is in use */
+/* held by the daemon while its configuration is in use */
 #define READY_LOCK RUN_DIR "/ready"
-/* a word, or it is not there and this is to run */
+/* requested state; the service should run if the file does not exist */
 #define WANTED CONF_DIR "/wanted"
-/* since when init did not know the service: the start of the phone, by its
- * number. module/customize.sh writes it for the first module.
+/* Boot ID of the last boot in which init did not know the service. Written by
+ * module/customize.sh on the first installation.
  */
 #define UNKNOWN RUN_DIR "/unknown"
-/* module/service.sh has found it so */
+/* created by module/service.sh if the checksums do not match */
 #define CORRUPT RUN_DIR "/corrupt"
 #define BOOT_ID "/proc/sys/kernel/random/boot_id"
-/* seconds that a new configuration may take, with the check of the kernel's */
+/* timeout in seconds for loading a configuration, including the verifier */
 #define READY_WITHIN 30
 #define LOG_MOST (1024 * 1024)
-/* The lines come by this and not by a pipe, which would end with who reads it.
+/* FIFO for log messages of all processes. Unlike a pipe, it can be reopened
+ * after the service process was restarted.
  */
 #define LINES RUN_DIR "/lines"
-/* what module/initrc calls it */
+/* name of the service in module/initrc */
 #define INIT_NAME "bpfroute"
-/* The groups of processes that Android makes, for adbd and for each app, are
- * ended as a whole: libprocessgroup. This one is not. The other is there on
- * phones that have the memory of apps in groups of their own.
+/* Android kills the processes of adbd and of apps by cgroup, see
+ * libprocessgroup. The service moves to the root cgroup to avoid this. The
+ * second path exists on phones with a separate hierarchy for the memory of
+ * apps.
  */
 #define NO_GROUP "/sys/fs/cgroup/cgroup.procs"
 #define NO_MEMORY_GROUP "/dev/memcg/cgroup.procs"
@@ -81,12 +85,12 @@ static struct supervised daemon_ = { .name = "daemon",
 				     .again = 1,
 				     .early = 30 };
 
-/* A daemon that was there before this process. It is not a child of it. */
+/* A daemon started by a previous service process. It is not a child process. */
 static void on_daemon_ended(struct watch *w, uint32_t events);
 static struct watch adopted = { .fd = -1, .ready = on_daemon_ended };
 static pid_t adopt;
 
-/* This program once more, as another part of the service. */
+/* Execute this program as another process of the service. */
 static pid_t run_self(struct child *c, const char *const argv[])
 {
 	pid_t pid = child_fork(c);
@@ -96,7 +100,7 @@ static pid_t run_self(struct child *c, const char *const argv[])
 		return pid;
 	sigemptyset(&unblocked);
 	sigprocmask(SIG_SETMASK, &unblocked, NULL);
-	/* init ends the group of processes of what it starts, with it */
+	/* init kills the process group of its services when they exit */
 	if (!foreground)
 		setsid();
 	execv("/proc/self/exe", (char *const *)argv);
@@ -130,7 +134,7 @@ static void on_daemon_ended(struct watch *w, uint32_t events)
 {
 	(void)events;
 	watch_close(w);
-	/* what it ended with only its parent is told */
+	/* the exit status is only available to the parent process */
 	if (!daemon_.restarts)
 		pr_warn("daemon: exited, restarting");
 	daemon_.restarts = true;
@@ -145,8 +149,8 @@ static void guard_exited(struct child *c, int status)
 		pr_warn("guard: exited with status %d", WEXITSTATUS(status));
 }
 
-/* Until there is a configuration that can be loaded the apps are kept from the
- * network. This returns once they are, or if that is not possible.
+/* Reject connections of apps until a configuration has been loaded. Returns
+ * once the programs of the guard are attached, or if that has failed.
  */
 static void guard_start(void)
 {
@@ -216,7 +220,9 @@ static void on_signal(struct watch *w, uint32_t events)
 		pr_info("shutting down, SIG%s of process %u (%s), user %u",
 			sigabbrev_np(si.ssi_signo), si.ssi_pid, by, si.ssi_uid);
 		end(&guard);
-		/* else whoever stops it does the rest, or it is to go on */
+		/* in the background, bpfroute stop does the rest, or the daemon
+		 * should keep running
+		 */
 		if (foreground) {
 			end(&daemon_.child);
 			prog_unload();
@@ -251,7 +257,9 @@ static void log_open(void)
 	log_size = lseek(log_file, 0, SEEK_END);
 }
 
-/* Whole lines come, each by one write: every process here says them so. */
+/* Each message is written to the FIFO with a single write(), so lines are
+ * complete.
+ */
 static void on_lines(struct watch *w, uint32_t events)
 {
 	char lines[4096], when[NOTE_WHEN], *line, *next;
@@ -276,8 +284,8 @@ static void on_lines(struct watch *w, uint32_t events)
 	log_open();
 }
 
-/* From here on all that is said, by this process and by those that it starts,
- * comes here. Nobody waits for room there.
+/* Redirect the output of this process and its children to the log. Writing does
+ * not block.
  */
 static void keep_log(void)
 {
@@ -287,7 +295,7 @@ static void keep_log(void)
 	log_open();
 	if (mkfifo(LINES, 0600) && errno != EEXIST)
 		die(LINES ": %s", strerror(errno));
-	/* for both, so that it is never without a writer */
+	/* for reading and writing, so that there is always a writer */
 	lines.fd = open(LINES, O_RDWR | O_CLOEXEC | O_NONBLOCK);
 	if (none < 0 || lines.fd < 0 || dup2(none, STDIN_FILENO) < 0 ||
 	    dup2(none, STDOUT_FILENO) < 0 || dup2(lines.fd, STDERR_FILENO) < 0)
@@ -311,7 +319,9 @@ static int lock_open(const char *path)
 	return fd;
 }
 
-/* Not for one's own: that would be let go by this. */
+/* PID of the process that holds a lock. Must not be used for locks of the
+ * calling process, because closing the descriptor would release them.
+ */
 static pid_t holder(const char *path)
 {
 	struct flock lock = whole(F_WRLCK);
@@ -333,7 +343,7 @@ static bool take(const char *path)
 	return !fcntl(lock_open(path), F_SETLK, &lock);
 }
 
-/* Returns once it has ended. */
+/* Send a signal to the holder of a lock and wait until it has exited. */
 static void end_holder(const char *path, pid_t pid, int sig)
 {
 	struct flock lock = whole(F_WRLCK);
@@ -356,12 +366,14 @@ bool service_stop(void)
 	bool ran = pid;
 	size_t i;
 
-	/* first, or init starts it once more */
+	/* first, so that init does not restart the service */
 	__system_property_set("ctl.stop", INIT_NAME);
 	pid = service_pid();
 	if (pid)
 		end_holder(LOCK, pid, SIGTERM);
-	/* one that has not taken its lock yet ends when it has */
+	/* a process that has not taken its lock yet exits afterwards, see
+	 * part()
+	 */
 	for (i = 0; i < ARRAY_SIZE(parts); i++) {
 		pid = holder(parts[i]);
 		if (pid)
@@ -369,7 +381,7 @@ bool service_stop(void)
 		ran = ran || pid;
 	}
 	ran = ran || prog_there();
-	/* or a part of it, of one that had just begun */
+	/* or incomplete state of a process that has just started */
 	if (!access(PIN_DIR, F_OK))
 		prog_unload();
 	if (ran)
@@ -378,9 +390,7 @@ bool service_stop(void)
 	return ran;
 }
 
-/* What the kernel ends when there is no memory left are others, as with the
- * services of the system itself.
- */
+/* Exclude the process from the OOM killer, like system services. */
 static void stay(void)
 {
 	int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
@@ -391,7 +401,7 @@ static void stay(void)
 		close(fd);
 }
 
-/* Whoever started this may end, with all that is in its group. */
+/* Leave the cgroup of the parent process, which may be killed as a whole. */
 static void leave_group(const char *none)
 {
 	int fd = open(none, O_WRONLY | O_CLOEXEC);
@@ -403,7 +413,7 @@ static void leave_group(const char *none)
 		close(fd);
 }
 
-/* The daemon of the one before, if that was ended by something else. */
+/* Take over the daemon of a previous service process. */
 static bool take_over(void)
 {
 	adopt = holder(DAEMON_LOCK);
@@ -419,8 +429,8 @@ static bool take_over(void)
 	return true;
 }
 
-/* Whether a process runs the same file as this one. An update puts others in
- * the place of the module's files, those that run keep theirs.
+/* Whether a process runs the same executable. After an update, running
+ * processes still use the previous one.
  */
 static bool same_program(pid_t pid)
 {
@@ -436,8 +446,8 @@ void service_run(const char *path, bool background)
 {
 	bool again, old;
 
-	/* Another command has stopped it after this was asked for. Init would
-	 * start it again if it only ended.
+	/* The service was stopped after init was asked to start it. Without
+	 * ctl.stop, init would restart it.
 	 */
 	if (background && service_wanted() == WANT_OFF) {
 		note("stopped before startup was complete");
@@ -447,8 +457,7 @@ void service_run(const char *path, bool background)
 	config = path;
 	foreground = !background;
 	loop_init();
-	/* who finds the lock taken may tell this to end, which has to be heard
-	 */
+	/* before taking the lock, because its holder may receive SIGTERM */
 	watch_signals();
 	if (!take(LOCK))
 		die("already running, process %d", service_pid());
@@ -522,7 +531,7 @@ static bool unknown_to_init(void)
 	return !strcmp(now, since);
 }
 
-/* the marks that KernelSU has for a module: defs.rs */
+/* flag files of KernelSU, see defs.rs */
 #define MARK_UPDATE MODULE_DIR "/update"
 #define MARK_DISABLE MODULE_DIR "/disable"
 #define MARK_REMOVE MODULE_DIR "/remove"
@@ -546,8 +555,8 @@ enum module_state service_module(void)
 	return MODULE_OK;
 }
 
-/* Whether another process than this one is what this file is held by, within
- * READY_WITHIN and as long as nobody stops it.
+/* Wait until a process other than but holds the lock. Returns false on timeout
+ * or if the service was stopped.
  */
 static bool wait_holder(const char *path, pid_t but)
 {
@@ -565,8 +574,8 @@ static bool wait_holder(const char *path, pid_t but)
 	return false;
 }
 
-/* Init answers whether it does so. Then it goes on trying, however long that
- * takes.
+/* Send a request to init. If init accepts it, it keeps trying to start the
+ * service without a time limit.
  */
 static bool ask_init(const char *what, pid_t but)
 {
@@ -596,9 +605,9 @@ bool service_renew(void)
 	return !pid || ask_init("ctl.restart", pid);
 }
 
-/* ---- in the daemon ---- */
+/* ---- used by the daemon ---- */
 
-#define LOOK_AFTER 3000 /* ms: init needs one second */
+#define LOOK_AFTER 3000 /* ms, init restarts the service after one second */
 
 static void on_service_ended(struct watch *w, uint32_t events);
 static void look_for_service(struct timer *t);
@@ -675,7 +684,7 @@ static void part(const char *lock, bool background)
 {
 	if (!take(lock))
 		die("already running, process %d", holder(lock));
-	/* who stops it looks for this after that is written */
+	/* bpfroute stop writes the state first and then looks for the lock */
 	if (background && service_wanted() == WANT_OFF)
 		exit(0);
 }

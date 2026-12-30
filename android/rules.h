@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The rules in use as they are shown: one line each, and one for each app of a
- * list. The daemon has them in a table, any other process reads them there: see
+/* Text of the rules for display: one line per rule, or one per app for rules
+ * with a list. The daemon stores them in a map, which other processes read. See
  * rules.c.
  */
 #ifndef RULES_H
@@ -10,15 +10,15 @@
 #include <stddef.h>
 #include <linux/types.h>
 
-/* In the daemon, of conf. held: as prog_load(). */
+/* Store the rules of conf. Called in the daemon. held: see prog_load(). */
 void rules_put(bool held);
 
-/* of the configuration in use, by struct in_use; false if none is */
+/* read the current configuration, returns false if there is none */
 struct in_use;
 bool rules_in_use(struct in_use *in_use);
 
-/* A line. app: it is of one, whose number is uid; UINT_MAX if it is not
- * installed. all: the number is without the user's, and means the app of each.
+/* A line. For a line of an app, uid is its UID, or UINT_MAX if it is not
+ * installed. all: uid is an app ID and stands for all users.
  */
 struct rule_line {
 	char *text;
@@ -32,16 +32,16 @@ struct rule_line {
 struct rule_lines {
 	struct rule_line *line;
 	size_t n;
-	/* of all that they say */
+	/* hash of all lines */
 	__u32 gen;
 };
 
-/* From any process; what l had is given back. Empty if no configuration is in
- * use.
+/* Read the rules from any process. The previous content of l is freed. The
+ * result is empty if there is no configuration.
  */
 void rules_read(struct rule_lines *l);
-/* The place of the line that a flow of this app, or for that one, was decided
- * by; -1 if there is none.
+/* Index of the line that a flow matched, by rule, UID and the UID the sender
+ * acted for. Returns -1 if there is none.
  */
 int rules_line(const struct rule_lines *l, int route, __u32 uid, __u32 for_uid);
 

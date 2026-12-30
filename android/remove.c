@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See remove.h. That the app is gone is a reason to stop what nothing else may
- * stop, so it takes more than one look: packages.list is written anew at every
- * change, and an update takes the old package out before the new one is in.
+/* See remove.h. Uninstalling the app stops the service, so this must be
+ * certain: packages.list is rewritten with every change, and an update removes
+ * the old package before adding the new one. Therefore the result is confirmed
+ * by the package manager.
  */
 #define pr_fmt(...) "remove: " __VA_ARGS__
 #include <errno.h>
@@ -23,12 +24,14 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-#define LOOK_AGAIN 5 /* s */
+#define LOOK_AGAIN 5 /* seconds */
 #define WITHIN 10000 /* ms */
-/* one that every phone has: the system itself */
+/* package that is always installed */
 #define SYSTEM_NAME "android"
 
-/* The app alone has the key of a server: without it nothing goes by a proxy. */
+/* Whether the key of the server is stored by the app. Without it, the proxy
+ * cannot be used.
+ */
 static bool needs_app(const struct conf *c)
 {
 	int i;
@@ -39,10 +42,10 @@ static bool needs_app(const struct conf *c)
 	return false;
 }
 
-#define NEEDS_APP 2 /* die() has 1 */
+#define NEEDS_APP 2 /* exit status, 1 is used by die() */
 
-/* A configuration with nothing of the app's in it, or none that can be
- * understood: what is wrong with one ends the process that reads it.
+/* Returns true if the configuration does not depend on the app, or is invalid.
+ * Uses a child process, because an invalid configuration exits.
  */
 static bool useful_alone(void)
 {
@@ -76,8 +79,7 @@ static void look(void *ctx, const char *name, __u32 uid, const char *groups)
 	l->app |= !strcmp(name, APP_NAME);
 }
 
-/* For any user. A list that cannot be read, or has nothing in it, says nothing.
- */
+/* For all users. An empty or unreadable list is ignored. */
 static bool not_listed(void)
 {
 	struct looking l = {};
@@ -85,7 +87,7 @@ static bool not_listed(void)
 	return apps_listed(look, &l) && l.any && !l.app;
 }
 
-/* A line of "cmd package list packages". */
+/* Find a line in the output of "cmd package list packages". */
 static bool has_line(const char *text, const char *name)
 {
 	const size_t len = strlen(name);
@@ -100,7 +102,7 @@ static bool has_line(const char *text, const char *name)
 	return false;
 }
 
-/* -u: also one whose data was kept, or that an update is taking the place of.
+/* -u includes packages with retained data, and packages that are being updated.
  */
 static bool is_gone(void)
 {
@@ -130,7 +132,7 @@ void remove_files(void)
 		if (managed_written(paths[i]))
 			unlink(paths[i]);
 	service_unwant();
-	/* somebody has written it, and it may be used once more */
+	/* written by the user, and still usable */
 	if (!access(CONF_PATH, F_OK))
 		return;
 	for (list = 0; list < LISTS; list++)
@@ -175,7 +177,7 @@ void remove_orphan(void)
 	remove_module();
 }
 
-/* The packages were others once more while a process looked. */
+/* The packages have changed again while the process was running. */
 static bool look_again;
 
 static void looked(struct child *c, int status)
@@ -202,7 +204,7 @@ void remove_look(void)
 	case 0:
 		sigemptyset(&none);
 		sigprocmask(SIG_SETMASK, &none, NULL);
-		/* it outlives this process, which it may end */
+		/* it stops the daemon and must keep running */
 		setsid();
 		execv("/proc/self/exe", (char *const *)argv);
 		die("/proc/self/exe: %s", strerror(errno));

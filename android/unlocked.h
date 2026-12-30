@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What only can be read once the user has unlocked the phone after its start:
- * see unlocked.c.
+/* Waiting for the first unlock after boot, which makes the key available. See
+ * unlocked.c.
  */
 #ifndef UNLOCKED_H
 #define UNLOCKED_H
@@ -8,11 +8,12 @@
 #include <stdbool.h>
 
 bool unlocked(void);
-/* In the daemon: once it is, the service has the configuration read again.
- * Nothing if it already is, then what is missing does not come by itself.
+/* Reload the service after the phone has been unlocked. No effect if it is
+ * unlocked already, because the key is missing for another reason then. Called
+ * in the daemon.
  */
 void unlocked_wait(void);
-/* the process that waits */
+/* body of the waiting process */
 void unlocked_wait_here(void);
 
 #endif

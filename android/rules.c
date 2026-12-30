@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See rules.h. A list can change while its rule stays, so what is in it is read
- * from its file.
+/* See rules.h. The content of a list is read from its file, because it can
+ * change while the rules stay the same.
  */
 #define pr_fmt(...) "rules: " __VA_ARGS__
 #include <limits.h>
@@ -92,7 +92,7 @@ static void add_app(void *ctx, const struct app_bits *app)
 		die("out of memory");
 	line->app = true;
 	line->all = app->user < 0;
-	/* of the user alone, until the packages are read */
+	/* only contains the user until the packages are read */
 	line->uid = app->user < 0 ? 0 : app->user * PER_USER;
 	free(app->name);
 }

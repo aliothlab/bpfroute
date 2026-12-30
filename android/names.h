@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What only Android itself can say of the network it is in: see names.c. */
+/* Resolving the names of the servers through the current network, see names.c.
+ */
 #ifndef NAMES_H
 #define NAMES_H
 
 #include <stdbool.h>
 
-/* From now on the file HOSTS_PATH says where the servers are that have a name.
- */
+/* Start resolving. The addresses are written to HOSTS_PATH. */
 void names_start(void);
-/* What the program that asks says when it finds none: a word, then the name.
- * False if this is not such a word.
+/* Parse the error output of the resolver, which is a reason followed by the
+ * name. Returns false if it has a different format.
  */
 #define REASON_MAX 32
 bool names_reason(const char *said, char reason[REASON_MAX]);
-/* It may be another network. */
+/* Resolve again, because the network may have changed. */
 void names_ask(void);
 
 #endif

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* override.description, in what KernelSU keeps of a module until the phone
- * starts again: module-config.md of its guide. The words are those of the app's
- * design, see develop.md.
+/* Sets override.description of the module, which KernelSU keeps until the next
+ * boot, see module-config.md in its documentation. For the terminology see
+ * develop.md.
  */
 #define pr_fmt(...) "service: " __VA_ARGS__
 #include <errno.h>
@@ -18,8 +18,8 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* Which of texts there is now. Held while that is changed, so that the last one
- * who wants to is the last one who does.
+/* Current text. The file is locked during an update, so that the update that
+ * was started last takes effect.
  */
 #define SHOWN RUN_DIR "/shown"
 
@@ -41,16 +41,16 @@ static const char *const texts[][2] = {
 			"已停止 · 所有应用直连" },
 };
 
-/* Seconds that it may take, and those who call wait for it. */
+/* timeout in seconds; the caller waits for the result */
 #define WITHIN 5
 
-/* what: NULL for what there is */
+/* what: NULL to keep the current state */
 static void __noreturn put(const enum shown *what)
 {
 	const char *argv[] = { "ksud", "module", "config",
 			       "set",  "--temp", "override.description",
 			       NULL,   NULL };
-	/* ksud keeps it open, and with that the lock */
+	/* without O_CLOEXEC, so that ksud holds the lock until it exits */
 	int fd = open(SHOWN, O_RDWR | O_CREAT, 0600);
 	struct now was, now;
 	bool any;

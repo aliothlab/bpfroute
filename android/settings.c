@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* "Private DNS". With a host name there netd encrypts every query, all under a number
- * of its own, and never falls back: PrivateDnsConfiguration.cpp. So the rules let them
- * go then, private-dns(automatic) does not hold, and it is said what that means.
+/* Private DNS. With a host name, netd encrypts all queries, sends them with its
+ * own UID, and never falls back to unencrypted DNS:
+ * PrivateDnsConfiguration.cpp. The rules must allow them in this case, so
+ * private-dns(automatic) does not match, and the consequences are logged.
  *
- * SettingsProvider writes its file anew within two seconds of a change. What is in
- * it is asked for with cmd: the format is no interface.
+ * SettingsProvider writes the settings to a file within two seconds after a
+ * change. The file is only used as a notification, because its format is not a
+ * stable interface. The value is read with cmd.
  *
- * cmd hands what it writes to over to system_server, which may not have a file
- * of /data/adb: then nothing is answered at all. So it has a pipe and
- * /dev/null.
+ * cmd passes its descriptors to system_server, which must not access files in
+ * /data/adb and would fail without any output. Therefore a pipe and /dev/null
+ * are used.
  */
 #define pr_fmt(...) "settings: " __VA_ARGS__
 #include <errno.h>
@@ -27,7 +29,7 @@
 
 static struct child child;
 static int answer = -1;
-/* it has changed since cmd was started */
+/* the setting has changed while cmd was running */
 static bool again;
 static bool named;
 

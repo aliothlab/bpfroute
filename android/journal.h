@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* bpfroute log: what the service has written, see LOG_FILE, to show to others.
- */
+/* bpfroute log: prints LOG_FILE in a form that can be shared. */
 #ifndef JOURNAL_H
 #define JOURNAL_H
 
-/* Without addresses and the names of servers. */
+/* Addresses and server names are removed. */
 void journal_show(void);
 
 #endif

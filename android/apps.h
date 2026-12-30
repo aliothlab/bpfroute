@@ -1,40 +1,37 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Which app has which number: see apps.c. */
+/* Mapping between apps and UIDs, see apps.c. */
 #ifndef APPS_H
 #define APPS_H
 
 #include <stdbool.h>
 #include "conf.h"
 
-/* Those that the configuration names, in the tables of the programs from now
- * on.
- */
+/* Write the apps of the configuration to the maps, and keep them up to date. */
 void apps_start(void);
-/* The lists are others now. False, and it is logged, if they cannot be read:
- * then what holds stays.
+/* Apply changed lists. If they cannot be read, logs an error, keeps the
+ * previous state and returns false.
  */
 bool apps_changed(void);
-/* What else decides on the conditions of a number has changed: settings.h. */
+/* Another condition of a UID has changed, see settings.h. */
 void apps_again(void);
-/* Each app of a list. False and errno if it cannot be read; one that is not
- * there is empty.
+/* Call each() for all apps of a list. A missing file is treated as empty.
+ * Returns false and sets errno if it cannot be read.
  */
 bool apps_in(const struct app_set *set,
 	     void (*each)(void *ctx, const struct app_bits *app), void *ctx);
-/* Each package, with its number without that of a user. False and errno if that
- * cannot be read.
+/* Call each() for all packages with their app ID. Returns false and sets errno
+ * on failure.
  */
 bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
 		    void *ctx);
-/* The same, with the numbers of its groups, "3003,1015" or "none". */
+/* Same, with the list of supplementary groups, such as "3003,1015" or "none".
+ */
 bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
 			      const char *groups),
 		 void *ctx);
-/* Says which of them are not installed and which share their number with
- * others.
- */
+/* Log apps that are not installed or share their UID with others. */
 void apps_check(const struct conf *c);
-/* What a number stands for, good until the next call. */
+/* Name of the app with this UID, valid until the next call. */
 const char *app_name(__u32 uid);
 
 #endif

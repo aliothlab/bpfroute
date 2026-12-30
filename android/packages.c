@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* bpfroute app packages: the apps that the main user has installed and that may
- * use the network. packages.list has more than those: an app of the system that
- * was uninstalled, as its file stays, and one that only another user has. A
- * module can hide some from the app, which has its own question to the system
- * answered with less then. The name and the icon it reads from the file of the
- * package, as anybody can.
+/* bpfroute app packages: apps that are installed for the main user and have
+ * network access. packages.list also contains system apps that were uninstalled
+ * but remain on the system partition, and apps that are only installed for
+ * other users. The app cannot use its own query, because modules that hide apps
+ * also filter it. It reads names and icons from the package file, which is
+ * readable by all apps.
  */
 #define pr_fmt(...) "packages: " __VA_ARGS__
 #include <errno.h>
@@ -19,15 +19,14 @@
 
 #define WITHIN 10000 /* ms */
 
-/* android_filesystem_config.h: AID_INET, which goes with the permission
- * INTERNET
+/* android_filesystem_config.h: AID_INET, the group for the permission INTERNET
  */
 #define INET 3003
 
 #define PACKAGE "package:"
 #define UIDS " uid:"
 
-/* numbers: with a comma between them */
+/* numbers: separated by commas */
 static bool has_number(const char *numbers, __u32 number)
 {
 	char *end;
@@ -40,9 +39,10 @@ static bool has_number(const char *numbers, __u32 number)
 	}
 }
 
-/* A line is "package:PATH=NAME uid:NUMBER,NUMBER", with the number that it has
- * for each user who has it installed: PackageManagerShellCommand.java. A path
- * may have a = as well. NULL if there is none for this name and number.
+/* Find the path of a package. A line has the format "package:PATH=NAME
+ * uid:UID,UID" with the UIDs of all users that have it installed, see
+ * PackageManagerShellCommand.java. The path may contain "=". Returns NULL if
+ * there is no entry for this name and UID.
  */
 static char *path_of(const char *listed, const char *name, __u32 uid)
 {
@@ -65,7 +65,7 @@ static char *path_of(const char *listed, const char *name, __u32 uid)
 }
 
 struct telling {
-	const char *listed; /* NULL: the system does not say */
+	const char *listed; /* NULL if the system did not respond */
 	bool more;
 };
 

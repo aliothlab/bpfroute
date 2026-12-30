@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* See written.h. The directory is what is watched: another file in its place is
- * another inode.
+/* See written.h. The directory is monitored, because replacing a file changes
+ * its inode.
  */
 #include <stdalign.h>
 #include <string.h>

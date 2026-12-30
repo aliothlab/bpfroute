@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Programs in the kernel go through all sockets here, one after the other.
- * Which connection stays and which one ends they decide by the same rules as
- * anything else: see settle() in bpf/android.bpf.c. What ends is ended from
- * here.
+/* Runs the iterators that process all sockets. They evaluate the same rules as
+ * the other programs to decide which connections must be closed, see settle()
+ * in bpf/android.bpf.c. The connections are closed here.
  */
 #define pr_fmt(...) "connections: " __VA_ARGS__
 #include <errno.h>
@@ -33,8 +32,8 @@ static struct timer next;
 static unsigned int tries;
 static bool started;
 
-/* Reading is what makes the program run. each: gets what it says, if anything,
- * be it cookies or requests: there is room for so many whole ones of either.
+/* Reading the iterator runs the program. each is called with its output, a
+ * sequence of cookies or requests. The buffer is a multiple of both sizes.
  */
 static bool go_through_all(int prog,
 			   void (*each)(void *ctx, const void *said, size_t n),
@@ -85,8 +84,9 @@ static void to_end(void *ctx, const void *said, size_t n)
 	}
 }
 
-/* Those that the program says end, once it has gone through all: one that is
- * gone moves the others, and the kernel would skip some.
+/* Close the connections returned by a program after it has completed. Closing
+ * them earlier would modify the table while it is iterated, and sockets would
+ * be skipped.
  */
 static bool end_by(int prog)
 {
@@ -104,7 +104,7 @@ static bool end_by(int prog)
 	for (i = 0; i < doomed.n; i++) {
 		req.r = doomed.list[i];
 		failed = nl_request(NETLINK_SOCK_DIAG, &req.h);
-		/* it may have ended by itself */
+		/* it may have been closed already */
 		if (failed && failed != ENOENT) {
 			ok = false;
 			err = failed;
@@ -186,7 +186,7 @@ void connections_apps_changed(const struct changed_app *apps, size_t n)
 				    CHANGED_ONE(apps[i].uid);
 		bpf_map_delete_elem(changed, &key);
 	}
-	/* a datagram that nothing is noted for is judged */
+	/* without a recorded flow, the next datagram is routed again */
 	if (!entries_each(flows, sizeof(struct flow_key),
 			  sizeof(struct flow_choice), of_changed, &l))
 		pr_warn("map flows: %s", strerror(errno));
@@ -271,8 +271,8 @@ struct cookies {
 	void *ctx;
 };
 
-/* One is written at once, and a reader gets whole ones: its room is of whole
- * ones.
+/* Cookies are written one at a time, and the buffer size is a multiple of their
+ * size, so reads never split them.
  */
 static void each_cookie(void *ctx, const void *said, size_t n)
 {

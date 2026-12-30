@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Who has ended a process of this program: see ended_by() in bpf/android.bpf.c.
+/* Logs which process has killed a process of the service, see ended_by() in
+ * bpf/android.bpf.c.
  */
 #ifndef ENDINGS_H
 #define ENDINGS_H
 
-/* In the daemon, with the programs loaded: from now on it is noted. */
+/* Start monitoring. Call in the daemon after the programs are loaded. */
 void endings_start(void);
-/* It is noted of this process from now on, which is that one: ENDING_*. Says
- * what was noted before.
- */
+/* Monitor the current process as ENDING_*. Logs the entries recorded before. */
 void endings_note(int of);
-/* Says what was noted since the last time. */
+/* Log new entries. */
 void endings_say(void);
 
 #endif

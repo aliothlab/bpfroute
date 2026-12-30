@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What Arch has and the NDK does not: of glibc, and of the headers of Linux. */
+/* Definitions of glibc and the Linux headers that the NDK does not have. */
 #ifndef OLDER_LIBC_H
 #define OLDER_LIBC_H
 
-/* before the first header, which is one of these */
+/* required before the first header */
 #define _GNU_SOURCE
 
-/* <signal.h> brings this along, and with it a name that src/ss/history.c has
- * too
+/* <signal.h> includes <sys/user.h>, which defines a name that is also used in
+ * src/ss/history.c
  */
 #ifdef __x86_64__
 #define user libc_user

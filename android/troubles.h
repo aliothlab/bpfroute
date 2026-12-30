@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The apps whose connections by a proxy have had no answer, several in a row
- * and to several places, while the server answered others: what they connect to
- * may not want the address of the server. It is for the user to say whether
- * they go another way.
+/* Apps whose proxied connections repeatedly receive no response from several
+ * destinations, while the server responds to other connections. The
+ * destinations may block the address of the server. The user can then select
+ * another outbound for the app.
  */
 #ifndef TROUBLES_H
 #define TROUBLES_H
@@ -11,9 +11,9 @@
 #include <stddef.h>
 #include "connections.h"
 
-/* A line of bpfroute app state, if it says something else than the last one. */
+/* Print the entry for bpfroute app state if it has changed. */
 void troubles_show(bool running);
-/* These may go another way from now on. */
+/* Remove apps whose outbound may have changed. */
 void troubles_forget(const struct changed_app *apps, size_t n);
 
 #endif

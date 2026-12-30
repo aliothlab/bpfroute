@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The sockets that were there before the programs could decide, and those of
- * the client: see connections.c.
+/* Existing connections, and the listening sockets of the client. See
+ * connections.c.
  */
 #ifndef CONNECTIONS_H
 #define CONNECTIONS_H
@@ -9,15 +9,14 @@
 #include <stddef.h>
 #include <linux/types.h>
 
-/* The programs that go through the sockets are there; from now on settling does
- * something.
+/* Call after loading the iterators. connections_settle() has no effect before.
  */
 void connections_start(void);
-/* A connection that by the rules would leave otherwise than it does ends. */
+/* Close connections whose routing would be different with the current rules. */
 void connections_settle(void);
-/* Some apps meet other conditions than before, the tables have it: of theirs
- * what would leave otherwise now ends, or goes on otherwise if it is UDP. all:
- * the number is without the user's, and means the app of each.
+/* Apply changed conditions of some apps after the maps have been updated: TCP
+ * connections with a different outbound are closed, and UDP flows are routed
+ * again. all: uid is an app ID and stands for all users.
  */
 struct changed_app {
 	__u32 uid;
@@ -25,18 +24,20 @@ struct changed_app {
 };
 
 void connections_apps_changed(const struct changed_app *apps, size_t n);
-/* The client was started: what it listens on is given to the programs as soon
- * as it does.
+/* Call after starting the client. Registers its listening sockets as soon as
+ * they exist.
  */
 void connections_client(void);
-/* From any process: ends what goes through a proxy, by the pinned program. */
+/* Close all proxied connections, using the pinned program. Can be called from
+ * any process.
+ */
 void connections_end_proxied(void);
-/* From any process: what is so of the connections to a server now is noted in
- * the table health.
+/* Update the map health from the current connections to the servers. Can be
+ * called from any process.
  */
 void connections_ask_servers(void);
-/* From any process: the cookie of each TCP connection that is open and was
- * judged.
+/* Call each() with the cookie of every open TCP connection that has been
+ * routed. Can be called from any process.
  */
 void connections_each_open(void (*each)(void *ctx, __u64 cookie), void *ctx);
 

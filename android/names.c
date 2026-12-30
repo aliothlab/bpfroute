@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which resolvers a network has is known to netd alone, so it is asked, as any
- * app does, by a program of its own, resolver/, which also asks those that the
- * configuration names. It runs as the user of the client, whose packets are not
- * judged. It ends with the answer: nothing that came from outside is read here
- * but the addresses.
+/* The resolvers of a network are only known to netd. A separate program,
+ * resolver/, queries it like an app would, and also sends the queries to
+ * resolvers from the configuration. It runs as the user of the client, whose
+ * traffic is not routed. Its output only consists of addresses, so no untrusted
+ * data is parsed here.
  */
 #define pr_fmt(...) "names: " __VA_ARGS__
 #include <errno.h>
@@ -27,23 +27,26 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* android_filesystem_config.h: who may ask netd */
+/* android_filesystem_config.h: group required to use netd */
 #define AID_INET 3003
 
-/* A network that has just come does not answer yet. */
+/* delay after a network change, as a new network does not respond immediately
+ */
 #define SOON 1
 #define RETRY_MIN 2
 #define RETRY_MAX 30
 #define FRESH 300
-/* netd gives up long before: resolv_params, 5 s for each of a few tries */
+/* longer than the timeouts of netd: 5 s for each of several attempts, see
+ * resolv_params
+ */
 #define DEADLINE 60
 
 #define RESOLVE "./resolve"
 #define NEW HOSTS_PATH ".new"
 
 static void on_time(struct watch *w, uint32_t events);
-/* CLOCK_BOOTTIME: a phone sleeps most of the time, and the server may have
- * moved meanwhile. It does not wake for this.
+/* Timer on CLOCK_BOOTTIME, which includes suspend, as the address of the server
+ * may have changed in the meantime. It does not wake the phone.
  */
 static struct watch next = { .fd = -1, .ready = on_time };
 static struct child child;
@@ -51,8 +54,8 @@ static int answer = -1;
 static int retry = RETRY_MIN;
 static bool again;
 
-/* Who is asked for the name in this one, a server or who is asked for one. NULL
- * if there is none, or hosts(5) is to know it.
+/* Outbound that resolves the name of a server or of an encrypted resolver, or
+ * NULL if there is none.
  */
 static const struct conf_out *resolver_of(const struct conf_out *o)
 {
@@ -61,7 +64,9 @@ static const struct conf_out *resolver_of(const struct conf_out *o)
 	return i >= 0 && (o->host || o->url) ? &conf->outs[i] : NULL;
 }
 
-/* Those that this one asks, as the program takes them. Empty: the network's. */
+/* Resolvers of an outbound in the format of resolver/. Empty for the resolvers
+ * of the network.
+ */
 static char *resolvers_text(const struct conf_out *o)
 {
 	const struct endpoint *e;
@@ -91,8 +96,8 @@ static void in(int seconds)
 
 static void __noreturn helper(int to)
 {
-	/* a name, the address that the client goes to now, who knows, and who
-	 * knows where that one is, of each
+	/* arguments for each server: name, current address, resolvers, and
+	 * resolvers for the host name of the resolver
 	 */
 	char now[OUT_MAX][INET6_ADDRSTRLEN] = {};
 	char *argv[2 + 4 * OUT_MAX] = { (char *)"resolve" }, **arg = argv;
@@ -118,8 +123,7 @@ static void __noreturn helper(int to)
 	}
 	alarm(DEADLINE);
 	prog_release();
-	/* what has another user ends with this process only if it says so then
-	 */
+	/* changing the user resets PR_SET_PDEATHSIG */
 	if (dup2(to, STDOUT_FILENO) < 0 || setgroups(1, &inet) ||
 	    setresgid(conf->client_uid, conf->client_uid, conf->client_uid) ||
 	    setresuid(conf->client_uid, conf->client_uid, conf->client_uid) ||
@@ -140,7 +144,7 @@ bool names_reason(const char *said, char reason[REASON_MAX])
 	return true;
 }
 
-/* For the app, of the first that was not found. */
+/* Write the reason of the first failure for the app. */
 static void keep_reason(const char *said)
 {
 	char reason[REASON_MAX];
@@ -157,7 +161,8 @@ static void keep_reason(const char *said)
 		close(fd);
 }
 
-/* Only if all were found: the file is written as a whole. */
+/* Called when all names have been resolved, as the file is replaced as a whole.
+ */
 static bool write_hosts(const char *text, size_t n)
 {
 	int fd;
@@ -181,7 +186,7 @@ static void answered(struct child *c, int status)
 
 	(void)c;
 	text[n < 0 ? 0 : n] = '\0';
-	/* one that was killed has said nothing of why */
+	/* if it was killed, there is no reason */
 	keep_reason(status ? text : NULL);
 	if (!status && n > 0 && n < (ssize_t)sizeof(text) - 1 &&
 	    write_hosts(text, n)) {
@@ -204,12 +209,15 @@ static void ask(void)
 	pid_t pid;
 
 	if (child.pid) {
-		/* it asks the network from before, and waits long for it */
+		/* it still uses the previous network and would wait for its
+		 * timeout
+		 */
 		kill(child.pid, SIGKILL);
 		again = true;
 		return;
 	}
-	/* a pipe holds all that it says, so it is read when it has ended */
+	/* the output fits into a pipe and is read after the process has exited
+	 */
 	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK)) {
 		in(RETRY_MAX);
 		return;
@@ -231,7 +239,7 @@ static void on_time(struct watch *w, uint32_t events)
 	__u64 times;
 
 	(void)events;
-	/* set anew since then: not yet */
+	/* no data if the timer was set again in the meantime */
 	if (read(w->fd, &times, sizeof(times)) == sizeof(times))
 		ask();
 }
