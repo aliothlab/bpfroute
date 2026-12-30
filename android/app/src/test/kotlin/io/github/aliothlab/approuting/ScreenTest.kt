@@ -1529,7 +1529,7 @@ class ScreenTest {
 		text("目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		text("禁止联网，包括局域网").assertIsDisplayed()
-		text("禁止联网，应用会认为设备没有网络").assertIsDisplayed()
+		text("禁止联网，应用会认为设备没有网络。关闭屏蔽时，应用可能短暂直连。").assertIsDisplayed()
 		screen.shoot("route-vpn-blocking")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
 		tap("直连")

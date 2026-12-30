@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
@@ -135,6 +136,7 @@ private fun offlineSummary(ui: Ui) = when {
 	!ui.store.offline -> R.string.route_offline_summary_unsupported
 	// a VPN requires that connections without VPN are blocked
 	ui.store.status?.open == true -> R.string.route_offline_summary_open
+	ui.store.status?.guard == Guard.BLOCKING -> R.string.route_offline_summary_blocking
 	else -> R.string.route_offline_summary
 }
 

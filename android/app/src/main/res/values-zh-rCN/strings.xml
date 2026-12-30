@@ -45,6 +45,7 @@
 	<string name="route_reject_summary">禁止联网，包括局域网</string>
 	<string name="route_reject_summary_bypass">禁止访问互联网，不限制局域网</string>
 	<string name="route_offline_summary">禁止联网，应用会认为设备没有网络</string>
+	<string name="route_offline_summary_blocking">禁止联网，应用会认为设备没有网络。关闭屏蔽时，应用可能短暂直连。</string>
 	<string name="route_offline_summary_open">目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。</string>
 	<string name="route_offline_summary_unsupported">当前系统不支持，效果与“拒绝”相同</string>
 	<string name="route_lan_summary">只能通过 IP 地址访问局域网</string>
