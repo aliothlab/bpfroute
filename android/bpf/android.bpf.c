@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the sockets of an Android phone send, judged where it leaves by an
- * interface to the network. Every hook of a cgroup is netd's alone there, and
- * it is netd that a query for a name comes from: only the packet says whose it
- * is.
+/* Routing of the traffic of an Android phone. The programs are attached with
+ * tcx to the egress of the uplinks, because the cgroup hooks belong to netd.
+ * DNS queries are sent by netd on behalf of the apps, so the app is identified
+ * by the UID of the packet's socket.
  *
- * What goes to a proxy, or to the relay of the daemon, turns back into this
- * device by lo. A rule for its mark keeps it there, and its socket is found by
- * what was decided. Without the rule, without the socket or without the daemon
- * it goes nowhere.
+ * Traffic for a proxy or for the DNS relay is marked and redirected to the
+ * ingress of lo. A policy routing rule for the mark delivers it locally, and
+ * sk_lookup finds the socket through the recorded flow. If the rule, the socket
+ * or the daemon is missing, the packet is dropped.
  */
 #include "older.h"
 #include <linux/inet_diag.h>
@@ -24,36 +24,36 @@
 #define TCP_CLOSE 7
 #define TCP_NEW_SYN_RECV 12
 
-/* in tc_index: a packet that was judged. One to an IPv4 address leaves a
- * network of IPv6 by two interfaces, the first makes it a packet of IPv6.
+/* tc_index of processed packets. With 464XLAT, a packet passes two interfaces:
+ * the first one translates it from IPv4 to IPv6.
  */
 #define JUDGED 0xb2f1
 
 struct uid_range ranges[RANGES_MAX];
 __u32 nranges;
 
-/* The first rules that look at nothing but who sends. If one of them closes the
- * network to an app, that holds for whatever the app sends, also for what else
- * is not judged. 0 if none of them does.
+/* Number of rules at the start of route that only depend on the sender. If one
+ * of them blocks an app, it applies to all its traffic, including traffic that
+ * is not routed otherwise.
  */
 __u32 nfirst;
-/* by which outbound leaves what a rule with lan-only lets through */
+/* outbound of the traffic that lan-only allows */
 __u8 to_lan;
-/* There is no client: what is for a proxy is refused, and goes nowhere else. */
+/* The client is not running. Traffic for proxies is rejected. */
 __u8 held;
-/* the ports of the servers, in the order of the network */
+/* ports of the servers, in network byte order */
 __be16 server_ports_of[OUT_MAX];
 
-/* the bit of system(essential), 0 if no rule asks for it */
+/* bit of system(essential), 0 if no rule uses it */
 __u64 essential;
 
-/* Every connection that was there before has been looked at: one that nothing
- * is known of began elsewhere.
+/* All existing connections have been processed: a connection without state was
+ * initiated by the peer.
  */
 __u32 settled;
-/* the ports that somebody listens on, while the connections are looked at */
+/* listening ports, valid while processing existing connections */
 __u64 listening[1024];
-/* how many sockets of the client were found the last time */
+/* number of listening sockets of the client found by the last run */
 __u32 registered;
 
 struct {
@@ -92,8 +92,8 @@ struct {
 	__type(value, struct query);
 } queries SEC(".maps");
 
-/* The apps of every user, by their number without the user's. Those of one user
- * are in by_uid.
+/* Conditions of apps for all users, by app ID. Those of a single user are in
+ * by_uid.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -103,7 +103,7 @@ struct {
 	__type(value, __u64);
 } apps SEC(".maps");
 
-/* the apps that settle_apps() looks at, see CHANGED_ALL() */
+/* apps to be processed by settle_apps(), see CHANGED_ALL() */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -120,7 +120,7 @@ struct {
 	__type(value, struct before);
 } before SEC(".maps");
 
-/* What the rules of netd say of a network and of an interface: NET_*. */
+/* Type of each network and interface, NET_*, according to the rules of netd. */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -136,7 +136,8 @@ struct {
 	__type(value, struct server_health);
 } health SEC(".maps");
 
-/* by the number of the app; of one of the system's for another one, that one's
+/* By UID of the app. Connections made by a system app for another app belong to
+ * the latter.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -145,8 +146,8 @@ struct {
 	__type(value, struct trouble);
 } troubles SEC(".maps");
 
-/* By the same number: when it last had an answer over TCP or QUIC, in ticks
- * since the phone started.
+/* Time of the last response over TCP or QUIC, by the same UID, in ticks since
+ * boot.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -162,7 +163,7 @@ struct {
 	__type(value, struct tag);
 } tags SEC(".maps");
 
-/* ---- who, and where to ---- */
+/* ---- senders and destinations ---- */
 
 static __always_inline __u32 app_of(__u32 uid)
 {
@@ -171,8 +172,8 @@ static __always_inline __u32 app_of(__u32 uid)
 	return id >= FIRST_SANDBOX && id <= LAST_SANDBOX ? uid - SANDBOX : uid;
 }
 
-/* As any function that is not static the verifier looks at it, and at those
- * below that are none, once and not again for every call.
+/* Global functions, including the following ones, are verified once instead of
+ * for each call.
  */
 __weak __noinline __u64 uid_bits(__u32 uid)
 {
@@ -194,8 +195,7 @@ __weak __noinline __u64 uid_bits(__u32 uid)
 	return bits;
 }
 
-/* For which app one of the system's has made this socket, 0 if it does not say.
- */
+/* UID of the app a system app uses this socket for, 0 if unknown. */
 __weak __noinline __u32 for_whom(__u64 cookie, __u32 uid)
 {
 	struct tag *t = bpf_map_lookup_elem(&tags, &cookie);
@@ -207,7 +207,7 @@ __weak __noinline __u32 for_whom(__u64 cookie, __u32 uid)
 	return whom % PER_USER < FIRST_APP || whom == uid ? 0 : whom;
 }
 
-/* the rule that closes the network to this app, or RULE_MAX */
+/* rule that blocks this app, or RULE_MAX */
 __weak __noinline __u32 closes(__u32 uid)
 {
 	__u64 bits;
@@ -228,7 +228,9 @@ __weak __noinline __u32 closes(__u32 uid)
 	return RULE_MAX;
 }
 
-/* The same for who sends and for whom: the one that lets through less. */
+/* As closes(), for the sender and the app it acts for. Returns the stricter
+ * one.
+ */
 __weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid)
 {
 	__u32 rule = closes(uid), other;
@@ -239,7 +241,7 @@ __weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid)
 	return other < RULE_MAX ? other : rule;
 }
 
-/* To all or to one of those on the same link, and never further. */
+/* Broadcast, multicast and link-local addresses. */
 static __always_inline bool on_link(const struct ip *ip)
 {
 	__u32 top;
@@ -250,7 +252,7 @@ static __always_inline bool on_link(const struct ip *ip)
 	return top >> 28 == 14 || top == 0xffffffff;
 }
 
-/* An address of this phone. */
+/* Address of this phone. */
 static __always_inline bool own(const struct ip *ip)
 {
 	return !on_link(ip) && addr_is_local(ip);
@@ -267,8 +269,8 @@ static __always_inline bool in_lan(const struct ip *ip)
 	return top >> 24 == 10 || top >> 20 == 0xac1 || top >> 16 == 0xc0a8;
 }
 
-/* What such a rule makes of it. A resolver in the LAN asks others outside, so
- * it is not for who is to stay inside.
+/* Outbound for a flow that matches such a rule. DNS is rejected even within the
+ * LAN, because the resolver forwards queries to the internet.
  */
 static __noinline __u8 closed(__u32 rule, const struct flow_key *key)
 {
@@ -286,7 +288,7 @@ static __always_inline bool by_client(__u32 uid)
 	return cfg.client_uid && uid == cfg.client_uid;
 }
 
-/* whether it stays in this device */
+/* whether the traffic is delivered locally */
 static __always_inline bool stays(__u8 out)
 {
 	return out == OUT_RELAY || proxy(out);
@@ -297,9 +299,9 @@ static __always_inline __u8 way_of(__u8 out)
 	return out == OUT_REJECT || stays(out) ? CHOICE_TURNS : CHOICE_LEAVES;
 }
 
-/* The rule for a flow, RULE_MAX if it is a query that is taken over. more: the
- * conditions that hold for it besides those on its two ends and on who sends
- * it. No proxy can reach what is on the link of this phone.
+/* Find the rule of a flow. Returns RULE_MAX if it is a query to be hijacked.
+ * more: additional conditions that match, besides those of the addresses and
+ * the sender. Proxies cannot reach link-local destinations.
  */
 static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 			      __u32 for_uid, __u64 more, __u8 *out)
@@ -331,15 +333,15 @@ static __always_inline __u32 since_start(void)
 	return bpf_ktime_get_boot_ns() / 1000000000;
 }
 
-/* since the phone started, as struct server_health and struct trouble have it */
+/* ticks since boot, as used in struct server_health and struct trouble */
 static __always_inline __u32 ticks_now(void)
 {
 	return bpf_ktime_get_boot_ns() / (1000000000 / TICKS);
 }
 
-/* An app sends the first packet of a flow itself, as long as nothing has to be
- * asked of the network for it first. Then it is somebody else who does, mostly
- * with another number.
+/* The first packet of a flow is usually sent in the context of the app. If it
+ * had to wait for address resolution, the current task is another one, usually
+ * with a different UID.
  */
 static __always_inline void note_process(struct flow_choice *f)
 {
@@ -357,7 +359,7 @@ static __always_inline bool refused(__u8 out)
 	return out == OUT_REJECT || (held && proxy(out));
 }
 
-/* Nothing goes by this, it is there to be shown. */
+/* For display only. */
 static __noinline void note_refusal(const struct flow_key *key,
 				    const struct flow_choice *f)
 {
@@ -389,7 +391,7 @@ static __noinline void note_refusal(const struct flow_key *key,
 	was->rule = new.rule;
 }
 
-/* f: with all but the time and the process */
+/* The time and the process of f are set here. */
 static __always_inline bool note(const struct flow_key *key,
 				 struct flow_choice *f)
 {
@@ -407,12 +409,12 @@ static __always_inline bool note(const struct flow_key *key,
 	return false;
 }
 
-/* ---- what has to go as it is ---- */
+/* ---- traffic that cannot use a proxy ---- */
 
-/* Whether the socket is for a network that is there for one thing alone, such
- * as calls or MMS: only by that network can it reach what it is for. To those
- * who are connected to this phone it is this phone that answers. -1: netd has
- * just made the network, and what kind it is comes at once.
+/* Whether the socket uses a network with a special purpose, such as calls or
+ * MMS, whose servers are only reachable through that network. This also applies
+ * to responses to tethered devices. Returns -1 if netd has just created the
+ * network and its type is not known yet.
  */
 static __always_inline int for_other_network(__u32 uid, __u32 mark,
 					     __u32 ifindex)
@@ -441,11 +443,11 @@ static __noinline int is_essential(struct __sk_buff *skb, __u32 uid)
 		       0;
 }
 
-/* ---- what becomes of a packet ---- */
+/* ---- redirecting and rejecting packets ---- */
 
-/* Puts it behind the Ethernet header with which it comes in again. By which
- * interface is returned, 0 if that fails: lo, but a link-local address is one
- * of its link.
+/* Add an Ethernet header for ingress. Returns the interface to redirect to, or
+ * 0 on failure: lo, or the egress interface for link-local destinations, which
+ * are only valid on that link.
  */
 static __noinline __u32 frame(struct __sk_buff *skb, struct pkt *p)
 {
@@ -477,9 +479,7 @@ static __always_inline int turn_back(struct __sk_buff *skb, struct pkt *p)
 	return bpf_redirect(to, BPF_F_INGRESS);
 }
 
-/* The app hears at once that its packet goes nowhere, in the name of where it
- * was sent.
- */
+/* Reject a packet immediately, with a response from its destination address. */
 static __noinline int refuse(struct __sk_buff *skb, struct pkt *p, int kind)
 {
 	struct ip own = p->key.daddr;
@@ -494,8 +494,7 @@ static __noinline int refuse(struct __sk_buff *skb, struct pkt *p, int kind)
 	return bpf_redirect(to, BPF_F_INGRESS);
 }
 
-/* Whether the network is closed to who sends this: asked of what is not judged.
- */
+/* Whether the sender is blocked. Used for traffic that is not routed. */
 static __noinline bool shut(struct __sk_buff *skb, const struct pkt *p,
 			    __u32 uid)
 {
@@ -507,9 +506,9 @@ static __noinline bool shut(struct __sk_buff *skb, const struct pkt *p,
 	return rule < RULE_MAX && closed(rule, &p->key) == OUT_REJECT;
 }
 
-/* Whether an app may not answer who has come to it from elsewhere: it may if it
- * could go there itself without a proxy. What the system listens on, as adb
- * does, is the user's to switch off.
+/* Whether an app must not respond to an incoming connection. It may respond if
+ * its own connections to the peer would be direct. Services of the system such
+ * as adb are always allowed.
  */
 static __noinline bool unwelcome(const struct flow_key *key, __u32 uid,
 				 __u32 for_uid)
@@ -541,7 +540,7 @@ static __always_inline void frag_key_of(struct frag_key *key,
 	key->proto = p->frag_proto;
 }
 
-/* The others of a packet come after the first one and go where it went. */
+/* Subsequent fragments are handled like the first one. */
 static __noinline int fragment(struct __sk_buff *skb, struct pkt *p)
 {
 	struct frag_key key;
@@ -575,9 +574,9 @@ static __always_inline int send(struct __sk_buff *skb, struct pkt *p, int kind,
 	return stays(out) ? turn_back(skb, p) : pass(skb);
 }
 
-/* Which network the socket is for: Fwmark.h. The packet does not say it any
- * more on a mobile network, where the rules of Qualcomm have put something else
- * there after its route was chosen.
+/* Mark of the socket, which identifies its network, see Fwmark.h. The mark of
+ * the packet cannot be used on mobile networks, because Qualcomm's rules in
+ * mangle POSTROUTING have already replaced it.
  */
 static __always_inline __u32 network_of(struct __sk_buff *skb)
 {
@@ -588,7 +587,7 @@ static __always_inline __u32 network_of(struct __sk_buff *skb)
 	return sk ? sk->mark : 0;
 }
 
-/* Who asks, before the relay has the query itself. more: as for judge() */
+/* Record the client of a query for the relay. more: see judge(). */
 static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
 				  __u32 uid, __u64 more)
 {
@@ -619,8 +618,8 @@ static __noinline bool note_asker(struct __sk_buff *skb, const struct pkt *p,
 
 /* ---- TCP ---- */
 
-/* A packet that no app has sent, as an app has closed: whether the other end of
- * the connection is a socket in this device.
+/* For packets sent by the kernel after the app has closed its socket: whether
+ * the peer is a local socket.
  */
 static __noinline bool other_end_here(struct __sk_buff *skb,
 				      const struct pkt *p)
@@ -653,11 +652,13 @@ static __noinline bool other_end_here(struct __sk_buff *skb,
 
 #define PORT_DOT 853
 
-/* The first packet to a server for DNS over TLS that is to be refused. The user may
- * just have named one in Private DNS, which is known here a moment later. If it was
- * refused at once the system would leave that one alone for a minute, and find no
- * name meanwhile: PrivateDnsConfiguration.cpp. So the second one decides, after a
- * second. Nothing waits for it if none is named.
+/* The first SYN of a DNS over TLS connection that would be rejected is dropped
+ * instead. If the user has just entered a host name in Private DNS, the daemon
+ * learns about it slightly later. A rejected connection would keep the system
+ * from trying again for a minute, without name resolution in the meantime
+ * (PrivateDnsConfiguration.cpp). The retransmission after one second is handled
+ * according to the new setting. In automatic mode, nothing depends on this
+ * connection.
  */
 static __always_inline bool tries_encrypted(const struct flow_key *key,
 					    __u32 uid)
@@ -687,7 +688,7 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 	} else {
 		is = is_essential(skb, uid);
 		if (is < 0)
-			return TCX_DROP; /* the next one, in a second */
+			return TCX_DROP; /* wait for the retransmission */
 		if (is) {
 			c.is = CHOICE_IS_ESSENTIAL;
 			more = essential;
@@ -743,15 +744,15 @@ static __noinline int tcp(struct __sk_buff *skb, struct pkt *p, __u32 uid)
 	return pass(skb);
 }
 
-/* ---- what no proxy takes ---- */
+/* ---- traffic other than TCP and UDP ---- */
 
 #define ICMP_ECHO 8
 #define ICMPV6_ECHO_REQUEST 128
 
-/* What a tunnel of the kernel has made of a packet still has the socket that
- * the packet inside is from, but the mark that netd has given the tunnel:
- * fillNlAttrXfrmOutputMark() in XfrmController.cpp. Where the rules of Qualcomm
- * have taken the mark away the packet goes as what is inside would.
+/* A packet encapsulated by a kernel tunnel keeps the socket of the inner
+ * packet, but has the mark that netd assigned to the tunnel:
+ * fillNlAttrXfrmOutputMark() in XfrmController.cpp. If Qualcomm's rules have
+ * replaced the mark, the packet is routed like the inner one.
  */
 static __always_inline bool of_tunnel(struct __sk_buff *skb)
 {
@@ -763,9 +764,8 @@ static __always_inline bool of_tunnel(struct __sk_buff *skb)
 	return !sk || ((skb->mark & all) == all && skb->mark != sk->mark);
 }
 
-/* What is sent in no connection and in no datagram: a ping, a tunnel's, or what
- * a socket for whole packets sends. It goes where the rules let who sends it go
- * without a proxy.
+/* Ping, tunnels and raw sockets. They are allowed if the traffic of the sender
+ * to this destination is direct.
  */
 static __noinline int no_flow(struct __sk_buff *skb, struct pkt *p, int kind,
 			      __u32 uid)
@@ -784,8 +784,8 @@ static __noinline int no_flow(struct __sk_buff *skb, struct pkt *p, int kind,
 		    way_of(out) == CHOICE_LEAVES ? OUT_LOCAL : OUT_REJECT);
 }
 
-/* What the kernel says itself to keep the link going, and its answers, are not
- * judged: neighbours, groups, errors.
+/* Packets that the kernel sends to maintain the link are always allowed:
+ * neighbour discovery, multicast membership, ICMP errors.
  */
 static __always_inline bool of_kernel(struct __sk_buff *skb,
 				      const struct pkt *p, __u32 uid)
@@ -799,7 +799,7 @@ static __always_inline bool of_kernel(struct __sk_buff *skb,
 		return true;
 	case IPPROTO_ICMP:
 	case IPPROTO_ICMPV6:
-		/* only the first of several fragments says what it is */
+		/* only the first fragment contains the type */
 		if (!p->v6 && !bpf_skb_load_bytes(skb, p->l3 + 6, &off, 2) &&
 		    off & bpf_htons(0x1fff))
 			return !uid;
@@ -836,7 +836,7 @@ struct sock___owned {
 
 /* ---- UDP ---- */
 
-/* Whose a datagram is: of the socket that the packet has, or of another one. */
+/* Socket a datagram belongs to: none, that of the packet, or another one. */
 enum { NOBODYS, OWN, OF_ANOTHER };
 struct sender {
 	__u64 cookie;
@@ -846,8 +846,9 @@ struct sender {
 
 #define AF_PACKET 17
 
-/* A tunnel over UDP uses the port of a socket by which its keys were agreed on,
- * as a call by Wi-Fi does: its packets go where those of the socket go.
+/* Encapsulation in UDP, as used for IPsec with Wi-Fi calling, uses the port of
+ * the socket of the key exchange. Its packets are routed like those of that
+ * socket.
  */
 static __noinline void sender_of(struct __sk_buff *skb, const struct pkt *p,
 				 __u32 uid, struct sender *who)
@@ -886,9 +887,9 @@ static __noinline void sender_of(struct __sk_buff *skb, const struct pkt *p,
 	sk = bpf_sk_lookup_udp(skb, &t, len, BPF_F_CURRENT_NETNS, 0);
 	if (!sk)
 		return;
-	/* Of a socket that was looked up only what struct bpf_sock has can be
-	 * read: the rest is by its address, for which it is only valid until
-	 * the release.
+	/* Only the fields of struct bpf_sock can be read from a socket returned
+	 * by a lookup. Other fields are read through its address, which is
+	 * valid until the release.
 	 */
 	bpf_probe_read_kernel(&at, sizeof(at), &sk);
 	who->uid = app_of(BPF_CORE_READ((struct sock___owned *)at, sk_uid.val));
@@ -898,8 +899,8 @@ static __noinline void sender_of(struct __sk_buff *skb, const struct pkt *p,
 	bpf_sk_release(sk);
 }
 
-/* Where the first datagram of a flow leads, and why. False if that is not to be
- * known yet.
+/* Select the outbound for the first datagram of a flow. Returns false if it
+ * cannot be determined yet.
  */
 static __always_inline bool choose(struct __sk_buff *skb, const struct pkt *p,
 				   const struct sender *who,
@@ -931,9 +932,9 @@ static __always_inline bool choose(struct __sk_buff *skb, const struct pkt *p,
 	return true;
 }
 
-/* The first datagram of a connection of QUIC, of any version, by any port: RFC
- * 8999 5.1, and RFC 9000 14.1 for how long it is. Whoever speaks QUIC there has
- * to answer it, which nobody has to do for another datagram.
+/* Initial packet of a QUIC connection of any version, on any port: RFC 8999
+ * 5.1, minimum length in RFC 9000 14.1. A QUIC server has to respond to it,
+ * unlike for other UDP traffic.
  */
 #define QUIC_LONG 0xc0
 #define QUIC_FIRST 1200
@@ -952,8 +953,9 @@ static __always_inline bool begins_quic(struct __sk_buff *skb,
 	       (h.version[0] | h.version[1] | h.version[2] | h.version[3]);
 }
 
-/* A connection that has no answer yet. Whether the server is there is seen now,
- * as later it may be there again.
+/* The app has sent again without having received a response. The state of the
+ * server is checked now, because it may have changed when the result is
+ * evaluated.
  */
 static __always_inline void ask_again(struct flow_choice *f, __u32 now)
 {
@@ -991,7 +993,7 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 			ask_again(f, now);
 	} else {
 		if (!choose(skb, p, who, &made))
-			return TCX_DROP; /* the next one */
+			return TCX_DROP; /* wait for the next datagram */
 		if (made.is)
 			more = essential;
 		if (proxy(made.out) && begins_quic(skb, p))
@@ -1007,10 +1009,10 @@ static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,
 	return send(skb, p, kind, out);
 }
 
-/* ---- the interfaces to the network ---- */
+/* ---- uplinks ---- */
 
-/* An error of this device's about what a proxy has said goes to the address
- * that the proxy spoke for, and quotes it.
+/* Whether this is an ICMP error about a packet that a proxy has sent to an app.
+ * It would otherwise be sent to the address the proxy responded for.
  */
 static __noinline bool tells_of_proxy(struct __sk_buff *skb,
 				      const struct pkt *p)
@@ -1033,9 +1035,7 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 	struct pkt p;
 	int kind;
 
-	/* what comes from another device is not judged, neither is what already
-	 * was
-	 */
+	/* forwarded or already processed */
 	if (skb->ingress_ifindex || skb->tc_index == JUDGED)
 		return TCX_NEXT;
 	kind = parse(skb, l3, &p);
@@ -1051,8 +1051,9 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 			return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
 		return no_flow(skb, &p, kind, uid);
 	}
-	/* It speaks to its server from here, and to an app in the name of
-	 * others: if the app's address has gone, that finds its way out.
+	/* The client sends to its server from a local address, and to apps from
+	 * the address of their peer. The latter only get here if the address of
+	 * the app has been removed.
 	 */
 	if (by_client(uid))
 		return bpf_map_lookup_elem(&local_addrs, &p.key.saddr) ?
@@ -1071,25 +1072,25 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 	return who.is ? udp(skb, &p, kind, &who) : no_flow(skb, &p, kind, uid);
 }
 
-/* Wi-Fi: the packet stands behind an Ethernet header. */
+/* Wi-Fi: packets with an Ethernet header. */
 SEC("tcx/egress")
 int uplink_ether(struct __sk_buff *skb)
 {
 	return egress(skb, ETH_HLEN);
 }
 
-/* a mobile network: it does not */
+/* mobile network: packets without a link layer header */
 SEC("tcx/egress")
 int uplink_ip(struct __sk_buff *skb)
 {
 	return egress(skb, 0);
 }
 
-/* ---- what a proxy says ---- */
+/* ---- responses from proxies ---- */
 
-/* An app has had an answer. What it sent before that and had none for does not
- * matter any more, whichever way it went: RFC 9114 3.1 wants an app to try TCP
- * when UDP does not get through.
+/* An app has received a response. Earlier connections without a response are
+ * ignored, regardless of the protocol: with RFC 9114 3.1, apps fall back to TCP
+ * if UDP is blocked.
  */
 static __always_inline void heard_by(__u32 uid, __u32 at)
 {
@@ -1102,9 +1103,9 @@ static __always_inline void heard_by(__u32 uid, __u32 at)
 		bpf_map_delete_elem(&troubles, &uid);
 }
 
-/* Over TCP the socket knows whether anything came, over UDP nobody does. The
- * client sends it to the app by lo, where all that goes by a proxy passes: most
- * of that is TCP, and is left alone at once.
+/* Record responses to QUIC. For TCP, the socket has this information. Responses
+ * are sent by the client to the apps through lo, together with all other
+ * proxied traffic, so TCP is skipped first.
  */
 SEC("tcx/egress")
 int proxy_answers(struct __sk_buff *skb)
@@ -1138,11 +1139,10 @@ int proxy_answers(struct __sk_buff *skb)
 	return TCX_NEXT;
 }
 
-/* ---- the sockets that take what stays here ---- */
+/* ---- socket lookup ---- */
 
-/* What is not judged finds what listens at an address of this phone, but not
- * what this program listens on, which is there for what is judged alone: for
- * others the port is as one that nobody has.
+/* Traffic that is not routed by the programs reaches local listeners, except
+ * the ports of the proxies and the relay, which appear to be closed.
  */
 static __always_inline int to_others(struct bpf_sk_lookup *ctx)
 {
@@ -1185,7 +1185,7 @@ int to_socket(struct bpf_sk_lookup *ctx)
 		map4(&key.saddr, remote4);
 		map4(&key.daddr, local4);
 	}
-	/* see frame() */
+	/* frame() redirects link-local destinations to their own interface */
 	there = link_local(&key.daddr);
 	if (there ? ctx->ingress_ifindex == LOOPBACK_IFINDEX :
 		    ctx->ingress_ifindex != LOOPBACK_IFINDEX ||
@@ -1214,8 +1214,8 @@ int to_socket(struct bpf_sk_lookup *ctx)
 	return SK_PASS;
 }
 
-/* What the client listens on: nothing else can be put into the table by the
- * daemon, which does not have the client's sockets.
+/* Register a listening socket of the client. This is done by an iterator,
+ * because the daemon does not have the descriptors of the client.
  */
 static __always_inline void take_socket(struct sock_common *skc, __u32 uid,
 					bool datagram)
@@ -1258,7 +1258,7 @@ int client_tcp(struct bpf_iter__tcp *ctx)
 	return 0;
 }
 
-/* ---- the connections that were there before ---- */
+/* ---- existing connections ---- */
 
 static __always_inline void other_end(struct flow_key *key,
 				      struct sock_common *skc)
@@ -1306,9 +1306,10 @@ struct sock_common___this_end {
 
 #pragma clang attribute pop
 
-/* A program can end a socket by a kfunc alone, and those may change with any
- * kernel. So it says what the daemon is to ask for: the kernel compares the
- * cookie, and no other socket ends. What does not fit any more is seen again.
+/* BPF programs can only close a socket with a kfunc, which has no stable
+ * interface. Instead, this passes a SOCK_DESTROY request to the daemon. The
+ * kernel compares the cookie, so that no other socket is closed. Sockets that
+ * do not fit into the buffer are found by the next run.
  */
 static __always_inline void end(struct bpf_iter__tcp___seq *ctx,
 				struct tcp_sock *sk)
@@ -1341,7 +1342,7 @@ static __always_inline void end(struct bpf_iter__tcp___seq *ctx,
 	bpf_seq_write(ctx->meta->seq, &this, sizeof(this));
 }
 
-/* What others began ends if the network is closed to the app now. */
+/* Close an incoming connection if the app is blocked now. */
 static __always_inline void end_closed(struct bpf_iter__tcp___seq *ctx,
 				       struct tcp_sock *sk,
 				       const struct flow_key *key, __u32 uid)
@@ -1352,7 +1353,7 @@ static __always_inline void end_closed(struct bpf_iter__tcp___seq *ctx,
 		end(ctx, sk);
 }
 
-/* Also if that is not known: nothing has come yet from who began it. */
+/* Also true if unknown, when nothing has been received yet. */
 static __always_inline bool on_uplink(struct tcp_sock *sk)
 {
 	__u32 ifindex = sk->inet_conn.icsk_inet.sk.sk_rx_dst_ifindex;
@@ -1360,8 +1361,8 @@ static __always_inline bool on_uplink(struct tcp_sock *sk)
 	return !ifindex || bpf_map_lookup_elem(&uplinks, &ifindex);
 }
 
-/* The condition system(essential) for a connection that is there. It was noted
- * if it was judged by its first packet.
+/* Whether system(essential) matches an existing connection. This was recorded
+ * if its first packet was processed.
  */
 static __always_inline __u64 essential_sock(struct tcp_sock *sk, __u32 uid,
 					    const struct choice *was)
@@ -1383,7 +1384,7 @@ static __always_inline bool is_open(__u8 state)
 	       state != TCP_NEW_SYN_RECV;
 }
 
-/* was: what was chosen by the configuration before, or NULL */
+/* was: decision of the previous configuration, or NULL */
 static __always_inline void choose_again(struct bpf_iter__tcp___seq *ctx,
 					 struct tcp_sock *sk,
 					 const struct flow_key *key, __u32 uid,
@@ -1415,9 +1416,10 @@ static __always_inline void choose_again(struct bpf_iter__tcp___seq *ctx,
 				   BPF_SK_STORAGE_GET_F_CREATE);
 }
 
-/* Those that listen come first. A connection to a port of theirs was begun by
- * the other end. One of this device's that is not to leave as it is, or that
- * did not by the configuration before, ends here: its app connects again.
+/* Process existing connections with a new configuration. The iterator returns
+ * listening sockets first. Connections to a listening port are incoming.
+ * Outgoing connections are closed if they are not direct now, or were not
+ * direct before, so that the app reconnects.
  */
 SEC("iter/tcp")
 int settle(struct bpf_iter__tcp___seq *ctx)
@@ -1449,7 +1451,7 @@ int settle(struct bpf_iter__tcp___seq *ctx)
 		end_closed(ctx, sk, &key, uid);
 		return 0;
 	}
-	/* until it is answered, where it leaves is not to be seen */
+	/* the interface is unknown until the peer has responded */
 	if (!was && skc->skc_state != TCP_SYN_SENT && !on_uplink(sk))
 		return 0;
 	other_end(&key, skc);
@@ -1466,9 +1468,10 @@ static __noinline bool has_changed(__u32 uid)
 	       bpf_map_lookup_elem(&changed, &one);
 }
 
-/* The rules are the same, but some apps meet other conditions than before. Only
- * what is theirs is looked at, and of it only that ends which would leave
- * otherwise now: the client is the same, so what goes by it can go on.
+/* Process existing connections after the conditions of some apps have changed,
+ * with the same rules. Only connections of these apps with a different outbound
+ * are closed. Proxied connections can continue, because the client keeps
+ * running.
  */
 SEC("iter/tcp")
 int settle_apps(struct bpf_iter__tcp___seq *ctx)
@@ -1490,15 +1493,13 @@ int settle_apps(struct bpf_iter__tcp___seq *ctx)
 		return 0;
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	other_end(&key, skc);
-	/* nothing is known of one that others began and the app has not
-	 * answered
-	 */
+	/* no state: incoming, and not answered by the app yet */
 	if (!was || was->way == CHOICE_INBOUND) {
 		if (was || on_uplink(sk))
 			end_closed(ctx, sk, &key, uid);
 		return 0;
 	}
-	/* of one that has only been refused so far the next packet is judged */
+	/* rejected during the handshake: the next SYN is routed again */
 	if (was->forced || was->out == OUT_RELAY ||
 	    (was->out == OUT_REJECT && skc->skc_state == TCP_SYN_SENT))
 		return 0;
@@ -1508,8 +1509,8 @@ int settle_apps(struct bpf_iter__tcp___seq *ctx)
 	return 0;
 }
 
-/* When nothing is judged any more: what a proxy has answered would go on to the
- * real server.
+/* Close proxied connections before the programs are detached. Otherwise their
+ * packets would be sent to the real destination.
  */
 SEC("iter/tcp")
 int end_proxied(struct bpf_iter__tcp___seq *ctx)
@@ -1526,7 +1527,7 @@ int end_proxied(struct bpf_iter__tcp___seq *ctx)
 	return 0;
 }
 
-/* ---- what the app that shows all this asks for ---- */
+/* ---- data for the app ---- */
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -1567,15 +1568,14 @@ struct tcp_sock___counts {
 
 #pragma clang attribute pop
 
-/* how long ago that was */
+/* ticks since a time in jiffies */
 static __always_inline __u32 ticks_from(__u32 jiffies)
 {
 	return (__u64)((__u32)bpf_jiffies64() - jiffies) * TICKS / CONFIG_HZ;
 }
 
-/* Whether any byte came. An end takes a number in the sequence as one does, and
- * is counted with them before the state is another one: tcp_data_queue().
- * SOCK_DONE is set for it alone, in tcp_fin().
+/* Whether any payload was received. A FIN also increases bytes_received, before
+ * the state changes, see tcp_data_queue(). SOCK_DONE is only set by tcp_fin().
  */
 static __always_inline bool answered(struct tcp_sock *sk)
 {
@@ -1597,8 +1597,9 @@ static __always_inline bool to_server(const struct flow_key *key)
 	return false;
 }
 
-/* One of the client's connections to a server, as it is or as it was until now.
- * gone: the other end has closed it, or it never was one.
+/* Update server_health from a connection of the client to a server. state:
+ * current state, or the previous one if it is closing. gone: it was closed by
+ * the peer or failed.
  */
 static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 					   bool gone)
@@ -1632,8 +1633,8 @@ static __always_inline void look_at_server(struct tcp_sock *sk, int state,
 	}
 }
 
-/* One more of an app's that has no answer. asked: when it was sent something the
- * last time. They are not seen in the order that they asked in.
+/* Count a connection of an app without a response. asked: time of the last data
+ * sent. Connections are not processed in the order of this time.
  */
 static __always_inline void count_trouble(__u32 uid, const struct ip *to,
 					  __u32 asked,
@@ -1666,7 +1667,9 @@ static __always_inline void count_trouble(__u32 uid, const struct ip *to,
 	bpf_map_update_elem(&troubles, &uid, &new, BPF_ANY);
 }
 
-/* One of an app's by a proxy, as look_at_server(). */
+/* Update the troubles of an app from one of its proxied connections, see
+ * look_at_server().
+ */
 static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 {
 	struct sock_common *skc = &sk->inet_conn.icsk_inet.sk.__sk_common;
@@ -1706,9 +1709,8 @@ static __always_inline void look_at_app(struct tcp_sock *sk, bool gone)
 #define TCP_CLOSING 11
 #define ECONNABORTED 103
 
-/* Whether a connection has come to where nothing more is heard from the other
- * end. An app may close it long before there can be an answer, which says
- * nothing yet.
+/* Whether the peer cannot send any more data in this state. Closing by the app
+ * alone does not count, because the response may still have been on its way.
  */
 static __always_inline bool all_heard(int was, int now)
 {
@@ -1719,7 +1721,7 @@ static __always_inline bool all_heard(int was, int now)
 	       was == TCP_CLOSING;
 }
 
-/* A connection of the client's to a server, or one of an app's to the client.
+/* Connections of the client to a server, and connections of apps to the client.
  */
 SEC("tp_btf/inet_sock_set_state")
 int server_answers(__u64 *ctx)
@@ -1732,7 +1734,7 @@ int server_answers(__u64 *ctx)
 	sk = bpf_skc_to_tcp_sock((void *)ctx[0]);
 	if (!sk)
 		return 0;
-	/* netd ends those of a network that has gone */
+	/* closed by netd because the network has disconnected */
 	err = ((struct sock___owned *)sk)->sk_err;
 	if (err == ECONNABORTED)
 		return 0;
@@ -1741,7 +1743,7 @@ int server_answers(__u64 *ctx)
 	return 0;
 }
 
-/* those that are open now */
+/* same for connections that are open */
 SEC("iter/tcp")
 int servers_now(struct bpf_iter__tcp *ctx)
 {
@@ -1757,7 +1759,7 @@ int servers_now(struct bpf_iter__tcp *ctx)
 	return 0;
 }
 
-/* The cookies of those that were judged and are open, one after the other. */
+/* Cookies of all open connections that have been routed. */
 SEC("iter/tcp")
 int open_now(struct bpf_iter__tcp___seq *ctx)
 {
@@ -1774,7 +1776,7 @@ int open_now(struct bpf_iter__tcp___seq *ctx)
 	return 0;
 }
 
-/* ---- who ends this program ---- */
+/* ---- termination by signals ---- */
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
@@ -1801,7 +1803,7 @@ struct {
 	__type(key, __u32);
 	__type(value, struct ending);
 } endings SEC(".maps");
-/* how many there were */
+/* total number of entries */
 __u32 nendings;
 
 #define SIGILL 4
@@ -1813,9 +1815,9 @@ __u32 nendings;
 	(1u << SIGILL | 1u << SIGABRT | 1u << SIGBUS | 1u << SIGKILL | \
 	 1u << SIGSEGV)
 
-/* Android ends what it does not know without a word, and what ended cannot say
- * who it was. This is only told, nothing can be done about it here: see
- * service.c.
+/* Android and vendor cleaners kill processes with SIGKILL, and a killed process
+ * cannot log the reason. This records the sender of the signal for the log. It
+ * cannot be prevented, see service.c.
  */
 SEC("tp_btf/signal_generate")
 int ended_by(__u64 *ctx)
@@ -1838,8 +1840,8 @@ int ended_by(__u64 *ctx)
 	if (pid != *service && pid != *daemon &&
 	    BPF_CORE_READ(task, real_parent, tgid) != *daemon)
 		return 0;
-	/* Who has started a process ends it when that is to do something else,
-	 * and init what may be left of one that has ended.
+	/* ignore signals from the parent process, which are intentional, and
+	 * from init cleaning up after a process that has exited
 	 */
 	if (sig == SIGKILL &&
 	    (by_pid == *service ||

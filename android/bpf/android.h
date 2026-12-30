@@ -1,19 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the programs and the daemon of Android share, besides src/bpf/abi.h and
- * config.h.
+/* Shared by the programs and the daemon on Android, in addition to
+ * src/bpf/abi.h and config.h.
  */
 #ifndef ANDROID_H
 #define ANDROID_H
 
-/* The bit of the mark that takes a packet to the table of this program. netd
- * uses the ones below, and says that this one is free: Fwmark.h in system/netd.
+/* Bit of the mark for policy routing. netd uses the lower bits and leaves this
+ * one unused, see Fwmark.h in system/netd.
  */
 #define MARK 0x200000
-/* What netd puts into the mark of a socket: the number of its network, that it
- * was chosen by who made the socket and is not the default one, that it goes
- * past a VPN even if nothing else may, and that who did so may use the networks
- * that only the system may. A rule for such a network asks for the same bits.
- * The number of the network of those who are connected to this phone is 99:
+/* Mark that netd sets on sockets: the network ID, explicitlySelected,
+ * protectedFromVpn and the permission. A socket needs the permission to use
+ * networks that are restricted to the system, and the rules of these networks
+ * contain the same bits. 99 is the network ID of tethered devices, see
  * INetd.aidl.
  */
 #define MARK_NETWORK 0xffff
@@ -21,45 +20,42 @@
 #define MARK_PROTECTED 0x20000
 #define MARK_SYSTEM 0xc0000
 #define NET_LOCAL 99
-/* RouteController.h: the rules of a network that was chosen, and of the default
- * one
+/* priorities of the rules for explicitly selected networks and for the default
+ * network, see RouteController.h
  */
 #define PRIORITY_CHOSEN 16000
 #define PRIORITY_DEFAULT 31000
-/* before every rule of netd's, the first of which is at 10000:
- * RouteController.h
- */
+/* before all rules of netd, which start at 10000, see RouteController.h */
 #define PRIORITY 9000
-/* netd gives an interface the table of its number and 1000 */
+/* netd uses the interface index plus 1000 as the routing table */
 #define NETD_TABLES 1000
 #define TABLE 990
 
-/* UserHandle.java and Process.java: each user has this many numbers, of which
- * each app has one. A part of the app that is shut in for advertising has the
- * number of the app and SANDBOX.
+/* UIDs per user and app, see UserHandle.java and Process.java. The SDK sandbox
+ * of an app has the UID of the app plus SANDBOX.
  */
 #define PER_USER 100000
 #define FIRST_SANDBOX 20000
 #define LAST_SANDBOX 29999
 #define SANDBOX 10000
 
-/* Who asks for a name and who connects: the user, never 0 as the source of an
- * entry may not be.
+/* Client of a query or a connection, by UID. Never 0, which is reserved in the
+ * source of an entry.
  */
 #define WHO(uid) (1ull << 32 | (uid))
 #define WHO_UID(who) ((__u32)(who))
 
-/* netd notes for a socket whose traffic it is, which an app of the system says
- * if it acts for another one: setThreadStatsUid() of TrafficStats. It says so
- * of its own queries as well, with a number of the system's. UidTagValue,
- * COOKIE_UID_MAP_SIZE and AID_MEDIA, whose downloads are such: netd.h,
- * android_filesystem_config.h.
+/* netd records the UID that the traffic of a socket is accounted to. System
+ * apps set it with TrafficStats.setThreadStatsUid() when they act for another
+ * app. netd also does this for its own queries, with a system UID. See
+ * UidTagValue and COOKIE_UID_MAP_SIZE in netd.h, and AID_MEDIA, which is used
+ * for downloads, in android_filesystem_config.h.
  */
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
 #define UID_RADIO 1001
-/* the resolver of the system, when it asks for itself: AID_DNS */
+/* system resolver, for its own connections: AID_DNS */
 #define UID_DNS 1051
 #define MEDIA 1013
 struct tag {
@@ -67,22 +63,20 @@ struct tag {
 	__u32 tag;
 };
 
-/* The networks by their number at netd's, and their interfaces by theirs.
- * NET_OTHER: neither is it the default one, nor is it for the system alone.
+/* Key for a network by its netd network ID. Interfaces use their index.
+ * NET_OTHER is any network that is neither the default one nor restricted to
+ * the system.
  */
 #define NET_OF(netid) (1u << 31 | (netid))
 enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define NETS_MAX 256
 
-/* So many a second in /proc: USER_HZ. What is to be told apart within a second
- * has it as well.
- */
+/* Unit of time in /proc, USER_HZ. Also used where seconds are too coarse. */
 #define TICKS 100
 
-/* besides the outbounds: the relay for DNS */
+/* DNS relay, in addition to the outbounds */
 #define OUT_RELAY OUT_MAX
-/* in the table of the sockets: of each outbound and of the relay, by protocol
- */
+/* index in the socket map, for each outbound and the relay by protocol */
 #define SOCKET_OF(out, udp) ((__u32)(out) * 2 + (udp))
 #define SOCKETS SOCKET_OF(OUT_RELAY + 1, 0)
 
@@ -92,15 +86,15 @@ enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 #define APPS_MAX 4096
 #define RANGES_MAX 64
 
-/* What was decided for a TCP connection stays with its socket, whatever became
- * of the configuration that it was decided by. INBOUND: somebody else began it.
- * TURNS: no packet of it leaves this device.
+/* Decision for a TCP connection, stored with the socket and independent of
+ * later configurations. INBOUND: initiated by the peer. TURNS: packets do not
+ * leave this device.
  */
 enum { CHOICE_INBOUND, CHOICE_LEAVES, CHOICE_TURNS };
 
-/* config: which configuration it is of. forced: a socket of the daemon, one
- * more than the outbound that whatever it sends leaves by. out: of a connection
- * that this device began. is: CHOICE_IS_*.
+/* config: ID of the configuration. forced: outbound plus one, for sockets of
+ * the daemon with a fixed outbound. out: outbound of an outgoing connection.
+ * is: CHOICE_IS_*.
  */
 struct choice {
 	__u32 config;
@@ -110,49 +104,46 @@ struct choice {
 	__u8 is;
 };
 
-/* the condition system(essential) holds for it; it is one of those in a row
- * that had no answer while the server had one for others
- */
+/* system(essential) matches; already counted in struct trouble */
 #define CHOICE_IS_ESSENTIAL 1
 #define CHOICE_IS_COUNTED 2
-/* Of a flow alone: it is a connection of QUIC by a proxy, and had no answer when
- * its app sent something again after AGAIN_AFTER.
+/* Only for flows: a proxied QUIC connection, and whether the app has sent again
+ * after AGAIN_AFTER without having received a response.
  */
 #define CHOICE_IS_QUIC 4
 #define CHOICE_IS_AGAIN 8
 
-/* Seconds. RFC 9002: the first packet is sent again after one, then after two
- * more. An app that has given up before did not want an answer, as when TCP was
- * faster.
+/* In seconds. With RFC 9002, the first packet is sent again after one second,
+ * then after two more. An app that has given up earlier did not need the
+ * response, for example because TCP was faster.
  */
 #define AGAIN_AFTER 2
 
-/* What was decided for two ends. A datagram is judged by it as long as it is of
- * the same socket, and the proxy's socket is found by it. For TCP it says what
- * the choice says.
+/* Decision for a flow. It applies to datagrams of the same socket, and
+ * sk_lookup uses it to find the socket of the proxy. For TCP it is a copy of
+ * the decision in struct choice.
  */
 struct flow_choice {
 	__u64 cookie;
 	__u32 config;
 	__u32 uid;
-	__u32 for_uid; /* 0: it does not say for whom */
-	__u32 began; /* seconds since the phone started, those asleep as well */
+	__u32 for_uid; /* 0 if unknown */
+	__u32 began; /* seconds since boot, including suspend */
 	__u32 seen;
-	/* the process that has sent the first packet, and when that one was
-	 * started, in ticks since the phone was, as /proc says it; 0 if that is
-	 * not known
+	/* process that sent the first packet and its start time in ticks since
+	 * boot, as in /proc, or 0 if unknown
 	 */
 	__u32 pid;
 	__u32 pid_since;
-	__u16 rule; /* RULE_MAX: none was asked */
+	__u16 rule; /* RULE_MAX if no rule was evaluated */
 	__u8 out;
 	__u8 is; /* CHOICE_IS_* */
-	__u32 heard; /* of QUIC: when something came last, 0 if nothing did */
+	__u32 heard; /* QUIC: time of the last response, 0 if none */
 };
 
-/* What was refused is not noted each by itself: an app that is refused tries
- * again and again, and would leave no room for anything else. out: as for a
- * flow; what is for a proxy is refused while there is no client.
+/* Rejected flows are aggregated, because apps retry them frequently and would
+ * evict other entries. out: outbound of the flow, which is a proxy if the
+ * client is not running.
  */
 struct refusal_key {
 	struct ip daddr;
@@ -163,8 +154,8 @@ struct refusal_key {
 	__u8 out;
 };
 
-/* began, seen: the first time and the last one. The rest is that of the last
- * one, see struct flow_choice.
+/* began and seen are the times of the first and the last flow, the other
+ * members describe the last one. See struct flow_choice.
  */
 struct refusal {
 	__u32 count;
@@ -178,8 +169,8 @@ struct refusal {
 
 #define REFUSALS_MAX 4096
 
-/* A query as it was sent: the two ends, and the ID that it has over UDP. mark:
- * the one of the socket, which says to Android which network it is for.
+/* A query, identified by its addresses and, for UDP, its ID. mark: mark of the
+ * socket, which identifies its network.
  */
 struct query {
 	struct dns_query_src src;
@@ -187,18 +178,17 @@ struct query {
 	__u32 pad;
 };
 
-/* the numbers from this one to that, which other ranges may have as well */
+/* inclusive; ranges may overlap */
 struct uid_range {
 	__u32 from;
 	__u32 to;
 	__u64 bits;
 };
 
-/* What was changed in the system and is not seen there, and the layout of the
- * tables that are pinned. It goes with the machine, as they do. accept_local:
- * that of lo, as it was. since: the time of the clock when the user started
- * this. cleared: flows that began until then are not to be shown, by the time
- * since the phone started.
+/* State that is pinned and lost on reboot: the layout of the pinned maps and
+ * changes to the system. accept_local: original value for lo. since: wall-clock
+ * time when the user started the service. cleared: flows up to this time are
+ * hidden, in seconds since boot.
  */
 struct before {
 	__u32 abi;
@@ -208,8 +198,8 @@ struct before {
 	__u32 pad;
 };
 
-/* A rule as it stands in the configuration, for who asks. file: that of the set
- * of apps, if the rule asks for one and for nothing else.
+/* Text of a rule for display. file: file of its app set, if that is the only
+ * condition.
  */
 #define ROUTE_TEXT 120
 #define SET_FILE 128
@@ -219,7 +209,7 @@ struct route_text {
 	__u32 kind;
 };
 
-/* RULE_OWN: of the client, before all others */
+/* RULE_OWN: traffic of the client, precedes all other rules */
 enum {
 	RULE_CONF,
 	RULE_APP,
@@ -230,7 +220,7 @@ enum {
 	RULE_OWN,
 };
 
-/* the configuration in use. id: that of struct config */
+/* current configuration; id: see struct config */
 struct in_use {
 	__u32 id;
 	__u32 nroutes;
@@ -238,30 +228,30 @@ struct in_use {
 	__u32 nouts;
 };
 
-/* How the servers have answered of late, by the connections that were there
- * anyway: when the last one had an answer, could not be made, and had none. In
- * ticks since the phone started, 0 for never. silent: how many of the last kind
- * there were since one of the first.
+/* State of the servers, derived from existing connections: time of the last
+ * response, failed connection and missing response, in ticks since boot, or 0
+ * if none. nsilent: number of missing responses since the last response.
  */
 struct server_health {
 	__u32 answered;
 	__u32 unreachable;
 	__u32 silent;
 	__u32 nsilent;
-	__u32 tried; /* when the daemon had no answer itself: doubt.c */
-	__u32 answered_quic; /* an app, over QUIC */
+	__u32 tried; /* last failed test by the daemon, see doubt.c */
+	__u32 answered_quic; /* last response to an app over QUIC */
 };
 
-/* how long after something was sent there has to be an answer */
+/* timeout for a response after data was sent */
 #define ANSWER_WITHIN (5 * TICKS)
 
-/* The connections of an app over TCP by a proxy that had no answer, one after
- * the other. Those over QUIC are among the flows: see android/troubles.c.
- * It counts only if the server has answered others meanwhile or after it: then
- * the server is not what is wrong. began, last: when the first one that counts
- * and the last one of all asked, in ticks since the phone started.
- * open: of the last one it is not known yet. several: they went to more than
- * one address.
+/* Consecutive proxied TCP connections of an app without a response. QUIC is
+ * handled through the flows, see android/troubles.c. They only count if the
+ * server has responded to other connections in the meantime, which rules out a
+ * problem with the server.
+ * began, last: time of the request of the first and the last connection, in
+ * ticks since boot.
+ * open: whether the last one counts is not known yet.
+ * several: they had different destination addresses.
  */
 struct trouble {
 	__u32 began;
@@ -269,30 +259,28 @@ struct trouble {
 	__u32 count;
 	__u16 open;
 	__u16 several;
-	struct ip to; /* of the last one */
+	struct ip to; /* destination of the last one */
 };
 
 #define TROUBLES_MAX 1024
-/* whether the last one does, if that was not known */
+/* whether the last connection counts, if that was unknown */
 static inline bool trouble_counts(const struct trouble *t,
 				  const struct server_health *h)
 {
 	return t->open && h->answered > t->last;
 }
 
-/* how many it takes until it is said */
+/* number of connections until it is reported */
 #define TROUBLES 3
-/* nothing in so many seconds is no answer */
+/* timeout after which a connection counts as without a response */
 #define TROUBLE_WITHIN (10 * TICKS)
 
-/* An app whose conditions have changed, by its number in one table or the
- * other.
- */
+/* Key for an app whose conditions have changed, for all users or for one. */
 #define CHANGED_ALL(id) (id)
 #define CHANGED_ONE(uid) (1u << 31 | (uid))
 
-/* A process of this program was ended by a signal. at: seconds since the phone
- * started. by_uid, by and parent: who sent it, its parent.
+/* A process of the service was terminated by a signal. at: seconds since boot.
+ * by_uid, by, parent: sender of the signal and its parent process.
  */
 #define ENDINGS 8
 struct ending {
@@ -306,7 +294,7 @@ struct ending {
 	char parent[16];
 };
 
-/* the processes that it is noted of; the client is a child of the daemon */
+/* monitored processes; the client is a child of the daemon */
 enum { ENDING_SERVICE, ENDING_DAEMON, ENDING_OF };
 
 #define ANDROID_ABI (ABI << 8 | 5)

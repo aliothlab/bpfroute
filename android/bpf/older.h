@@ -1,19 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What src/bpf/ takes for granted and Linux 6.6 does not have. This comes
- * before any of it, so that nothing there has to know.
+/* Replacements for features that src/bpf/ uses and Linux 6.6 does not have.
+ * Included before all other headers, so that the sources do not have to be
+ * changed.
  */
 #ifndef OLDER_H
 #define OLDER_H
 
 #include <linux/bpf.h>
-/* the headers of the NDK have another name for this one */
+/* name of the structure in the headers of the NDK */
 #define __kernel_udphdr udphdr
 
 /* since Linux 7.2 */
 #define BPF_MAP_TYPE_RHASH BPF_MAP_TYPE_HASH
 
-/* These headers of the NDK define __always_inline without inline, and
- * bpf_helpers.h puts it right.
+/* These headers define __always_inline without inline, which bpf_helpers.h
+ * corrects.
  */
 #include <linux/ip.h>
 #include <linux/ipv6.h>
@@ -22,8 +23,8 @@
 #include <bpf/bpf_helpers.h>
 #include "../../src/bpf/abi.h"
 
-/* The lock of a value is looked for among the members of the value alone. The
- * layout is that of src/bpf/abi.h.
+/* The verifier only finds a lock that is a direct member of the value. The
+ * layout is the same as in src/bpf/abi.h.
  */
 #undef PUBLISHED
 #define PUBLISHED(type)                    \
@@ -35,8 +36,8 @@
 
 #include "../../src/bpf/maps.h" /* IWYU pragma: keep */
 
-/* A function that is not static is checked by itself, and __arg_nonnull says
- * nothing there. A static one is checked with what it is called with.
+/* Linux 6.6 does not support __arg_nonnull for global functions. Static
+ * functions are verified with the actual arguments.
  */
 #undef __weak
 #define __weak static
@@ -44,8 +45,7 @@
 #undef __weak
 #define __weak __attribute__((weak))
 
-/* bpf_csum_diff() takes this much at once, and an error of ICMP may have more.
- */
+/* Maximum size for bpf_csum_diff(). ICMP errors may be larger. */
 #define CSUM_MOST 512
 
 static __always_inline __s64 csum_diff(__be32 *from, __u32 from_size,
@@ -61,9 +61,7 @@ static __always_inline __s64 csum_diff(__be32 *from, __u32 from_size,
 			return sum;
 		to = (void *)to + CSUM_MOST;
 		left -= CSUM_MOST;
-		/* or the compiler folds this into what the verifier cannot
-		 * follow
-		 */
+		/* prevents an optimization that the verifier does not accept */
 		barrier_var(left);
 	}
 	if (left > CSUM_MOST)
@@ -73,10 +71,9 @@ static __always_inline __s64 csum_diff(__be32 *from, __u32 from_size,
 
 #define bpf_csum_diff csum_diff
 
-/* An entry of BPF_MAP_TYPE_HASH that was deleted can be another key's at once,
- * while a program still reads it. So who has copied one looks whether it is
- * still the one of this key: only then the copy is. This takes the place of
- * src/bpf/publish.h.
+/* A deleted entry of BPF_MAP_TYPE_HASH may be reused for another key while it
+ * is still being read. After copying a value, check that the entry still
+ * belongs to the key. Replaces src/bpf/publish.h.
  */
 #define BPF_PUBLISH_H
 
@@ -93,7 +90,7 @@ static __always_inline bool published_copy(void *map, const void *key,
 	return bpf_map_lookup_elem(map, key) == entry;
 }
 
-/* how this kernel was built */
+/* kernel configuration */
 extern int CONFIG_HZ __kconfig;
 
 #define published(map, key, copy) \
