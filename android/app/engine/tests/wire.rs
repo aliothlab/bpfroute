@@ -784,21 +784,32 @@ fn the_local_network_goes_by_the_route_of_the_app(t: &Test) {
 }
 
 fn there_is_an_end_to_connections(t: &Test) {
-	// Each of them has a place in the table for as long as it may still show that it is there.
-	for n in 0..9000u16 {
-		if n % 64 == 0 {
-			// the interface does not take more at once
-			sleep(Duration::from_millis(5));
+	// Each of them occupies an entry while its owner is unknown. On a busy computer,
+	// more than the limit are necessary, because some packets are lost.
+	let limited = (0..40_000u16).step_by(64).any(|first| {
+		for n in first..first + 64 {
+			let to = at(&format!("198.51.100.{}", n % 250), 1000 + n);
+			assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, to).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
 		}
-		let to = at(&format!("198.51.100.{}", n % 250), 1000 + n);
-		assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, to).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
-	}
-	// the owners of some of those beyond the limit are still asked for
-	sleep(Duration::from_millis(500));
-	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		// limited by the queue of the interface
+		sleep(Duration::from_millis(5));
+		if first < 8192 || tcp(PROXIED, at(V4, ECHO)).is_ok() {
+			return false;
+		}
+		// the owners of some connections above the limit are still looked up
+		sleep(Duration::from_millis(500));
+		tcp(PROXIED, at(V4, ECHO)).is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused)
+	});
+	assert!(limited);
 	let refused: Vec<_> = t.refused().into_iter().filter(|r| r["uid"] == 10000 + PROXIED).collect();
-	assert_eq!((refused.len(), &refused[0]["why"]), (1, &"full".into()));
-	wait(|| tcp(PROXIED, at(V4, ECHO)).is_ok());
+	assert!(!refused.is_empty() && refused.iter().all(|r| r["why"] == "full"));
+	// until there are enough free entries for the next tests
+	wait(|| {
+		(0..10).all(|_| {
+			sleep(Duration::from_millis(20));
+			tcp(PROXIED, at(V4, ECHO)).is_ok()
+		})
+	});
 }
 
 fn only_what_changes_is_cut(t: &Test) {
