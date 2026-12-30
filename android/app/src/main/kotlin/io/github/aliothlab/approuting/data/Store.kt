@@ -66,6 +66,7 @@ class Store(
 ) {
 	private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 	private val writing = Mutex()
+	private val watching = Mutex()
 
 	/** Whether it is an IP address, and one that can be asked. */
 	fun plain(address: String) = "://" !in address && kind(address) == Kind.ADDRESS
@@ -409,8 +410,10 @@ class Store(
 
 	suspend fun loadRules(): Problem? = attempt { rules = backend.rules() }
 
-	/** Follows the connections while a page shows them. */
-	suspend fun watch() = coroutineScope {
+	/** Follows the connections while they are displayed. Waits for the end of the previous call, which clears them. */
+	suspend fun watch() = watching.withLock { readConnections() }
+
+	private suspend fun readConnections() = coroutineScope {
 		val flows = Flows()
 		val lines = backend.flows().produceIn(this)
 		try {
