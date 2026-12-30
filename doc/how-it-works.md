@@ -1,6 +1,6 @@
 # 工作原理
 
-bpfroute 将 [eBPF](https://docs.kernel.org/bpf/) 程序挂载到内核网络栈，在连接建立时匹配规则，决定它使用的出站。直连流量始终在内核中处理，只有代理流量和 DNS 查询进入用户态。
+bpfroute 将 [eBPF](https://docs.kernel.org/bpf/) 程序挂载到内核网络栈，在连接建立时匹配规则，决定它使用的出站。本机和局域网设备的直连流量始终在内核中处理，只有代理流量、DNS 查询和入站设备的流量进入用户态。
 
 下图中，蓝色是 bpfroute 的 eBPF 程序，绿色是 netfilter（nftables、iptables）的钩子：
 
