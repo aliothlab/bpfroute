@@ -267,6 +267,8 @@ Shadowsocks 2022 的每个请求使用不同的随机盐（SIP022 3.1.3），相
 | `warning` | `shadowsocks: client main: failed to connect to 203.0.113.9:8443: Connection refused` | 无法连接服务器 |
 | `debug` | `shadowsocks: server phone: failed to connect to www.example.com: Connection refused` | 服务端无法连接客户端请求的地址 |
 | `debug` | `shadowsocks: server phone: failed to resolve www.example.com: no such name` | 服务端无法解析客户端请求的域名 |
+| `warning` | `handshake: failed to pass connection to client: Resource temporarily unavailable` | 无法将新连接交给客户端，程序重传 SYN 时重试 |
+| `warning` | `handshake: failed to send packet: Network is down` | 无法重新发送 SYN 或发送 RST，程序重传 SYN 时重试 |
 | `warning` | `shadowsocks: client main: failed to bind source address 8.8.8.8:53: Permission denied` | 无法将 UDP 响应发送给程序 |
 | `warning` | `shadowsocks: more than 16384 UDP sessions, refusing new ones` | UDP 会话数量达到上限 |
 | `warning` | `shadowsocks: failed to create UDP session: Too many open files` | 文件描述符或内存不足 |

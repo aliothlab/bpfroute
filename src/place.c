@@ -109,6 +109,7 @@ void place_outbounds(struct conf *c, const struct exit_routing *were,
 		outs[i] = (struct outbound){
 			.port = placed[i].port,
 			.owned = placed[i].owned,
+			.announced = placed[i].shadowsocks,
 			.owner = placed[i].owner,
 			.gen = was.outs[i].gen + new_place[i],
 			.mark = placed[i].mark,

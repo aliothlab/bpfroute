@@ -16,9 +16,10 @@
 | 发送方 | 接收方 | 接口 | 定义 |
 | --- | --- | --- | --- |
 | 守护进程 | eBPF 程序 | BPF map、`struct config` | `src/bpf/abi.h`、`config.h`、`maps.h` |
-| eBPF 程序 | 守护进程 | 错误统计；新的监听套接字、表已满、新的 cgroup；出站改变的流 | `src/bpf/stats.h`、`maps.h` |
+| eBPF 程序 | 守护进程 | 错误统计；新的监听套接字、表已满、新的 cgroup；出站改变的流；等待代理的 SYN | `src/bpf/stats.h`、`maps.h` |
 | eBPF 程序 | 监控 | `struct flow_event` | `src/bpf/event.h` |
 | 守护进程 | 服务端、客户端 | 配置（memfd），服务器地址（管道） | `src/shadowsocks.c`、`src/ss/conf.c` |
+| 守护进程、客户端 | 对方 | 等待代理的连接及结果（Unix 套接字） | `src/ss/expect.h` |
 | 服务端、客户端 | eBPF 程序 | 套接字的来源和出站 | `src/bpf/origin.h` |
 | 监控 | 网页 | 事件流 | [监控接口](monitor.md) |
 
@@ -30,7 +31,7 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
-| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `handshake` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、错误统计、出站状态和子进程 | `link` → `map` `pin` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
@@ -42,7 +43,7 @@
 
 - `src/ss/` 只能使用自身、`src/lib/` 和 `src/bpf/origin.h`。
 - `src/lib/` 和 `src/bpf/` 不使用其他目录的头文件。
-- 守护进程只能使用 `src/bpf/` 中的 `abi.h`、`config.h`、`event.h`、`stats.h` 和 `stats_list.h`。
+- 守护进程只能使用 `src/bpf/` 中的 `abi.h`、`config.h`、`event.h`、`stats.h` 和 `stats_list.h`，以及 `src/ss/` 中的 `expect.h`。
 
 第 5 层的文件：
 
@@ -57,6 +58,7 @@
 | `dns.c`、`upstream.c`、`worker.c` | DNS 转发；向 DNS 服务器查询；处理 TCP 查询的子进程 |
 | `answers.c`、`records.c` | 处理 DNS 响应；域名映射 |
 | `shadowsocks.c` | 启动内置服务端和客户端 |
+| `handshake.c` | 等待客户端连上服务器的连接 |
 | `monitor.c`、`monitor.html` | 监控进程和页面 |
 
 各层的约定：
@@ -93,6 +95,7 @@
 | `identity.h` | 套接字的进程信息 |
 | `exit.h` | 指定网卡的出站 |
 | `takeover.h`、`reject.h`、`report.h` | 接管 DNS 查询；拒绝响应；监控事件 |
+| `announce.h` | 将 SYN 交给守护进程，等待代理就绪 |
 | `stats.h`、`stats_list.h`、`count.h` | 错误统计 |
 
 依赖方向：`count`、`maps` ← `entry`、`publish`；`address`、`entry`、`publish` ← `policy`、`packet` ← `flow` ← `exit` ← 各程序。

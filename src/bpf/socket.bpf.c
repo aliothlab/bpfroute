@@ -159,17 +159,6 @@ static __always_inline int refuse(void)
 	return 0;
 }
 
-static __always_inline bool listening(__u8 out)
-{
-	__u32 idx = out * 2;
-	struct bpf_sock *sk = bpf_map_lookup_elem(&proxy_socks, &idx);
-
-	if (!sk)
-		return false;
-	bpf_sk_release(sk);
-	return true;
-}
-
 /* scope ID of the address passed to connect() or sendmsg() */
 static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
 {

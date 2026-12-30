@@ -70,6 +70,8 @@ local default dev lo table 100
 
 包到达本机后，`sk_lookup` 程序根据保存的出站找到对应的代理，将包交给它的套接字，不要求目的地址和端口与监听地址一致。代理未运行时，包被丢弃，不会直连。
 
+使用内置 Shadowsocks 客户端的 TCP 连接，在客户端连上服务器之后才建立，见[设计](design.md#等待代理的连接)。
+
 代理通过 `getsockname()`（TCP）或 `IP_RECVORIGDSTADDR`（UDP）获得原来的目的地址，与使用 TPROXY 时相同。本机 TCP 的目的地址已被改写，由 `cgroup/getsockname` 程序返回原来的地址。
 
 ## 直连

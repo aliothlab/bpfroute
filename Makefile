@@ -69,7 +69,7 @@ src/bpf/%.o: src/bpf/%.bpf.c $(wildcard src/bpf/*.h)
 	$(CLANG) $(BPF_CFLAGS) -c $< -o $@
 
 UNIT = conf-check conf-fuzz domain-check table-check cache-check records-check message-check upstream-check \
-       answers-check log-check sweep-check hosts-check ifname-check rule-check child-check
+       answers-check log-check sweep-check hosts-check ifname-check rule-check child-check handshake-check
 
 # usage: make clean check SANITIZE=address,undefined
 SANITIZE ?=
@@ -92,6 +92,7 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/unit/sweep-check
 	test/unit/child-check
 	test/unit/hosts-check
+	test/unit/handshake-check
 	test/ss/unit
 	test/ss/conf.sh ./shadowsocks
 
@@ -115,12 +116,15 @@ test/unit/answers-check: INCLUDED = src/answers.c
 test/unit/log-check: INCLUDED = src/lib/log.c
 test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/child-check: INCLUDED = src/child.c
+test/unit/handshake-check: INCLUDED = src/handshake.c
 test/unit/records-check: src/records.c
 test/unit/upstream-check: src/upstream.c
 test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
 test/unit/sweep-check: src/sweep.c src/address.c
 test/unit/child-check: src/child.c
+test/unit/handshake-check: src/handshake.c src/bpfroute.skel.h
+test/unit/handshake-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) $(SANITIZE:%=-fsanitize=%) \

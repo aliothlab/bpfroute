@@ -87,6 +87,8 @@ def layering():
                 fine = to.parent.name == of
             elif to.parent.name == "bpf":
                 fine = to.name in ("abi.h", "config.h", "event.h", "stats.h", "stats_list.h")
+            elif to.parent.name == "ss":
+                fine = to.name == "expect.h"
             else:
                 used.add((module, other))
                 fine = module == other or layer.get(other, 9) < layer.get(module, 0) or (module, other) in allowed | named

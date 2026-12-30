@@ -34,12 +34,12 @@ struct rule {
 
 /* gen changes when the slot is reused for another outbound, which invalidates
  * entries with the previous gen. mark is only set for outbounds with their own
- * interface.
+ * interface. announced: connections wait for the proxy, see struct syn.
  */
 struct outbound {
 	__u16 port;
 	__u8 owned;
-	__u8 pad;
+	__u8 announced;
 	__u32 owner;
 	__u32 gen;
 	__u32 mark;
@@ -163,6 +163,32 @@ struct silence_query {
 		__u64 pad[NOTED_KEY / 8];
 	};
 	__u64 state;
+};
+
+/* Maximum length of an IP packet with a SYN: all IPv4 and TCP options, or IPv6
+ * with a short extension header
+ */
+#define SYN_MAX 128
+
+/* First packet of a connection to a proxy that first has to connect to its
+ * server, see src/handshake.h. The daemon sends the frame again when the proxy
+ * is ready.
+ *
+ * port: port of the proxy. ifindex: the interface it arrived on, or lo.
+ * bound: the interface the socket is bound to, or 0. l4: offset of the TCP
+ * header in the packet.
+ */
+struct syn {
+	struct endpoint from;
+	struct endpoint to;
+	__u32 ifindex;
+	__u32 bound;
+	__u32 mark;
+	__u16 port;
+	__u16 len;
+	__u16 l4;
+	__u8 eth[14];
+	__u8 packet[SYN_MAX];
 };
 
 /* Reasons to wake the daemon: a proxy bound a UDP socket, or a map is full. */

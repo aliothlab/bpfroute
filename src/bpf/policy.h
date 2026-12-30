@@ -161,6 +161,18 @@ static __always_inline struct outbound *proxy(__u8 out)
 	return o && o->port ? o : NULL;
 }
 
+/* whether the proxy of an outbound accepts TCP connections */
+static __always_inline bool listening(__u8 out)
+{
+	__u32 idx = out * 2;
+	struct bpf_sock *sk = bpf_map_lookup_elem(&proxy_socks, &idx);
+
+	if (!sk)
+		return false;
+	bpf_sk_release(sk);
+	return true;
+}
+
 /* Entries recorded for a previous outbound in the same slot are invalid. */
 static __always_inline bool flow_valid(__u8 out, __u32 gen)
 {

@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
+#include "announce.h"
 #include "config.h"
 #include "count.h"
 #include "entry.h"
@@ -444,21 +445,42 @@ static __always_inline int lan_verdict(struct __sk_buff *skb,
 	return TCX_NEXT;
 }
 
+static __always_inline bool announces(struct __sk_buff *skb,
+				      const struct pkt *p, __u8 out)
+{
+	const struct endpoint to = { .ip = p->key.daddr, .port = p->key.dport };
+
+	return announce(skb, p, &to, out, cfg.mark_tproxy);
+}
+
+/* Whether the daemon sent this SYN again, see announce(). A packet that arrives
+ * on an interface has no mark yet.
+ */
+static __always_inline bool was_announced(struct __sk_buff *skb)
+{
+	if (!skb->mark || skb->mark != cfg.mark_tproxy)
+		return false;
+	skb->mark = 0;
+	return true;
+}
+
 /* packet with ports */
 static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 {
 	const struct pkt *p = in->p;
 	bool tcp = p->key.proto == IPPROTO_TCP;
 	bool syn = opens_connection(skb, p), quiet = false, here;
+	bool ready = syn && was_announced(skb);
 	struct flow f = {}, *entry = flow_find(&lan_flows, &p->key);
 	struct verdict pass = {};
 	__u64 matched;
 
-	if (entry && flow_holds(entry, p, in->who, syn, in->now)) {
+	if (entry && flow_holds(entry, p, in->who, syn && !ready, in->now)) {
 		quiet = NOTED_SEEN(noted_state(&entry->noted)) == in->now;
 		flow_note(entry, &p->key, in->now,
-			  tcp ? FLOW_ANSWERED | closing(skb, p, FLOW_FIN_ORIG) :
-				0);
+			  tcp && !syn ? FLOW_ANSWERED |
+						closing(skb, p, FLOW_FIN_ORIG) :
+					0);
 		copy_aligned(&f, entry, sizeof(f), 8);
 		return lan_verdict(skb, in, &f, quiet);
 	}
@@ -478,6 +500,8 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 		return TCX_NEXT;
 	}
 	if (!lan_flow_begin(skb, in, matched, entry, &f))
+		return TCX_DROP;
+	if (skb->pkt_type == PACKET_HOST && announces(skb, p, f.out))
 		return TCX_DROP;
 	return lan_verdict(skb, in, &f, false);
 }

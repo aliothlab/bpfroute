@@ -2441,6 +2441,131 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 	return got;
 }
 
+static struct syn announced;
+static int nannounced;
+
+static int on_announced(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	(void)size;
+	memcpy(&announced, data, sizeof(announced));
+	nannounced++;
+	return 0;
+}
+
+static struct result announces(struct ring_buffer *ring, const struct pkt *p,
+			       __u32 mark)
+{
+	__u8 f[4096];
+	size_t n = build(f, p);
+	struct result r;
+
+	ring_buffer__consume(ring);
+	nannounced = 0;
+	r = run_frame(skel->progs.lan_ingress, f, n, lan, mark, 0, 0);
+	ring_buffer__consume(ring);
+	return r;
+}
+
+static void not_announced(struct ring_buffer *ring, const char *what,
+			  const struct pkt *p)
+{
+	struct result r = announces(ring, p, 0);
+
+	check(r.verdict == TCX_NEXT && !nannounced, "%s: %d, %d announced",
+	      what, r.verdict, nannounced);
+}
+
+static void test_waiting(const struct side *s, struct ring_buffer *ring)
+{
+	struct pkt syn = { s->src, s->foreign, 6, 4300, 443, TH_SYN };
+	struct pkt ack = { s->src, s->foreign, 6, 4300, 443, TH_ACK };
+	struct flow_key key = key_of(&syn, lan);
+	__u8 f[4096];
+	size_t n = build(f, &syn);
+	struct result r;
+	struct flow *flow;
+
+	begin("[HS-14] %s: a SYN to a proxy that connects to its server first is passed to the daemon",
+	      s->name);
+	r = announces(ring, &syn, 0);
+	check(r.verdict == TCX_DROP && nannounced == 1, "%d, %d announced",
+	      r.verdict, nannounced);
+	check(!memcmp(&announced.from.ip, &key.saddr, 16) &&
+		      !memcmp(&announced.to.ip, &key.daddr, 16) &&
+		      announced.from.port == key.sport &&
+		      announced.to.port == key.dport && announced.port == 3000,
+	      "addresses");
+	check(announced.ifindex == lan && !announced.bound &&
+		      announced.mark == MARK_TPROXY &&
+		      announced.len == n - ETH_HLEN &&
+		      announced.l4 == announced.len - sizeof(struct tcphdr) &&
+		      !memcmp(announced.eth, f, ETH_HLEN) &&
+		      !memcmp(announced.packet, f + ETH_HLEN, announced.len),
+	      "packet of %u bytes", announced.len);
+	announces(ring, &syn, 0);
+	check(nannounced == 1, "retransmitted: %d announced", nannounced);
+	r = announces(ring, &syn, MARK_TPROXY);
+	flow = lan_flow(&syn);
+	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY && !nannounced,
+	      "sent again by the daemon: %d %u", r.verdict, r.mark);
+	check(flow && !(NOTED_BITS(flow->noted.state) & FLOW_ANSWERED),
+	      "the device has only sent a SYN");
+	not_announced(ring, "further packets", &ack);
+
+	begin("[HS-15] %s: other packets are not passed to the daemon",
+	      s->name);
+	syn.dst = s->cn;
+	not_announced(ring, "direct", &syn);
+	syn.dst = s->foreign;
+	syn.dmac = mac2;
+	syn.sport++;
+	not_announced(ring, "for another host on the link", &syn);
+	syn.dmac = NULL;
+	syn.size = 100;
+	not_announced(ring, "SYN with data", &syn);
+	syn.size = 0;
+	bpf_map_delete_elem(bpf_map__fd(skel->maps.proxy_socks),
+			    &(__u32){ MAIN * 2 });
+	not_announced(ring, "the proxy is not running", &syn);
+}
+
+static void test_announced(void)
+{
+	struct outbound o = { .port = 3000, .announced = 1, .gen = 1 };
+	struct pkt syn = { "192.168.50.10", "8.8.8.8", 6, 4300, 443, TH_SYN };
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.syns), on_announced, NULL, NULL);
+	struct result r;
+	__u64 cookie;
+	__u8 f[4096];
+	size_t n;
+	int fd;
+
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
+	fd = listener(SOCK_STREAM, 3000, &cookie);
+	put(skel->maps.outbounds, &(__u32){ MAIN }, &o);
+	for_each_side(s) {
+		forget_flows();
+		put(skel->maps.proxy_socks, &(__u32){ MAIN * 2 },
+		    &(__u64){ fd });
+		test_waiting(s, ring);
+	}
+
+	begin("[HS-16] a SYN sent again by the daemon is redirected to the ingress of its interface");
+	n = build(f, &syn);
+	put(skel->maps.uplinks, &lan, &(__u32){ UPLINK_ETHER });
+	r = run_frame(skel->progs.uplink_egress, f, n, lan, MARK_TPROXY, 0, 0);
+	check(r.verdict == REDIRECT && r.n == n && !memcmp(r.f, f, n),
+	      "unchanged: %d", r.verdict);
+	bpf_map_delete_elem(bpf_map__fd(skel->maps.uplinks), &lan);
+	set_gen(MAIN, 3000, 1);
+	close(fd);
+	ring_buffer__free(ring);
+	forget_flows();
+}
+
 static void test_delivered(void)
 {
 	int fds[4], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
@@ -3555,6 +3680,7 @@ int main(void)
 	test_judged();
 	test_constant();
 	test_moved();
+	test_announced();
 	test_whose();
 	test_no_connection();
 	test_refused();

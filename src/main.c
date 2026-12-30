@@ -18,6 +18,7 @@
 #include "conf.h"
 #include "disconnect.h"
 #include "dns.h"
+#include "handshake.h"
 #include "load.h"
 #include "map.h"
 #include "monitor.h"
@@ -137,6 +138,8 @@ static void __noreturn run(const char *config)
 	log_set_level(conf->log_level);
 	shadowsocks_init();
 	prog_load(&c, config);
+	if (conf->client_uid)
+		handshake_init();
 	loop_tick();
 	net_watch();
 	sockets_watch();

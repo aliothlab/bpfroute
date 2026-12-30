@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
+#include "announce.h"
 #include "config.h"
 #include "count.h"
 #include "entry.h"
@@ -277,6 +278,16 @@ static __always_inline bool off_its_exit(const struct sock_info *info,
 		!leaves_by_exit(info->held.out, ifindex));
 }
 
+static __always_inline int syn_egress(struct __sk_buff *skb,
+				      const struct pkt *p,
+				      const struct sock_info *info)
+{
+	if (info->redirected &&
+	    announce(skb, p, &info->peer, info->out, skb->mark))
+		return REFUSED;
+	return SENT;
+}
+
 SEC("cgroup_skb/egress")
 int host_egress(struct __sk_buff *skb)
 {
@@ -328,7 +339,7 @@ int host_egress(struct __sk_buff *skb)
 			       REFUSED;
 	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port))
 		return REFUSED;
-	return tcp ? SENT : datagram_egress(skb, &p, info);
+	return tcp ? syn_egress(skb, &p, info) : datagram_egress(skb, &p, info);
 }
 
 /* Record the local address for replies, because sendmsg() does not know it yet.
@@ -476,6 +487,19 @@ static __noinline bool may_leave(struct __sk_buff *skb)
 	return true;
 }
 
+/* Whether this is the SYN of a LAN host, sent again by the daemon, see
+ * announce(). Connections of this host never have the mark.
+ */
+static __noinline bool from_lan(struct __sk_buff *skb)
+{
+	__u32 ifindex = skb->ifindex;
+	struct pkt p;
+
+	return bpf_map_lookup_elem(&by_iif, &ifindex) &&
+	       parse(skb, ETH_HLEN, &p) == PKT_WHOLE &&
+	       opens_connection(skb, &p);
+}
+
 /* Redirect packets for a proxy to lo, where policy routing delivers them to the
  * socket of the proxy.
  */
@@ -497,6 +521,8 @@ int uplink_egress(struct __sk_buff *skb)
 		count(STAT_NO_RULE);
 		return TCX_DROP;
 	}
+	if (from_lan(skb))
+		return bpf_redirect(ifindex, BPF_F_INGRESS);
 	if (*framing == UPLINK_IP && bpf_skb_change_head(skb, ETH_HLEN, 0))
 		return TCX_DROP;
 	eth.h_proto = skb_protocol(skb);

@@ -58,6 +58,32 @@
 
 内核提供的快速转发是 nftables 的 flowtable，由防火墙规则启用。它位于 `tcx/ingress` 之后，已建立的连接跳过路由和 `forward`，仍进行地址转换（`net/netfilter/nf_flow_table_ip.c:nf_flow_offload_ip_hook`）。
 
+### 等待代理的连接
+
+内核收到 SYN 后，会立即代替监听的套接字完成握手。如果代理的服务器无法连接，程序仍显示已连接，只能等到超时。因此使用内置客户端的连接，在客户端连上服务器之后才建立：
+
+1. `cgroup_skb/egress`（本机）或 `tcx/ingress`（局域网设备）将 SYN 交给守护进程，丢弃原来的包（`announce.h`）。
+2. 守护进程保存 SYN，并将连接的地址交给客户端（`handshake.c`、`src/ss/expect.h`）。
+3. 客户端连接服务器，返回结果。
+4. 守护进程按结果处理：
+
+| 结果 | 处理 | 程序或设备看到的 |
+| --- | --- | --- |
+| 已连接 | 重新发送 SYN，内核完成握手，客户端使用已连上的连接 | 连接建立 |
+| 被拒绝，或域名无法解析 | 发送 RST | 连接被拒绝 |
+| 没有响应 | 不处理 | 按内核的间隔重传 SYN，与直接连接没有响应的主机相同。每次重传都重复以上步骤 |
+
+通知丢失或保存的 SYN 被覆盖时，由下一次重传恢复，因此各步骤都不需要确认，守护进程也不需要记录状态。
+
+客户端原来就要连上服务器后才发送数据，因此第一个字节到达的时间不变。Shadowsocks 2022 的服务器不返回是否已连上目的地，因此连接建立只表示服务器可用。
+
+重新发送 SYN 的方式：
+
+- **局域网设备**：在原来的接口上发送完整的帧，带有 `mark.tproxy` 标记。`tcx/egress` 将它重定向到同一接口的接收方向，之后的处理与直接收到时相同。
+- **本机**：使用原始套接字，路由和绑定的接口与原来的包相同。不能使用帧，因为内核会丢弃从接口收到的、没有路由结果的 `127.0.0.1`（`net/ipv4/route.c:ip_route_input_slow`）。
+
+以下连接仍立即建立：使用其他代理（`type = tproxy`）的连接；SYN 中有数据且总长超过 128 字节的连接（TCP Fast Open）。
+
 ### WebRTC
 
 `proto(stun)` 检查 UDP 流的第一个数据报是否为 STUN（RFC 8489 5、6.3）：前两位为 0，第 4 至 7 字节为 `2112a442`，长度字段是 4 的倍数，且加上 20 字节首部等于数据报长度。
@@ -397,7 +423,7 @@ eBPF 程序不写日志，只增加[错误统计](stat.md)，需要处理时唤�
 
 | 进程 | 不可信输入 | 限制 |
 | --- | --- | --- |
-| 守护进程 | UDP DNS 查询和响应 | 只有 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，启动子进程时另有下文列出的权限。解析代码经过随机数据和内存检查测试 |
+| 守护进程 | UDP DNS 查询和响应；[等待代理的连接](#等待代理的连接)的 SYN | 只有 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，启动子进程时另有下文列出的权限。解析代码经过随机数据和内存检查测试 |
 | TCP 查询的子进程 | TCP DNS 查询和响应 | 没有 capabilities，连接 DNS 服务器后只能读写已有的描述符（seccomp） |
 | 监控 | HTTP 请求 | 单独的用户，没有 capabilities，用 Landlock 限制文件和网络访问 |
 | 内置服务端和客户端 | Shadowsocks 数据 | 见[沙箱](shadowsocks.md#沙箱) |
@@ -427,7 +453,7 @@ eBPF 程序不写日志，只增加[错误统计](stat.md)，需要处理时唤�
 
 | 项目 | 设置 |
 | --- | --- |
-| capabilities | `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`。启用监控或内置 Shadowsocks 时，保留 `CAP_SETUID` 和 `CAP_SETGID` 用于切换用户；启用内置 Shadowsocks 时，还保留 `CAP_NET_BIND_SERVICE`，启用客户端时保留 `CAP_NET_RAW`。不需要的权限在启动后放弃 |
+| capabilities | `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`。启用监控或内置 Shadowsocks 时，保留 `CAP_SETUID` 和 `CAP_SETGID` 用于切换用户；启用内置 Shadowsocks 时，还保留 `CAP_NET_BIND_SERVICE`；启用客户端时保留 `CAP_NET_RAW`，守护进程也用它重新发送 SYN。不需要的权限在启动后放弃 |
 | 系统调用 | `@system-service` 和 `bpf`，不包括 io_uring 等不需要的组。io_uring 执行的操作不经过 seccomp |
 | 文件系统 | 只读 |
 
