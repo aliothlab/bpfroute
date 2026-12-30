@@ -41,6 +41,9 @@ const FIRST_WORDS: Duration = Duration::from_millis(100);
 const HALF_CLOSED: Duration = Duration::from_secs(120);
 /// The system acknowledges data immediately. If it does not, the connection no longer exists.
 const LOST: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(60);
+/// Interval of checking whether an idle connection to the app still exists. Its FIN or RST may have
+/// been lost while the interface was replaced.
+const CHECK: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(600);
 
 pub trait Stream: AsyncRead + AsyncWrite + Send {}
 impl<T: AsyncRead + AsyncWrite + Send> Stream for T {}
@@ -387,7 +390,7 @@ impl<'a> End<'a> {
 		};
 		let mut socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; BUFFER]), tcp::SocketBuffer::new(vec![0; BUFFER]));
 		socket.set_nagle_enabled(false);
-		socket.set_timeout(Some(LOST));
+		socket.set_keep_alive(Some(CHECK));
 		socket.listen(IpListenEndpoint { addr: Some(ip), port: dst.port() }).expect("the socket is new and the port is not 0");
 		let mut sockets = SocketSet::new(Vec::with_capacity(1));
 		let handle = sockets.add(socket);
@@ -402,13 +405,23 @@ impl<'a> End<'a> {
 		self.sockets.get_mut(self.handle)
 	}
 
+	/// Sets the timeout. smoltcp measures it from the last received packet, even if no response is
+	/// expected.
+	fn limit(&mut self) {
+		let socket = self.socket();
+		let expected = socket.send_queue() > 0 || socket.state() == tcp::State::SynReceived;
+		socket.set_timeout(Some(if expected { LOST } else { CHECK + LOST }));
+	}
+
 	/// Processes received packets and sends pending ones.
 	fn poll(&mut self) {
+		self.limit();
 		let now = self.now();
 		self.interface.poll(now, &mut self.port, &mut self.sockets);
 	}
 
 	fn next(&mut self) -> Option<Duration> {
+		self.limit();
 		let now = self.now();
 		self.interface.poll_delay(now, &self.sockets).map(Duration::from)
 	}

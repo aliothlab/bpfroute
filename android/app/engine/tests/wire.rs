@@ -38,7 +38,13 @@ const GREETS: u16 = 7002;
 const SOURCE: u16 = 7003;
 const SINK: u16 = 7004;
 const SILENT: u16 = 7005;
+/// Closes connections after [`IDLE`].
+const TIRED: u16 = 7006;
+/// Sends data after a second.
+const SLOW: u16 = 7007;
 const CLOSED: u16 = 7009;
+/// Longer than the timeout for data that is not acknowledged by the app.
+const IDLE: Duration = Duration::from_secs(62);
 /// A private address. No other interface has this network here.
 const LAN: &str = "192.168.77.1";
 
@@ -281,13 +287,20 @@ fn places() -> Places {
 		sunk.store(all, SeqCst);
 		_ = s.write_all(b"done");
 	});
-	let silent = p.silent.clone();
-	listen(SILENT, move |mut s| {
-		silent.fetch_add(1, SeqCst);
-		let mut b = [0; 1024];
-		while let Ok(1..) = s.read(&mut b) {}
-		silent.fetch_sub(1, SeqCst);
-	});
+	for port in [SILENT, SLOW] {
+		let silent = p.silent.clone();
+		listen(port, move |mut s| {
+			silent.fetch_add(1, SeqCst);
+			if port == SLOW {
+				sleep(Duration::from_secs(1));
+				s.write_all(b"x").unwrap();
+			}
+			let mut b = [0; 1024];
+			while let Ok(1..) = s.read(&mut b) {}
+			silent.fetch_sub(1, SeqCst);
+		});
+	}
+	listen(TIRED, |_s| sleep(IDLE));
 	// used by the test of the server, which accepts any response
 	listen(80, |mut s| {
 		let mut b = [0; 1024];
@@ -484,6 +497,31 @@ fn connections_can_be_half_closed(t: &Test) {
 		let mut b = Vec::new();
 		s.read_to_end(&mut b).unwrap();
 		assert_eq!(b.len(), 2 << 20);
+	}
+}
+
+/// Makes the system ignore all packets for the socket, as if it no longer existed.
+fn lose(s: &TcpStream) {
+	let mut none = libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as _, jt: 0, jf: 0, k: 0 };
+	let f = libc::sock_fprog { len: 1, filter: &mut none };
+	unsafe { check(libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_ATTACH_FILTER, (&raw const f).cast(), size_of_val(&f) as _)) };
+}
+
+fn only_lost_connections_time_out(t: &Test) {
+	let before = t.places.silent.load(SeqCst);
+	let apps = [PROXIED, DIRECT];
+	let open = |port| apps.iter().flat_map(|&app| FAMILIES.iter().map(move |ip| tcp(app, at(ip, port)).unwrap())).collect::<Vec<_>>();
+	let (idle, closed, lost) = (open(ECHO), open(TIRED), open(SLOW));
+	lost.iter().for_each(lose);
+	wait(|| t.places.silent.load(SeqCst) == before + lost.len());
+	for mut s in closed {
+		s.set_read_timeout(Some(2 * IDLE)).unwrap();
+		// FIN, not RST
+		assert_eq!(s.read(&mut [0; 9]).unwrap(), 0);
+	}
+	wait(|| t.places.silent.load(SeqCst) == before);
+	for s in idle {
+		echo(s, &bytes(1000));
 	}
 }
 
@@ -1098,6 +1136,7 @@ fn main() {
 				tcp_in_both_directions,
 				the_destination_sends_first,
 				connections_can_be_half_closed,
+				only_lost_connections_time_out,
 				a_slow_reader_receives_all_data,
 				concurrent_connections,
 				rejected_connections_fail_immediately,
