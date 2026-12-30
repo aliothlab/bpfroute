@@ -34,15 +34,8 @@ int managed_kind(const struct conf *c, int route, int *set);
 
 /* Whether the configuration has all required parts. */
 bool managed(const struct conf *c);
-/* Same for files of older versions. Up to v0.1.0-171, all system traffic and
- * some apps were direct by default. Up to v0.1.0-180, the LAN was accessible to
- * proxied apps. text: content of the file.
- */
-bool managed_before(const struct conf *c, const char *text);
 /* Whether the file was written for the app, even if it has been modified. */
 bool managed_written(const char *path);
-/* Upgrade such a file to the current format. Returns the new text. */
-char *managed_renewed(const char *text);
 /* Index of the outbound for the server, or -1. */
 int managed_server(const struct conf *c);
 /* Whether a file that is not managed can be converted without changing its
@@ -106,8 +99,7 @@ char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy);
 /* Like managed_apps_in() for all apps in the rules of a configuration that can
  * be converted. An app may be in several lists, of which the first one applies.
- * Apps added by default in older versions are omitted. If was is NULL, the
- * existing list files are read.
+ * If was is NULL, the existing list files are read.
  */
 void managed_import(const struct conf *was, managed_app_fn *each, void *ctx);
 

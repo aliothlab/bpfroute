@@ -11,11 +11,6 @@
 
 /* argv: arguments after "app" */
 void app_command(char **argv);
-/* Run after an update, before anything is started: upgrade a configuration
- * written for the app to the current format.
- */
-void app_renew(void);
-
 /* Print a JSON string, or null for NULL. */
 void app_string(const char *s);
 /* Flush the output and wait until the next iteration. Returns false if the

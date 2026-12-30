@@ -792,35 +792,6 @@ static void test_server(void)
 	printf("{\"t\":\"test\",\"ok\":true,\"ms\":%d}\n", ms);
 }
 
-/* ---- upgrade after an update ---- */
-
-void app_renew(void)
-{
-	struct entries all = {};
-	char *text;
-
-	if (!there(CONF_PATH) || !check_good(CONF_PATH))
-		return;
-	replace_alone();
-	if (!read_now())
-		return;
-	text = text_now();
-	if (!managed_before(&now, text)) {
-		free(text);
-		return;
-	}
-	write_conf(managed_renewed(text));
-	free(text);
-	managed_import(&now, add_entry, &all);
-	write_lists(&all);
-	keep_old();
-	lists_done();
-	replace_done(CONF_PATH);
-	pr_notice(
-		"the configuration is as this version writes it, the one before is %s",
-		CONF_PATH ".old");
-}
-
 /* ---- start and stop ---- */
 
 /* The requested state is written first and not modified afterwards, so that a

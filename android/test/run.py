@@ -2078,21 +2078,21 @@ outbound {
 	}
 }
 set {
-	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
+	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
 	app mine { file(mine.list) }
 }
 dns {
 	dport(53) -> hijack
 }
 route {
-	uid(1051) && dport(853, 443)        -> reject
-	uid(0-9999)                         -> direct
+	private-dns(automatic) && dport(853, 443) -> reject
+	system(essential)                   -> direct
 	app(com.android.captiveportallogin, com.example.absent) -> direct
 	app(com.tencent.mm)                 -> direct
 	app(com.example.refused@0)          -> reject
 	app(@mine)                          -> vps
 	app(com.tencent.mm@10)              -> vps
-	daddr(@private)                     -> direct
+	daddr(@lan)                         -> direct
 	final                               -> vps
 }
 """
@@ -2104,13 +2104,6 @@ FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "private-dns(aut
          "app(@direct) -> direct", "app(@proxy) -> proxy"]
 LAN_OPEN = "daddr(@lan) -> direct"
 LAN_SET = "	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }\n"
-FORMAT = "# Format 2, by the app of the phone. It can be changed by hand: it needs\n"
-FORMAT_BEFORE = "# The app of the phone changes this file, and it can be changed by hand: it needs\n"
-PRIVATE_SET = "	ipset private { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }\n"
-# fixed rules up to v0.1.0-197, v0.1.0-180 and v0.1.0-171
-FIXED_197 = FIXED[:2] + ["uid(1051) && dport(853, 443) -> reject"] + FIXED[3:]
-FIXED_180 = FIXED_197[:4] + ["daddr(@private) -> direct"] + FIXED_197[4:]
-FIXED_171 = FIXED_180[:3] + FIXED_180[4:] + ["uid(0-9999) -> direct"]
 
 
 def asked(*words, input=""):
@@ -2249,89 +2242,6 @@ def first_time():
     asked("server", "set", input=server_is())
     asked("start")
     ok("G1", "or direct, if this is the default", asked("routes")[1][0] == {"t": "routes", "default": "direct", "apps": []} and wait_for("it", lambda: direct(4, app(PROXIED, tcp, WEB[4])), 10), asked("routes"))
-
-
-def before(text):
-    return text.replace(FORMAT, FORMAT_BEFORE).replace("\nset {\n", "\nset {\n" + PRIVATE_SET)
-
-
-@case("G10")
-def renewed_180():
-    """Configuration written by v0.1.0-172 to v0.1.0-180, where LAN access was
-    always allowed."""
-    for mine, kept in (("", False), ("	daddr(@private) && dport(9999) -> reject\n", True)):
-        ok("G10", "the service", managed())
-        routes("direct com.android.captiveportallogin@0")
-        asked("stop")
-        os.unlink(HOME + "/wanted")
-        text = open(HOME + "/bpfroute.conf").read()
-        route = text.index("route {")
-        write(HOME + "/bpfroute.conf", before(text[:route]) + "route {\n\t" + "\n\t".join(FIXED_180[:2]) + "\n" + mine + "\t" + "\n\t".join(FIXED_180[2:]) + "\n\tfinal -> proxy\n}\n")
-        subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
-        now = open(HOME + "/bpfroute.conf").read()
-        want = text.replace(f"	{FIXED[1]}\n", f"	{FIXED[1]}\n" + mine)
-        ok("G10", f"LAN access is blocked, and nothing else has changed{', and a rule added by the user is kept with its set' if kept else ''}", now == (want.replace("\nset {\n", "\nset {\n" + PRIVATE_SET) if kept else want), now)
-        ok("G10", "apps configured by the user remain", asked("routes")[1][0]["apps"] == [{"app": "com.android.captiveportallogin@0", "route": "direct"}], asked("routes"))
-        ok("G10", "the service", usable() and app(PROXIED, tcp, NETS[UP]["gw"][4]).startswith(f"from {NETS[UP]['gw'][4]} "))
-    r = asked("options", "set", input=lines_of("lan on"))
-    asked("stop")
-    os.unlink(HOME + "/wanted")
-    subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
-    ok("G10", "LAN access allowed by the user remains allowed", asked("options")[1][0]["lan"] is True, (r, asked("options")))
-    asked("options", "set", input=lines_of("lan off"))
-    asked("stop")
-    os.unlink(HOME + "/wanted")
-    own = open(HOME + "/bpfroute.conf").read().replace(f"	{FIXED[3]}\n", f"	{FIXED[3]}\n	daddr(@private) -> direct\n")
-    write(HOME + "/bpfroute.conf", own)
-    subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
-    ok("G10", "also if the user has added the rule manually", open(HOME + "/bpfroute.conf").read() == own and usable() and asked("options")[1][0]["lan"] is True, asked("options"))
-    r = asked("options", "set", input=lines_of("lan off"))
-    ok("G10", "it can be blocked as well", r == (0, []) and open(HOME + "/bpfroute.conf").read() == own.replace("	daddr(@private) -> direct\n", "") and asked("options")[1][0]["lan"] is False, (r, open(HOME + "/bpfroute.conf").read()))
-
-
-@case("G10")
-def renewed_197():
-    """Configuration written by versions up to v0.1.0-197, where encrypted
-    queries of the system were always rejected."""
-    for lan in ("", f"	{LAN_OPEN}\n", "	daddr(@private) -> direct\n"):
-        ok("G10", "the service", managed())
-        text = open(HOME + "/bpfroute.conf").read().replace(f"	{FIXED[3]}\n", f"	{FIXED[3]}\n	# mine\n" + lan)
-        if lan:
-            text = text.replace("\nset {\n", "\nset {\n" + (LAN_SET if "@lan" in lan else PRIVATE_SET))
-        asked("stop")
-        os.unlink(HOME + "/wanted")
-        write(HOME + "/bpfroute.conf", text.replace(FIXED[2], FIXED_197[2]))
-        subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
-        now = open(HOME + "/bpfroute.conf").read()
-        ok("G10", f"only that rule has changed, {lan.strip() or 'no rule for the LAN'}", now == text and usable(), now)
-
-
-@case("G10")
-def renewed():
-    """Configuration written by versions up to v0.1.0-171, including the apps
-    that were added to the list by default."""
-    ok("G10", "the service", managed())
-    asked("stop")
-    os.unlink(HOME + "/wanted")
-    text = open(HOME + "/bpfroute.conf").read()
-    route = text.index("route {")
-    old = before(text[:route]) + "route {\n\t" + "\n\t".join(FIXED_171[:3] + ["# mine", "dport(9999) -> reject"] + FIXED_171[3:]) + "\n\tfinal -> proxy\n}\n"
-    write(HOME + "/bpfroute.conf", old)
-    write(HOME + "/direct.list", "com.android.captiveportallogin@0\ncom.tencent.mm@0\norg.codeaurora.ims@0\ncom.qti.phone@10\ncom.example.second@0\n")
-    write(HOME + "/block.list", "com.example.refused@0\n")
-    for i, done in enumerate(("renewed", "once")):
-        subprocess.run(["busybox", "sh", MODULE + "/service.sh"], capture_output=True)
-        now = open(HOME + "/bpfroute.conf").read()
-        at = [now.find("\t" + l + "\n") for l in FIXED]
-        ok("G10", f"{done}: the current rules are used, and rules added by the user remain", -1 not in at and at == sorted(at) and "uid(0-9999)" not in now and "\t# mine\n\tdport(9999) -> reject\n" in now and "ipset private" not in now and "@private" not in now and now[:route] == text[:route], now)
-        got = asked("routes")[1][0]["apps"]
-        ok("G10", f"{done}: only apps configured by the user remain in the lists", sorted((a["app"], a["route"]) for a in got) == [("com.android.captiveportallogin@0", "direct")] * i + [("com.example.refused@0", "block"), ("com.example.second@0", "direct"), ("com.tencent.mm@0", "direct")], got)
-        ok("G10", f"{done}: it runs with them", usable() and by_proxy(4, app(ITSELF, tcp, WEB[4])) and direct(4, app(WECHAT, tcp, WEB[4])), log()[-1500:])
-        # now selected by the user
-        routes("direct com.android.captiveportallogin@0", "direct com.tencent.mm@0", "direct com.example.second@0", "block com.example.refused@0")
-        asked("stop")
-        os.unlink(HOME + "/wanted")
-    ok("G10", "the previous file is kept", open(HOME + "/bpfroute.conf.old").read() == old)
 
 
 def told(address, port, what=b"hello", timeout=5):
@@ -2522,7 +2432,7 @@ def adopted():
     start(PHONE)
     usable()
     before = asked("routes")[1][0]
-    want = [("com.example.absent@0", "direct"), ("com.tencent.mm@0", "direct"), ("com.tencent.mm@10", "direct"),
+    want = [("com.android.captiveportallogin@0", "direct"), ("com.example.absent@0", "direct"), ("com.tencent.mm@0", "direct"), ("com.tencent.mm@10", "direct"),
             ("com.example.refused@0", "block"), ("com.example.second@0", "proxy"), ("com.example.app@0", "proxy")]
     ok("G2", "a file written by the user is shown, each app with the first matching rule", before["default"] == "proxy" and [(a["app"], a["route"]) for a in before["apps"]] == want, before)
     ok("G2", "with its server, whose key is not managed by the app", asked("server")[1][0]["key"] == "module")
@@ -2551,8 +2461,8 @@ def adopted():
     ok("G2", "direct connections are not closed", stays.alive())
     was = parts(), os.stat(HOME + "/bpfroute.conf").st_ino
     ok("G2", "a second time has no effect", asked("server", "adopt") == (0, []) and (parts(), os.stat(HOME + "/bpfroute.conf").st_ino) == was)
-    for what, text in (("a rule with a domain", PHONE.replace("	daddr(@private) ", "	domain(cn.example) -> direct\n	daddr(@private) ")),
-                       ("a rule with a port", PHONE.replace("	daddr(@private) ", "	dport(123) -> direct\n	daddr(@private) ")),
+    for what, text in (("a rule with a domain", PHONE.replace("	daddr(@lan) ", "	domain(cn.example) -> direct\n	daddr(@lan) ")),
+                       ("a rule with a port", PHONE.replace("	daddr(@lan) ", "	dport(123) -> direct\n	daddr(@lan) ")),
                        ("two servers", PHONE.replace("	vps {", "	other {\n		type = shadowsocks\n		server = 192.0.2.1\n		server_port = 1\n		key = vps.key\n		port = 34686\n		dns = 1.1.1.1\n	}\n	vps {").replace("	app(@mine) ", "	app(com.example.other) -> other\n	app(@mine) "))):
         clean(text)
         app_there()
@@ -2785,6 +2695,11 @@ esac
     ok("G14", "other options are not changed, and the default of Android removes the setting", r == (0, []) and shown() == {"lan": False, "network-check": True} and not os.path.exists("/run/captive_portal_mode") and parts() == old, (r, shown()))
     r = put("lan on")
     ok("G14", "the rule is shown", r == (0, []) and [l["text"] for l in asked("rules")[1] if l.get("kind") == "lan"] == [LAN_OPEN], asked("rules"))
+    mine = "	daddr(@lan) && dport(9999) -> reject\n"
+    own = open(HOME + "/bpfroute.conf").read().replace(f"	{LAN_OPEN}\n", mine + f"	{LAN_OPEN}\n")
+    write(HOME + "/bpfroute.conf", own)
+    r = put("lan off"), open(HOME + "/bpfroute.conf").read(), put("lan on"), open(HOME + "/bpfroute.conf").read()
+    ok("G14", "a rule added by the user is kept with the set that it contains", r == ((0, []), own.replace(f"	{LAN_OPEN}\n", ""), (0, []), own.replace(mine, "").replace(f"	{LAN_OPEN}\n", f"	{LAN_OPEN}\n" + mine)), r)
     was = open(HOME + "/bpfroute.conf").read()
     for what, given in (("incomplete input", lines_of("lan off", end=False)), ("an unknown word", lines_of("wan off")), ("an invalid value", lines_of("lan maybe")), ("twice", lines_of("lan off", "lan off"))):
         r = asked("options", "set", input=given)
@@ -3062,7 +2977,7 @@ def asked_by_tls():
             ("a server_resolver that needs one itself", "	other {\n" + direct + "		dns = tls://a.example\n		server_resolver = direct\n	}\n	names {\n" + direct + "		dns = tls://dns.example\n		server_resolver = other\n	}\n", "has a dns to resolve itself")):
         r = names(outs)
         ok("G17", f"in a file: {what}", r[0] and says in r[1], r)
-    r = checked(PHONE.replace("	vps {", f"	names {{\n{direct}		dns = tls://{OWN[4]}\n	}}\n	vps {{").replace("daddr(@private)                     -> direct", "daddr(@private)                     -> names"))
+    r = checked(PHONE.replace("	vps {", f"	names {{\n{direct}		dns = tls://{OWN[4]}\n	}}\n	vps {{").replace("daddr(@lan)                         -> direct", "daddr(@lan)                         -> names"))
     ok("G17", "in a file: for the names of apps", r[0] and "is for a server_resolver alone" in r[1], r)
 
 
