@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      build-tools: ${{ steps.tools.outputs.version }}
     env:
       BPFTOOL_VERSION: v7.8.1
       BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
@@ -49,12 +51,14 @@ jobs:
           java-version: 27
 
       - name: Tools
+        id: tools
         run: |
           ndk=$(sed -n 's/.*ndkVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
           tools=$(sed -n 's/.*buildToolsVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
           api=$(sed -n 's/.*release(\([0-9]*\)) { minorApiLevel = \([0-9]*\) }.*/\1.\2/p' android/app/build.gradle.kts)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "ndk;$ndk" "build-tools;$tools" "platforms;android-$api" >/dev/null
+          echo "version=$tools" >> "$GITHUB_OUTPUT"
           rustup target add aarch64-linux-android
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"
@@ -147,6 +151,7 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          BUILD_TOOLS: ${{ needs.build.outputs.build-tools }}
         run: |
           if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
             echo "::error::KEYSTORE or KEYSTORE_PASSWORD is missing in the environment signing"
@@ -155,7 +160,7 @@ jobs:
           umask 077
           trap 'rm -f "$RUNNER_TEMP/key.p12"' EXIT
           base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/key.p12"
-          PATH=$ANDROID_HOME/build-tools/37.0.0:$PATH
+          PATH=$ANDROID_HOME/build-tools/$BUILD_TOOLS:$PATH
           unsigned=$(echo approuting-*-unsigned.apk)
           apk=${unsigned%-unsigned.apk}.apk
           # Android 17 uses v3
