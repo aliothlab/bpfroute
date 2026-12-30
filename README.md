@@ -19,7 +19,7 @@ bpfroute 是基于 eBPF 的 Linux 透明分流工具，按程序、设备、域�
 | 类型 | 说明 |
 | --- | --- |
 | 直连 | 使用系统路由，或指定网卡，如 WireGuard |
-| 代理 | 使用内置的 Shadowsocks 2022 客户端 |
+| 代理 | 使用内置的 Shadowsocks 2022 客户端，或通过 [TPROXY](doc/configuration.md#tproxy) 使用本机的其他代理程序 |
 | 拒绝 | 立即返回错误 |
 
 ### 其他功能
