@@ -10,7 +10,7 @@ bpfroute 的 Android 版，按应用、域名或 IP 为每条连接选择出站�
 | --- | --- |
 | 处理器 | arm64 |
 | 内核 | 6.6 或更新版本的通用内核（GKI） |
-| KernelSU | 3.3.2 或更新版本，在手机启动时加载，不支持 late-load 模式 |
+| KernelSU | 3.3.2 或更新版本，不支持越狱模式（late-load） |
 | “分流”App | Android 17 |
 
 ## 安装

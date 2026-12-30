@@ -143,7 +143,7 @@
 	<string name="mode_checking">Checking…</string>
 	<string name="mode_err_root">No root access. Allow it in KernelSU, then try again.</string>
 	<string name="mode_err_kernelsu">Requires KernelSU 3.3.2 or later</string>
-	<string name="mode_err_late_load">KernelSU must load at startup. Late-load mode isn’t supported.</string>
+	<string name="mode_err_late_load">KernelSU’s Jailbreak mode isn’t supported</string>
 	<string name="mode_err_restart">The module is installed. Restart your device to switch to BPF mode.</string>
 	<string name="mode_err_kernel">The kernel doesn’t support BPF mode</string>
 	<string name="mode_err_always_on">Turn off Always-on VPN in system settings first</string>

@@ -157,7 +157,7 @@ class ScreenTest {
 		for ((exit, code, says) in listOf(
 			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 KernelSU 中授权，然后重试。"),
 			Triple(127, "kernelsu", "需要 KernelSU 3.3.2 或更高版本"),
-			Triple(127, "late-load", "KernelSU 必须随系统启动加载，不支持延迟加载模式"),
+			Triple(127, "late-load", "不支持 KernelSU 的越狱模式"),
 			Triple(127, "corrupt", "模块安装失败"),
 			Triple(1, null, "模块安装失败"),
 			Triple(0, "kernel", "内核不支持 BPF 模式"),
