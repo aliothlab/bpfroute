@@ -104,7 +104,7 @@ AOSP 里，VPN 还没有连上时，应用请系统解析的域名会直接发�
 
 ## 构建
 
-先编译模块，得到 `../out/aarch64/module.zip`，见[模块的说明](../README.md)的“编译”。然后要 JDK 21、Android SDK 37.2、NDK 30.0.16248370，和有 `aarch64-linux-android` 的稳定版 Rust：
+先编译模块，得到 `../out/aarch64/module.zip`，见[模块的编译](../develop.md#编译)。然后要 JDK 21、Android SDK 37.2、NDK 30.0.16248370，和有 `aarch64-linux-android` 的稳定版 Rust：
 
 ```
 rustup target add aarch64-linux-android

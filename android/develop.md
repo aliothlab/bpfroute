@@ -90,6 +90,32 @@ git diff --stat $(git merge-base main android) android -- src
 
 前四行只是把代码移到别的文件，内容不变。它们对 Arch 版没有坏处，也没有必须要的好处，所以不放进 `main`。
 
+## 编译
+
+要 Android NDK r30、`bpftool`、`zip`。先编译一次依赖的库：
+
+```bash
+android/deps.sh NDK aarch64 SOURCES DEPS
+```
+
+```bash
+make -C android NDK=… DEPS=… module
+```
+
+`make -C android NDK=… DEPS=… check-style` 对这个目录里的 C 文件做和 `src/` 一样的检查：`checkpatch.pl --strict`、sparse、gcc 和 clang 的 `W=1`、`W=2` 告警、clang-tidy、函数长度和排版。需要的软件和根目录的 `make check-style` 相同，例外在 `android/test/style/exceptions` 里。
+
+得到 `android/out/aarch64/module.zip`，编译 App 时放进它的安装包。模块的版本由 `android/version.sh` 给出，例如 `v0.1.0-162-g7730ec7`：0.1.0 之后第 162 个提交，还在开发。它从手机版自己的标签 `android-v…` 数起，不管 Linux 版的 `v…`；还没有这种标签时，从 Linux 版最近的那个数起。KernelSU 用来比较新旧的 `versionCode` 是提交的总数。两个都要求仓库有标签和全部历史，浅克隆先执行 `git fetch --unshallow --tags`。
+
+App 要 JDK 21、Gradle 9.9.4、Android SDK 37.2 和 Rust，见 [app/README.md](app/README.md)，`ANDROID_HOME` 是 SDK 的目录：
+
+```bash
+gradle -p android/app testDebugUnitTest lintRelease assembleRelease
+```
+
+得到没有签名的 `android/app/build/outputs/apk/release/approuting-release-unsigned.apk`，用 `apksigner` 签名后才能安装。推送 `android` 分支时，GitHub Actions 也按上面的步骤做一遍并签好名，见 [develop.md](#自动构建)；正式版在 GitHub 的 Releases 页面，见 [发版](#发版)。
+
+[test-plan.md](test-plan.md) 是每一种情况和预期的结果，`test/run.py` 按它的编号在手机的内核上检查。
+
 ## 自动构建
 
 推送 `android` 分支时，[.github/workflows/android.yml](../.github/workflows/android.yml) 编译模块和 App，跑 App 的单元测试和 lint，签名，得到 `approuting-<版本>.apk`，在那一次运行的页面最下面下载，保留 90 天。模块的测试要手机的内核，不在里面，照旧用 `test/run.py`。
