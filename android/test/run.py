@@ -1462,6 +1462,24 @@ def server_vanishes():
     ok("F20", "established connections survive the interruptions, and no data is lost", all(h.s.recv(5) == b"echo " and h.alive() for h in held))
 
 
+@case("F23")
+def server_gone():
+    busy, idle, straight = Held(PROXIED, WEB[4]), Held(PROXIED, WEB[6]), Held(WECHAT, WEB[4])
+    reachable(False)
+    began = time.time()
+    busy.s.sendall(b"echo ")
+    busy.s.settimeout(150)
+    try:
+        got = busy.s.recv(5)
+    except OSError as e:
+        got = errno.errorcode.get(e.errno, "timeout")
+    took = time.time() - began
+    ok("F23", "a connection with unacknowledged data is closed after 100 s", got == "ECONNRESET" and 99 < took < 110, (got, took))
+    reachable(True)
+    ok("F23", "an idle connection stays open", idle.alive())
+    ok("F23", "direct connections are not affected", straight.alive())
+
+
 @case("F19")
 def server_refuses():
     server.kill()
