@@ -236,10 +236,12 @@
 	<string name="remote_dns_note">Resolves domains for proxied apps</string>
 	<string name="remote_dns_default">Default</string>
 	<string name="bypass_lan">Bypass LAN</string>
-	<string name="bypass_lan_summary">LAN traffic doesn’t use the proxy</string>
-	<string name="bypass_lan_blocked">LAN isn’t available while connections without VPN are blocked</string>
+	<string name="bypass_lan_on">Proxied apps can access LAN</string>
+	<string name="bypass_lan_off">Proxied apps can’t access LAN</string>
+	<string name="bypass_lan_blocked">LAN isn’t available because connections without VPN are blocked</string>
 	<string name="network_check">Connectivity check</string>
-	<string name="network_check_summary">Detects Wi‑Fi networks that require sign-in</string>
+	<string name="network_check_on">Detects Wi‑Fi networks that require sign-in</string>
+	<string name="network_check_off">Doesn’t detect Wi‑Fi networks that require sign-in</string>
 	<string name="language">Language</string>
 	<string name="system_default">System default</string>
 	<string name="add_tile">Add to Quick Settings</string>

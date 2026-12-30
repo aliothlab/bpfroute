@@ -129,9 +129,10 @@ private val Setting.title
 		Setting.NETWORK_CHECK -> R.string.network_check
 	}
 
+/** Describes the current state, not the effect of the switch. */
 private fun Setting.summary(on: Boolean, guard: Guard?) = when (this) {
-	Setting.LAN -> if (on && guard == Guard.BLOCKING) R.string.bypass_lan_blocked else R.string.bypass_lan_summary
-	Setting.NETWORK_CHECK -> R.string.network_check_summary
+	Setting.LAN -> if (guard == Guard.BLOCKING) R.string.bypass_lan_blocked else if (on) R.string.bypass_lan_on else R.string.bypass_lan_off
+	Setting.NETWORK_CHECK -> if (on) R.string.network_check_on else R.string.network_check_off
 }
 
 /** A library included in the app. [text] is null for the Apache license. */

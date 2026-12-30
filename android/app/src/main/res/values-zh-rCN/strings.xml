@@ -226,10 +226,12 @@
 	<string name="remote_dns_note">为走代理的应用解析域名</string>
 	<string name="remote_dns_default">默认</string>
 	<string name="bypass_lan">绕过局域网</string>
-	<string name="bypass_lan_summary">访问局域网时不走代理</string>
-	<string name="bypass_lan_blocked">系统屏蔽未使用 VPN 的连接时，无法访问局域网</string>
+	<string name="bypass_lan_on">走代理的应用可以访问局域网</string>
+	<string name="bypass_lan_off">走代理的应用无法访问局域网</string>
+	<string name="bypass_lan_blocked">系统已屏蔽未使用 VPN 的连接，无法访问局域网</string>
 	<string name="network_check">网络连通性检测</string>
-	<string name="network_check_summary">用于发现需要登录的 WLAN</string>
+	<string name="network_check_on">检测需要登录的 WLAN</string>
+	<string name="network_check_off">不检测需要登录的 WLAN</string>
 	<string name="language">语言</string>
 	<string name="system_default">跟随系统</string>
 	<string name="add_tile">添加到“快捷设置”</string>
