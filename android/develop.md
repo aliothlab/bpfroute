@@ -203,7 +203,7 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
 
 1. 确认[测试矩阵](test-plan.md)中的测试全部通过。
 2. 推送 `android`，等待自动构建成功，并在手机上试用生成的 APK。
-3. 将发布说明写入一个 Markdown 文件，第一行作为 Releases 页面的标题，空一行后为正文。
+3. 将发布说明写入一个 Markdown 文件。第一行为产品名和版本号，如 `App Routing 0.2.0`，用作 Releases 页面的标题，空一行后为正文。
 4. 在同一个提交上创建并推送标签。不指定 `--cleanup=whitespace` 时，Git 会删除以 `#` 开头的标题：
 
    ```bash
