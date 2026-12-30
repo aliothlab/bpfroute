@@ -54,7 +54,7 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-#define VERSION_OF_EVENTS 1
+#define VERSION_OF_EVENTS 2
 
 enum dir { DIR_OUT, DIR_IN, DIR_LAN };
 static const char *const dir_name[] = { "out", "in", "lan" };

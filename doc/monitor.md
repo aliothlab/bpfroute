@@ -12,7 +12,7 @@
 
 ## 接口
 
-`GET /events` 返回 `text/event-stream`，每个 `data:` 为一个 JSON 对象，字段 `t` 表示类型。当前版本为 1。
+`GET /events` 返回 `text/event-stream`，每个 `data:` 为一个 JSON 对象，字段 `t` 表示类型。当前版本为 2。
 
 - 连接后依次收到 `hello`、当前打开的连接、历史事件和新事件。重新连接时从头开始。
 - 每个 `begin` 对应一个 `id` 相同的 `end`。较早的 `begin` 可能已被丢弃，此时应忽略单独的 `end`。
@@ -23,7 +23,7 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `v` | 接口版本，当前为 `1` |
+| `v` | 接口版本，当前为 `2` |
 | `version` | bpfroute 的版本，即编译时 `git describe --tags --always --dirty` 的输出 |
 | `host` | 主机名 |
 | `outs` | 出站编号到 `{name, type}` 的映射，`type` 为 `direct`、`proxy` 或 `reject` |

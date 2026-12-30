@@ -419,7 +419,7 @@ def tests_monitor():
     hello = ev[0] if ev else {}
     ids = {o["name"]: int(i) for i, o in hello.get("outs", {}).items()}
     check("the stream starts with the interface version and the configured outbounds",
-          hello.get("t") == "hello" and hello.get("v") == 1 and
+          hello.get("t") == "hello" and hello.get("v") == 2 and
           {n: hello["outs"][str(i)]["type"] for n, i in ids.items()} ==
           {"direct": "direct", "main": "proxy", "hk": "proxy", "proton": "proxy", "reject": "reject"}, hello)
     said = re.findall(r"^bpfroute (\S+) running on Linux", sh("journalctl --sync; journalctl -u bpfroute -o cat --no-pager"), re.M)

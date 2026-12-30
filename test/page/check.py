@@ -18,7 +18,7 @@ browser = args[0] if args else next(filter(None, map(shutil.which, ("chromium", 
 page = (here.parent.parent / "src/monitor.html").read_text().replace("</body>", f"<script>\n{(here / 'driver.js').read_text()}</script></body>")
 OUTS = {"0": {"name": "direct", "type": "direct"}, "1": {"name": "main", "type": "proxy"}, "2": {"name": "hk", "type": "proxy"},
         "254": {"name": "reject", "type": "reject"}}
-HELLO = {"t": "hello", "v": 1, "version": "v0.1.0-136-gd9f11e9", "host": "here", "outs": OUTS}
+HELLO = {"t": "hello", "v": 2, "version": "v0.1.0-136-gd9f11e9", "host": "here", "outs": OUTS}
 NAMES = {"direct": "直连", "reject": "拒绝"}
 UNKNOWN = "未知进程"
 FRAMES = {"/wide": 1880, "/half": 960, "/small": 768}
@@ -402,7 +402,7 @@ def main():
     newer = [recorded[0] | {"more": 1}] + [x for e in recorded[1:] for x in ({"t": "later", "id": e.get("id"), "what": [1]}, {**e, "extra": {"a": None}})]
     check("unknown fields and event types of later versions are ignored", as_text(show(newer, *whole), {}) == as_text(plain_page, {}), "")
     t = Told(); t.begin("out", proc="x", pid=1)
-    got = show([{**HELLO, "v": 2, "outs": None}] + t.list[1:], "text")[0]
+    got = show([{**HELLO, "v": HELLO["v"] + 1, "outs": None}] + t.list[1:], "text")[0]
     check("other interface version: the page asks for a reload and shows no data", "程序已更新，请重新加载此页面" in got and "203.0.113.9" not in got, got)
 
     case("PAGE-09")
