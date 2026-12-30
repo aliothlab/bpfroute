@@ -417,14 +417,14 @@ class Store(
 		val flows = Flows()
 		val lines = backend.flows().produceIn(this)
 		try {
-			withContext(Dispatchers.Default) {
-				for (line in lines) {
+			for (line in lines) {
+				// Assigned by the main thread, as the list must not change while the page is measured.
+				connections = withContext(Dispatchers.Default) {
 					flows.add(line)
 					while (true) flows.add(lines.tryReceive().getOrNull() ?: break)
-					if (!flows.ready) continue
-					connections = flows.all()
-					delay(BATCH)
-				}
+					if (flows.ready) flows.all() else null
+				} ?: continue
+				delay(BATCH)
 			}
 		} finally {
 			lines.cancel()
