@@ -36,6 +36,12 @@
 
 #define STRANGERS_MAX 1024
 
+/* A connection is closed if the server does not acknowledge data for this long.
+ * This is the shortest time that RFC 9293 3.8.3 recommends. The default of the
+ * kernel is about 15 minutes, see tcp_retries2 in ip-sysctl.rst.
+ */
+#define GONE_MS 100000
+
 struct held {
 	uint8_t *p;
 	size_t at, n;
@@ -88,6 +94,7 @@ struct listener {
 
 static void conn_expired(struct timer *t);
 static void conn_quiet(struct timer *t);
+static void conn_unacked(struct timer *t);
 static void accept_again(struct timer *t);
 
 /* until the client has authenticated */
@@ -97,6 +104,8 @@ static struct timers next_try = { .ms = 2000, .fire = conn_expired };
 static struct timers last_try = { .ms = 30000, .fire = conn_expired };
 /* until a request is sent without payload */
 static struct timers silent = { .ms = 100, .fire = conn_quiet };
+/* until it is checked whether the server has acknowledged all data */
+static struct timers unacked = { .ms = GONE_MS, .fire = conn_unacked };
 /* until accept() is retried after running out of descriptors */
 static struct timers full = { .ms = 1000, .fire = accept_again };
 
@@ -302,6 +311,17 @@ static struct iovec seal_chunk(struct flow *f, uint8_t *p, size_t n)
 	return (struct iovec){ q, CHUNK_HEAD + n + TAG };
 }
 
+/* The timeout must not be set while the connection is idle, because it would also
+ * apply to keepalive probes, and a single lost probe would close the connection,
+ * see tcp_keepalive_timer().
+ */
+static void expect_acks(struct conn *c, bool yes)
+{
+	net_setsockopt(c->ss.fd, IPPROTO_TCP, TCP_USER_TIMEOUT,
+		       yes ? GONE_MS : 0);
+	wait_for(c, yes ? &unacked : NULL);
+}
+
 /* Encrypt a chunk, with the header if it is the first one. */
 static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
 {
@@ -311,7 +331,7 @@ static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
 
 	f->started = true;
 	if (cl) {
-		wait_for(c, NULL);
+		expect_acks(c, true);
 		len = request_make(&cl->key, &f->aead, &c->target,
 				   (struct iovec){ p, n }, head);
 		memcpy(c->request.salt, head, SALT);
@@ -324,6 +344,19 @@ static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
 	v[0] = (struct iovec){ head, RESPONSE_FIRST };
 	v[1] = (struct iovec){ p, n + TAG };
 	return 2;
+}
+
+static void conn_unacked(struct timer *t)
+{
+	struct conn *c = container_of(t, struct conn, timer);
+	struct tcp_info info = {};
+	socklen_t len = sizeof(info);
+
+	getsockopt(c->ss.fd, IPPROTO_TCP, TCP_INFO, &info, &len);
+	if (info.tcpi_unacked || info.tcpi_notsent_bytes)
+		wait_for(c, &unacked);
+	else
+		expect_acks(c, false);
 }
 
 static bool pump_seal(struct conn *c)
@@ -352,6 +385,8 @@ static bool pump_seal(struct conn *c)
 		}
 		return true;
 	}
+	if (c->client && !c->queue)
+		expect_acks(c, true);
 	for (i = 0; r; i++, r -= len) {
 		p = in[i].iov_base;
 		len = (size_t)r < in[i].iov_len ? (size_t)r : in[i].iov_len;
@@ -969,6 +1004,7 @@ void tcp_init(void)
 	timers_add(&next_try);
 	timers_add(&last_try);
 	timers_add(&silent);
+	timers_add(&unacked);
 	timers_add(&full);
 	timers_add(&salts);
 	history_init();

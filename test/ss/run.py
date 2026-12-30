@@ -1053,6 +1053,29 @@ def client_tcp():
 
 
 @section
+def client_server_gone():
+    busy, idle = tcp("lan", (T4, 7)), tcp("lan", (T4, 7))
+    for s in busy, idle:
+        s.sendall(b"x")
+        exactly(s, 1)
+    sh(f"ip -n isp route add blackhole {FAR}/32")
+    busy.sendall(b"1")
+    time.sleep(40)
+    sh(f"ip -n isp route del blackhole {FAR}/32")
+    busy.settimeout(60)
+    ok("TC-11", exactly(busy, 1) == b"1", "40 s without a response: no data is lost")
+    sh(f"ip -n isp route add blackhole {FAR}/32")
+    t = time.time()
+    busy.sendall(b"2")
+    end = how_it_ends(busy, 150)
+    took = time.time() - t
+    sh(f"ip -n isp route del blackhole {FAR}/32")
+    ok("TC-11", end == (b"", "reset") and 99 < took < 110, f"100 s without an acknowledgement: closed after {took:.0f}s, {end}")
+    idle.sendall(b"x")
+    ok("TC-11", exactly(idle, 1) == b"x", "an idle connection stays open")
+
+
+@section
 def client_udp():
     got, how = [], {}
 
