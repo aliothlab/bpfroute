@@ -106,7 +106,7 @@ fun SettingsPage(ui: Ui) {
 			SegmentedListItem({ ui.open(Page.Licenses) }, ListItemDefaults.segmentedShapes(0, 2), colors = rowColors()) { Text(stringResource(R.string.licenses)) }
 		}
 		item(key = "version") {
-			val app = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+			val app = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
 			// Only displayed if the version of the module differs because its update has failed.
 			val module = ui.store.status?.takeIf { it.stale }?.version
 			SegmentedListItem(
