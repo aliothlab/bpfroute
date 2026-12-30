@@ -1,13 +1,12 @@
-# 配置
+# Android 版配置参考
 
-`/data/adb/bpfroute/bpfroute.conf`，密钥和 `file(…)` 的列表放在同一个目录，都只让 root 读。密钥别人也能读写时，`check` 报错，不启动。
+本文只列出与 Linux 版不同的部分，其余语法见[配置参考](../doc/configuration.md)。通过 App 设置时无需编辑配置文件。
 
-从电脑上直接写进去，不要先放到 `/data/local/tmp`，那里不是只有 root 能读：
+配置文件为 `/data/adb/bpfroute/bpfroute.conf`。密钥文件和列表文件的相对路径都相对于 `/data/adb/bpfroute/`。
 
-```bash
-adb shell "su -c 'umask 077; mkdir -p /data/adb/bpfroute; cat > /data/adb/bpfroute/bpfroute.conf'" < bpfroute.conf
-sudo cat /etc/bpfroute/proxy.key | adb shell "su -c 'umask 077; cat > /data/adb/bpfroute/proxy.key'"
-```
+## 示例
+
+除电话、短信等[必须直连的系统流量](#必须直连的系统流量)外，所有流量走代理：
 
 ```
 global {
@@ -22,13 +21,12 @@ outbound {
 		dns  = original
 	}
 	proxy {
-		type            = shadowsocks
-		server          = ss.example.com
+		type            = shadowsocks      # 加密方法为 2022-blake3-aes-256-gcm
+		server          = ss.example.com   # 服务器的地址和端口
 		server_port     = 8443
 		server_resolver = direct
-		key             = proxy.key
-		# 只在手机里用，从 32768 到 60999 里自己随便选一个
-		port            = 34685
+		key             = proxy.key        # 密钥文件
+		port            = 34685            # 客户端在本机监听的端口，从 32768 到 60999 中任选
 		dns             = 1.1.1.1
 	}
 }
@@ -44,124 +42,57 @@ route {
 }
 ```
 
-`server`、`server_port` 和密钥换成你自己的，任何一个 Shadowsocks 2022（`2022-blake3-aes-256-gcm`）服务都行。有几个就写几个出站，名字自己取，`port` 各不相同，再在 `route` 里写各个应用使用哪个。`server` 可以是地址，也可以是名字：名字换了地址会自己跟过去，换网时立即重新查，平时最多 5 分钟，手机睡着的时间也算；服务器同时有 IPv6 和 IPv4 的地址时，用当时的网络去得了的，正在用的还去得了就不换。
+以下规则不能省略：
 
-`server` 是域名时，它必须直连解析：代理要先知道服务器在哪里才能通。默认问当时网络的 DNS，网络提供方看得到这个域名。也可以指定一个 DNS，只有解析服务器域名时问它：
-
-```
-	server-dns {
-		type = direct
-		dns  = 223.5.5.5
-	}
-```
-
-再把 `proxy` 里的 `server_resolver` 改成 `server-dns`。用的是普通的 DNS 查询（UDP 53，答案太长或没有回应时用 TCP），沿途仍然看得到这个域名。它没有回应时不会改问别的 DNS。`server` 是 IP 地址时不需要解析。
-
-不想让沿途看到，就用加密的 DNS，写一个：
-
-| 写法 | 含义 |
+| 规则 | 省略后的影响 |
 | --- | --- |
-| `dns = tls://223.5.5.5` | DNS over TLS，默认端口 853，`tls://主机:端口` 换一个 |
-| `dns = https://223.5.5.5/dns-query` | DNS over HTTPS，默认端口 443，路径必须写 |
+| `dport(53) -> hijack` | DNS 查询直接发往当前网络，`domain()` 不生效 |
+| `private-dns(automatic) && dport(853, 443) -> reject` | 系统自动使用加密 DNS，`domain()` 不生效。拒绝后，系统使用普通 DNS |
+| `system(essential) -> direct` | 电话、短信和 Wi‑Fi 登录页不可用 |
 
-主机写成域名时，`server-dns` 里再写 `server_resolver`，指定解析这个域名时问谁，只能是用普通 DNS 查询的出站：
+### 写入配置
 
-```
-	server-dns {
-		type = direct
-		dns  = https://dns.alidns.com/dns-query
-		server_resolver = server-dns-resolver
-	}
-	server-dns-resolver {
-		type = direct
-		dns  = 223.5.5.5
-	}
+从电脑直接写入，避免密钥保存在其他程序可以读取的目录中：
+
+```bash
+adb shell "su -c 'umask 077; mkdir -p /data/adb/bpfroute; cat > /data/adb/bpfroute/bpfroute.conf'" < bpfroute.conf
+adb shell "su -c 'umask 077; cat > /data/adb/bpfroute/proxy.key'" < proxy.key
 ```
 
-写成 `server_resolver = direct` 时问当时网络的 DNS。证书按系统信任的根证书和这个主机验证，不对就是失败，不退回不加密的查询。加密的 DNS 只用来解析服务器的域名，不能写在应用使用的出站上。
+密钥文件的内容是服务器的密码，其他用户不能读写。修改配置后，检查并应用：
 
-只有手机上有的：
-
-| 写法 | 含义 |
-| --- | --- |
-| `uplink = 接口[, 接口]` | 通往网络的接口，必须写。`wlan*` 是 Wi‑Fi，`rmnet_data*` 是蜂窝，`v4-*` 是只有 IPv6 的蜂窝网里给 IPv4 用的那个。别的接口（别的 VPN、热点）不管 |
-| `not-ready = reject` | 手机启动后第一次加载成功之前，以及配置有错时，应用和系统都不能联网，只有“不能走代理的”那几项照常，包括电话和短信；别人连进来的（adb）也照常 |
-| `dns = original` | 用手机当时那个网络自己的 DNS。只能写在 `direct` 类型的出站 |
-| `app(包名)` | 这个应用，每个用户的都算；`app(包名@0)` 只算主用户的，`app(包名@10)` 只算 10 号用户的。应用的广告沙盒算应用自己 |
-| `uid(号)` `uid(从-到)` | UID。系统自己的都在 10000 以下 |
-| `system(essential)` | 系统的流量里技术上不能走代理的，见下面 |
-| `private-dns(automatic)` | “私人 DNS”（Private DNS，有的系统叫“专用 DNS”）没有填主机名时，系统的 DNS（UID 1051）自己发出的加密查询 |
-
-手机上没有 `inbound` 段，也没有 `lan`、`monitor`、`skuid`、`skgid`、`proc`、`unit`、`smac`、`saddr`、`iifname`、`tproxy` 这些：它们说的是电脑或路由器上才有的东西。
-
-例子里有几行不要去掉：
-
-- `private-dns(automatic) && dport(853, 443) -> reject`：“私人 DNS”是“自动”时，系统会试着加密查询，这时看不出是哪个应用问的哪个域名。拒绝后系统继续用普通查询。
-- `system(essential) -> direct`：没有它，电话、短信和 Wi‑Fi 登录会出问题。
-- `dport(53) -> hijack`：没有它，查询直接发给当时的网络，`domain(…)` 全都不成立。
-
-## 局域网
-
-局域网默认不放行：去局域网的流量和去互联网的一样走代理，家里的设备就访问不到。去链路本地地址、多播和广播的，代理到不了，立即拒绝。要放行，在 `system(essential)` 那一行后面加一条，`set` 里加上这些地址：
-
-```
-	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }
+```bash
+adb shell "su -c 'bpfroute check && bpfroute reload'"
 ```
 
-```
-	daddr(@lan) -> direct
-```
+## 与 Linux 版的差异
 
-投屏、打印、智能家居的 App 靠多播找设备，需要这一条，或者把那个应用设为直连。直连的应用不受影响。
+Android 版增加了以下配置：
 
-## 不能走代理的
-
-标准和 GrapheneOS 的“始终开启的 VPN”加“屏蔽未使用 VPN 的连接”相同：能走代理的都走，对时和 Wi‑Fi 通话也是。程序不为任何应用预设出站：没有写到的都按 `final`，系统自己的也一样。只有下面这些例外，合在 `system(essential)` 里，它们不走代理是技术上做不到：
-
-| 什么 | 怎样认出来 | 走代理会怎样 |
+| 配置 | 位置 | 说明 |
 | --- | --- | --- |
-| 运营商专用网络里的流量：VoLTE 和 VoNR 通话、短信 | 系统为它单独选择了一个不是默认的网络，而且这个网络只许系统使用。UID 不限 | 那些服务器只在运营商自己的网络里，代理服务器到不了 |
-| 彩信 | UID 1001（电话）单独选择了一个不是默认的网络 | 同上 |
-| 检查网络能不能用，Wi‑Fi 的登录页 | UID 1073，和两个登录页应用（带谷歌服务的是 `com.google.android.captiveportallogin`，别的是 `com.android.captiveportallogin`） | 需要登录的 Wi‑Fi 在登录前连不上代理服务器：查不出要登录，也打不开登录页。代理不通时，系统会以为整个网络都不能用而换掉它 |
-| 只有 IPv6 的蜂窝网里，IPv4 的转换 | UID 1029 | 它发出的是已经判断过的包，再判断一次就会绕回来 |
+| `uplink = 接口[, 接口]` | `global` | 需要分流的外网接口，必填。`wlan*` 为 Wi‑Fi，`rmnet_data*` 为移动数据，`v4-*` 为纯 IPv6 移动网络中的 IPv4 接口。其他接口（如其他 VPN）不分流 |
+| `dns = original` | `direct` 出站 | 使用当前网络的 DNS |
+| `dns = tls://…`、`dns = https://…` | `direct` 出站 | 加密 DNS，见[服务器域名](#服务器域名) |
+| `app 名称 { … }` | `set` | 应用集合，在规则中用 `app(@名称)` 引用 |
+| `app(包名)` | `route` | 应用。默认匹配所有用户，`app(包名@0)` 只匹配主用户 |
+| `uid(号, 起始-结束)` | `route` | UID。小于 10000 的属于系统 |
+| `system(essential)` | `route` | [必须直连的系统流量](#必须直连的系统流量) |
+| `private-dns(automatic)` | `route` | “私人 DNS”未设置主机名时，系统发出的加密 DNS 查询 |
+| `lan-only` | `route` 的动作 | [只允许访问局域网](#禁止联网) |
 
-代理客户端去服务器的连接、解析服务器的域名，不经过规则。用 `app(…) -> reject` 拒绝某个组件时，这条规则在前面，拒绝的算数。
+`not-ready = reject` 在启动时配置有误的情况下同样生效：应用和系统不能发起连接，[必须直连的系统流量](#必须直连的系统流量)和 adb 不受影响。
 
-检查网络的那一项可以关掉：`bpfroute app options set` 的 `network-check off`，就是 Android 自己的设置 `captive_portal_mode 0`，手机下次连接网络时起生效。关掉以后系统不再判断网络是否需要登录、能不能上网。
+以下配置只用于 Linux 版：
 
-这几件事和以前的版本不同：
+- `inbound` 段
+- `global` 中的 `lan`、`mark`、`rule` 和 `monitor`
+- `tproxy` 出站，以及指定网卡的出站
+- `skuid()`、`skgid()`、`proc()`、`unit()`、`unix()`、`iifname()`、`inbound()`、`smac()` 和 `saddr()`
 
-- 对时走代理。手机的时间和服务器相差 30 秒以上时，服务器拒绝所有连接，对时也就不通。这时请手动设置时间，或者等手机从运营商得到时间。
-- Wi‑Fi 通话走代理，这比 GrapheneOS 还严：那里它绕过 VPN。部分运营商会根据 IP 归属地限制它，走代理和直连的结果可能不同。无法使用时，给 Wi‑Fi 通话的组件（多数手机是 `com.google.android.iwlan`，高通平台的是 `vendor.qti.iwlan`）换一个出站，它加密隧道里的语音跟着同一条路走。
-- ping 不是 TCP 也不是 UDP，代理带不了，走代理的应用 ping 时立即收到拒绝。
-- 走代理的应用在手机上监听时，局域网里别的设备连不上它。系统自己的（adb）和直连的应用照常。
+## 按应用分流
 
-和 GrapheneOS 仍有差别的两处：Wi‑Fi 芯片自己发的保活包（发往 UDP 4500 端口，1 个字节）不经过内核，这里看不到；别的设备发来的 UDP 会送到正在监听的应用，应用的回答仍按规则走。
-
-## DNS
-
-每条查询只有一个去处，本程序不内置备用 DNS。没有回答就是失败，不改问别人。
-
-| 查询 | 问谁 | 没有回答时 |
-| --- | --- | --- |
-| 服务器的域名，没有指定 DNS | 当时网络下发的 DNS，从手机的地址直连。由系统来问：按下发的次序，每个等 5 秒，共 2 轮；经常不回答的暂时跳过 | 代理不通，状态是“服务器域名解析失败”。2 秒后再试，之后间隔加倍，最长 30 秒；换网络时立即重新问 |
-| 服务器的域名，指定了 DNS | 只问指定的，从手机的地址直连。UDP 问 2 次，每次等 1 秒，再用 TCP 问同一个地址，等 1.5 秒。写了几个时依次问 | 同上，不改问网络的 DNS |
-| 走代理的应用 | 都经代理问 `proxy` 出站的 `dns`，默认 1.1.1.1。应用自己指定的 DNS（UDP、TCP 53 端口）也换成它。写了几个时，一个 5 秒没有回答，下一条查询换下一个 | 这条查询没有回答，由应用或系统再问 |
-| 直连的应用 | 原样发给系统或应用本来要问的那个 DNS，从那个应用用的网络出去。用哪个、何时换下一个由系统决定 | 由系统决定 |
-| 被拒绝和仅局域网的应用 | 谁都不问，立即回答“拒绝” | |
-
-- 网络没有下发 DNS 时，系统不发查询，直接报错。Android 没有内置的备用 DNS。
-- Wi‑Fi 的 DNS 由路由器下发，蜂窝的由运营商下发，同时连着时各用各的。
-- 服务器的域名查到以后每 5 分钟再查一次，没查到之前继续用原来的地址。
-- 答案记在本程序里，到期为止；系统不再另外记。`bpfroute flush`、改了 `dns` 都会清空。
-- 应用自带的 DoH、DoT 不是 53 端口的查询，和它的其他连接一样按出站走。
-- “私人 DNS”是“自动”时，系统试的加密查询被拒绝，用的是上面的普通查询。
-- “私人 DNS”填了主机名时，系统只用加密查询，问你填的那个 DNS，由 UID 1051 统一发出，看不出是哪个应用的。这些查询按规则走，默认走代理。这时 `domain(…)` 对所有应用都不成立，禁止联网的应用仍能解析域名。需要按域名分流，就选“自动”或“关闭”。改了设置立即生效，日志里会说。
-- v0.1.0-197 和更早的版本里这一条写的是 `uid(1051) && dport(853, 443) -> reject`，填了主机名时所有应用都解析不了域名。App 管的配置更新时自动改写；手写的配置请自己改。
-
-## 按应用
-
-少数应用直连，其余走代理，在 `final` 之前写：
+少数应用直连，其余走代理：
 
 ```
 	app(com.tencent.mm, com.eg.android.AlipayGphone) -> direct
@@ -175,42 +106,66 @@ route {
 	final                                           -> direct
 ```
 
-不让某个应用联网，或者只让它用局域网，写在 `route` 的最前面：
+查询包名和 UID：
+
+```bash
+adb shell pm list packages -U
+```
+
+应用按 UID 识别：
+
+- 多个应用共用一个 UID 时，规则对它们全部生效，`bpfroute check` 会列出这些应用。
+- 应用的广告 SDK 沙盒视为应用本身。
+- 由系统代为建立的连接属于对应的系统应用：下载管理器为 `com.android.providers.downloads`，Google 推送为 `com.google.android.gms`。
+
+### 应用集合
+
+应用较多时，将包名写入文件，每行一个，`#` 之后为注释：
+
+```
+set {
+	app proxied {
+		file(proxied.list)
+	}
+}
+```
+
+在 `route` 中使用 `app(@proxied)`。文件不存在时视为空集合。集合可以在运行时更新，见[更新应用集合](operation.md)。
+
+### 禁止联网
+
+以下规则必须位于 `route` 的最前面：
 
 ```
 	app(com.example.one) -> reject
 	app(com.example.two) -> lan-only
 ```
 
-- 排在最前面、只写了 `app()` 或 `uid()` 的 `reject` 什么都拦：互联网、局域网、多播、DNS 查询、别人连进来的。写在别的规则后面时，不拦链路本地地址和多播。
-- `lan-only` 只放行私有地址和局域网内的发现。它的 DNS 查询都拒绝，所以局域网的设备只能用 IP 地址或 `.local` 名称。家里的设备用公网 IPv6 地址时算互联网。它只能写在最前面。
-- 系统应用替它联网时，连接上有标记的也拦；没有标记的认不出来，比如推送、在浏览器里打开链接。
-- UID 小于 10000 的也可以写，但 1000 是整个系统，拒绝它会使对时停止。
+| 动作 | 效果 |
+| --- | --- |
+| `reject` | 拒绝所有流量，包括局域网、组播、DNS 查询和外部连入的连接 |
+| `lan-only` | 只允许访问私有 IP 地址和局域网组播。DNS 查询被拒绝，因此只能使用 IP 地址或 `.local` 名称 |
 
-也可以把名单放在一个文件里，每行一个包名，`#` 后面是说明。`set` 里写：
+位于其他规则之后的 `reject` 不限制链路本地地址和组播。
 
-```
-	app proxied { file(proxied.list) }
-```
+系统应用代替该应用联网时，只有带有该应用的流量统计标记（`TrafficStats.setThreadStatsUid()`）的连接会被拒绝。推送等没有标记的连接不受影响。
 
-`route` 里用 `app(@proxied)`。文件和配置放在同一个目录，还没有这个文件时就是空的名单。名单可以随时换，不用 `reload`，见下面的“换名单”。
+UID 小于 10000 的系统组件也可以设置。UID 1000 为 Android 系统，拒绝后无法自动同步时间。
 
-包名用 `adb shell pm list packages -U` 查，后面的数字是 UID。认的是 UID，所以：
+## 按国家分流
 
-- 几个包共用一个 UID时分不开，规则对它们都成立，`check` 会说出是哪几个。应用重装后 UID 变了，自动跟上。
-- 应用交给系统去做的事，算系统应用自己的：系统下载管理器是 `com.android.providers.downloads`，谷歌推送是 `com.google.android.gms`。例子里它们走代理，即使发起下载的应用是直连的。
-- 双开和工作资料里的是另一个用户，不写 `@` 就都算。
-
-## 按国家
-
-让去国内的流量直连，需要两个列表，和配置放在同一个目录。`set` 里加：
+中国大陆的域名和 IP 直连。在 `set` 中添加：
 
 ```
-	ipset cn  { file(cn.ip) }
-	domain cn { file(cn.domain) }
+	ipset cn {
+		file(cn.ip)
+	}
+	domain cn {
+		file(cn.domain)
+	}
 ```
 
-`route` 里，`final` 之前加：
+在 `route` 的 `final` 之前添加：
 
 ```
 	domain(@cn) || daddr(@cn) {
@@ -219,6 +174,117 @@ route {
 	}
 ```
 
-`proto(stun)` 是 WebRTC，去国内的拒绝，去国外的照后面的规则走，见主 README 的“WebRTC”。
+`proto(stun)` 匹配 WebRTC，见 [WebRTC](../doc/configuration.md#webrtc)。
 
-“私人 DNS”里填了主机名时 `domain(…)` 对所有应用都不成立，见上面的“DNS”。
+## 局域网
+
+默认情况下，走代理的应用无法访问局域网：到私有地址的流量走代理，到链路本地地址和组播地址的流量被拒绝。直连的应用不受影响。
+
+允许走代理的应用访问局域网，包括投屏、打印和智能家居的设备发现时，在 `set` 中添加：
+
+```
+	ipset lan {
+		10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16
+		224.0.0.0/4 255.255.255.255
+		fc00::/7 fe80::/10 ff00::/8
+	}
+```
+
+在 `system(essential)` 规则之后添加：
+
+```
+	daddr(@lan) -> direct
+```
+
+## 必须直连的系统流量
+
+系统应用与其他应用使用相同的规则，默认走代理。`system(essential)` 只包括无法通过代理工作的流量：
+
+| 流量 | 识别方式 | 不能走代理的原因 |
+| --- | --- | --- |
+| VoLTE、VoNR 通话和短信 | 选择了仅供系统使用的网络 | 运营商的服务器只能从其专用网络访问 |
+| 彩信 | UID 1001 选择了非默认网络 | 同上 |
+| 网络连接检查和 Wi‑Fi 登录页 | UID 1073，以及 `com.google.android.captiveportallogin` 和 `com.android.captiveportallogin` | 登录 Wi‑Fi 之前无法连接代理服务器。检查失败时，系统会切换到其他网络 |
+| 464XLAT | UID 1029 | 转换前的 IPv4 流量已经匹配过规则 |
+
+代理客户端到服务器的连接和对服务器域名的解析也始终直连，不匹配规则。
+
+需要注意的情况：
+
+| 功能 | 说明 |
+| --- | --- |
+| 时间同步 | 走代理。手机与服务器的时间相差超过 30 秒时，代理无法连接，时间也无法自动同步，需要手动设置 |
+| Wi‑Fi 通话 | 走代理。部分运营商会限制 IP 归属地，无法使用时，可将对应的组件设为直连，通常为 `com.google.android.iwlan` 或 `vendor.qti.iwlan` |
+| ping | 代理只支持 TCP 和 UDP。走代理的应用执行 ping 时立即返回错误 |
+| 外部连入 | 局域网设备无法连接走代理的应用监听的端口，adb 和直连的应用不受影响 |
+
+## DNS
+
+查询由应用所用出站的 DNS 服务器解析，没有内置的备用服务器：
+
+| 查询 | DNS 服务器 | 无响应时 |
+| --- | --- | --- |
+| 走代理的应用 | 代理出站的 `dns`，经代理发送。应用自行指定的服务器同样被替换 | 5 秒后，后续查询改用列表中的下一个 |
+| 直连的应用 | 系统或应用指定的服务器，从该应用使用的网络发送 | 由系统决定 |
+| 禁止联网或仅局域网的应用 | 返回 REFUSED | — |
+| 服务器域名 | 见[服务器域名](#服务器域名) | 见[服务器域名](#服务器域名) |
+
+应用内置的 DoH 和 DoT 不作为 DNS 查询处理，与该应用的其他连接使用相同的规则。
+
+### 私人 DNS
+
+“私人 DNS”（Private DNS，部分系统称为“专用 DNS”）是 Android 的系统设置：
+
+| 设置 | 结果 |
+| --- | --- |
+| 关闭、自动 | 使用普通 DNS，按应用和域名分流 |
+| 指定主机名 | 系统只向该主机发送加密查询，默认走代理。`domain()` 不生效，被拒绝的应用仍可解析域名 |
+
+修改设置后立即生效。
+
+## 服务器域名
+
+`server` 为域名时，由 `server_resolver` 指定的直连出站解析。使用 `direct` 时由当前网络的 DNS 解析，网络运营者可以看到该域名。
+
+可以为它单独指定 DNS 服务器，并将 `proxy` 的 `server_resolver` 改为 `server-dns`：
+
+```
+	server-dns {
+		type = direct
+		dns  = 223.5.5.5
+	}
+```
+
+支持以下格式：
+
+| 格式 | 协议 |
+| --- | --- |
+| `223.5.5.5` | 普通 DNS。使用 UDP，响应被截断或无响应时改用 TCP |
+| `tls://主机[:端口]` | DNS over TLS，默认端口 853 |
+| `https://主机[:端口]/路径` | DNS over HTTPS，默认端口 443 |
+
+加密 DNS 使用系统信任的根证书验证主机，验证失败时不会改用普通 DNS。加密 DNS 只能用于解析服务器域名，每个出站只能设置一个。
+
+加密 DNS 的主机为域名时，还需要设置解析该域名的出站：
+
+```
+	server-dns {
+		type            = direct
+		dns             = https://dns.alidns.com/dns-query
+		server_resolver = server-dns-resolver
+	}
+	server-dns-resolver {
+		type = direct
+		dns  = 223.5.5.5
+	}
+```
+
+解析的时机：
+
+| 情况 | 处理 |
+| --- | --- |
+| 切换网络 | 立即重新解析 |
+| 网络未变化 | 每 5 分钟解析一次 |
+| 解析失败 | 继续使用原地址。2 秒后重试，间隔逐次加倍，最长 30 秒。不改用其他 DNS 服务器 |
+
+服务器同时有 IPv4 和 IPv6 地址时，使用当前网络可以访问的地址。
