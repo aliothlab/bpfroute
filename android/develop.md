@@ -106,6 +106,14 @@ gradle -p android/app testDebugUnitTest lintRelease assembleRelease
 
 生成 `android/app/build/outputs/apk/release/approuting-release-unsigned.apk`，用 `apksigner` 签名后才能安装。
 
+### 逐个检查提交
+
+推送前逐个编译提交，并运行不需要手机的测试，遇到第一个失败的提交时停止。引擎的测试需要 root 权限：
+
+```bash
+NDK=… DEPS=… android/test/commits.sh origin/android..android
+```
+
 ### 版本号
 
 版本号由 [`version.sh`](version.sh) 根据 Git 标签生成，例如 `v0.1.0-162-g7730ec7` 表示 0.1.0 之后的第 162 个提交。优先使用 `android-v…` 标签，不存在时使用 `main` 的 `v…` 标签。模块和 App 的 `versionCode` 为提交总数。
