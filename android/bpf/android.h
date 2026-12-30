@@ -107,11 +107,13 @@ struct choice {
 /* system(essential) matches; already counted in struct trouble */
 #define CHOICE_IS_ESSENTIAL 1
 #define CHOICE_IS_COUNTED 2
-/* Only for flows: a proxied QUIC connection, and whether the app has sent again
- * after AGAIN_AFTER without having received a response.
+/* Only for flows: a proxied QUIC connection, whether the app has sent again after
+ * AGAIN_AFTER without having received a response, and whether the server had
+ * responded to other connections by then.
  */
 #define CHOICE_IS_QUIC 4
 #define CHOICE_IS_AGAIN 8
+#define CHOICE_IS_ALONE 16
 
 /* In seconds. With RFC 9002, the first packet is sent again after one second,
  * then after two more. An app that has given up earlier did not need the

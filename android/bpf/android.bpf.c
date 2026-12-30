@@ -968,7 +968,7 @@ static __always_inline void ask_again(struct flow_choice *f, __u32 now)
 	h = bpf_map_lookup_elem(&health, &zero);
 	if (h && (h->answered_quic / TICKS > f->began ||
 		  h->answered / TICKS > f->began))
-		f->is |= CHOICE_IS_COUNTED;
+		f->is |= CHOICE_IS_ALONE;
 }
 
 static __noinline int udp(struct __sk_buff *skb, struct pkt *p, int kind,

@@ -86,7 +86,7 @@ static void add_quic(void *ctx, const void *key, const void *value)
 	const struct flow_choice *f = value;
 	const struct flow_key *k = key;
 	const __u32 at = f->began * TICKS;
-	bool counts = f->is & CHOICE_IS_COUNTED;
+	bool counts = f->is & CHOICE_IS_ALONE;
 	struct apps *apps = ctx;
 	struct trouble *t;
 	struct app *a;
