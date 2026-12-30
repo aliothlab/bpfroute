@@ -348,6 +348,7 @@ impl Journal {
 	pub fn forget_server(&self) {
 		let mut i = self.lock();
 		(i.health, i.silent, i.answered, i.tried) = (None, 0, false, None);
+		i.heard.clear();
 		drop(i);
 		self.told();
 	}
