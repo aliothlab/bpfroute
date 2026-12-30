@@ -73,12 +73,14 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Cause
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Module
 import io.github.aliothlab.approuting.core.Mode
+import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
@@ -1254,7 +1256,7 @@ class ScreenTest {
 			Reason(Cause.CERTIFICATE_EXPIRED, false) to "无法解析服务器域名\nhttps://\u2060dns.example/dns-query 的证书已过期。请检查设备时间。",
 			Reason(Cause.UNRESOLVED, false) to "无法解析服务器域名",
 		)) {
-			app.tunnel.reason = reason
+			app.tunnel.failure = BackendException(Problem.UNRESOLVED, reason)
 			// a different server than the rejected one
 			list().performScrollToIndex(0)
 			fields[1].performTextReplacement("${8000 + reason.cause.ordinal}")
@@ -1262,7 +1264,7 @@ class ScreenTest {
 			text(says).assertIsDisplayed()
 		}
 		screen.shoot("server-doh-failed")
-		app.tunnel.reason = null
+		app.tunnel.failure = null
 		save("仍然保存")
 		assertEquals(Resolver("https://dns.example/dns-query", "192.0.2.54"), app.tunnel.server!!.dns)
 		app.tunnel.status.value = Status(null, Run.ON, server = Health.UNRESOLVED, reason = Reason(Cause.SILENT, true))
@@ -1531,9 +1533,9 @@ class ScreenTest {
 
 	@Test
 	fun `a server in the local network requires a permission`() {
-		app.tunnel.reason = Reason.LOCAL
+		app.tunnel.failure = BackendException(Problem.LOCAL)
 		vpn()
-		app.tunnel.status.value = app.tunnel.status.value.copy(server = Health.UNREACHABLE, reason = Reason.LOCAL)
+		app.tunnel.status.value = app.tunnel.status.value.copy(server = Health.LOCAL)
 		text("服务器在局域网内，需要“附近的设备”权限才能连接").assertIsDisplayed()
 		screen.shoot("server-local")
 		tap("授权")
@@ -1549,7 +1551,7 @@ class ScreenTest {
 		screen.onNode(hasSetTextAction() and hasText("服务器地址")).performTextReplacement("192.168.1.3")
 		app.tunnel.asked.clear()
 		tap("保存")
-		app.tunnel.reason = null
+		app.tunnel.failure = null
 		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, true)
 		assertEquals(listOf("test", "test"), app.tunnel.asked)
 		assertEquals("192.168.1.3", app.tunnel.server!!.host)

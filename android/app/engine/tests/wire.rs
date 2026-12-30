@@ -875,7 +875,7 @@ fn an_unreachable_server(t: &Test) {
 	// a server in the local network, to which access may be denied by the system
 	t.engine.set_server(Server::new(LAN, CLOSED, KEY, Via::default()));
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &"local".into()));
+	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"local".into(), &Value::Null));
 	let s = Server::new("no-such-name.invalid", SERVER, KEY, Via::default());
 	t.engine.set_server(s);
 	assert!(tcp(PROXIED, at(V4, ECHO)).is_err());

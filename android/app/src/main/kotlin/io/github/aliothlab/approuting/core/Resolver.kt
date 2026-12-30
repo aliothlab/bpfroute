@@ -31,20 +31,17 @@ enum class Cause(@param:StringRes val text: Int?) {
 	MALFORMED(R.string.dns_err_malformed),
 	NO_NAME(R.string.dns_err_no_name),
 	NO_ADDRESS(R.string.dns_err_no_address),
-	/** Not a DNS error: the server is in the local network, and this app does not have the permission to access it. */
-	LOCAL(null),
 	/** No reason was provided. */
 	UNRESOLVED(null)
 }
 
-/** Why a name could not be resolved, or [LOCAL]. With [bootstrap], the name is that of the resolver. */
+/** Why a name could not be resolved. With [bootstrap], the name is that of the resolver. */
 data class Reason(val cause: Cause, val bootstrap: Boolean) {
 	/** The resolver that was used. Null is the DNS of the network. */
 	fun asked(dns: Resolver?) = if (bootstrap) dns?.bootstrap else dns?.address
 
 	companion object {
 		private const val BOOTSTRAP = "bootstrap."
-		val LOCAL = Reason(Cause.LOCAL, false)
 
 		/** The values are defined in interface.md. */
 		fun of(word: String?) = word?.let { Reason(word<Cause>(it.removePrefix(BOOTSTRAP).replace('-', '_')) ?: Cause.UNRESOLVED, it.startsWith(BOOTSTRAP)) }

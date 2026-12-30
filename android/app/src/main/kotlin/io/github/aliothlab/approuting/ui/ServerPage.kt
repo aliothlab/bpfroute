@@ -72,7 +72,6 @@ import io.github.aliothlab.approuting.core.Failure
 import io.github.aliothlab.approuting.core.Import
 import io.github.aliothlab.approuting.core.Kind
 import io.github.aliothlab.approuting.core.Problem
-import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Step
@@ -163,7 +162,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			val offline = store.running && store.status?.net == false
 			if (!offline && refused != server) {
 				var result = store.test(server)
-				if ((result.exceptionOrNull() as? BackendException)?.reason == Reason.LOCAL && ui.local()) result = store.test(server)
+				if ((result.exceptionOrNull() as? BackendException)?.problem == Problem.LOCAL && ui.local()) result = store.test(server)
 				result.exceptionOrNull()?.let {
 					error = (it as BackendException).failure(server.dns)
 					refused = server
@@ -245,7 +244,8 @@ private fun Store.wrong(server: Server) = when {
 
 private fun BackendException.failure(dns: Resolver?) = when (problem) {
 	Problem.UNRESOLVED -> Failure.of(reason, dns)
-	Problem.UNREACHABLE -> Failure(if (reason == Reason.LOCAL) R.string.server_err_local else R.string.server_err_connect)
+	Problem.UNREACHABLE -> Failure(R.string.server_err_connect)
+	Problem.LOCAL -> Failure(R.string.server_err_local)
 	Problem.SILENT -> Failure(R.string.server_err_reply)
 	else -> Failure(problem.text ?: R.string.server_err_connect)
 }

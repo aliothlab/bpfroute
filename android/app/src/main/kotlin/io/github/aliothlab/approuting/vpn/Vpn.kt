@@ -156,13 +156,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	private fun refresh() {
 		val state = JSONObject(engine.state())
-		now.update { it.copy(server = word<Health>(state.text("server")), reason = reason(state), troubles = troubles(state.getJSONArray("troubles"))) }
+		val server = word<Health>(state.text("server")).let { if (it == Health.LOCAL && local) Health.UNREACHABLE else it }
+		now.update { it.copy(server = server, reason = Reason.of(state.text("reason")), troubles = troubles(state.getJSONArray("troubles"))) }
 	}
 
-	/** The local network is only a reason as long as this app does not have the permission. */
-	private fun reason(o: JSONObject) = Reason.of(o.text("reason")).takeIf {
-		it != Reason.LOCAL || context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-	}
+	/** Whether this app may access the local network. With the permission, [Health.LOCAL] of the engine is a normal connection failure. */
+	private val local get() = context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
 	// Events of the service.
 
@@ -267,10 +266,10 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	/** Also checks the system settings, as there is no event for changes while the VPN is off, or of permissions. */
 	override suspend fun state(): Status {
-		if (now.value.reason == Reason.LOCAL) {
+		if (now.value.server == Health.LOCAL) {
 			refresh()
 			// the server may be reachable now
-			if (now.value.reason != Reason.LOCAL) engine.moved()
+			if (now.value.server != Health.LOCAL) engine.moved()
 		}
 		if (now.value.guard != guard && !apply()) end(Run.REVOKED)
 		return now.value
@@ -313,7 +312,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun test(server: Server): Int {
 		val line = parse(runInterruptible(Dispatchers.IO) { engine.test(server.host, server.port.toInt(), server.key, server.dns?.address, server.dns?.bootstrap) })
-		return line?.int("ms") ?: throw failure(line).let { if (it.reason == Reason.LOCAL) BackendException(it.problem, reason(line!!)) else it }
+		return line?.int("ms") ?: throw failure(line).let { if (it.problem == Problem.LOCAL && local) BackendException(Problem.UNREACHABLE) else it }
 	}
 
 	override suspend fun start() {

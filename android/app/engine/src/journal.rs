@@ -50,8 +50,8 @@ pub enum Health {
 	Ok,
 	Unresolved(Reason),
 	Unreachable,
-	/// The server is in the local network and cannot be reached. The user may have to grant the
-	/// permission to this app.
+	/// Same, but the server is in the local network. The user may have to grant the permission to
+	/// this app.
 	Local,
 	Silent,
 }
@@ -61,16 +61,16 @@ impl Health {
 		match self {
 			Health::Ok => "ok",
 			Health::Unresolved(_) => "unresolved",
-			Health::Unreachable | Health::Local => "unreachable",
+			Health::Unreachable => "unreachable",
+			Health::Local => "local",
 			Health::Silent => "silent",
 		}
 	}
 
-	/// Reason why the server could not be resolved, or `local`.
+	/// Reason why the server could not be resolved.
 	pub fn reason(self) -> Option<String> {
 		match self {
 			Health::Unresolved(reason) => Some(reason.to_string()),
-			Health::Local => Some("local".into()),
 			_ => None,
 		}
 	}

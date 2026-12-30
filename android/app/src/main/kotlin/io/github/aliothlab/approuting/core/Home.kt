@@ -50,7 +50,7 @@ fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, route
 private fun Status.running(dns: Resolver?, privateDns: Boolean) = when {
 	!net -> Home(Look.OFFLINE, R.string.err_network_title, R.string.err_network_body)
 	server == Health.UNRESOLVED -> Failure.of(reason, dns).let { Home(Look.ERROR, it.title, R.string.err_server_body, Remedy.SERVER, it) }
-	server == Health.UNREACHABLE && reason == Reason.LOCAL -> Home(Look.ERROR, R.string.err_server_title, R.string.server_err_local, Remedy.LOCAL)
+	server == Health.LOCAL -> Home(Look.ERROR, R.string.err_server_title, R.string.server_err_local, Remedy.LOCAL)
 	server == Health.UNREACHABLE -> Home(Look.ERROR, R.string.err_server_title, R.string.err_server_body, Remedy.SERVER)
 	server == Health.SILENT -> Home(Look.ERROR, R.string.err_reply_title, R.string.err_reply_body, Remedy.SERVER)
 	kept == Kept.DISABLED -> Home(Look.ON, R.string.status_on, R.string.on_disabled_body, Remedy.RESTORE)

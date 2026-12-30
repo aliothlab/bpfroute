@@ -16,7 +16,12 @@ import org.json.JSONException
 import org.json.JSONObject
 
 enum class Run { OFF, STARTING, ON, HOLD, BAD, DOWN, REVOKED }
-enum class Health { OK, UNRESOLVED, UNREACHABLE, SILENT }
+enum class Health {
+	OK, UNRESOLVED, UNREACHABLE,
+	/** Unreachable, and the server is in the local network, for which this app does not have the permission. */
+	LOCAL,
+	SILENT
+}
 
 /** What happens to the module after a reboot. */
 enum class Kept {
@@ -39,7 +44,7 @@ data class Status(
 	val net: Boolean = true,
 	/** Null until the server has been used. */
 	val server: Health? = null,
-	/** Reason for [Health.UNRESOLVED], or [Reason.LOCAL] for [Health.UNREACHABLE]. */
+	/** Reason for [Health.UNRESOLVED]. */
 	val reason: Reason? = null,
 	/** False if the data of the app was cleared, including the server key. */
 	val key: Boolean = true,
@@ -75,7 +80,9 @@ enum class Problem {
 	INSTALL,
 	/** The other mode is available after a reboot. */
 	RESTART,
-	KERNEL, CONFIG, CUSTOM, DOWN, STOPPED, UNRESOLVED, UNREACHABLE, SILENT,
+	KERNEL, CONFIG, CUSTOM, DOWN, STOPPED,
+	/** Same as in [Health]. */
+	UNRESOLVED, UNREACHABLE, LOCAL, SILENT,
 	/** The user has denied the VPN permission. */
 	CONSENT,
 	/** This app is configured as always-on VPN. */

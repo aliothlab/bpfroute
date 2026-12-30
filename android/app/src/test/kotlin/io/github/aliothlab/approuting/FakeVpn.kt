@@ -9,7 +9,6 @@ import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
-import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
@@ -34,7 +33,7 @@ class FakeVpn : Backend {
 	var remoteDns = REMOTE_DNS
 	var bypass = false
 	/** Why the server cannot be resolved or reached. */
-	var reason: Reason? = null
+	var failure: BackendException? = null
 	var question: Intent? = null
 	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
 
@@ -69,7 +68,7 @@ class FakeVpn : Backend {
 
 	override suspend fun test(server: Server): Int {
 		asked += listOfNotNull("test", server.dns?.address, server.dns?.bootstrap).joinToString(" ")
-		reason?.let { throw BackendException(if (it == Reason.LOCAL) Problem.UNREACHABLE else Problem.UNRESOLVED, it) }
+		failure?.let { throw it }
 		return 42
 	}
 
