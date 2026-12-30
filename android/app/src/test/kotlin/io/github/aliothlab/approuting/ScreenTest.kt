@@ -944,6 +944,24 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `the server page does not wait for the key`() {
+		vpn()
+		app.tunnel.decrypted = CompletableDeferred()
+		tap("服务器")
+		text("203.0.113.7").assertIsDisplayed()
+		text("8443").assertIsDisplayed()
+		text("网络默认 DNS").assertDoesNotExist()
+		text("正在测试…").assertIsDisplayed()
+		gone("保存")
+		screen.shoot("server-opening")
+		val password = text("密码").getUnclippedBoundsInRoot()
+		app.tunnel.decrypted.complete(Unit)
+		text("延迟 42 ms").assertIsDisplayed()
+		gone("保存")
+		assertEquals(password, text("密码").getUnclippedBoundsInRoot())
+	}
+
+	@Test
 	fun `the server page generates no traffic while routing is off`() {
 		ready("off")
 		tap("服务器")

@@ -18,6 +18,7 @@ import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.vpn.Plan
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,9 @@ class FakeVpn : Backend {
 	/** Why the server cannot be resolved or reached. */
 	var failure: BackendException? = null
 	var question: Intent? = null
+
+	/** Completes when the key can be read. */
+	var decrypted = CompletableDeferred(Unit)
 	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
 
 	override suspend fun state() = status.value
@@ -55,7 +59,10 @@ class FakeVpn : Backend {
 
 	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns) }
 
-	override suspend fun key() = server?.key.orEmpty()
+	override suspend fun key(): String {
+		decrypted.await()
+		return server?.key.orEmpty()
+	}
 
 	override suspend fun setServer(server: Server) {
 		this.server = server

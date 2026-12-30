@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextFieldLabelPosition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,20 +119,23 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val scope = rememberCoroutineScope()
 	val focus = LocalFocusManager.current
 	val adding = rememberSaveable { store.step == Step.SERVER }
-	val host = rememberTextFieldState()
-	val port = rememberTextFieldState()
+	val now = store.configured
+	val host = rememberTextFieldState(now?.host.orEmpty())
+	val port = rememberTextFieldState(now?.port?.toString().orEmpty())
 	val key = remember { TextFieldState() }
-	val dns = rememberTextFieldState()
+	val dns = rememberTextFieldState(now?.dns?.address.orEmpty())
 	/** Whether the resolver for the server address is specified by the user. */
-	var custom by rememberSaveable { mutableStateOf(false) }
-	val bootstrap = rememberTextFieldState()
+	var custom by rememberSaveable { mutableStateOf(now?.dns != null) }
+	val bootstrap = rememberTextFieldState(now?.dns?.bootstrap.orEmpty())
 	/** Whether the resolver for the host name of that resolver is specified by the user. */
-	var customBootstrap by rememberSaveable { mutableStateOf(false) }
+	var customBootstrap by rememberSaveable { mutableStateOf(now?.dns?.bootstrap != null) }
 	val named = custom && store.kind("${dns.text}".trim()) == Kind.NAME
 	val typed = Server("${host.text}", "${port.text}", "${key.text}").let {
 		if (custom && it.domain) it.copy(dns = Resolver("${dns.text}", if (named && customBootstrap) "${bootstrap.text}" else null)) else it
 	}
+	/** Null until the key has been read, which can take some time. */
 	var saved by remember { mutableStateOf<Server?>(null) }
+	val changed = saved != null && typed != saved
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
 	var error by remember { mutableStateOf<Failure?>(null) }
@@ -140,7 +144,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	/** If the proxy is not running, no latency is displayed and no traffic is generated. */
 	val testable = !adding && store.running
 	var ping by remember { mutableIntStateOf(0) }
-	var latency by remember { mutableStateOf<Test>(Test.Idle) }
+	var latency by remember { mutableStateOf(if (testable) Test.Running else Test.Idle) }
 
 	fun fill(server: Server) {
 		host.setTextAndPlaceCursorAtEnd(server.host)
@@ -184,20 +188,20 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	}
 	LaunchedEffect(Unit) {
 		if (saved != null) return@LaunchedEffect
-		val now = store.server()
-		saved = now
-		if (host.text.isEmpty()) fill(now) else key.setTextAndPlaceCursorAtEnd(now.key)
-		if (paste && now.key.isEmpty()) import()
+		val server = store.server()
+		key.setTextAndPlaceCursorAtEnd(server.key)
+		saved = server
+		if (paste && server.key.isEmpty()) import()
 	}
 	LaunchedEffect(ping, saved, testable) {
-		val now = saved?.takeIf { testable && it.complete } ?: return@LaunchedEffect
+		val server = saved?.takeIf { testable && it.complete } ?: return@LaunchedEffect
 		latency = Test.Running
-		latency = store.test(now).fold(Test::Done) { Test.Failed((it as BackendException).failure(now.dns)) }
+		latency = store.test(server).fold(Test::Done) { Test.Failed((it as BackendException).failure(server.dns)) }
 	}
 	LaunchedEffect(typed) { if (typed != refused) error = null }
 
 	ListPage(stringResource(if (adding) R.string.setup_server_title else R.string.server_title), ui::back, action = { TopAction(stringResource(R.string.server_import), import) }) {
-		if (testable && typed == saved) item(key = "latency") { Latency(latency) { ping++ } }
+		if (testable && !changed) item(key = "latency") { Latency(latency) { ping++ } }
 		item(key = "host") {
 			Field(host, R.string.server_address, 0, 3, KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
 		}
@@ -217,6 +221,8 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 						)
 					}
 				},
+				// The label must not move when the key appears.
+				labelPosition = TextFieldLabelPosition.Inside(isAlwaysMinimized = saved == null && !adding),
 				textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
 				shape = ListItemDefaults.segmentedShapes(2, 3).shape, colors = fieldColors(), contentPadding = FIELD_PADDING,
 			)
@@ -226,7 +232,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 			if (named) resolver(R.string.dns_domain, null, customBootstrap, bootstrap) { customBootstrap = it }
 		}
 		error?.let { item(key = "error") { Note(it.text(), MaterialTheme.colorScheme.error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
-		if (adding || typed != saved) item(key = "save") { Save(typed.complete && !saving, saving, refused == typed) { save(typed) } }
+		if (adding || changed) item(key = "save") { Save(typed.complete && !saving, saving, refused == typed) { save(typed) } }
 	}
 }
 
