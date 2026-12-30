@@ -23,9 +23,11 @@
 #include "control.h"
 #include "doubt.h"
 #include "hosts.h"
+#include "known.h"
 #include "load.h"
 #include "managed.h"
 #include "names.h"
+#include "no_network.h"
 #include "pin.h"
 #include "rules.h"
 #include "service.h"
@@ -92,8 +94,6 @@ static const char *run_state(enum wanted wanted, const struct facts *facts)
 		return facts->good ? "starting" : "bad";
 	return service_down() ? "down" : "off";
 }
-
-enum known { UNKNOWN, NO, YES };
 
 /* Whether an uplink is up and has an address that is not link-local. */
 static enum known has_network(void)
@@ -177,7 +177,7 @@ static const char *key_state(const struct facts *facts)
 struct state {
 	const char *run, *server, *key;
 	enum module_state module;
-	enum known net;
+	enum known net, no_network;
 	long long since;
 	char reason[REASON_MAX];
 };
@@ -208,9 +208,9 @@ static const struct facts *facts_now(void)
 
 static void tell(const struct state *now)
 {
-	static const char *const known[] = { [UNKNOWN] = "null",
-					     [NO] = "false",
-					     [YES] = "true" };
+	static const char *const known[] = {
+		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
+	};
 
 	static const char *const modules[] = {
 		[MODULE_OK] = "ok",
@@ -228,6 +228,7 @@ static void tell(const struct state *now)
 	app_string(*now->reason ? now->reason : NULL);
 	fputs(",\"key\":", stdout);
 	app_string(now->key);
+	printf(",\"no-network\":%s", known[now->no_network]);
 	if (now->since)
 		printf(",\"since\":%lld}\n", now->since);
 	else
@@ -250,11 +251,12 @@ void show_state(bool follow)
 		if (same(now.server, "unresolved"))
 			read_reason(now.reason);
 		now.net = on ? has_network() : UNKNOWN;
+		now.no_network = no_network_supported();
 		now.since = on ? prog_since() : 0;
 		if (!same(was.run, now.run) || was.module != now.module ||
 		    !same(was.key, now.key) || !same(was.server, now.server) ||
 		    strcmp(was.reason, now.reason) || was.net != now.net ||
-		    was.since != now.since)
+		    was.no_network != now.no_network || was.since != now.since)
 			tell(&now);
 		was = now;
 		troubles_show(on);

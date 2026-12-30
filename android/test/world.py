@@ -697,6 +697,7 @@ def tag(s, uid):
 
 PROPERTIES = "/dev/socket/property_service"
 UNLOCKED = "sys.user.0.ce_available"
+START_COUNT = "sys.system_server.start_count"
 
 
 class Properties:
@@ -1075,8 +1076,9 @@ def begin():
     rules()
     write("/etc/resolv.conf", f"nameserver {PUBLIC}\n", 0o644)
     global phone
-    phone = Properties(UNLOCKED)
+    phone = Properties(UNLOCKED, START_COUNT)
     phone.set(UNLOCKED, "true")
+    phone.set(START_COUNT, "1")
     daemon(network)
     daemon(netd)
     tags()

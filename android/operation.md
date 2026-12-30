@@ -108,6 +108,7 @@ KernelSU 模块列表中的说明显示当前状态：
 | `warning` | `names: failed to resolve server …` | 服务器域名解析失败，包含原因，稍后自动重试 |
 | `warning` | `apps: app(…): not installed` | 配置中的应用未安装，安装后生效 |
 | `warning` | `apps: app(…): has the same UID as …, the rule applies to them as well` | 规则对共用同一 UID 的应用同时生效 |
+| `warning` | `no-network: app_process …: the apps are rejected, but still see a network` | 系统不支持或暂时无法使应用检测到无网络，应用仍被拒绝联网 |
 | `warning` | `server: no response, the key or the time does not match` | 服务器没有响应，密钥或手机时间不正确 |
 | `info` | `server: responds, but some destinations do not` | 服务器正常，部分目的地没有响应 |
 

@@ -6,6 +6,8 @@ API ?= 37
 NDK ?= $(error NDK must be set to the directory of the Android NDK)
 DEPS ?= $(error DEPS must be set to the libraries built by deps.sh for $(ARCH))
 BPFTOOL ?= bpftool
+# directory of the Android SDK, which usually contains the NDK
+SDK ?= $(abspath $(NDK)/../..)
 
 TOOLS = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin
 CC = $(TOOLS)/$(ARCH)-linux-android$(API)-clang
@@ -77,6 +79,15 @@ $(OUT)/resolve: $(wildcard resolver/Cargo.* resolver/src/*.rs resolver/src/*/*.r
 	$(MAKE) -C resolver ARCH=$(ARCH) API=$(API) NDK=$(NDK)
 	cp $(RUST) $@
 
+# executed by app_process. d8 does not support API 37 yet.
+D8 = $(lastword $(sort $(wildcard $(SDK)/build-tools/*/d8)))
+ANDROID_JAR = $(lastword $(sort $(wildcard $(SDK)/platforms/android-$(API)*/android.jar)))
+$(OUT)/no-network.dex: NoNetwork.java
+	@mkdir -p $(OUT)/classes
+	javac -Xlint:all,-options --release 21 -cp $(ANDROID_JAR) -d $(OUT)/classes $<
+	$(D8) --release --min-api 36 --lib $(ANDROID_JAR) --output $(OUT)/classes $(OUT)/classes/*.class
+	mv $(OUT)/classes/classes.dex $@
+
 $(OUT)/bpfroute.skel.h: $(OUT)/android.o $(OUT)/data.o
 	$(BPFTOOL) gen object $(OUT)/bpf.o $^
 	$(BPFTOOL) gen skeleton $(OUT)/bpf.o name bpfroute_bpf > $@
@@ -106,12 +117,13 @@ check-style:
 	test/style.py $(KERNEL)
 
 # module package included in the app, which installs it with KernelSU
-module: all
+module: all $(OUT)/no-network.dex
 	rm -rf $(OUT)/module
 	mkdir -p $(OUT)/module/bin
 	$(STRIP) -s -o $(OUT)/module/bin/bpfroute $(OUT)/bpfroute
 	$(STRIP) -s -o $(OUT)/module/bin/shadowsocks $(OUT)/shadowsocks
 	$(STRIP) -s -o $(OUT)/module/bin/resolve $(OUT)/resolve
+	cp $(OUT)/no-network.dex $(OUT)/module/bin/
 	sed 's/@VERSION@/$(VERSION)/; s/@CODE@/$(shell git rev-list --count HEAD)/' \
 		module/module.prop.in > $(OUT)/module/module.prop
 	cp -r module/*.sh module/initrc $(OUT)/module/

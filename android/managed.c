@@ -20,8 +20,8 @@
 #include "lib/log.h"
 #include "lib/strscpy.h"
 
-const char *const list_words[LISTS] = { "block", "lan-only", "direct",
-					"proxy" };
+const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
+					"direct", "proxy" };
 
 /* In automatic mode, the system tries encrypted DNS first, see configuration.md.
  * With a host name in Private DNS, its queries are routed like other system
@@ -517,7 +517,7 @@ char *managed_new(const struct conf *was, const struct server *server,
 		put_others(f, was);
 		fputs(" }\n", f);
 	}
-	for (i = 0; i < LISTS; i++)
+	for (i = LIST_BLOCK; i < LISTS; i++)
 		fprintf(f, "\tapp %s { file(%s.list) }\n", list_words[i],
 			list_words[i]);
 	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\n", f);
@@ -836,7 +836,8 @@ void managed_import(const struct conf *was, managed_app_fn *each, void *ctx)
 	size_t i;
 	int list;
 
-	for (list = 0; !was && list < LISTS; list++)
+	managed_apps_in(LIST_NO_NETWORK, each, ctx);
+	for (list = LIST_BLOCK; !was && list < LISTS; list++)
 		managed_apps_in(list, each, ctx);
 	if (!was)
 		return;

@@ -46,7 +46,10 @@ jobs:
       - name: Tools
         run: |
           ndk=$(sed -n 's/.*ndkVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" >/dev/null
+          tools=$(sed -n 's/.*buildToolsVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          api=$(sed -n 's/.*release(\([0-9]*\)) { minorApiLevel = \([0-9]*\) }.*/\1.\2/p' android/app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$ndk" "build-tools;$tools" "platforms;android-$api" >/dev/null
           rustup target add aarch64-linux-android
           mkdir -p "$RUNNER_TEMP/bin"
           cd "$RUNNER_TEMP"

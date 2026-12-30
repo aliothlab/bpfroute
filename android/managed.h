@@ -12,8 +12,10 @@
 
 struct conf;
 
-/* app sets, in the order of their rules */
-enum { LIST_BLOCK, LIST_LAN, LIST_DIRECT, LIST_PROXY, LISTS };
+/* App sets, in the order of their rules. The first one has no rule, because its
+ * apps are also in LIST_BLOCK, see no_network.c.
+ */
+enum { LIST_NO_NETWORK, LIST_BLOCK, LIST_LAN, LIST_DIRECT, LIST_PROXY, LISTS };
 extern const char *const list_words[LISTS];
 /* outbounds used by final and by the lists */
 #define OUT_DIRECT "direct"
@@ -103,8 +105,9 @@ char *managed_new(const struct conf *was, const struct server *server,
 char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy);
 /* Like managed_apps_in() for all apps in the rules of a configuration that can
- * be converted. Apps added by default in older versions are omitted. If was is
- * NULL, the existing list files are read.
+ * be converted. An app may be in several lists, of which the first one applies.
+ * Apps added by default in older versions are omitted. If was is NULL, the
+ * existing list files are read.
  */
 void managed_import(const struct conf *was, managed_app_fn *each, void *ctx);
 

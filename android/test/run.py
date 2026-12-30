@@ -3046,6 +3046,146 @@ sleep 20 &
     write(PACKAGES, LIST, 0o640)
 
 
+MARKED = "/run/marked"
+
+
+def app_process(result="succeeds"):
+    """Emulates NoNetwork.java. Records the checks, the requests and, on success,
+    that they were applied."""
+    action = {"succeeds": "", "missing": "", "slow": "sleep 3", "times out": "kill -ALRM $$", "fails": "exit 1"}[result]
+    write("/system/bin/app_process", f"""#!/bin/busybox sh
+[ "$1 $2" = "/ NoNetwork" ] && [ -r "$CLASSPATH" ] || exit 2
+shift 2
+[ $# -gt 0 ] || {{ echo checked >> {MARKED}; exit {int(result == "missing")}; }}
+echo "requested $*" >> {MARKED}
+{action}
+echo "applied $*" >> {MARKED}
+""", 0o755)
+
+
+def marks(what="applied"):
+    try:
+        with open(MARKED) as f:
+            return [l.split()[1:] for l in f if l.split()[0] == what]
+    except FileNotFoundError:
+        return []
+
+
+def marked_uids():
+    """Counts repeated requests, like ConnectivityService.handleSetRequireVpnForUids()."""
+    uids = []
+    for change in (c for l in marks() for c in l):
+        uid = int(change[1:])
+        if change[0] == "+":
+            uids.append(uid)
+        elif uid in uids:
+            uids.remove(uid)
+    return sorted(uids)
+
+
+def restart_system_server(count, text=LIST):
+    """All marks are lost, and the list of packages is written again."""
+    world.phone.set(START_COUNT, f"{count}")
+    if os.path.exists(MARKED):
+        os.unlink(MARKED)
+    write(PACKAGES + ".new", text, 0o640)
+    os.rename(PACKAGES + ".new", PACKAGES)
+
+
+@case("G19", "G20")
+def apps_without_network():
+    ok("G19", "the service", managed())
+    app_process()
+    restart_system_server(0)
+    old = parts()
+    are = lambda *uids: lambda: marked_uids() == sorted(uids)
+    ok("G19", "the interface is checked without changes", wait_for("the result", lambda: state()["no-network"] is True, 5) and len(marks("checked")) == 1 and not marks("requested"), (state(), marks("checked"), marks("requested")))
+    routes("block com.tencent.mm@0")
+    time.sleep(1)
+    ok("G19", "rejected apps are not marked", not marks("requested"), marks("requested"))
+    held = Held(PROXIED, WEB[4])
+    r = routes("no-network com.example.app@0", "no-network com.example.refused@10", "block com.tencent.mm@0")
+    ok("G19", "rejected when the command returns", r == (0, []) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED" and not held.alive() and app(1010126, tcp, WEB[4]) == "error ECONNREFUSED", r)
+    ok("G19", "both apps are marked, with one request", wait_for("both", are(PROXIED, 1010126), 5) and len(marks()) == 1, marks())
+    ok("G19", "listed with their outbound", [(a["app"], a["route"]) for a in asked("routes")[1][0]["apps"]] == [("com.example.app@0", "no-network"), ("com.example.refused@10", "no-network"), ("com.tencent.mm@0", "block")], asked("routes"))
+    ok("G19", "no additional rule in the configuration", "no-network" not in open(HOME + "/bpfroute.conf").read() and "com.example.app@0\n" in open(HOME + "/block.list").read())
+    ok("G19", "no process was restarted", parts() == old, (old, parts()))
+    routes("no-network com.example.app@0", "proxy com.example.refused@10")
+    ok("G19", "a changed app: only its mark is removed", wait_for("one", are(PROXIED), 5) and marks()[-1] == ["-1010126"], marks())
+    ok("G19", "and it uses the proxy", by_proxy(4, app(1010126, tcp, WEB[4])))
+
+    n = len(marks())
+    routes("no-network com.example.app@0", default="direct")
+    restarted = wait_for("the daemon", lambda: parts()[1] != old[1] and state()["run"] == "on")
+    time.sleep(1)
+    ok("G19", "a new daemon neither checks nor marks them again", restarted and len(marks("requested")) == n and len(marks("checked")) == 1, (marks("checked"), marks("requested")))
+    restart_system_server(0, LIST.replace("com.example.app 10123", "com.example.app 10199"))
+    ok("G19", "installed again with a different UID", wait_for("it", lambda: marks() == [["-10123", "+10199"]], 5), marks())
+    restart_system_server(2)
+    ok("G19", "after a restart of system_server, each app is marked once", wait_for("it", are(PROXIED), 5) and marks() == [["+10123"]], marks())
+    restart_system_server("")
+    time.sleep(1)
+    ok("G19", "no request before system_server has started", not marks("requested") and not marks("checked") and state()["no-network"] is None, (marks("requested"), state()))
+    restart_system_server(3)
+    ok("G19", "but afterwards", wait_for("it", are(PROXIED), 5), marks())
+
+    app_process("slow")
+    routes("no-network com.example.app@0", "no-network com.example.second@0", default="direct")
+    wait_for("the request", lambda: len(marks("requested")) == 2, 5)
+    old = parts()
+    killed(old[1])
+    app_process()
+    ok("G19", "the daemon is killed during a request: each app is marked once", wait_for("both", are(PROXIED, SECOND), 15) and wait_for("on", lambda: state()["run"] == "on"), (marks("requested"), marks()))
+    app_process("slow")
+    routes("no-network com.example.app@0", default="direct")
+    wait_for("the request", lambda: marks("requested")[-1] == ["-10125"], 5)
+    routes("no-network com.example.app@0", "no-network com.example.refused@0", default="direct")
+    ok("G19", "changed during a request: another request follows", wait_for("it", are(PROXIED, 10126), 10), marks())
+
+    app_process("times out")
+    routes("no-network com.example.app@0", "no-network com.example.refused@0", "no-network com.example.second@0", default="direct")
+    ok("G19", "a timeout is logged", wait_for("the message", lambda: "the apps are rejected, but still see a network" in log(), 5) and state()["no-network"] is True, log()[-800:])
+    ok("G19", "the app is rejected nevertheless", app(SECOND, tcp, WEB[4]) == "error ECONNREFUSED")
+    app_process()
+    routes("no-network com.example.app@0", "no-network com.example.second@0", default="direct")
+    ok("G19", "the next change corrects the marks", wait_for("it", are(PROXIED, SECOND), 5), marks())
+    write(PACKAGES + ".x", "")
+    os.rename(PACKAGES, PACKAGES + ".x")
+    routes("no-network com.example.second@0", "no-network com.example.app@0", default="direct")
+    time.sleep(1)
+    ok("G19", "nothing changes if packages.list cannot be read", are(PROXIED, SECOND)(), marks())
+    os.rename(PACKAGES + ".x", PACKAGES)
+
+    asked("stop")
+    ok("G19", "no marks remain when stop returns", are()() and direct(4, app(PROXIED, tcp, WEB[4])), marks())
+    asked("start")
+    ok("G19", "marked again after start", wait_for("both", are(PROXIED, SECOND), 15), marks())
+
+    app_process("fails")
+    routes("no-network com.example.app@0", default="direct")
+    ok("G20", "an error is reported, and the marks are removed once", wait_for("the result", lambda: state()["no-network"] is False, 5) and wait_for("it", lambda: sorted(marks("requested")[-1]) == ["-10123", "-10125"], 5), (state(), marks("requested")))
+    app_process()
+    routes("no-network com.example.app@0", "no-network com.example.second@0", default="direct")
+    ok("G20", "afterwards, marks are only removed", wait_for("it", are(), 5) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED", marks())
+    app_process("missing")
+    restart_system_server(4)
+    ok("G20", "without the interface, no app is marked", wait_for("the check", lambda: marks("checked"), 5) and wait_for("the result", lambda: state()["no-network"] is False, 5) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED", state())
+    routes("no-network com.example.app@0", default="direct")
+    time.sleep(1)
+    ok("G20", "and it is not checked again", len(marks("checked")) == 1 and not marks("requested"), (marks("checked"), marks("requested")))
+    app_process()
+    restart_system_server(5)
+    ok("G20", "until system_server restarts", wait_for("it", are(PROXIED), 5) and state()["no-network"] is True, (state(), marks()))
+
+    subprocess.run(["busybox", "sh", MODULE + "/uninstall.sh"], capture_output=True)
+    ok("G19", "no marks remain when the module is removed", are()() and not os.path.exists(HOME + "/no-network.list"), marks())
+    os.unlink("/system/bin/app_process")
+    os.unlink(MARKED)
+    world.phone.set(START_COUNT, "1")
+    clean(CONF)
+    start()
+
+
 @case("G9")
 def words():
     r = subprocess.run((BPFROUTE, "app", "nothing"), capture_output=True, text=True)

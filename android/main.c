@@ -30,6 +30,7 @@
 #include "local.h"
 #include "map.h"
 #include "names.h"
+#include "no_network.h"
 #include "note.h"
 #include "remove.h"
 #include "service.h"
@@ -174,6 +175,7 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	if (guard && kill(guard, SIGKILL) && errno != ESRCH)
 		die("guard: %s", strerror(errno));
 	prog_attach(network_changed);
+	no_network_start();
 	connections_start();
 	dns_share_port();
 	loop_tick();

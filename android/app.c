@@ -311,7 +311,9 @@ static void write_lists(const struct entries *all)
 	for (list = 0; list < LISTS; list++) {
 		f = open_memstream(&text, &len);
 		for (i = 0; f && i < all->n; i++)
-			if (all->e[i].list == list)
+			if (all->e[i].list == list ||
+			    (list == LIST_BLOCK &&
+			     all->e[i].list == LIST_NO_NETWORK))
 				fprintf(f, "%s\n", all->e[i].name);
 		if (!f || fclose(f))
 			die("out of memory");

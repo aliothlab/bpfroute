@@ -13,6 +13,7 @@
 #include "apps.h"
 #include "connections.h"
 #include "map.h"
+#include "no_network.h"
 #include "publish.h"
 #include "remove.h"
 #include "settings.h"
@@ -270,6 +271,7 @@ bool apps_changed(void)
 	if (!read_lists())
 		return false;
 	read_packages();
+	no_network_update();
 	pr_info("lists reloaded, %zu apps", nlisted);
 	return true;
 }
@@ -282,6 +284,7 @@ void apps_again(void)
 static void on_packages(void)
 {
 	read_packages();
+	no_network_update();
 	remove_look();
 }
 

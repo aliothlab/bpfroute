@@ -75,7 +75,7 @@ git diff --stat $(git merge-base main android) android -- src
 
 ### 模块
 
-需要 Android NDK r30、`bpftool` 和 `zip`。首次编译时先编译依赖的库：
+需要 Android NDK r30、`bpftool`、`zip`、JDK 21，以及 Android SDK 的 `platforms;android-37.2` 和 `build-tools;37.0.0`。NDK 不在 SDK 的目录中时，通过 `SDK=…` 指定 SDK。首次编译时先编译依赖的库：
 
 ```bash
 android/deps.sh NDK aarch64 SOURCES DEPS
@@ -231,6 +231,8 @@ Android 发布新的大版本时，逐项对照源代码：
 | 已卸载的应用不在 `packages.list` 中，也不在 `cmd package list packages -u` 的输出中 | `remove.c` | `Settings.java`；`PackageManagerShellCommand.java` 的 `runListPackages()` |
 | 手机解锁后，`sys.user.0.ce_available` 变为 `true` | `unlocked.c` | `StorageManagerService.java` |
 | `cmd locale get-app-locales` 返回应用单独设置的语言 | `language.c` | `LocaleManagerShellCommand.java` |
+| 应用只能使用 VPN，而没有可用的 VPN 时，系统报告无网络。`setRequireVpnForUids()` 仅供系统和 Connectivity 模块使用，不在 SDK 中。使用前先检测，不可用时应用仅被拒绝。对同一 UID 重复计数，`system_server` 重启后失效 | `NoNetwork.java`、`no_network.c` | `ConnectivityManager.java`；`ConnectivityService.java` 的 `handleSetRequireVpnForUids()` |
+| `system_server` 每次启动时增加 `sys.system_server.start_count`，然后重新写入 `packages.list` | `no_network.c` | `SystemServer.java`；`PackageManagerService.java` |
 | 系统应用“始终开启的 VPN”和屏蔽的更改后，才写入 `always_on_vpn_app` 和 `always_on_vpn_lockdown` | `app` 的 `Vpn.kt` | `Vpn.java` 的 `setAlwaysOnPackage()` |
 | 系统语言改变时更新 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |
 | 模块的安装、更新和移除 | `module/`、`service.c` 的 `service_module()`、`test/run.py` 的 `ksud_install()` | KernelSU 的 `installer.sh`、`module.rs`、`hot_install.rs` |

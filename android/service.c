@@ -31,6 +31,7 @@
 #include "child.h"
 #include "endings.h"
 #include "load.h"
+#include "no_network.h"
 #include "note.h"
 #include "parse.h"
 #include "replace.h"
@@ -225,6 +226,7 @@ static void on_signal(struct watch *w, uint32_t events)
 		if (foreground) {
 			end(&daemon_.child);
 			prog_unload();
+			no_network_reset();
 		}
 		exit(0);
 	}
@@ -383,6 +385,7 @@ bool service_stop(void)
 	/* or incomplete state of a process that has just started */
 	if (!access(PIN_DIR, F_OK))
 		prog_unload();
+	no_network_reset();
 	if (ran)
 		note("stopped, all apps connect directly");
 	shown_set(SHOWN_OFF);
