@@ -222,7 +222,7 @@ install: bpfroute shadowsocks
 	install -Dm755 bpfroute $(DESTDIR)$(PREFIX)/bin/bpfroute
 	install -Dm755 shadowsocks $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks
 	install -Dm644 -t $(DESTDIR)$(PREFIX)/lib/systemd/system \
-		systemd/bpfroute.service
+		systemd/bpfroute.service systemd/bpfroute-disconnect.service
 	install -Dm644 systemd/bpfroute.sysusers \
 		$(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf
 	install -Dm644 systemd/bpfroute.tmpfiles \
@@ -243,6 +243,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/bpfroute \
 	      $(DESTDIR)$(PREFIX)/lib/bpfroute/shadowsocks \
 	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute.service \
+	      $(DESTDIR)$(PREFIX)/lib/systemd/system/bpfroute-disconnect.service \
 	      $(DESTDIR)$(PREFIX)/lib/sysusers.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/lib/tmpfiles.d/bpfroute.conf \
 	      $(DESTDIR)$(PREFIX)/share/bash-completion/completions/bpfroute \

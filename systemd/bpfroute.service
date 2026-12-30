@@ -2,7 +2,7 @@
 Description=bpfroute Traffic Routing Daemon
 DefaultDependencies=no
 After=local-fs.target systemd-sysusers.service
-Wants=network-pre.target
+Wants=network-pre.target bpfroute-disconnect.service
 Before=network-pre.target
 StartLimitIntervalSec=0
 

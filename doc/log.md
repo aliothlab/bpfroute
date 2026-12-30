@@ -285,5 +285,6 @@ Shadowsocks 2022 的每个请求使用不同的随机盐（SIP022 3.1.3），相
 | --- | --- | --- |
 | `info` | `received SIGTERM, shutting down, programs still attached` | 重启服务或关机。内核程序继续运行 |
 | `info` | `received SIGINT, shutting down` | 停止服务 |
+| `warning` | `failed to close connection: Operation not permitted` | 关机时无法断开内置服务端的客户端 |
 | `info` | `load: detached 28 links` | 内核程序已卸载 |
 | `warning` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: failed to set to 0: Permission denied` | 无法还原系统设置 |

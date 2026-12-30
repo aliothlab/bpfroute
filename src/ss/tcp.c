@@ -936,6 +936,9 @@ static void accept_ready(struct watch *w, uint32_t events)
 				strerror(errno));
 			watch_set(w, 0);
 			timer_set(&full, &l->timer);
+		} else if (errno == EINVAL) {
+			/* closed by SOCK_DESTROY, no longer listening */
+			watch_set(w, 0);
 		}
 		return;
 	}

@@ -16,6 +16,7 @@
 #include "answers.h"
 #include "child.h"
 #include "conf.h"
+#include "disconnect.h"
 #include "dns.h"
 #include "load.h"
 #include "map.h"
@@ -182,6 +183,9 @@ int main(int argc, char **argv)
 		show_stat();
 	} else if (!strcmp(command, "flush") && argc == 2) {
 		show_flush();
+	} else if (!strcmp(command, "disconnect") && argc == 2) {
+		/* only for bpfroute-disconnect.service, not in the usage */
+		disconnect_clients();
 	} else {
 		die(USAGE);
 	}

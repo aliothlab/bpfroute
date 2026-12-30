@@ -29,7 +29,7 @@
 | 层 | 文件 | 职责 | 同层依赖 |
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
-| 6 | `load` `show` | 加载过程；`stat`、`route` 和 `flush` 的输出 | |
+| 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
 | 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、错误统计、出站状态和子进程 | `link` → `map` `pin` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
