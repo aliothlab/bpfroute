@@ -231,5 +231,6 @@ Android 发布新的大版本时，逐项对照源代码：
 | 已卸载的应用不在 `packages.list` 中，也不在 `cmd package list packages -u` 的输出中 | `remove.c` | `Settings.java`；`PackageManagerShellCommand.java` 的 `runListPackages()` |
 | 手机解锁后，`sys.user.0.ce_available` 变为 `true` | `unlocked.c` | `StorageManagerService.java` |
 | `cmd locale get-app-locales` 返回应用单独设置的语言 | `language.c` | `LocaleManagerShellCommand.java` |
+| 系统应用“始终开启的 VPN”和屏蔽的更改后，才写入 `always_on_vpn_app` 和 `always_on_vpn_lockdown` | `app` 的 `Vpn.kt` | `Vpn.java` 的 `setAlwaysOnPackage()` |
 | 系统语言改变时更新 `persist.sys.locale` | `language.c`、`module/initrc/language.rc` | `ActivityTaskManagerService.java` |
 | 模块的安装、更新和移除 | `module/`、`service.c` 的 `service_module()`、`test/run.py` 的 `ksud_install()` | KernelSU 的 `installer.sh`、`module.rs`、`hot_install.rs` |

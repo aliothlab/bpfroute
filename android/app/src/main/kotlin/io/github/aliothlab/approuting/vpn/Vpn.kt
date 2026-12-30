@@ -7,11 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
@@ -123,12 +123,9 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.setLinks(properties?.links(cellular).orEmpty().joinToString(" "))) { "links" }
 	}
 
-	/**
-	 * The system does not notify apps when blocking of connections without VPN is changed, but it creates the network
-	 * of the VPN again.
-	 */
-	private val own = object : ConnectivityManager.NetworkCallback() {
-		override fun onAvailable(network: Network) {
+	/** The system stores the settings of the always-on VPN when it has applied them. */
+	private val settings = object : ContentObserver(Handler(Looper.getMainLooper())) {
+		override fun onChange(selfChange: Boolean) {
 			scope.launch { state() }
 		}
 	}
@@ -202,7 +199,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			shape = null
 			engine.stop()
 			connectivity.unregisterNetworkCallback(network)
-			connectivity.unregisterNetworkCallback(own)
+			context.contentResolver.unregisterContentObserver(settings)
 			context.unregisterReceiver(installs)
 			context.stopService(Intent(context, Keeper::class.java))
 		}
@@ -230,7 +227,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.start(tun.detachFd())) { "interface" }
 		if (shape == null) {
 			connectivity.registerBestMatchingNetworkCallback(NetworkDns.BELOW, network, Handler(Looper.getMainLooper()))
-			connectivity.registerNetworkCallback(OWN, own, Handler(Looper.getMainLooper()))
+			for (name in listOf(ALWAYS_ON, LOCKDOWN)) context.contentResolver.registerContentObserver(Settings.Secure.getUriFor(name), false, settings)
 			context.registerReceiver(installs, INSTALLS, Context.RECEIVER_NOT_EXPORTED)
 			context.startService(Intent(context, Keeper::class.java))
 		}
@@ -361,11 +358,8 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	override suspend fun clearFlows() = engine.clear()
 
 	private companion object {
-		/** Also matches if this app is excluded from the VPN, which is always the case. */
-		val OWN: NetworkRequest = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-			.addTransportType(NetworkCapabilities.TRANSPORT_VPN).setIncludeOtherUidNetworks(true).build()
-
-		/** `Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN`, readable by apps. */
+		/** Of `Settings.Secure`, readable by apps. */
+		const val ALWAYS_ON = "always_on_vpn_app"
 		const val LOCKDOWN = "always_on_vpn_lockdown"
 
 		const val HOST = "host"
