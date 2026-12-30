@@ -224,7 +224,6 @@ static const struct key monitor_keys[] = {
 	KEY("address", read_monitor_address, struct conf, monitor.ip),
 	KEY("port", read_net_port, struct conf, monitor.port),
 	KEY("geoip", read_geoip, struct conf, geoip),
-	OLD_KEY("listen", "address and port"),
 };
 
 static void read_monitor(void *to)

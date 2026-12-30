@@ -72,15 +72,11 @@ struct key {
 	 */
 	void (*read)(void *to);
 	size_t at;
-	/* new name of a key that has been renamed */
-	const char *now;
 };
 
-#define KEY(name, read, type, member) \
-	{ name, read, offsetof(type, member), NULL }
+#define KEY(name, read, type, member) { name, read, offsetof(type, member) }
 /* a key that sets several members */
-#define KEY_TO_ALL(name, read) { name, read, 0, NULL }
-#define OLD_KEY(name, now) { name, NULL, 0, now }
+#define KEY_TO_ALL(name, read) { name, read, 0 }
 
 /* Read all keys of an open block. Returns a bit mask of the keys that were
  * present, by index. what is the name of the block for error messages.

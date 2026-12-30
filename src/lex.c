@@ -168,9 +168,8 @@ static void __noreturn unknown_key(const char *what, const struct key *keys,
 	size_t i, len = 0;
 
 	for (i = 0; i < n && len < sizeof(names); i++)
-		if (!keys[i].now)
-			len += snprintf(names + len, sizeof(names) - len,
-					"%s%s", len ? ", " : "", keys[i].name);
+		len += snprintf(names + len, sizeof(names) - len, "%s%s",
+				len ? ", " : "", keys[i].name);
 	lex_fail("unknown key '%s' in %s, expected %s", lex_token(), what,
 		 names);
 }
@@ -186,9 +185,6 @@ unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
 			;
 		if (i == n)
 			unknown_key(what, keys, n);
-		if (keys[i].now)
-			lex_fail("%s has been replaced by %s", keys[i].name,
-				 keys[i].now);
 		if (seen & 1u << i)
 			lex_fail("duplicate %s", keys[i].name);
 		seen |= 1u << i;
