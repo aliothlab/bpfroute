@@ -3,8 +3,8 @@
 //! connection to the server, or directly to the destination.
 
 use crate::dns;
-use crate::engine::{Entry, MTU, RESOLVER, Tun, outdated};
-use crate::journal::{HEARD, Protocol};
+use crate::engine::{Entry, MTU, REPEAT, RESOLVER, Tun, outdated};
+use crate::journal::{ANSWER, HEARD, Protocol};
 use crate::packet::Head;
 use crate::policy::{Route, Verdict};
 use crate::server::random;
@@ -34,12 +34,8 @@ const CHUNK: usize = 32 * 1024;
 /// Maximum number of packets processed before a response is sent.
 const BATCH: usize = 32;
 const CONNECT: Duration = Duration::from_secs(30);
-/// The system retransmits a SYN after one second, RFC 6298, so it must arrive within this time.
-pub const REPEAT: Duration = Duration::from_secs(3);
 /// Time to wait for the first data of the app, which is sent together with the request header.
 const FIRST_WORDS: Duration = Duration::from_millis(100);
-/// A request without a response within this time is considered failed.
-const ANSWER: Duration = Duration::from_secs(10);
 /// Timeout of a half-closed connection without data.
 const HALF_CLOSED: Duration = Duration::from_secs(120);
 /// The system acknowledges data immediately. If it does not, the connection no longer exists.

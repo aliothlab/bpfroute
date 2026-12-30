@@ -23,6 +23,8 @@ const DOUBTS: u32 = 3;
 const TRY_EVERY: Duration = Duration::from_secs(60);
 /// Interval at which responses of a connection are recorded.
 pub const HEARD: Duration = Duration::from_secs(1);
+/// A connection without a response within this time is considered failed.
+pub const ANSWER: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {

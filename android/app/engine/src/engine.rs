@@ -32,6 +32,9 @@ const ASKED: usize = 64;
 const QUEUE: usize = 256;
 /// Delays between attempts to look up the owner of a socket.
 const AGAIN: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(200)];
+/// Time to wait for another packet of a socket without an owner, which shows that the socket still
+/// exists. TCP retransmits a SYN after one second, RFC 6298.
+pub const REPEAT: Duration = Duration::from_secs(3);
 
 /// Functions provided by the system.
 pub trait Host: Send + Sync + 'static {

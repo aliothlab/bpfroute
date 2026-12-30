@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! UDP traffic from one port of an app to any number of destinations.
 
-use crate::engine::{Entry, RESOLVER, Tun, World, outdated};
-use crate::journal::{HEARD, Open, Protocol};
+use crate::engine::{Entry, REPEAT, RESOLVER, Tun, World, outdated};
+use crate::journal::{ANSWER, HEARD, Open, Protocol};
 use resolver::message;
 use crate::packet::{self, Head};
 use crate::policy::{Route, Verdict};
 use crate::server::{Server, Session};
-use crate::tcp::REPEAT;
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::future::{Future, pending};
@@ -24,10 +23,16 @@ use tokio::time::{Instant, sleep_until, timeout};
 /// ports.
 const IDLE: Duration = Duration::from_secs(120);
 const DATAGRAM: usize = 65536;
-/// A QUIC connection without a response within this time is considered failed,
-const ANSWER: Duration = Duration::from_secs(10);
-/// if the app has sent another packet after this time.
+/// A QUIC connection without a response is considered failed if the app has sent another packet
+/// after this time.
 const AGAIN: Duration = Duration::from_secs(2);
+/// First two bits of QUIC packets with a long and a short header, RFC 9000 17.2 and 17.3.
+const QUIC_LONG: u8 = 0b11;
+const QUIC_SHORT: u8 = 0b01;
+/// Minimum size of a packet, because of the sample for header protection, RFC 9001 5.4.2.
+const QUIC_LEAST: usize = 21;
+/// Minimum size of the first packet of a client, RFC 9000 14.1.
+const QUIC_FIRST: usize = 1200;
 /// The error of a rejected app is sent once the app has not sent anything for this time,
 const SILENCE: Duration = Duration::from_millis(100);
 /// or after this time at the latest. The next call of the app returns the error: Chromium closes a
@@ -59,17 +64,16 @@ impl Place {
 }
 
 impl Quic {
-	/// Detects the first packet of a client: long header, a version, and the minimum size, RFC 8999
-	/// 5.1, RFC 9000 14.1. Servers respond to it even if they do not support the version.
+	/// Detects the first packet of a client: long header, a version, and the minimum size. Servers
+	/// respond to it even if they do not support the version.
 	fn new(data: &[u8]) -> Option<Quic> {
-		let first = data.len() >= 1200 && data[0] & 0xc0 == 0xc0 && data[1..5] != [0; 4];
+		let first = data.len() >= QUIC_FIRST && data[0] >> 6 == QUIC_LONG && data[1..5] != [0; 4];
 		first.then(|| Quic { since: Instant::now(), again: false, missed: false })
 	}
 
-	/// Short headers are only used after the handshake, RFC 9000 17.3. The minimum size is caused by
-	/// the sample for header protection, RFC 9001 5.4.2.
+	/// Short headers are only used after the handshake.
 	fn is_set_up(data: &[u8]) -> bool {
-		data.len() >= 21 && data[0] & 0xc0 == 0x40
+		data.len() >= QUIC_LEAST && data[0] >> 6 == QUIC_SHORT
 	}
 
 	/// When it is considered failed without a response.
