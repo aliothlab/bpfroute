@@ -63,11 +63,15 @@ impl Links {
 			|| match ip {
 				IpAddr::V4(a) => a.is_private(),
 				IpAddr::V6(a) => a.is_unique_local(),
-			} || self.0.iter().any(|&(net, len)| match (ip, net) {
-			(IpAddr::V4(a), IpAddr::V4(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
-			(IpAddr::V6(a), IpAddr::V6(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
-			_ => false,
-		})
+			} || self.0.iter().any(|&net| within(ip, net))
+	}
+}
+
+fn within(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
+	match (ip, net) {
+		(IpAddr::V4(a), IpAddr::V4(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
+		(IpAddr::V6(a), IpAddr::V6(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros() >= len as u32,
+		_ => false,
 	}
 }
 
@@ -160,6 +164,30 @@ mod tests {
 		}
 		for wrong in ["10.0.0.0", "10.0.0.0/33", "x/8", "2001:db8::/129"] {
 			assert_eq!(Links::parse(wrong), None, "{wrong}");
+		}
+	}
+
+	/// `LOCAL` in Tunnel.kt lists the prefixes excluded from the VPN by the option "Bypass LAN".
+	#[test]
+	fn the_local_network_matches_the_vpn() {
+		let kotlin = include_str!("../../src/main/kotlin/io/github/aliothlab/approuting/vpn/Tunnel.kt");
+		let (_, list) = kotlin.split_once("val LOCAL = listOf(").unwrap();
+		let list: Vec<_> = list.split_once(')').unwrap().0.split('"').skip(1).step_by(2).collect();
+		let links = Links::default();
+		let there = Links::parse(&list.join(" ")).unwrap();
+		assert_eq!(there.0.len(), list.len());
+		for (net, len) in &there.0 {
+			let (bits, all) = match net {
+				IpAddr::V4(a) => (a.to_bits() as u128, 32),
+				IpAddr::V6(a) => (a.to_bits(), 128),
+			};
+			let last = bits | 1u128.unbounded_shl(all - *len as u32).wrapping_sub(1);
+			let edges = [bits.checked_sub(1), Some(bits), Some(last), last.checked_add(1).filter(|n| all == 128 || *n >> 32 == 0)];
+			for n in edges.into_iter().flatten() {
+				let ip = if all == 32 { IpAddr::V4((n as u32).into()) } else { IpAddr::V6(n.into()) };
+				let inside = there.0.iter().any(|&net| within(ip, net));
+				assert_eq!(links.local(ip), inside, "{ip}");
+			}
 		}
 	}
 
