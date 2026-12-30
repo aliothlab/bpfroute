@@ -1,4 +1,4 @@
-# of the test alone: see ../Makefile, and OWN in world.py
+# only used by the tests, see ../Makefile, and OWN in world.py
 [req]
 distinguished_name = name
 default_bits = 2048

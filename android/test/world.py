@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A phone and the network around it, in two network namespaces of a virtual
-machine that runs a kernel as phones have it.
-
-What stands for Android is written after its source: the marks and the rules of
-netd (RouteController.cpp, Fwmark.h), who owns the socket of a query
-(resolv_private.h), what netd says to getaddrinfo() (DnsProxyListener.cpp).
-"""
+"""A phone and its network in two network namespaces of a virtual machine that
+runs a kernel for phones. The parts of Android are emulated according to its
+source: marks and policy routing rules of netd (RouteController.cpp, Fwmark.h),
+the owner of the socket of a query (resolv_private.h), and the responses of
+netd to getaddrinfo() (DnsProxyListener.cpp)."""
 import ctypes, fcntl, ipaddress, mmap, os, pwd, select, signal, socket, ssl, struct, subprocess, sys, threading, time
 
 HOME = "/data/adb/bpfroute"
@@ -15,14 +13,14 @@ PACKAGES = "/data/system/packages.list"
 CLIENT_UID = 2990
 
 AF = {4: socket.AF_INET, 6: socket.AF_INET6}
-WEB = {4: "203.0.113.10", 6: "2001:db8:113::10"}     # by the proxy
-NEAR = {4: "198.51.100.10", 6: "2001:db8:100::10"}   # in the set of addresses that are not
-SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # of shadowsocks
-MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # where it is later
-ROUTER = "fe80::1"                                   # the link-local address of every router
-PUBLIC = "1.1.1.1"                                   # resolver of the proxy
-OWN = {4: "203.0.113.53", 6: "2001:db8:113::53"}     # resolver that only the user knows of
-MUTE = "203.0.113.54"                                # one that takes a query and does not answer
+WEB = {4: "203.0.113.10", 6: "2001:db8:113::10"}     # proxied
+NEAR = {4: "198.51.100.10", 6: "2001:db8:100::10"}   # in the set of direct addresses
+SERVER = {4: "203.0.113.77", 6: "2001:db8:113::77"}  # Shadowsocks server
+MOVED = {4: "203.0.113.78", 6: "2001:db8:113::78"}   # new address of the server
+ROUTER = "fe80::1"                                   # link-local address used by all routers
+PUBLIC = "1.1.1.1"                                   # resolver used through the proxy
+OWN = {4: "203.0.113.53", 6: "2001:db8:113::53"}     # resolver that only the user has configured
+MUTE = "203.0.113.54"                                # resolver that does not respond
 NETS = {"wlan0": {"me": {4: "192.168.50.2", 6: "2001:db8:50::2"}, "gw": {4: "192.168.50.1", 6: "2001:db8:50::1"}, "netid": 100, "table": 1102},
         "rmnet_data0": {"me": {4: "10.64.0.2", 6: "2001:db8:64::2"}, "gw": {4: "10.64.0.1", 6: "2001:db8:64::1"}, "netid": 101, "table": 1103}}
 libc = ctypes.CDLL(None, use_errno=True)
@@ -45,7 +43,7 @@ def sysctl(name, value=None):
 
 
 def daemon(f, *args):
-    """f in a process of its own, for good."""
+    """Run f in a separate process that is not terminated."""
     pid = os.fork()
     if not pid:
         try:
@@ -81,8 +79,9 @@ def cable(a, b):
 
 
 def link_add(name):
-    """An interface as Wi-Fi has it, or one without an Ethernet header, and what leads there.
-    Its number is the one that its table stands for: getRouteTableForInterface()."""
+    """Create an interface like Wi-Fi, or one without an Ethernet header, and
+    its peer. The index is derived from the routing table number, see
+    getRouteTableForInterface()."""
     net = NETS[name]
     if name.startswith("rmnet"):
         a, b = tun("phone", name, 519, net["table"] - 1000), tun("net", "to-" + name, 519)
@@ -119,8 +118,8 @@ def link_down(name):
 
 
 def sockets(address, destroy=False):
-    """How many TCP connections with this end somebody holds open; netd ends those of
-    an address that goes: NetlinkHandler.cpp. sock_diag(7)."""
+    """Number of open TCP connections with this address, see sock_diag(7). netd
+    closes them when the address is removed, see NetlinkHandler.cpp."""
     want, n = ipaddress.ip_address(address), 0
     s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4)
     ask = lambda kind, flags, body: s.send(struct.pack("=IHHII", 16 + len(body), kind, flags, 0, 0) + body)
@@ -150,7 +149,8 @@ def sockets(address, destroy=False):
 
 
 def rules():
-    """What netd sets when it starts: everything but the rule of the kernel at 0 goes first."""
+    """Policy routing rules that netd creates when it starts. All existing
+    rules except the one with priority 0 are removed first."""
     for f in (4, 6):
         sh(f"ip2 -{f} -n phone rule flush; ip2 -{f} -n phone rule add pref 32000 unreachable", check=False)
         for net in NETS.values():
@@ -163,7 +163,8 @@ SYSTEM = 0xC0000
 
 
 def only_for_system(name, on=True):
-    """Whether a network takes sockets of the system's permission alone, as that for calls."""
+    """Restrict a network to sockets with the system permission, like the one
+    for calls."""
     chosen, table = 0x10000 | NETS[name]["netid"], NETS[name]["table"]
     ways = [f"fwmark {chosen:#x}/0x1ffff", f"fwmark {chosen | SYSTEM:#x}/{0x1FFFF | SYSTEM:#x}"]
     for f in (4, 6):
@@ -172,7 +173,7 @@ def only_for_system(name, on=True):
 
 
 def default(name):
-    """The default network: RULE_PRIORITY_DEFAULT_NETWORK."""
+    """Set the default network, see RULE_PRIORITY_DEFAULT_NETWORK."""
     for f in (4, 6):
         sh(f"ip2 -{f} -n phone rule del pref 31000", check=False)
         if name:
@@ -189,17 +190,18 @@ def question(m):
     return ".".join(name), struct.unpack("!H", m[at + 1:at + 3])[0], at + 5
 
 
-# what probe.c asks for, by its server
+# host name used by probe.c
 PROBED = "connectivitycheck.gstatic.com"
 ZONE = {PROBED: WEB, "web.example": WEB, "near.example": NEAR, "ss.example": SERVER, "cn.example": WEB, "www.cn.example": {4: "203.0.113.11", 6: "2001:db8:113::11"},
         "only4.example": {4: WEB[4]}, "portal.example": NEAR, "epdg.epc.pub.3gppnetwork.org": {4: "203.0.113.11"}}
 
 
-# where a resolver by TLS is that has a name
+# encrypted resolvers with a host name
 NAMED = {"dns.example": OWN, "other.example": OWN, "nowhere.example": {4: "203.0.113.55"}}
 ZONE |= NAMED
 
-# what OWN alone has: the server by names that each have something else about them
+# names that only OWN resolves to the server. The last four have special
+# behavior, see own_resolver().
 PRIVATE = {n + ".example": SERVER for n in ("private", "forged", "cut", "lost", "alias")}
 
 
@@ -221,7 +223,7 @@ def said(line):
 
 
 def heard():
-    """What the network was asked since the last time."""
+    """Queries received by the resolver of the network since the last call."""
     try:
         with open("/run/said") as f:
             lines = f.read().split("\n")[:-1]
@@ -254,8 +256,9 @@ def resolver(f, address):
 
 
 def own_resolver(f):
-    """forged: before the answer come one to something else and one with another number; cut: the
-    whole only by TCP; lost: the first query of each kind; alias: the name is another one's."""
+    """forged: preceded by responses to another name and with another ID; cut:
+    only complete over TCP; lost: the first query of each type is dropped;
+    alias: CNAME."""
     u, t, had = socket.socket(AF[f], socket.SOCK_DGRAM), socket.socket(AF[f]), set()
     for s in (u, t):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -287,7 +290,7 @@ def own_resolver(f):
             else:
                 c, peer = t.accept()
                 with c:
-                    try:  # RFC 7766 6.2.1.1: two may come at once
+                    try:  # RFC 7766 6.2.1.1: queries may be sent without waiting for the response
                         while True:
                             m = exactly(c, struct.unpack("!H", exactly(c, 2))[0])
                             said(f"dns {OWN[f]} tcp {question(m)[0]} {question(m)[1]} from {peer[0]}")
@@ -310,7 +313,7 @@ def exactly(c, n):
 
 
 def by_tls(c, peer, zone):
-    """RFC 7858: as by TCP."""
+    """RFC 7858: same format as over TCP."""
     while True:
         m = exactly(c, struct.unpack("!H", exactly(c, 2))[0])
         said(f"dns {OWN[4]} tls {question(m)[0]} {question(m)[1]} from {peer[0]}")
@@ -319,7 +322,8 @@ def by_tls(c, peer, zone):
 
 
 def by_https(c, peer, zone):
-    """RFC 8484 over RFC 9113: a request is what the frames of data of a stream have."""
+    """RFC 8484 over RFC 9113: the query is the content of the DATA frames of a
+    stream."""
     def frame(kind, flags, stream, data=b""):
         c.sendall(struct.pack("!I", len(data))[1:] + bytes([kind, flags]) + struct.pack("!I", stream) + data)
     assert exactly(c, 24) == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -336,13 +340,14 @@ def by_https(c, peer, zone):
             if flags & 1:
                 m = bodies.pop(stream)
                 said(f"dns {OWN[4]} https {question(m)[0]} {question(m)[1]} from {peer[0]}")
-                # RFC 7541: :status 200, and content-type, which is 31 of the static table
+                # RFC 7541: :status 200, and content-type, index 31 of the
+                # static table
                 frame(1, 4, stream, b"\x88\x0f\x10\x17application/dns-message")
                 frame(0, 1, stream, respond(m, zone=zone))
 
 
 def resolver_by_tls(f, port, pem, answers):
-    """answers: None for one that says nothing once it is connected."""
+    """answers: None to accept connections and never respond."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(f"/test/{pem}.pem")
     context.set_alpn_protocols(["h2"] if answers == by_https else ["dot"])
@@ -402,7 +407,8 @@ def web_tcp(c, peer):
 
 
 def ends(address, port, at_once):
-    """One that takes what comes and ends without a word, at once or never."""
+    """Accept data and close the connection without a response, immediately or
+    never."""
     def one(c):
         try:
             c.recv(1 << 16)
@@ -452,7 +458,8 @@ def network():
 
 
 def gateway(name):
-    """Its resolver, and something that would take an encrypted query."""
+    """The router: its resolver, and a server that would accept encrypted
+    queries."""
     def all_of_it():
         enter("net")
         gw = NETS[name]["gw"]
@@ -465,7 +472,8 @@ def gateway(name):
 # ---- netd ----
 
 def netd_query(uid, netid, server, m, tcp=False, timeout=4):
-    """One query as netd sends it: the socket is the app's, the mark says for which network."""
+    """A query as sent by netd: the socket belongs to the app, and the mark
+    selects the network."""
     f = 6 if ":" in server else 4
     s = socket.socket(AF[f], socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM)
     s.settimeout(timeout)
@@ -507,7 +515,7 @@ def query(uid, name, kind=1, net="wlan0", f=4, tcp=False, server=None, edns=Fals
 
 
 def times(m):
-    """The time to live of every record."""
+    """Type and TTL of all records."""
     at, out = question(m)[2], []
     for _ in range(sum(struct.unpack("!3H", m[6:12]))):
         while m[at] and m[at] < 0xC0:
@@ -530,16 +538,16 @@ def addresses(m):
 
 
 def getaddrinfo(c):
-    """What the C library asks netd for."""
+    """A request of the C library to netd."""
     uid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
     words = c.recv(4096).rstrip(b"\0").decode().split(" ")
-    if len(words) < 2:  # who asks has been killed
+    if len(words) < 2:  # the client has been killed
         return c.close()
     said(f"netd {words[0]} {words[1]} for {uid}")
     found = []
-    if os.path.exists("/run/first_mute"):  # res_send.cpp: RES_TIMEOUT, then the second one
+    if os.path.exists("/run/first_mute"):  # res_send.cpp: RES_TIMEOUT, then the second resolver
         time.sleep(5)
-    if os.path.exists("/run/slow_netd"):  # nor does the second one, in two rounds
+    if os.path.exists("/run/slow_netd"):  # the second one does not respond either, two attempts
         time.sleep(20)
         return c.close()
     try:
@@ -564,7 +572,7 @@ def getaddrinfo(c):
 
 
 def netd():
-    """The socket that getaddrinfo() of the C library asks."""
+    """The socket used by getaddrinfo() of the C library."""
     path = "/dev/socket/dnsproxyd"
     os.makedirs("/dev/socket", exist_ok=True)
     s = socket.socket(socket.AF_UNIX)
@@ -580,7 +588,7 @@ TAGS = "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 
 
 def bpf(command, attr):
-    """bpf(2), attr with 128 bytes."""
+    """bpf(2) with an attr of 128 bytes."""
     r = libc.syscall({"x86_64": 321, "aarch64": 280}[os.uname().machine], command, attr, 128)
     if r < 0:
         raise OSError(ctypes.get_errno(), "bpf")
@@ -603,14 +611,15 @@ def element(command, fd, key, value=b""):
 
 
 def tags():
-    """The table that netbpfload makes: netd.h."""
+    """The map created by netbpfload, see netd.h."""
     return table(1, 8, 8, path=TAGS)
 
 
 def attach(path, way, number, tables=(), value=0):
-    """A program of this directory for all sockets, by its section. What stands in it
-    for the tables is number and what follows, more than 32 bits long, or number alone
-    for a value. It is there for as long as the descriptor is that is returned."""
+    """Attach a program of this directory, selected by its section, to all
+    sockets. Instructions that load a 64-bit number replaced by a map
+    descriptor or a value are marked by the numbers in tables. It remains
+    attached until the returned descriptor is closed."""
     with open(path, "rb") as f:
         o = f.read()
     shoff, = struct.unpack_from("<Q", o, 40)
@@ -622,7 +631,7 @@ def attach(path, way, number, tables=(), value=0):
     while at < len(code):
         imm, = struct.unpack_from("<I", code, at + 4)
         wide = code[at] == 0x18
-        if tables and wide and imm >> 16 == number >> 16:   # by its descriptor: BPF_PSEUDO_MAP_FD
+        if tables and wide and imm >> 16 == number >> 16:   # BPF_PSEUDO_MAP_FD
             code[at + 1] |= 0x10
             struct.pack_into("<I4xI", code, at + 4, tables[imm & 3], 0)
         elif imm == number and not tables:
@@ -643,9 +652,9 @@ def attach(path, way, number, tables=(), value=0):
 
 
 class LocalNetwork:
-    """What Android 17 does with who has no permission for the local network: the
-    tables of netd.h with what ConnectivityService.updateLocalNetworkAccess() puts
-    into them, and local.bpf.c."""
+    """How Android 17 blocks packets of apps without the permission for the
+    local network: the maps of netd.h with the entries of
+    ConnectivityService.updateLocalNetworkAccess(), and local.bpf.c."""
     ALLOWED = "/sys/fs/bpf/netd_shared/map_netd_local_net_uid_host_allowlist_map"
 
     def __init__(self, name, *permitted):
@@ -654,14 +663,14 @@ class LocalNetwork:
         for f, bits in ((4, 24 + 96), (6, 64)):
             gw = socket.inet_pton(AF[6], ("::ffff:" if f == 4 else "") + NETS[name]["gw"][f])
             element(2, access, struct.pack("I", 32 + bits) + index + gw + bytes(4), b"\0")
-            for proto in (6, 17):   # what the network says is its resolver stays open
+            for proto in (6, 17):   # the resolver of the network remains accessible
                 element(2, access, struct.pack("I", 32 + 128 + 32) + index + gw + struct.pack("=H", proto) + struct.pack("!H", 53), b"\1")
         for uid in permitted:
             element(2, may, struct.pack("I", uid), b"\1")
         self.links = [attach("/test/local.o", way, 0x51520000, (access, self.allowed, may)) for way in ("ingress", "egress")]
 
     def system_starts(self):
-        """BpfNetMaps.initBpfMaps() empties it."""
+        """See BpfNetMaps.initBpfMaps(), which clears the map."""
         following = ctypes.create_string_buffer(28)
         while True:
             try:
@@ -677,7 +686,7 @@ class LocalNetwork:
 
 
 def tag(s, uid):
-    """What TrafficStats.setThreadStatsUid() leads to when a socket is made."""
+    """Effect of TrafficStats.setThreadStatsUid() when a socket is created."""
     path = ctypes.create_string_buffer(TAGS.encode())
     fd = bpf(7, ctypes.create_string_buffer(struct.pack("Q", ctypes.addressof(path)), 128))
     element(2, fd, s.getsockopt(socket.SOL_SOCKET, 57, 8), struct.pack("II", uid, 0))
@@ -691,8 +700,8 @@ UNLOCKED = "sys.user.0.ce_available"
 
 
 class Property:
-    """The properties as processes read them, of which there is one: prop_area.h, prop_info.h
-    and system_properties.cpp of bionic, where a file has all of them."""
+    """System properties as read by processes, see prop_area.h, prop_info.h and
+    system_properties.cpp of bionic. A single file contains all of them."""
 
     def __init__(self, name):
         parts, root, backup = name.split("."), 20, 92
@@ -714,7 +723,8 @@ class Property:
             self.map = mmap.mmap(f.fileno(), 8192)
 
     def set(self, value):
-        """The value, its serial, and that of all, which wakes who waits for any."""
+        """Update the value, its serial number and the global one, and wake up
+        waiting processes."""
         self.map[self.info + 4:self.info + 96] = value.encode().ljust(92, b"\0")
         serial = struct.unpack("I", self.map[self.info:self.info + 4])[0]
         self.map[self.info:self.info + 4] = struct.pack("I", len(value) << 24 | (serial + 2 & 0xFFFFFF))
@@ -724,7 +734,8 @@ class Property:
 
 
 class Service:
-    """As Service::Start(), StopOrReset() and Reap() of init/service.cpp have it."""
+    """Emulates Service::Start(), StopOrReset() and Reap() in init/service.cpp.
+    """
 
     def __init__(self, rc):
         with open(rc) as f:
@@ -744,7 +755,7 @@ class Service:
         r, w = os.pipe()
         self.began, pid = time.monotonic(), os.fork()
         if not pid:
-            os.read(r, 1)   # until its group is there
+            os.read(r, 1)   # wait until the process group has been created
             write_now(f"/sys/fs/cgroup/uid_0/pid_{os.getpid()}/cgroup.procs", "0")
             os.setsid()
             none = os.open("/dev/null", os.O_RDWR)
@@ -790,7 +801,8 @@ class Service:
         self.on = True
 
     def look(self):
-        """What the loop of init does: reap, and start again what is due."""
+        """One iteration of the main loop of init: reap processes and restart
+        services."""
         if self.pid and os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
             self.kill(signal.SIGKILL)
             self.group_killed()
@@ -801,7 +813,8 @@ class Service:
 
 
 def init():
-    """Starts and looks after what the module tells it to, when asked by a property."""
+    """Runs the service of the module and handles requests through properties.
+    """
     service = Service(MODULE + "/initrc/bpfroute.rc")
     os.makedirs("/dev/socket", exist_ok=True)
     s = socket.socket(socket.AF_UNIX)
@@ -826,7 +839,7 @@ def init():
 # ---- apps ----
 
 def app(uid, f, *args):
-    """What f returns when it runs as this user."""
+    """Return value of f, called with this UID."""
     r, w = os.pipe()
     pid = os.fork()
     if not pid:
@@ -884,12 +897,12 @@ def udp(address, port=443, n=5, connected=False, timeout=5):
 
 
 def chosen(s, name, permission=0):
-    """This socket is for that network, as android_setsocknetwork() makes it."""
+    """Select a network for the socket, like android_setsocknetwork()."""
     s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x10000 | NETS[name]["netid"] | permission)
 
 
 def sent(uid, address, port=443, dgram=False, name=None, permission=0, device=None, timeout=5):
-    """What is said to who chooses the network, or the interface alone."""
+    """Send from a socket that has selected a network, or only an interface."""
     s = socket.socket(family(address), socket.SOCK_DGRAM if dgram else socket.SOCK_STREAM)
     s.settimeout(timeout)
     if name:
@@ -912,7 +925,7 @@ def sent(uid, address, port=443, dgram=False, name=None, permission=0, device=No
 
 
 class Held:
-    """A connection that stays, of this user."""
+    """A connection of this user that remains open."""
 
     def __init__(self, uid, address, port=443, whom=0, name=None, permission=0):
         self.s = socket.socket(family(address))
@@ -940,7 +953,7 @@ class Held:
 
 
 class Capture:
-    """What passes the far end of an interface."""
+    """Capture of the packets at the peer of an interface."""
 
     def __init__(self, name):
         self.name = name
@@ -953,7 +966,8 @@ class Capture:
         self.s.setblocking(False)
 
     def packets(self, *to, wait=0.4):
-        """Those from the phone to one of these addresses since the last time."""
+        """Packets sent by the phone to one of these addresses since the last
+        call."""
         time.sleep(wait)
         me = [socket.inet_pton(AF[f], NETS[self.name]["me"][f]) for f in (4, 6)]
         to = [socket.inet_pton(family(a), a) for a in to]
@@ -973,7 +987,7 @@ class Capture:
                 out.append((proto, struct.unpack("!H", d[at + 2:at + 4])[0], d[at + 13] if proto == 6 else 0))
 
 
-# ---- the program ----
+# ---- bpfroute ----
 
 def write(path, text, mode=0o600):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -984,7 +998,7 @@ def write(path, text, mode=0o600):
 
 
 def write_now(path, text):
-    """Into a file of the kernel's."""
+    """Write to a file in procfs or sysfs."""
     with open(path, "w") as f:
         f.write(text)
 
@@ -1008,7 +1022,7 @@ def wait_for(what, f, seconds=30):
         if f():
             return True
         time.sleep(0.05)
-    print("# waited in vain for", what, flush=True)
+    print("# timeout waiting for", what, flush=True)
     return False
 
 

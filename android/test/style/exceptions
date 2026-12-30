@@ -1,51 +1,50 @@
-# What test/style.py says and is left as it is. ../../../test/style/exceptions says how
-# this is written; the reasons that are given there are only named here.
+# Findings of test/style.py that are ignored. For the format, and for the reasons marked
+# "same", see ../../../test/style/exceptions.
 
-# As there: the macros that .clang-format lists, and messages that can be found
-# with grep.
+# Same: macros listed in .clang-format, and messages that are not split for grep.
 checkpatch * OPEN_ENDED_LINE
 checkpatch * LONG_LINE_STRING
 
-# As there: attributes in the macros of the kernel, an argument that names a variable.
+# Same: attributes in macros of the kernel, and macro arguments that are variable names.
 checkpatch bpf/older.h PREFER_DEFINED_ATTRIBUTE_MACRO ^#define
 checkpatch bpf/older.h MACRO_ARG_REUSE published
 
-# As there: Annex K of C, which bionic does not have either.
+# Same: Annex K of C, which bionic does not implement either.
 clang-tidy * clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
 
-# As there: the kernel and libbpf call these programs, no other file does.
+# Same: BPF programs are called by the kernel, not by another file.
 clang *.bpf.c missing-prototypes
 clang ../src/bpf/*.h missing-prototypes
 
-# As there: the type of the function is libbpf's.
+# Same: the function type is defined by libbpf.
 gcc main.c suggest-attribute=format libbpf_set_print
 
-# As there: the order is that of the file.
+# Same: the order of the file is intended.
 clang-tidy ../src/conf.h clang-analyzer-optin.performance.Padding
 
-# paths.h reads lib/log.h before a file can say what its pr_fmt() is.
+# paths.h includes lib/log.h before a file can define pr_fmt().
 clang * macro-redefined pr_fmt
 gcc * error pr_fmt
 sparse * sparse pr_fmt
 
-# These macros make one table of a list that gives more than it has to know, and
-# STAT_MAX is a designator.
+# These macros generate one table from a list with additional fields, and STAT_MAX is a
+# designator.
 checkpatch load.c MACRO_ARG_UNUSED _STAT\(
 checkpatch load.c BRACKET_SPACE _STAT\(
 
-# execve() takes an array of pointers that are not const.
+# The parameter of execve() is not declared const.
 checkpatch shown.c STATIC_CONST_CHAR_ARRAY
 checkpatch * STATIC_CONST_CHAR_ARRAY argv
 
-# False: strcspn() and strspn() stay within the string.
+# False positive: strcspn() and strspn() do not exceed the string.
 clang-tidy app.c clang-analyzer-security.ArrayBound
 clang-tidy apps.c clang-analyzer-security.ArrayBound strcspn
 clang-tidy journal.c clang-analyzer-security.ArrayBound
 clang-tidy lists.c clang-analyzer-security.ArrayBound
 clang-tidy status.c clang-analyzer-security.ArrayBound strcspn
 
-# False: the two loops add no more than there is room for, now.n and nknown.
+# False positive: the array has space for now.n + nknown elements.
 clang-tidy apps.c clang-analyzer-security.ArrayBound changed
 
-# False: conf is read before anything asks for names.
+# False positive: conf is read before names are resolved.
 clang-tidy names.c clang-analyzer-core.NullDereference

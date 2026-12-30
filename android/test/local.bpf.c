@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Who gets to the local network, as Android 17 has it: the function
- * should_block_local_network_packets() of
- * packages/modules/Connectivity/bpf/progs/ netd.c, without its cache and its
- * reports. world.py makes the tables, of the same keys, and puts them into the
- * object in place of these numbers.
+/* Access to the local network as in Android 17:
+ * should_block_local_network_packets() in
+ * packages/modules/Connectivity/bpf/progs/netd.c, without caching and
+ * statistics. world.py creates maps with the same keys and replaces the numbers
+ * in the object file.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -15,12 +15,14 @@
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
 
-/* more than 32 bits, so that each takes an instruction with room for a table */
+/* more than 32 bits, so that the compiler generates instructions that can hold
+ * a map descriptor
+ */
 #define TABLE(n) ((void *)(0x151520000UL + (n)))
 #define ACCESS TABLE(0) /* local_net_access_map */
 #define ALLOWED TABLE(1) /* local_net_uid_host_allowlist_map */
 #define PERMITTED \
-	TABLE(2) /* PERMISSION_BIT_ACCESS_LOCAL_NETWORK, by the user number */
+	TABLE(2) /* PERMISSION_BIT_ACCESS_LOCAL_NETWORK by app ID */
 
 static __always_inline int passes(struct __sk_buff *skb, bool egress)
 {

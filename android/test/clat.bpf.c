@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* IPv4 over a network of IPv6, as Android does it: the mutations of
- * packages/modules/Connectivity/bpf/progs/clatd.c, without the checks for what
- * a test does not send. run.py puts the numbers of the interfaces and the
- * address into the object in place of these.
+/* 464XLAT as in packages/modules/Connectivity/bpf/progs/clatd.c, without the
+ * checks for packets that the tests do not send. run.py replaces the interface
+ * indexes and the address in the object file.
  */
 #include <linux/bpf.h>
 #include <linux/ip.h>
@@ -13,8 +12,8 @@
 
 #define UPLINK 0x51510001
 #define TUNNEL 0x51510002
-/* the last two words of the address of this side, chosen so that no checksum
- * changes; the others are 2001:db8:64:0
+/* last two words of the local address, chosen so that checksums do not change;
+ * the prefix is 2001:db8:64:0
  */
 #define LOCAL2 0x51510003
 #define LOCAL3 0x51510004

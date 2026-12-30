@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""style.py [KERNEL]: what ../../test/style/check.py says of the source for Android, in
-the same way. The options come from compile_commands.json, see `make check-style`.
-
-gcc and sparse read the headers of the NDK too. What these say in words that only
-clang has is left out: style/prelude.h.
-"""
+"""style.py [KERNEL]: runs the checks of ../../test/style/check.py on the
+source for Android. The options are taken from compile_commands.json, see `make
+check-style`. gcc and sparse also read the headers of the NDK, so findings
+caused by extensions of clang are ignored, see style/prelude.h."""
 import json, pathlib, sys
 
 here = pathlib.Path(__file__).resolve().parent
@@ -15,13 +13,13 @@ import check
 
 
 def commands():
-    """Of each file: the headers of the NDK, and the options that say what is compiled."""
+    """Options of each file: headers of the NDK, and macros."""
     found = {}
     for entry in json.loads((root / "compile_commands.json").read_text()):
         words, keep = entry["arguments"], []
         headers = pathlib.Path(words[0]).parent.parent / "sysroot/usr/include"
         for word, value in zip(words, words[1:] + [""]):
-            # the headers have functions of their own for it, by overloading
+            # the headers of Android implement it by function overloading
             if word in ("-include", "-iquote", "-isystem", "-D") and not value.startswith("_FORTIFY_SOURCE"):
                 keep += [word, value]
         found[entry["file"]] = headers, keep
@@ -29,7 +27,7 @@ def commands():
 
 
 def options(cc, path):
-    # a header is only read by checkpatch.pl and clang-format
+    # headers are only checked by checkpatch.pl and clang-format
     headers, keep = compiled[path]
     if cc == "clang":
         target = ["--target=bpf"] if check.is_bpf(path) else ["--target=x86_64-linux-android37", f"--sysroot={headers.parent.parent}"]
@@ -38,7 +36,8 @@ def options(cc, path):
              "-isystem", headers, "-isystem", headers / "x86_64-linux-android"]
     if cc == "gcc":
         return ["-std=gnu23", "-O2", "-g", *words]
-    # it knows only -I, and nothing of where the file is that comes from a pipe
+    # sparse only supports -I, and does not know the directory of a file read
+    # from stdin
     words = [{"-iquote": "-I"}.get(w, w) for w in words]
     return ["-gcc-base-dir", check.gcc_dir, "-I", pathlib.Path(path).parent, "-I", ".", *words, *(["-D__TARGET_ARCH_x86", "-D__bpf__"] if check.is_bpf(path) else [])]
 
