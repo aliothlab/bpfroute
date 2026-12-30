@@ -1,65 +1,172 @@
-# App 与模块的接口，第 1 版
+# App 接口
 
-App 只用 `su -c` 执行下面这些固定命令，数据一律走标准输入，不拼进命令。
+App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1。
 
-- 程序：`/data/adb/modules/bpfroute/bin/bpfroute`
-- App 的包名：`io.github.aliothlab.approuting`（只装在主用户）
-- 输出：UTF-8，每行一个 JSON 对象。读的一方跳过不认识的字段和 `t`。不知道的写 `null`，不猜。
-- 成功退出 0。失败退出非 0，标准输出最后一行是 `{"t":"error","code":"…","message":"…"}`；`code` 是固定的词，App 按它选文案，`message` 只进日志，不含地址和密钥。
-- 写操作要么全部生效，要么完全不变。正在运行时，命令返回时已经生效；没有运行时只改文件。
-- 同时执行的写操作一个接一个，不会互相覆盖。
+| 项目 | 值 |
+| --- | --- |
+| 程序 | `/data/adb/modules/bpfroute/bin/bpfroute` |
+| App 的包名 | `io.github.aliothlab.approuting`，只安装在主用户中 |
+
+| 命令 | 作用 |
+| --- | --- |
+| [`app state [--follow]`](#状态) | 运行状态 |
+| [`app start`、`stop`、`hold`](#启动与停止) | 启动、停止、仅拦截 |
+| [`app routes [set]`](#出站) | 各应用的出站 |
+| [`app options [set]`](#选项) | 局域网、网络连接检查、代理的 DNS |
+| [`app server [set]`](#服务器) | 服务器 |
+| [`app server test`](#app-server-test) | 测试服务器 |
+| [`app server adopt`](#app-server-adopt) | 接管已有的配置 |
+| [`app rules`](#规则) | 当前规则 |
+| [`app flows --follow`](#连接) | 连接 |
+| [`app packages`](#应用) | 已安装的应用 |
+| [`app language`](#语言) | 说明的语言 |
+| [`app remove`](#安装与移除) | 移除模块 |
+
+## 约定
+
+- 命令固定不变，数据从标准输入传入，不拼接到命令中。
+- 输出为 UTF-8，每行一个 JSON 对象，字段 `t` 表示类型。应忽略未知的字段和类型。
+- 未知的值为 `null`。
+- 写入操作要么全部生效，要么不做修改。运行时，命令返回即已生效；未运行时只修改文件。
+- 多个写入操作依次执行，不会互相覆盖。
+
+成功时退出状态为 0。失败时不为 0，标准输出的最后一行为：
+
+```json
+{"t":"error","code":"…","message":"…"}
+```
+
+`code` 用于选择界面文字，`message` 只用于日志，不包含地址和密钥。
+
+通用的错误代码：
+
+| `code` | 原因 |
+| --- | --- |
+| `syntax` | 输入的格式有误 |
+| `custom` | 配置中有手动编写的规则，App 不能修改 |
+| `failed` | 其他错误，详见 `bpfroute log` |
+
+命令不存在时，shell 的退出状态为 127，表示没有 root 权限或没有安装模块。模块版本过旧、不支持 `app` 时，退出状态为 1，标准输出为空。
 
 ## 状态
 
-`bpfroute app state`，一次；`bpfroute app state --follow`，先给现在的，之后每次变化给一行，标准输入关闭时退出。
+`app state` 输出一次当前状态。`app state --follow` 先输出当前状态，之后在状态改变时输出，标准输入关闭时退出。
 
 ```json
 {"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","reason":null,"key":"ok","since":1798460000}
 ```
 
-| 字段 | 值 |
+| 字段 | 说明 |
 | --- | --- |
-| `v` | 接口版本。破坏兼容时加一 |
-| `module` | `ok`；`restart` 装好了，重启手机后才由 init 启动；`disabled`、`removed` 在 KernelSU 里被停用、标记移除，现在照常，重启后不再有；`corrupt` 文件和打包时不同，重新安装 |
-| `run` | `off` 用户停止了；`starting`；`on`；`hold` 仅拦截；`bad` 配置有错，仍按上一份或保护状态运行；`down` 模块在 KernelSU 里被停用，或者 init 还不认识这个服务（刚装好、还没有重启手机） |
-| `net` | 有没有可用的 uplink。没有在运行时为 `null` |
-| `server` | `ok`；`unresolved` 解析不了服务器名；`unreachable` TCP 连不上；`silent` 连上了但没有有效回应（密钥或时间不对）；`null` 还没有用过。由真实流量得出，不定时探测；只在连续几条连接都没有回应、分不清是服务器还是目标的问题时，守护进程自己经服务器完成一次请求，没有回应才是 `silent`，一分钟至多一次，结果要等几秒 |
-| `key` | `ok`；`locked` 首次解锁前读不到；`missing` App 数据被清除或文件不存在；`null` 还没有设置服务器 |
-| `since` | 用户开启的时刻，Unix 秒。中途进程被杀、重新加载都不变。`run` 是 `off` 时为 `null` |
+| `v` | 接口版本，不兼容的修改时增加 |
+| `version` | 模块的版本 |
+| `module` | 模块在 KernelSU 中的状态，见下表 |
+| `run` | 运行状态，见下表 |
+| `net` | 是否有可用的 `uplink`。未运行时为 `null` |
+| `server` | 服务器的状态，见下表 |
+| `reason` | `server` 为 `unresolved` 时的[原因](#解析失败的原因)，否则为 `null` |
+| `key` | `ok`；`locked`：首次解锁前无法读取；`missing`：文件不存在。没有服务器时为 `null` |
+| `since` | 用户启动的时间，Unix 时间戳，单位为秒。进程重启和重新加载时不变，停止时为 `null` |
 
-- 密钥读不到时 `run` 仍是 `on`，由 `key` 说明原因：直连的应用照常，走代理的应用不能联网。解锁后自己恢复，App 不用做什么。
-- 开关的状态保存下来：用户停止以后，重启手机也不会自己启动。
+`key` 不为 `ok` 时，`run` 仍为 `on`：直连的应用不受影响，走代理的应用不能联网，密钥可以读取后自动恢复。
 
-`state` 后面总有一行 `troubles`：哪些应用经代理的连接得不到回应。`--follow` 时，两行各自在内容变化时再给。
+`module` 的值：
+
+| 值 | 含义 |
+| --- | --- |
+| `ok` | 正常 |
+| `restart` | 首次安装，重启手机后生效 |
+| `disabled`、`removed` | 已停用或标记为移除，重启手机后生效，当前仍正常工作 |
+| `corrupt` | 文件已损坏，需要重新安装 |
+
+`run` 的值：
+
+| 值 | 含义 |
+| --- | --- |
+| `off` | 用户已停止，重启手机后也不会启动 |
+| `starting` | 正在启动 |
+| `on` | 正在运行 |
+| `hold` | 仅拦截 |
+| `bad` | 配置有误，使用原配置，或只允许必须直连的系统流量 |
+| `down` | 模块已停用，或首次安装后尚未重启手机 |
+
+`server` 的值：
+
+| 值 | 含义 |
+| --- | --- |
+| `ok` | 正常 |
+| `unresolved` | 域名解析失败 |
+| `unreachable` | 无法建立 TCP 连接 |
+| `silent` | 已连接但没有有效的响应，通常是密钥或时间不正确 |
+| `null` | 尚未使用 |
+
+`server` 根据实际流量判断，不定时检测。连续多条连接没有响应，无法区分是服务器还是目的地的问题时，守护进程会通过服务器发送一次请求，每分钟最多一次，没有响应才为 `silent`。
+
+### `troubles`
+
+`state` 之后总有一行 `troubles`，列出代理连接没有响应的应用。使用 `--follow` 时，两者各自在内容改变时输出。
 
 ```json
 {"t":"troubles","apps":[{"uid":10342,"since":1798460000,"count":5,"name":"example.com"}]}
 ```
 
-- `apps` 是现在的全部，没有时为空数组。没有在运行时也为空。
-- 统计经代理的 TCP 和 QUIC。TCP：发出了数据，对端没有回应任何数据就结束，或者 10 秒没有回应，算一次。QUIC：2 秒以后重发过，10 秒没有收到任何包，算一次。别的 UDP 对方可以不回应，不统计。
-- 一条连接发出以后，这个应用收到过 TCP 或 QUIC 的回应，这一条就不算。所以 QUIC 不通、应用改用 TCP 后正常的，不会列出。
-- 同时服务器要回应过别的连接，否则是服务器、网络或密钥的问题，看 `state`，不算在应用头上。连续 3 次、去往至少 2 个地址才列出。
-- 应用经代理收到 TCP 或 QUIC 的回应，或者它的出站改了，就不再列出。
-- `since` 是其中第一条发出的时刻，`name` 是最后一次的域名，不知道时为 `null`。系统替别的应用建立的，算那个应用的。
-- 连接有回应、但应用自己说地区不支持的，这里看不出来。
+| 字段 | 说明 |
+| --- | --- |
+| `apps` | 当前的全部应用。没有或未运行时为空数组 |
+| `since` | 第一条无响应的连接开始的时间 |
+| `count` | 连续无响应的次数 |
+| `name` | 最近一次的域名，未知时为 `null` |
 
-## 语言
+以下情况计为一次无响应：
 
-`bpfroute app language`：`{"t":"language","tag":"zh-CN"}`，或 `en`。用 `cmd locale get-app-locales` 读用户给 App 单独设置的语言，没有设置就是系统的。语言变了，KernelSU 模块列表里的说明随之改写。App 不用执行，`app state --follow` 结束时会做同样的检查。
+| 协议 | 条件 |
+| --- | --- |
+| TCP | 发送数据后，对端在 10 秒内没有返回数据，或未返回数据就结束连接 |
+| QUIC | 2 秒后重传过，且 10 秒内没有收到任何包 |
+
+其他 UDP 协议不一定有响应，不统计。
+
+同时满足以下条件时列出应用：
+
+- 连续 3 次无响应，且至少有 2 个不同的目的地址。
+- 期间服务器响应过其他连接，否则属于服务器或网络的问题。
+- 期间该应用没有收到过任何 TCP 或 QUIC 响应。因此，QUIC 不可用但 TCP 正常的应用不会列出。
+
+应用收到响应或出站改变后移除。系统代为建立的连接计入对应的应用。
+
+## 启动与停止
+
+| 命令 | 作用 |
+| --- | --- |
+| `app start` | 启动，并在手机启动时自动启动 |
+| `app stop` | 停止 |
+| `app hold` | 仅拦截：走代理的应用不能联网，其他流量不受影响。用于切换运行模式 |
+
+命令在操作完成后退出，已处于目标状态时直接成功。
+
+| `code` | 原因 |
+| --- | --- |
+| `no-server` | 没有设置服务器 |
+| `config` | 配置有误 |
+| `kernel` | 内核不支持 |
+| `down` | 与 `state` 的 `down` 相同 |
+| `timeout` | 30 秒内没有完成。操作仍在继续，可以通过 `state` 查看 |
+| `stopped` | 启动过程中执行了 `app stop` |
+
+启动过程中可以执行 `app stop`，以后执行的命令为准。启动失败时保持原来的停止状态。
 
 ## 出站
 
-`bpfroute app routes`
+`app routes`：
 
 ```json
 {"t":"routes","default":"proxy","apps":[{"app":"com.tencent.mm@0","route":"direct"},{"app":"com.foo@0","route":"lan-only"}]}
 ```
 
-- 每个用户分开写，`@0` 不省略。共用 uid 的只写其中任意一个包名也算全部，读出来时列出写进去的那些。
-- 现有手写配置里的 `app(…)` 也读出来，这样原来直连的应用不用重设。没有配置时是 `default` 为 `proxy`、`apps` 为空。
+- `app` 总是包含用户编号，如 `@0`。
+- 手动编写的配置中，`app()` 规则同样列出。没有配置时 `default` 为 `proxy`，`apps` 为空。
 
-`bpfroute app routes set`，从标准输入读整份：
+`app routes set` 从标准输入读取全部内容：
 
 ```
 default proxy
@@ -70,18 +177,20 @@ proxy com.bar@0
 end
 ```
 
-没有 `end` 就不改。每个包名都可以写，系统的也可以，四种出站都行。只断开出站变了的连接。
-
-- 名单的变化不重新加载。`default` 变了要重新加载，1 秒左右，走代理的连接都会重连一次。
-- 还没有服务器时也可以写，存下来，设置服务器以后用它。
-- 程序自己不预设任何应用的出站。从 v0.1.0-171 或更早的版本更新时，名单里由程序放进去的 8 个系统组件去掉一次，别的都保留。
-- 包名没有安装也可以写，装上以后生效。整份至多 4096 个，超过时 `code` 为 `too-many`；写错的一行 `code` 为 `syntax`。
+- 缺少 `end` 时不做修改。最多 4096 个应用，超过时 `code` 为 `too-many`。
+- 可以包含系统应用和尚未安装的应用。多个应用共用 UID 时，指定其中一个即对全部生效。
+- 没有服务器时也可以写入，设置服务器后生效。
+- 只断开出站改变的应用的连接。改变 `default` 需要重新加载，约 1 秒，走代理的连接会断开。
 
 ## 选项
 
-`bpfroute app options` → `{"t":"options","lan":false,"network-check":true,"proxy-dns":"1.1.1.1"}`
+`app options`：
 
-`bpfroute app options set`，标准输入每行一项，没有写到的不变：
+```json
+{"t":"options","lan":false,"network-check":true,"proxy-dns":"1.1.1.1"}
+```
+
+`app options set` 从标准输入读取，每行一项，省略的选项不变：
 
 ```
 lan on
@@ -90,168 +199,208 @@ proxy-dns 1.1.1.1
 end
 ```
 
-- `lan`：走代理的应用能不能访问局域网，包括多播和广播。默认 `off`：去局域网的走代理，等于访问不到。直连和仅局域网的应用不受影响。打开时，`rules` 里多一条 `kind` 为 `lan` 的规则。
-- `network-check`：系统检查网络能不能用、是否需要登录。它不走代理：登录之前代理不可能通。关闭就是系统设置 `captive_portal_mode 0`，下次连接网络时起生效，之后系统不再提示登录公共 WLAN。系统没有回答时为 `null`。
-- `proxy-dns`：走代理的应用的查询经代理问它，默认 `1.1.1.1`，没有备用。写法同 `server` 的 `dns`，写错时 `code` 为 `syntax`。改了以后清空 DNS 缓存，走代理的连接重连一次，直连的不断。手写的配置里有几个时读出第一个，`dns = none` 时为 `null`；写入一个就代替全部。
-- 没有服务器时也可以写，设置服务器以后用它。手写的配置：改 `lan` 或 `proxy-dns` 时 `code` 为 `custom`。
+| 选项 | 说明 | 默认 |
+| --- | --- | --- |
+| `lan` | 走代理的应用能否访问局域网，包括组播和广播 | `off` |
+| `network-check` | 系统是否检查网络连接和 Wi‑Fi 登录页，对应系统设置 `captive_portal_mode`，下次连接网络时生效。系统没有响应时为 `null` | `on` |
+| `proxy-dns` | 走代理的应用使用的 DNS 服务器，格式同 [`server`](#服务器) 的 `dns`，不支持加密 DNS。修改后清空 DNS 缓存，走代理的连接会断开 | `1.1.1.1` |
+
+`proxy-dns` 在手动编写的配置中有多个地址时，返回第一个；写入时替换全部。配置为 `dns = none` 时返回 `null`。
+
+没有服务器时也可以写入，设置服务器后生效。
 
 ## 服务器
 
-`bpfroute app server` → `{"t":"server","host":"…","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module","dns":null}`；没有时 `host` 为 `null`。`key` 是 `module`（在 /data/adb）或 `app`（在 App 的目录）。`dns` 是解析 `host` 时问的 DNS，`null` 是当时网络的；`host` 是 IP 地址时总是 `null`。没有 `dns` 这个字段的模块不支持指定。
+`app server`：
 
-`dns-resolver`：`dns` 是用域名写的 `tls://` 或 `https://` 时，解析那个域名的 DNS，`null` 是当时网络的。
+```json
+{"t":"server","host":"vps.example.com","port":8443,"method":"2022-blake3-aes-256-gcm","key":"module","dns":null}
+```
 
-`bpfroute app server set`，标准输入：
+| 字段 | 说明 |
+| --- | --- |
+| `host` | 没有服务器时为 `null` |
+| `key` | 密钥的位置。`module`：`/data/adb`；`app`：App 的数据目录 |
+| `dns` | 解析 `host` 的 DNS 服务器。使用当前网络的 DNS，或 `host` 为 IP 地址时为 `null` |
+| `dns-resolver` | `dns` 的主机为域名时，解析该域名的 DNS 服务器。使用当前网络的 DNS 时为 `null` |
+
+`app server set` 从标准输入读取：
 
 ```
 host vps.example.com
 port 8443
-dns 223.5.5.5
+dns https://dns.alidns.com/dns-query
+dns-resolver 223.5.5.5
 key BASE64
 end
 ```
 
-`dns` 这一行可以没有，没有就是当时网络的。只能是一个 IPv4 或 IPv6 地址，不带端口；不能是回环、多播、全 0、链路本地地址，写错时 `code` 为 `syntax`。`host` 是 IP 地址时忽略它。用普通的 DNS 查询直连问它，它没有回应时不改问别的，`server` 为 `unresolved`。
+`dns` 和 `dns-resolver` 可以省略，省略时使用当前网络的 DNS：
 
-`dns` 还可以是：
+| 选项 | 格式 |
+| --- | --- |
+| `dns` | IP 地址；`tls://主机[:端口]`，默认端口 853；`https://主机[:端口]/路径`，默认端口 443 |
+| `dns-resolver` | IP 地址。只在 `dns` 的主机为域名时使用 |
 
+- 协议名为小写。主机为域名、IPv4 地址或带方括号的 IPv6 地址。总长度不超过 255 字节。
+- 单独的 IP 地址不能带端口，也不能是回环、组播、未指定或链路本地地址。
+- 查询直连发送。失败时不改用其他 DNS 服务器，也不改用不加密的协议。
+
+### 密钥
+
+模块将密钥写入 `/data/user/0/io.github.aliothlab.approuting/no_backup/server.key`，该目录在手机首次解锁后才能读取。文件权限为 0600，所有者和 SELinux 标签与目录相同。写入成功后，删除 `/data/adb` 中原来的密钥文件。
+
+目录由 App 通过 `getNoBackupFilesDir()` 创建。目录不存在时 `code` 为 `no-app`，首次解锁前为 `locked`。
+
+### `app server adopt`
+
+接管已有的配置，在 App 首次选择 BPF 模式时执行：
+
+- 密钥移动到 App 的数据目录，服务器地址不变。
+- 配置改写为固定的格式，原配置保存为 `/data/adb/bpfroute/bpfroute.conf.old`。各应用的出站保持不变。
+- 配置包含其他规则（如域名、IP）时不做修改，`code` 为 `custom`。
+- 已经接管时不做修改。
+
+### `app server test`
+
+使用标准输入中的设置（格式同 `set`）通过服务器发送一次请求，不影响正在使用的配置：
+
+```json
+{"t":"test","ok":true,"ms":86}
 ```
-dns tls://HOST[:PORT]
-dns https://HOST[:PORT]/PATH
-dns-resolver 223.5.5.5
-```
 
-- `tls://` 是 DoT，默认端口 853；`https://` 是 DoH，默认端口 443，路径必须写。只有小写。`HOST` 是域名、IPv4 地址，或带方括号的 IPv6 地址。整个地址最长 255 个字节。
-- `dns-resolver` 只在 `HOST` 是域名时有用，写法同原来的 `dns`：一个 IP 地址，不带端口。没有这一行就问当时网络的。
-- 两个都是直连。加密的 DNS 没有回应、证书不对时，不改用不加密的，也不改问别的。
-- 写错时 `code` 为 `syntax`，什么都不改。
+失败时 `code` 为 `unresolved`、`unreachable` 或 `silent`，含义与 `state` 的 `server` 相同。`unresolved` 时包含 `reason`。
 
-### 域名解析不到的原因
+最长需要 17 秒：解析 8 秒，连接 3 秒，等待响应 5.5 秒。
 
-`app state` 的 `server` 为 `unresolved` 时，`reason` 是下面的一个词，否则为 `null`；`app server test` 出错时也带它：`{"t":"error","code":"unresolved","reason":"certificate"}`。开头是 `bootstrap.` 的，是解析 `dns` 里那个域名时出的问题，后面的词相同。
+### 解析失败的原因
 
-| `reason` | 意思 |
-|---|---|
-| `unreachable` | 连不上 DNS |
-| `silent` | 连上了或发出去了，没有回应 |
+| `reason` | 原因 |
+| --- | --- |
+| `unreachable` | 无法连接 DNS 服务器 |
+| `silent` | DNS 服务器没有响应 |
 | `tls` | TLS 握手失败 |
 | `certificate` | 证书不受信任 |
-| `certificate-name` | 证书不是给这个名字的 |
-| `certificate-expired`、`certificate-early` | 证书过期、还没有生效；手机的时间不对也是这样 |
-| `http` | 不是 HTTP/2，或者返回的不是 200 |
-| `refused` | DNS 拒绝回答 |
-| `malformed` | 回答的格式不对 |
-| `no-name` | 没有这个域名 |
-| `no-address` | 域名没有 A 和 AAAA 记录 |
-| `unresolved` | 没有得到原因 |
+| `certificate-name` | 证书与主机不匹配 |
+| `certificate-expired`、`certificate-early` | 证书已过期或尚未生效，也可能是手机时间不正确 |
+| `http` | 不支持 HTTP/2，或状态码不是 200 |
+| `refused` | DNS 服务器返回错误 |
+| `malformed` | 响应的格式有误 |
+| `no-name` | 域名不存在 |
+| `no-address` | 域名没有 A 或 AAAA 记录 |
+| `unresolved` | 原因未知 |
 
-密钥由模块写进 App 解锁后才能读的目录 `/data/user/0/io.github.aliothlab.approuting/no_backup/server.key`，属主是 App 的 uid，权限 0600，带正确的 SELinux 标签；配置里只写路径，`/data/adb` 里原来的密钥文件在切换成功后删除。App 从自己的目录读它来显示和修改。属主和标签照抄 `no_backup` 目录的，所以这个目录要先由 App 建好（`getNoBackupFilesDir()` 会建）；没有时 `code` 为 `no-app`，首次解锁前为 `locked`。
+以 `bootstrap.` 开头的表示解析 `dns` 的主机时出错，如 `bootstrap.no-name`。
 
-`bpfroute app server adopt`：地址不变，只把现在 `/data/adb` 里的密钥搬到上面的目录。首次选择 BPF、模块里已有配置时执行一次。
+## 规则
 
-- 它同时把配置改写成固定的样子（下面“当前规则”的次序），原来 `app(…)` 的出站都保留，旧文件留作 `/data/adb/bpfroute/bpfroute.conf.old`。
-- 手写配置里还有别的规则（按域名、IP 等）时不改，`code` 为 `custom`：这种配置由用户照 README 自己改一次，之后 App 就能管。
-- 已经是固定的样子、密钥也已经在 App 的目录时，什么都不做，退出 0。所以每次选择 BPF 时都可以执行。
-
-`bpfroute app server test`，标准输入同 `set`，用输入里的 `dns` 解析，经这个服务器完成一次真实请求，不改动正在用的：`{"t":"test","ok":true,"ms":86}`，或 `code` 为 `unresolved`、`unreachable`、`silent`。最长 17 秒：解析至多 8 秒（系统 5 秒后才问网络的第二个 DNS），连接 3 秒，等回应 5.5 秒。0.1.0-187 以前的模块解析只等 4 秒。
-
-## 开关
-
-`bpfroute app start`、`bpfroute app stop`、`bpfroute app hold`。做完才退出。`hold`：走代理的应用不能联网，其余照旧；切换运行模式时用。
-
-错误：`down` 同 `state` 的 `down`、`kernel` 内核不支持、`config` 配置有错、`no-server` 没有服务器、`timeout` 30 秒内没有做完（仍在继续，看 `state`）、`stopped` 做到一半时另一个命令停止了它。已经是那个状态时直接退出 0。
-
-`start` 还没有做完时就可以执行 `stop`，不用等：后来的算数，`start` 立即以 `stopped` 结束。`start` 失败时，用户原来停止的仍然是停止。
-
-## 当前规则
-
-`bpfroute app rules`，先是 `rules`，然后每条一行，次序就是匹配的次序。没有在运行时只有第一行，`gen` 为 `null`：
+`app rules` 先输出 `rules`，然后按匹配的顺序每条规则一行。未运行时只输出第一行，`gen` 为 `null`。
 
 ```json
 {"t":"rules","gen":305419896}
 {"t":"rule","n":1,"text":"app(com.sina.weibo) -> reject","kind":"app"}
 ```
 
-`dns` 的 `text`是 `private-dns(automatic) && dport(853, 443) -> reject`：“私人 DNS”没有填主机名时，拒绝系统试探的加密查询。填了主机名时这一条不成立，这些查询走默认出站，看不出是哪个应用的，禁止联网的应用仍能解析域名；App 用 `LinkProperties.getPrivateDnsServerName()` 判断并提示。以前的模块写的是 `uid(1051) && dport(853, 443) -> reject`，更新时自动改写。
+| 字段 | 说明 |
+| --- | --- |
+| `gen` | 根据全部规则计算，任意一条规则改变时随之改变 |
+| `n` | 显示的序号 |
+| `text` | 规则的内容。单独设置出站的应用各占一行 |
+| `kind` | 规则的来源，见下表 |
 
-`kind`：`app` 由出站生成；`dns`、`lan`、`exempt`、`final`；`conf` 配置文件里手写的其他规则。`exempt` 的 `text` 是 `system(essential) -> direct`：技术上不能走代理的系统流量，逐项见 [README.md](README.md) 的“不能走代理的”。
+| `kind` | 规则 |
+| --- | --- |
+| `app` | 各应用的出站 |
+| `dns` | `private-dns(automatic) && dport(853, 443) -> reject` |
+| `exempt` | `system(essential) -> direct`，见[必须直连的系统流量](configuration.md#必须直连的系统流量) |
+| `lan` | 选项 `lan` 为 `on` 时添加的规则 |
+| `final` | 默认出站 |
+| `conf` | 手动编写的其他规则 |
 
-- 每个单独设置的应用一行，`n` 是显示的次序。
-- `gen` 由全部规则的内容得出，任何一条变了它就变。
+[私人 DNS](configuration.md#私人-dns) 设置了主机名时，`dns` 规则不生效。App 通过 `LinkProperties.getPrivateDnsServerName()` 检测并提示用户。
 
 ## 连接
 
-`bpfroute app flows --follow`，标准输入关闭时退出。每秒至多给一批，页面关着时手机上没有任何额外的程序在运行。依次是：
+`app flows --follow` 依次输出以下内容，每秒最多一次，标准输入关闭时退出：
 
-1. `{"t":"hello","v":1,"version":"…","outs":{"0":{"name":"direct","type":"direct"},…}}`
-2. 内核里还记着的连接，旧的在前，每条一个 `begin`，已经结束的紧跟一个 `end`。
-3. `{"t":"now"}`：以上是打开之前的，以下是新的。
-4. 新的 `begin` 和 `end`。
+1. `hello`：版本和出站的名称。
+2. 内核中记录的连接，从旧到新。每条为一个 `begin`，已结束的随后有一个 `end`。
+3. 被拒绝的连接 `refused`。
+4. `{"t":"now"}`，表示已有的记录结束。
+5. 新的 `begin`、`end` 和 `refused`。
+
+重新加载配置或启动后，重新从 `hello` 开始，之前的 `id` 全部失效。未运行时只输出 `hello`（`outs` 为空）和 `now`。
 
 ```json
+{"t":"hello","v":1,"version":"…","outs":{"0":{"name":"direct","type":"direct"}}}
 {"t":"begin","id":7,"ts":1798460000,"proto":"tcp","dst":"203.0.113.7","dport":443,"uid":10342,"for_uid":null,"process":"com.tencent.mm:push","out":1,"rule":6,"gen":305419896,"name":"example.com"}
 {"t":"end","id":7,"ts":1798460030}
-```
-
-| 字段 | 值 |
-| --- | --- |
-| `out` | `hello.outs` 里的编号。拒绝也是其中一个，`type` 为 `reject` |
-| `rule` `gen` | `rules` 里的 `n` 和当时的 `gen`。`gen` 和手里的不同时重新读一次 `rules`。规则已经换过、对不上时两个都是 `null` |
-| `for_uid` | 替哪个应用建立的，来自系统的流量标记。没有标记、或者小于 10000 时为 `null` |
-| `process` | 发出第一个包的进程的完整名称，`/proc/PID/cmdline` 的第一段。内核记下进程号和它启动的时刻，两样都对得上才写；进程已经结束、不是这个应用自己的进程发出的，为 `null` |
-| `name` | 这个应用查询到 `dst` 时用的域名，没有查过为 `null` |
-| `end` 的 `ts` | 打开之前就结束的为 `null` |
-
-- UDP 沉默 120 秒算结束。
-- 被接管的 DNS 查询不列出，和 `doc/monitor.md` 一样不列本程序自己的连接。
-- 重新加载以后，`outs` 可能不同，这时再给一次 `hello`，前面的 `id` 全部作废，从头再来一遍。
-- 没有在运行时给 `hello`（`outs` 为空）和 `now`，启动后同样从 `hello` 再来一遍。
-
-被拒绝的不是连接，没有 `begin` 和 `end`。同一个应用去同一个地址和端口的合并成一条：
-
-```json
 {"t":"refused","id":8,"ts":1798460000,"last":1798460030,"count":37,"proto":"udp","dst":"192.168.1.1","dport":53,"uid":10220,"for_uid":null,"process":null,"out":254,"rule":1,"gen":305419896,"name":null}
 ```
 
-- `ts` 是第一次，`last` 是最后一次，`count` 是次数。次数增加时，同一个 `id` 的整行再给一次，每秒至多一次：用新的代替旧的。
-- `now` 之前也给，在连接之后。`dport` 是 53 的是 DNS 查询。
-- `out` 不是 `reject` 而是代理的，是仅拦截或密钥读不到时被拒绝的。
-- 至多 4096 条，旧的让位给新的，不影响连接的记录。
+| 字段 | 说明 |
+| --- | --- |
+| `out` | `hello.outs` 中的编号，`type` 为 `direct`、`shadowsocks` 或 `reject` |
+| `rule`、`gen` | `rules` 中的 `n` 和当时的 `gen`。`gen` 与已读取的不同时，应重新执行 `app rules`。无法对应到当前的规则时，两者均为 `null` |
+| `for_uid` | 系统代为建立连接时对应的应用，来自流量统计标记。没有标记或小于 10000 时为 `null` |
+| `process` | 发送第一个包的进程的完整名称。进程已结束，或不属于该应用时为 `null` |
+| `name` | 该应用查询 `dst` 时使用的域名，没有查询过时为 `null` |
+| `ts` | 开始时间或结束时间。执行命令之前已结束的连接，`end` 的 `ts` 为 `null` |
 
-`bpfroute app flows clear`：以后不再列出现在已经有的记录，已经建立的连接不断。
+- UDP 流空闲 120 秒后结束。
+- 不包括被接管的 DNS 查询和 bpfroute 自身的连接。
+
+`refused` 合并同一应用到同一地址和端口的被拒绝的连接：
+
+- `ts` 和 `last` 为第一次和最后一次的时间，`count` 为次数。次数增加时，以相同的 `id` 重新输出，每秒最多一次。
+- `dport` 为 53 的是 DNS 查询。
+- `out` 为代理出站时，表示因仅拦截或无法读取密钥而被拒绝。
+- 最多 4096 条，超过时淘汰最旧的记录。
+
+`app flows clear` 清除已有的记录，不影响已建立的连接和正在执行的 `app flows`。
 
 ## 应用
 
-`bpfroute app packages`，一行：
+`app packages` 输出一行：
 
 ```json
 {"t":"packages","apps":[{"app":"me.weishu.kernelsu","uid":10359,"path":"/data/app/…/base.apk"}]}
 ```
 
-- 主用户里已安装、有联网权限（`packages.list` 里有 3003 这个组）的软件包，`uid` 是主用户的。隐藏类的模块会让 App 自己查不到其中一些。
-- 不列主用户里没有安装的：已卸载的预装应用、只装在分身里的、已归档的、被 `pm hide` 隐藏的。它们的分流规则不变，装回以后照旧生效。已停用的仍然列出。
-- `path` 是它的 APK，任何应用都能读，名称和图标从里面取。是否安装和 `path` 都来自 `cmd package list packages -f -U`。系统没有回答时列出 `packages.list` 里的全部，`path` 为 `null`。
+包括主用户中已安装且有联网权限的应用。App 自行查询时，部分应用可能被其他模块隐藏。
 
-## 安装和移除
+- 已停用的应用同样列出。已卸载的预装应用、只安装在其他用户中的应用、已归档和被 `pm hide` 隐藏的应用不列出，但其出站设置保留。
+- `path` 为 APK 的路径，用于读取名称和图标。系统没有响应时，列出 `packages.list` 中的全部应用，`path` 为 `null`。
 
-`/data/adb/ksud module install module.zip`，首次安装和更新都是它。不能安装时返回非 0，输出里有一行说明原因，原来的模块继续运行：
+## 语言
+
+`app language` 返回 KernelSU 模块列表中说明的语言，`zh-CN` 或 `en`：
 
 ```json
-{"t":"error","code":"kernel"}
+{"t":"language","tag":"zh-CN"}
 ```
+
+App 单独设置了语言时使用该语言，否则使用系统语言。App 无需执行此命令，`app state --follow` 结束时会检查语言并更新说明。
+
+## 安装与移除
+
+安装和更新使用相同的命令：
+
+```bash
+/data/adb/ksud module install module.zip
+```
+
+更新立即生效。首次安装后可以执行所有命令，但需要重启手机才能启动，此时 `module` 为 `restart`，`run` 为 `down`。
+
+不能安装时，命令返回非 0，原模块继续运行，输出中包含一行 `{"t":"error","code":"kernel"}`：
 
 | `code` | 原因 |
 | --- | --- |
-| `kernelsu` | 应用或内核里的 KernelSU 比 3.3.2 旧 |
-| `late-load` | KernelSU 是开机以后才加载的 |
-| `arch` | 不是 arm64 |
-| `corrupt` | 文件和打包时不同，多半是空间不够 |
-| `kernel` | 内核不接受程序 |
-| `config` | 新版本看不懂现在能用的配置 |
+| `kernelsu` | KernelSU 的管理器或内核部分低于 3.3.2 |
+| `late-load` | KernelSU 不是在手机启动时加载的 |
+| `arch` | 处理器不是 arm64 |
+| `corrupt` | 文件不完整，通常是存储空间不足 |
+| `kernel` | 内核无法加载 eBPF 程序 |
+| `config` | 新版本不支持当前的配置 |
 
-- 更新立即生效。首次安装后，命令已经能用，`module` 是 `restart`、`run` 是 `down`，`app start` 返回 `down`；设置了服务器的，重启手机后自己启动。
-- `bpfroute app remove`：停止，删掉 App 写的配置，在 KernelSU 里标记移除。App 被卸载时，模块自己做同样的事。
-
-## 没有 root 或模块时
-
-命令本身不存在时 shell 退出 127（KernelSU 没有授权时 `su` 不存在，也是 127 或打不开）。模块装了但版本太旧、不认识 `app` 时，退出 1，标准输出为空：App 按“需要更新模块”处理。
+`app remove` 停止分流，删除由 App 写入的配置，并在 KernelSU 中标记为移除。App 被卸载时，模块自动执行相同的操作。
