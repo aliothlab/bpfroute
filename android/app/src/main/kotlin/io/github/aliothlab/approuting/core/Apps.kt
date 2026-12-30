@@ -6,10 +6,21 @@ import java.util.Locale
 
 enum class Sort { ROUTE, NAME, INSTALLED }
 
+/** Which apps are displayed. */
+enum class Filter { MINE, SYSTEM, DISABLED, ALL }
+
 /** The default order of [by] is: apps with their own route first, A to Z, or newest first. [reversed] inverts it. */
 data class Order(val by: Sort = Sort.ROUTE, val reversed: Boolean = false) {
 	/** Newest first means that dates are descending. */
 	val ascending get() = reversed == (by == Sort.INSTALLED)
+}
+
+/** [set]: the app has its own route. In this case, system apps are also included in [Filter.MINE]. */
+fun App.passes(filter: Filter, set: Boolean) = when (filter) {
+	Filter.MINE -> !disabled && (!preinstalled || set)
+	Filter.SYSTEM -> preinstalled
+	Filter.DISABLED -> disabled
+	Filter.ALL -> true
 }
 
 private fun String.plain() = lowercase().filterNot(Char::isWhitespace)

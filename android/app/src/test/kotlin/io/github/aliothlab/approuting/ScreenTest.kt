@@ -51,6 +51,7 @@ import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -409,6 +410,14 @@ class ScreenTest {
 		tap("应用")
 	}
 
+	/** Selects the filter of the app list. */
+	private fun list(which: String, now: String = "我的应用") {
+		list().performScrollToKey("sort")
+		tap(now)
+		screen.onNode(hasText(which) and hasAnyAncestor(isPopup())).performClick()
+		screen.waitForIdle()
+	}
+
 	@Test
 	fun `changing the route of an app`() {
 		apps()
@@ -458,17 +467,8 @@ class ScreenTest {
 	@Test
 	fun `the core of the system can have a route`() {
 		apps()
-		button("更多选项").performClick()
-		screen.waitForIdle()
-		screen.shoot("menu")
-		tap("显示系统应用")
-		button("更多选项").performClick()
-		screen.waitForIdle()
-		tap("隐藏系统应用")
 		assertTrue(runCatching { list().performScrollToKey(1_000) }.isFailure)
-		button("更多选项").performClick()
-		screen.waitForIdle()
-		tap("显示系统应用")
+		list("系统应用")
 		find(1_000)
 		tap("Android 系统")
 		text("默认").assertIsSelected()
@@ -726,15 +726,9 @@ class ScreenTest {
 		field.performTextReplacement("abc")
 		text("没有与“abc”匹配的应用").assertIsDisplayed()
 		screen.shoot("search-none")
-		gone("显示系统应用")
-		// Hidden apps are not found, but a hint is displayed.
+		// the search includes apps that are not displayed
 		field.performTextReplacement("soundpicker")
-		text("没有与“soundpicker”匹配的应用").assertIsDisplayed()
-		gone("下载管理器")
-		screen.shoot("search-hidden")
-		tap("显示系统应用")
 		text("下载管理器").assertIsDisplayed()
-		gone("没有与“soundpicker”匹配的应用")
 		back()
 		text("应用").assertIsDisplayed()
 		gone("没有与“soundpicker”匹配的应用")
@@ -1068,8 +1062,7 @@ class ScreenTest {
 	@Test
 	fun `routes that affect Wi-Fi calling`() {
 		apps()
-		button("更多选项").performClick()
-		tap("显示系统应用")
+		list("系统应用")
 		val note = "部分运营商会根据 IP 归属地限制 WLAN 通话。无法使用时，请尝试其他出站。"
 		for (next in listOf("代理", "拒绝", "仅局域网", "默认")) {
 			find(10_143)
@@ -1085,44 +1078,45 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `disabled apps are hidden, or marked when shown`() {
+	fun `the list can be filtered`() {
 		app.apps = app.apps.map { if (it.uid == 10_103 || it.uid == 10_130) it.copy(disabled = true) else it }
-		app.module.packages += Installed("com.example.new", 10_500, null)
 		apps()
-		fun listed(uid: Int) = runCatching { find(uid) }.isSuccess
-		fun menu(item: String) {
-			button("更多选项").performClick()
-			tap(item)
-		}
-		assertFalse(listed(10_103) || listed(10_130))
-		// Not selected by "Select all" either.
-		menu("显示系统应用")
-		assertTrue(listed(1_000))
-		assertFalse(listed(10_130))
-		menu("隐藏系统应用")
-		button("更多选项").performClick()
+		val before = module.routes.toMap()
+		fun listed(uid: Int) = runCatching { list().performScrollToKey(uid) }.isSuccess
+		fun shows(mine: Boolean, system: Boolean, disabled: Boolean, disabledSystem: Boolean) =
+			assertEquals(listOf(mine, system, disabled, disabledSystem), listOf(10_101, 1_000, 10_103, 10_130).map(::listed))
+		shows(mine = true, system = false, disabled = false, disabledSystem = false)
+		list().performScrollToKey("sort")
+		tap("我的应用")
+		screen.shoot("filter")
+		screen.onNode(hasText("系统应用") and hasAnyAncestor(isPopup())).performClick()
 		screen.waitForIdle()
-		screen.shoot("menu-disabled")
-		tap("显示已停用的应用")
-		assertFalse(listed(1_000))
-		assertTrue(listed(10_130))
+		shows(mine = false, system = true, disabled = false, disabledSystem = true)
+		list("已停用的应用", "系统应用")
+		shows(mine = false, system = false, disabled = true, disabledSystem = true)
 		screen.onAllNodes(hasText("已停用 · 包含", substring = true)).onFirst().assertIsDisplayed()
 		find(10_103)
 		screen.shoot("disabled")
-		text("已停用").assertIsDisplayed()
 		tap("淘宝")
-		text("已停用").assertIsDisplayed()
+		screen.onNode(hasText("已停用") and hasAnyAncestor(isDialog())).assertIsDisplayed()
 		screen.shoot("disabled-sheet")
 		tap("直连")
-		menu("隐藏已停用的应用")
-		assertFalse(listed(10_103))
-		// The search shows a hint.
-		val field = screen.onNode(hasSetTextAction())
-		field.performTextReplacement("淘宝")
-		text("没有与“淘宝”匹配的应用").assertIsDisplayed()
-		gone("显示系统应用")
-		tap("显示已停用的应用")
-		text("已停用").assertIsDisplayed()
+		list("全部应用", "已停用的应用")
+		shows(mine = true, system = true, disabled = true, disabledSystem = true)
+		// does not change the routes, and is not saved
+		assertEquals(before, module.routes.toMap())
+		back()
+		tap("应用")
+		shows(mine = true, system = false, disabled = false, disabledSystem = false)
+	}
+
+	@Test
+	fun `the filter for disabled apps requires disabled apps`() {
+		apps()
+		list().performScrollToKey("sort")
+		tap("我的应用")
+		text("系统应用").assertIsDisplayed()
+		gone("已停用的应用")
 	}
 
 	@Test

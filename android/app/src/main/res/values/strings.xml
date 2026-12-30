@@ -162,10 +162,10 @@
 	<string name="sort_reverse">Reverse order</string>
 	<string name="a11y_ascending">Ascending</string>
 	<string name="a11y_descending">Descending</string>
-	<string name="show_system">Show system apps</string>
-	<string name="hide_system">Hide system apps</string>
-	<string name="show_disabled">Show disabled apps</string>
-	<string name="hide_disabled">Hide disabled apps</string>
+	<string name="apps_mine">My apps</string>
+	<string name="apps_system">System apps</string>
+	<string name="apps_disabled">Disabled apps</string>
+	<string name="apps_all">All apps</string>
 	<string name="select_multiple">Select multiple apps</string>
 	<plurals name="app_count">
 		<item quantity="one">%1$d app</item>

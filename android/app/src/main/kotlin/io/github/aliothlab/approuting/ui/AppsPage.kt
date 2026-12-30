@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,7 +48,6 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
@@ -119,11 +119,13 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
+import io.github.aliothlab.approuting.core.Filter
 import io.github.aliothlab.approuting.core.Order
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Sort
 import io.github.aliothlab.approuting.core.Trouble
 import io.github.aliothlab.approuting.core.match
+import io.github.aliothlab.approuting.core.passes
 import io.github.aliothlab.approuting.core.sorted
 import java.time.Duration
 import java.time.Instant
@@ -145,8 +147,7 @@ fun AppsPage(ui: Ui) {
 	val focus = LocalFocusManager.current
 	val locale = LocalLocale.current.platformLocale
 	val query = rememberTextFieldState()
-	var system by rememberSaveable { mutableStateOf(false) }
-	var disabled by rememberSaveable { mutableStateOf(false) }
+	var filter by rememberSaveable { mutableStateOf(Filter.MINE) }
 	var picked by rememberSaveable { mutableStateOf<Set<Int>?>(null) }
 
 	val text = query.text.toString().trim()
@@ -158,12 +159,12 @@ fun AppsPage(ui: Ui) {
 	val kept = remember(store.apps, store.ready) { HashSet<Int>() }
 	// Apps that start to fail are marked in place, so that rows do not move while the page is in use.
 	val failing = remember(store.apps, store.ready, order) { store.troubles.keys }
-	val sections = remember(sorted, text, system, disabled, failing, store.troubles) {
+	val sections = remember(sorted, text, filter, failing, store.troubles) {
 		val all = sorted.orEmpty()
 		all.filter { routes.own(it) != null }.mapTo(kept, App::uid)
-		val listed = all.filter { it.uid in store.troubles || if (it.disabled) disabled else !it.preinstalled || system || it.uid in kept }
-		if (text.isNotEmpty()) listed.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
+		if (text.isNotEmpty()) all.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
 		else {
+			val listed = all.filter { it.passes(filter, it.uid in kept) || filter == Filter.MINE && it.uid in store.troubles }
 			val (bad, rest) = listed.partition { it.uid in failing && it.uid in store.troubles && routes.effective(it) == Route.PROXY }
 			buildList {
 				if (bad.isNotEmpty()) add(Section(FAILING, bad))
@@ -246,10 +247,16 @@ fun AppsPage(ui: Ui) {
 					if (text.isEmpty()) DefaultRoute(routes.default) { ui.change(emptySet(), it) }
 				}
 			}
-			if (text.isEmpty() && sections.isNotEmpty()) item("sort") {
-				SortControl(order, Modifier.moving(this)) {
-					ui.tick()
-					store.sort(it)
+			if (text.isEmpty() && !sorted.isNullOrEmpty()) item("sort") {
+				FlowRow(Modifier.moving(this).fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween) {
+					Choice(Filter.entries.filter { it != Filter.DISABLED || it == filter || sorted.any(App::disabled) }, filter, Filter::label) {
+						ui.tick()
+						filter = it
+					}
+					SortControl(order) {
+						ui.tick()
+						store.sort(it)
+					}
 				}
 			}
 			for (section in sections) {
@@ -276,12 +283,7 @@ fun AppsPage(ui: Ui) {
 			}
 			if (sorted != null && shown.isEmpty()) item(key = "none") {
 				if (text.isEmpty()) Nothing(R.drawable.apps_f, Shapes.cookie6, stringResource(R.string.no_apps))
-				else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-					Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
-					val hidden = sorted.filter { it.match(text) != null }
-					if (hidden.any { !it.disabled }) FilledTonalButton({ system = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_system)) }
-					if (hidden.any(App::disabled)) FilledTonalButton({ disabled = true }, ButtonDefaults.shapes()) { Text(stringResource(R.string.show_disabled)) }
-				}
+				else Nothing(R.drawable.search, Shapes.burst, stringResource(R.string.no_match, text))
 			}
 		}
 
@@ -325,7 +327,7 @@ fun AppsPage(ui: Ui) {
 			if (picked == null) {
 				Box(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 8.dp)) { BackButton(ui::back) }
 				Box(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 8.dp)) {
-					Menu(system, { system = it }, disabled.takeIf { sorted.orEmpty().any(App::disabled) }, { disabled = it }, { picked = emptySet() }, { ui.open(Page.CurrentRules()) })
+					Menu({ picked = emptySet() }, { ui.open(Page.CurrentRules()) })
 				}
 			} else {
 				PickBar(count.orEmpty(), { (y() / travelPixels * 2 - 1).coerceIn(0f, 1f) }, { picked = null }, {
@@ -402,29 +404,44 @@ private fun Heading(text: String, count: Int, folded: Boolean, modifier: Modifie
 	Icon(painterResource(R.drawable.keyboard_arrow_down), null, Modifier.graphicsLayer { rotationZ = turn }, MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Selects the sort order. The arrow inverts it. */
+/** A button with the [chosen] item, which opens a menu of [all]. */
 @Composable
-private fun SortControl(order: Order, modifier: Modifier, onSort: (Order) -> Unit) = Row(modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun <T> Choice(all: List<T>, chosen: T, label: (T) -> Int, onChoose: (T) -> Unit) = Box {
 	var open by remember { mutableStateOf(false) }
-	Box {
-		TextButton({ open = true }, ButtonDefaults.shapes(), contentPadding = PaddingValues(start = 16.dp, end = 8.dp)) { Text(stringResource(order.by.label)) }
-		DropdownMenuPopup(open, { open = false }) {
-			DropdownMenuGroup(MenuDefaults.groupShape(0, 1)) {
-				Sort.entries.forEachIndexed { i, sort ->
-					MenuItem(sort.label, i, Sort.entries.size, order.by == sort, Role.RadioButton) {
-						open = false
-						if (order.by != sort) onSort(Order(sort))
-					}
+	TextButton({ open = true }, ButtonDefaults.shapes(), contentPadding = PaddingValues(start = 16.dp, end = 8.dp)) {
+		Text(stringResource(label(chosen)))
+		Icon(painterResource(R.drawable.keyboard_arrow_down), null, Modifier.padding(start = 4.dp).size(20.dp))
+	}
+	DropdownMenuPopup(open, { open = false }) {
+		DropdownMenuGroup(MenuDefaults.groupShape(0, 1)) {
+			all.forEachIndexed { i, one ->
+				MenuItem(label(one), i, all.size, one == chosen, Role.RadioButton) {
+					open = false
+					if (one != chosen) onChoose(one)
 				}
 			}
 		}
 	}
+}
+
+/** Selects the sort order. The arrow inverts it. */
+@Composable
+private fun SortControl(order: Order, onSort: (Order) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+	Choice(Sort.entries, order.by, Sort::label) { onSort(Order(it)) }
 	val turn by animateFloatAsState(if (order.ascending) 0f else 180f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "turn")
 	val state = stringResource(if (order.ascending) R.string.a11y_ascending else R.string.a11y_descending)
 	IconButton({ onSort(order.copy(reversed = !order.reversed)) }, IconButtonDefaults.shapes(), Modifier.semantics { stateDescription = state }) {
 		Icon(painterResource(R.drawable.arrow_upward), stringResource(R.string.sort_reverse), Modifier.size(20.dp).graphicsLayer { rotationZ = turn }, MaterialTheme.colorScheme.primary)
 	}
 }
+
+private val Filter.label
+	get() = when (this) {
+		Filter.MINE -> R.string.apps_mine
+		Filter.SYSTEM -> R.string.apps_system
+		Filter.DISABLED -> R.string.apps_disabled
+		Filter.ALL -> R.string.apps_all
+	}
 
 private val Sort.label
 	get() = when (this) {
@@ -589,7 +606,7 @@ private fun PickBar(count: String, shown: () -> Float, onClose: () -> Unit, onAl
 }
 
 @Composable
-private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, disabled: Boolean?, onDisabled: (Boolean) -> Unit, onPick: () -> Unit, onRules: () -> Unit) {
+private fun Menu(onPick: () -> Unit, onRules: () -> Unit) {
 	var open by remember { mutableStateOf(false) }
 	Box {
 		RoundButton(R.drawable.more_vert, stringResource(R.string.a11y_more)) { open = true }
@@ -599,11 +616,8 @@ private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, disabled: Boolean
 				action()
 			}
 			DropdownMenuGroup(MenuDefaults.groupShape(0, 1)) {
-				val items = if (disabled == null) 3 else 4
-				MenuItem(if (system) R.string.hide_system else R.string.show_system, 0, items) { choose { onSystem(!system) } }
-				if (disabled != null) MenuItem(if (disabled) R.string.hide_disabled else R.string.show_disabled, 1, items) { choose { onDisabled(!disabled) } }
-				MenuItem(R.string.select_multiple, items - 2, items) { choose(onPick) }
-				MenuItem(R.string.rules_view, items - 1, items) { choose(onRules) }
+				MenuItem(R.string.select_multiple, 0, 2) { choose(onPick) }
+				MenuItem(R.string.rules_view, 1, 2) { choose(onRules) }
 			}
 		}
 	}

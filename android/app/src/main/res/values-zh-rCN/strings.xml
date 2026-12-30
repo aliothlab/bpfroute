@@ -154,10 +154,10 @@
 	<string name="sort_reverse">反转顺序</string>
 	<string name="a11y_ascending">升序</string>
 	<string name="a11y_descending">降序</string>
-	<string name="show_system">显示系统应用</string>
-	<string name="hide_system">隐藏系统应用</string>
-	<string name="show_disabled">显示已停用的应用</string>
-	<string name="hide_disabled">隐藏已停用的应用</string>
+	<string name="apps_mine">我的应用</string>
+	<string name="apps_system">系统应用</string>
+	<string name="apps_disabled">已停用的应用</string>
+	<string name="apps_all">全部应用</string>
 	<string name="select_multiple">选择多个应用</string>
 	<plurals name="app_count">
 		<item quantity="other">%1$d 个应用</item>

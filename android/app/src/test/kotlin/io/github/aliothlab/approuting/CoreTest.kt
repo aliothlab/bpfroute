@@ -107,6 +107,17 @@ class CoreTest {
 	}
 
 	@Test
+	fun `apps are filtered`() {
+		fun shown(preinstalled: Boolean = false, disabled: Boolean = false, set: Boolean = false) =
+			github.copy(preinstalled = preinstalled, disabled = disabled).let { app -> Filter.entries.filter { app.passes(it, set) } }
+		assertEquals(listOf(Filter.MINE, Filter.ALL), shown())
+		assertEquals(listOf(Filter.SYSTEM, Filter.ALL), shown(preinstalled = true))
+		assertEquals(listOf(Filter.MINE, Filter.SYSTEM, Filter.ALL), shown(preinstalled = true, set = true))
+		assertEquals(listOf(Filter.DISABLED, Filter.ALL), shown(disabled = true, set = true))
+		assertEquals(listOf(Filter.SYSTEM, Filter.DISABLED, Filter.ALL), shown(preinstalled = true, disabled = true))
+	}
+
+	@Test
 	fun `sorting`() {
 		val r = Routes().with(listOf(github), Route.BLOCK)
 		val some = listOf(wechat, app(1, "支付宝", "a"), app(2, "哔哩哔哩", "b"), github)
