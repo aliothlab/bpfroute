@@ -81,7 +81,7 @@ struct Pki {
 }
 
 static PKI: LazyLock<Pki> = LazyLock::new(|| {
-	let ca = issuer("the CA of the test");
+	let ca = issuer("test CA");
 	let roots = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("roots-{}", std::process::id()));
 	std::fs::create_dir_all(&roots).unwrap();
 	// as those of Android are, with text after it
@@ -365,14 +365,14 @@ fn both() -> Result<Found, Fault> {
 // ---- P: plain ----
 
 #[tokio::test]
-async fn p1_udp_alone_is_enough() {
+async fn p1_udp() {
 	let (port, seen, tcp) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	assert_eq!(ask(&format!("127.0.0.1:{port}")).await, both());
 	assert_eq!((seen.queries.lock().unwrap().len(), tcp.connections.load(SeqCst)), (2, 0));
 }
 
 #[tokio::test]
-async fn p2_what_is_not_the_answer_is_not_taken_for_it() {
+async fn p2_invalid_responses_are_ignored() {
 	let (port, _, tcp) = udp(Way::Right, |_, q| {
 		let good = answer(q);
 		let mut number = good.clone();
@@ -390,14 +390,14 @@ async fn p2_what_is_not_the_answer_is_not_taken_for_it() {
 }
 
 #[tokio::test]
-async fn p3_a_query_that_is_lost_is_sent_again() {
+async fn p3_a_lost_query_is_sent_again() {
 	let (port, seen, tcp) = udp(Way::Right, |n, q| if n < 2 { vec![] } else { vec![answer(q)] }).await;
 	assert_eq!(ask(&format!("127.0.0.1:{port}")).await, both());
 	assert_eq!((seen.queries.lock().unwrap().len(), tcp.connections.load(SeqCst)), (4, 0));
 }
 
 #[tokio::test]
-async fn p4_an_answer_that_is_too_long_comes_by_tcp() {
+async fn p4_a_truncated_response_is_requested_over_tcp() {
 	let (port, seen, tcp) = udp(Way::Right, |_, q| {
 		let mut m = respond(q, 0, None);
 		m[2] |= 2;
@@ -411,8 +411,8 @@ async fn p4_an_answer_that_is_too_long_comes_by_tcp() {
 }
 
 #[tokio::test]
-async fn p5_without_udp_there_is_tcp() {
-	// dropped, and refused by the host, which is known at once
+async fn p5_fallback_to_tcp() {
+	// no response, and port unreachable, which is reported immediately
 	let (port, _, tcp) = udp(Way::Right, |_, _| vec![]).await;
 	assert_eq!(ask(&format!("127.0.0.1:{port}")).await, both());
 	assert_eq!(tcp.connections.load(SeqCst), 1);
@@ -423,14 +423,14 @@ async fn p5_without_udp_there_is_tcp() {
 }
 
 #[tokio::test]
-async fn p6_one_of_two_answers_is_enough() {
+async fn p6_one_response_is_sufficient() {
 	let (port, _, tcp) = udp(Way::Right, |_, q| if kind_of(q) == AAAA { vec![] } else { vec![answer(q)] }).await;
 	assert_eq!(ask(&format!("127.0.0.1:{port}")).await, Ok(Found { addresses: vec![FOUR.into()], ttl: 90 }));
 	assert_eq!(tcp.connections.load(SeqCst), 0);
 }
 
 #[tokio::test]
-async fn p7_nobody_is_there() {
+async fn p7_no_resolver_at_the_address() {
 	let (port, _held) = closed().await;
 	let (found, took) = ask_for(NAME, &[&format!("127.0.0.1:{port}")], None).await;
 	assert_eq!(found.unwrap_err().reason.cause, Cause::Unreachable);
@@ -442,7 +442,7 @@ async fn p7_nobody_is_there() {
 }
 
 #[tokio::test]
-async fn p8_tcp_alone() {
+async fn p8_tcp_only() {
 	let (port, seen, tcp) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	assert_eq!(ask(&format!("tcp://127.0.0.1:{port}")).await, both());
 	assert_eq!((seen.queries.lock().unwrap().len(), tcp.connections.load(SeqCst)), (0, 1));
@@ -451,7 +451,7 @@ async fn p8_tcp_alone() {
 // ---- A: what the answer says ----
 
 #[tokio::test]
-async fn a1_what_a_resolver_says_of_a_name() {
+async fn a1_errors_for_a_name() {
 	let (udp, ..) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let (dot, _) = dot(Flaw::None, Way::Right).await;
 	let (doh, _) = doh(Flaw::None, right).await;
@@ -472,7 +472,7 @@ async fn a1_what_a_resolver_says_of_a_name() {
 }
 
 #[tokio::test]
-async fn a2_broken_answers_over_a_stream() {
+async fn a2_invalid_responses_over_a_stream() {
 	for (way, cause) in [(Way::Other, "malformed"), (Way::Cut, "malformed"), (Way::Hangs, "silent")] {
 		let (plain, _) = tcp(way).await;
 		let (dot, _) = dot(Flaw::None, way).await;
@@ -491,12 +491,12 @@ async fn t1_both_queries_share_a_connection() {
 	// RFC 6066 3: an address is no name to send
 	assert_eq!(*seen.names.lock().unwrap(), [None]);
 	for q in &*seen.queries.lock().unwrap() {
-		assert_eq!(q.len(), 128, "how long the name is can be seen");
+		assert_eq!(q.len(), 128, "the length reveals that of the name");
 	}
 }
 
 #[tokio::test]
-async fn t2_tls_1_2_is_enough() {
+async fn t2_tls_1_2_is_supported() {
 	for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
 		let (port, _) = over_tls(tls_config(Flaw::None, &[], &[version]), |s, seen| serve_stream(s, Way::Right, seen)).await;
 		assert_eq!(ask(&format!("tls://127.0.0.1:{port}")).await, both(), "{version:?}");
@@ -504,7 +504,7 @@ async fn t2_tls_1_2_is_enough() {
 }
 
 #[tokio::test]
-async fn t3_the_certificate_has_to_be_right() {
+async fn t3_the_certificate_is_verified() {
 	for (flaw, why) in [
 		(Flaw::Expired, "certificate-expired"),
 		(Flaw::Early, "certificate-early"),
@@ -529,7 +529,7 @@ async fn t3_the_certificate_has_to_be_right() {
 }
 
 #[tokio::test]
-async fn t4_nothing_to_trust() {
+async fn t4_no_trusted_certificates() {
 	let (port, seen) = dot(Flaw::None, Way::Right).await;
 	let via = Via { resolvers: vec![format!("tls://127.0.0.1:{port}").parse().unwrap()], bootstrap: None };
 	let empty = PKI.roots.with_extension("empty");
@@ -541,8 +541,8 @@ async fn t4_nothing_to_trust() {
 }
 
 #[tokio::test]
-async fn t5_no_tls_there() {
-	// it answers in plain text, closes, or says nothing
+async fn t5_the_server_does_not_support_tls() {
+	// responds without TLS, closes the connection, or does not respond
 	let (l, port) = tcp_at(local(0)).await;
 	tokio::spawn(async move {
 		while let Ok((mut s, _)) = l.accept().await {
@@ -558,7 +558,7 @@ async fn t5_no_tls_there() {
 }
 
 #[tokio::test]
-async fn t6_each_step_ends_and_says_which_it_was() {
+async fn t6_each_step_has_a_timeout() {
 	let (hole, _held, _l) = black_hole(local(0)).await;
 	let (l, still) = tcp_at(local(0)).await;
 	tokio::spawn(async move {
@@ -577,7 +577,7 @@ async fn t6_each_step_ends_and_says_which_it_was() {
 }
 
 #[tokio::test]
-async fn t7_half_of_the_answers_is_enough() {
+async fn t7_one_response_is_sufficient() {
 	let (port, _) = dot(Flaw::None, Way::Half).await;
 	assert_eq!(ask(&format!("tls://127.0.0.1:{port}")).await, Ok(Found { addresses: vec![FOUR.into()], ttl: 90 }));
 }
@@ -585,7 +585,7 @@ async fn t7_half_of_the_answers_is_enough() {
 // ---- H: DNS over HTTPS ----
 
 #[tokio::test]
-async fn h1_the_requests_are_as_rfc_8484_has_them() {
+async fn h1_requests_conform_to_rfc_8484() {
 	let (port, seen) = doh(Flaw::None, right).await;
 	assert_eq!(ask(&format!("https://127.0.0.1:{port}/some/where?key=a%20b")).await, both());
 	assert_eq!(seen.connections.load(SeqCst), 1);
@@ -602,7 +602,7 @@ async fn h1_the_requests_are_as_rfc_8484_has_them() {
 }
 
 #[tokio::test]
-async fn h2_what_is_not_an_answer() {
+async fn h2_invalid_responses() {
 	let cases: [(Reply, &str); 9] = [
 		(|q| (404, DNS, answer(q)), "http"),
 		(|q| (500, DNS, answer(q)), "http"),
@@ -621,8 +621,8 @@ async fn h2_what_is_not_an_answer() {
 }
 
 #[tokio::test]
-async fn h3_only_http_2() {
-	// it knows no ALPN, or has only the older one
+async fn h3_http_2_is_required() {
+	// no ALPN, or only HTTP/1.1
 	let plain = |s: TlsStream<TcpStream>, _| async move { drop(s) };
 	let (port, _) = over_tls(tls_config(Flaw::None, &[], rustls::ALL_VERSIONS), plain).await;
 	assert_eq!(reason(&format!("https://127.0.0.1:{port}/dns-query")).await, "http");
@@ -637,7 +637,7 @@ async fn h4_one_request_may_fail() {
 }
 
 #[tokio::test]
-async fn h5_the_connection_ends_too_early() {
+async fn h5_the_connection_is_closed_early() {
 	let (port, _) = over_tls(tls_config(Flaw::None, &["h2"], rustls::ALL_VERSIONS), |mut s, _| async move {
 		_ = s.read(&mut [0; 4096]).await;
 	})
@@ -648,7 +648,7 @@ async fn h5_the_connection_ends_too_early() {
 // ---- B: a resolver with a name ----
 
 #[tokio::test]
-async fn b1_its_name_is_resolved_first_and_that_is_all_the_bootstrap_learns() {
+async fn b1_the_bootstrap_resolver_only_receives_the_host_name() {
 	let (bootstrap, at_bootstrap, _) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let (dot, at_dot) = dot(Flaw::None, Way::Right).await;
 	let (doh, at_doh) = doh(Flaw::None, right).await;
@@ -681,7 +681,7 @@ async fn b2_the_bootstrap_fails() {
 }
 
 #[tokio::test]
-async fn b3_the_system_as_the_bootstrap() {
+async fn b3_the_system_is_the_default_bootstrap() {
 	let (dot, _) = dot(Flaw::OtherName, Way::Right).await;
 	// it knows this name, so the next step is the one that fails
 	assert_eq!(reason(&format!("tls://localhost:{dot}")).await, "certificate-name");
@@ -689,7 +689,7 @@ async fn b3_the_system_as_the_bootstrap() {
 }
 
 #[tokio::test]
-async fn b4_an_address_that_leads_nowhere_does_not_hold_up_the_others() {
+async fn b4_an_unreachable_address_does_not_delay_the_others() {
 	let (port, _) = dot(Flaw::None, Way::Right).await;
 	let (_, _held, _l) = black_hole(([127, 0, 0, 2], port).into()).await;
 	let (bootstrap, ..) = udp(Way::Right, |_, q| {
@@ -712,7 +712,7 @@ async fn b4_an_address_that_leads_nowhere_does_not_hold_up_the_others() {
 // ---- L: who is asked ----
 
 #[tokio::test]
-async fn l1_the_next_one_only_if_the_first_cannot_answer() {
+async fn l1_the_next_resolver_is_used_after_a_failure() {
 	let (one, at_one, _) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let (two, at_two, _) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let (none, _held) = closed().await;
@@ -741,7 +741,7 @@ fn resolve(args: &[&str]) -> (Option<i32>, String, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn c1_its_output() {
+async fn c1_output() {
 	let (port, ..) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let at = format!("127.0.0.1:{port}");
 	// the address of the phone itself is the only one that surely has a route
@@ -758,7 +758,7 @@ async fn c1_its_output() {
 }
 
 #[test]
-fn c2_what_it_is_told() {
+fn c2_arguments() {
 	assert_eq!(resolve(&["check", "tls://223.5.5.5"]), (Some(0), "address\n".into(), String::new()));
 	assert_eq!(resolve(&["check", "https://dns.alidns.com/dns-query"]), (Some(0), "name\n".into(), String::new()));
 	for wrong in ["", "dns.alidns.com", "127.0.0.1", "https://dns.google"] {
@@ -775,7 +775,7 @@ fn c2_what_it_is_told() {
 #[tokio::test]
 async fn u1_unbound() {
 	if Command::new("unbound").arg("-V").stdout(Stdio::null()).status().is_err() {
-		return eprintln!("SKIP: no unbound");
+		return eprintln!("SKIP: unbound is not installed");
 	}
 	let dir = PKI.roots.with_extension("unbound");
 	std::fs::create_dir_all(&dir).unwrap();

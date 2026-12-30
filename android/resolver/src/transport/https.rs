@@ -23,7 +23,7 @@ const LONGEST: usize = 65535;
 pub async fn exchange(resolver: &Endpoint, path: &str, at: &[SocketAddr], roots: &Path, end: Instant, queries: &mut Queries) -> Result<(), Fault> {
 	let stream = tls::connect(&resolver.host, at, roots, &[b"h2"], end).await?;
 	if stream.get_ref().1.alpn_protocol() != Some(b"h2") {
-		return Err(Fault::new(Cause::Http, "no HTTP/2"));
+		return Err(Fault::new(Cause::Http, "HTTP/2 is not supported"));
 	}
 	let port = if resolver.port == 443 { String::new() } else { format!(":{}", resolver.port) };
 	let to = format!("https://{}{port}{path}", resolver.host);
@@ -66,19 +66,19 @@ async fn ask(requests: SendRequest<Bytes>, to: &str, q: &mut Query) -> Result<()
 	// RFC 9110 8.3.1: in either case, and there may be parameters
 	let kind = head.headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).unwrap_or("").trim();
 	if !kind.eq_ignore_ascii_case(MESSAGE) {
-		return Err(Fault::new(Cause::Http, "content that is not a DNS message"));
+		return Err(Fault::new(Cause::Http, "unexpected content type"));
 	}
 	let mut m = Vec::new();
 	while let Some(part) = body.data().await {
 		let part = part.map_err(broken)?;
 		if m.len() + part.len() > LONGEST {
-			return Err(Fault::new(Cause::Malformed, "answer too long"));
+			return Err(Fault::new(Cause::Malformed, "response too long"));
 		}
 		_ = body.flow_control().release_capacity(part.len());
 		m.extend(part);
 	}
 	if !q.is_answered_by(&m) {
-		return Err(Fault::new(Cause::Malformed, "answer to another query"));
+		return Err(Fault::new(Cause::Malformed, "response does not match the query"));
 	}
 	q.take(&m)
 }

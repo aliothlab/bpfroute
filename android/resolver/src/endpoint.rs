@@ -146,7 +146,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_is_written_says_how_to_ask() {
+	fn protocols_and_addresses_are_parsed() {
 		let name = |n: &str| Host::Name(n.into());
 		let ip = |a: &str| Host::Address(a.parse().unwrap());
 		for (text, protocol, host, port) in [
@@ -169,7 +169,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_is_written_wrongly_is_not_guessed_at() {
+	fn invalid_addresses_are_rejected() {
 		for text in [
 			"", " ", " 223.5.5.5", "223.5.5.5 ", "223.5.5", "223.5.5.256", "223.5.5.5:0", "223.5.5.5:65536", "223.5.5.5:+53", "223.5.5.5:", "223.5.5.5/", "dns.alidns.com",
 			"2400:3200::1:", "[223.5.5.5]", "[2400:3200::1", "[2400:3200::1]53", "fe80::1%wlan0", "://223.5.5.5", "udp://223.5.5.5", "quic://223.5.5.5", "http://223.5.5.5/dns-query",
@@ -183,7 +183,7 @@ mod tests {
 	}
 
 	#[test]
-	fn only_a_name_has_to_be_resolved() {
+	fn host_names_are_distinguished_from_addresses() {
 		assert_eq!(kind("223.5.5.5"), Some(Kind::Address));
 		assert_eq!(kind("https://223.5.5.5/dns-query"), Some(Kind::Address));
 		assert_eq!(kind("https://dns.alidns.com/dns-query"), Some(Kind::Name));
@@ -193,7 +193,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_bootstrap_is_an_address_alone() {
+	fn a_bootstrap_resolver_must_be_an_address() {
 		let plain = |text: &str| text.parse::<Endpoint>().unwrap().plain();
 		assert_eq!(plain("223.5.5.5"), Some("223.5.5.5:53".parse().unwrap()));
 		assert_eq!(plain("2400:3200::1"), Some("[2400:3200::1]:53".parse().unwrap()));
@@ -202,7 +202,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_address_of_no_single_host_cannot_be_chosen() {
+	fn loopback_multicast_and_link_local_are_rejected() {
 		for ip in ["0.0.0.0", "0.1.2.3", "127.0.0.1", "169.254.1.1", "224.0.0.251", "240.0.0.1", "255.255.255.255", "::", "::1", "ff02::fb", "fe80::1", "::ffff:127.0.0.1", "::ffff:224.0.0.1"] {
 			assert_eq!(kind(ip), None, "{ip}");
 			let host = Host::Address(ip.parse().unwrap());

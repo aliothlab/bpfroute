@@ -94,7 +94,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn every_cause_has_a_word_of_its_own() {
+	fn every_cause_has_a_unique_word() {
 		for (i, a) in Cause::ALL.iter().enumerate() {
 			assert!(a.word().bytes().all(|c| c.is_ascii_lowercase() || c == b'-'));
 			assert!(Cause::ALL[..i].iter().all(|b| b.word() != a.word()));

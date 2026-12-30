@@ -74,7 +74,7 @@ async fn by_bootstrap(host: &str, bootstrap: Option<SocketAddr>, end: Instant) -
 }
 
 fn queries(name: &str) -> Result<Queries, Fault> {
-	Queries::new(name).ok_or_else(|| Fault::new(Cause::NoName, "not a name"))
+	Queries::new(name).ok_or_else(|| Fault::new(Cause::NoName, "invalid name"))
 }
 
 async fn by_system(name: &str, end: Instant) -> Result<Found, Fault> {

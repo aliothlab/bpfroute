@@ -27,8 +27,8 @@ pub async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, queries: &mut 
 		let mut m = vec![0; stream.read_u16().await.map_err(silent)? as usize];
 		stream.read_exact(&mut m).await.map_err(silent)?;
 		let q: Option<&mut Query> = queries.0.iter_mut().find(|q| q.is_answered_by(&m));
-		// RFC 7766 7: it has to have the number and the question of one that was sent
-		q.ok_or_else(|| Fault::new(Cause::Malformed, "answer to no query"))?.take(&m)?;
+		// RFC 7766 7: the ID and the question must match a query
+		q.ok_or_else(|| Fault::new(Cause::Malformed, "response does not match a query"))?.take(&m)?;
 	}
 	Ok(())
 }

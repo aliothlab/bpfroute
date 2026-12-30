@@ -70,7 +70,7 @@ fn main() {
 		return;
 	}
 	let (names, []) = args.as_chunks::<4>() else { usage() };
-	let runtime = Builder::new_current_thread().enable_all().build().expect("no runtime");
+	let runtime = Builder::new_current_thread().enable_all().build().expect("failed to create the runtime");
 	let mut all = true;
 	for [name, now, resolvers, bootstrap] in names {
 		let Some(via) = via(resolvers, bootstrap) else { usage() };

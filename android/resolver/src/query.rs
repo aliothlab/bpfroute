@@ -26,7 +26,7 @@ impl Query {
 	}
 
 	pub fn take(&mut self, m: &[u8]) -> Result<(), Fault> {
-		let answer = message::read(m).ok_or_else(|| Fault::new(Cause::Malformed, "broken answer"))?;
+		let answer = message::read(m).ok_or_else(|| Fault::new(Cause::Malformed, "invalid response"))?;
 		self.answer = Some((m[3] & 15, answer));
 		Ok(())
 	}
@@ -69,8 +69,8 @@ impl Queries {
 		}
 		ended?;
 		Err(match self.all_answered() {
-			true => Fault::new(Cause::NoAddress, "neither A nor AAAA"),
-			false => Fault::new(Cause::Silent, "no answer"),
+			true => Fault::new(Cause::NoAddress, "no A or AAAA record"),
+			false => Fault::new(Cause::Silent, "no response"),
 		})
 	}
 }
@@ -124,7 +124,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_both_answers_mean_together() {
+	fn results_of_both_queries_are_combined() {
 		let six: &[(u16, &[u8])] = &[(AAAA, &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])];
 		let four: &[(u16, &[u8])] = &[(A, &[192, 0, 2, 1])];
 		let zero: &[(u16, &[u8])] = &[(A, &[0, 0, 0, 0])];
@@ -147,7 +147,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_answer_with_another_number_is_none() {
+	fn responses_must_match_the_id() {
 		let q = Queries::new("example.com").unwrap();
 		let mut m = respond(&q.0[0], 0, &[]);
 		assert!(!q.0[1].is_answered_by(&m), "another type");

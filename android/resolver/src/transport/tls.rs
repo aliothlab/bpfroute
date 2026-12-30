@@ -57,7 +57,7 @@ async fn trusted(dir: PathBuf) -> Result<RootCertStore, Fault> {
 		}
 		Ok(roots)
 	};
-	let none = |why: String| Fault::new(Cause::Certificate, format!("no certificates to trust: {why}"));
+	let none = |why: String| Fault::new(Cause::Certificate, format!("failed to read trusted certificates: {why}"));
 	match tokio::task::spawn_blocking(read).await {
 		Ok(Ok(roots)) if !roots.is_empty() => Ok(roots),
 		Ok(Ok(_)) => Err(none("empty directory".into())),

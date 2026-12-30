@@ -208,7 +208,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_question_has_a_name() {
+	fn a_query_contains_the_name() {
 		assert_eq!(question(&query("Example.COM", A)).as_deref(), Some("example.com"));
 		assert_eq!(question(&query("example.com.", A)).as_deref(), Some("example.com"));
 		assert_eq!(question(&[0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1]).as_deref(), Some(""));
@@ -225,7 +225,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_padded_query_is_the_same_question() {
+	fn padding_does_not_change_the_question() {
 		for n in 1..60 {
 			let q = query(&format!("{}.example.com", "x".repeat(n)), A);
 			let mut p = q.clone();
@@ -244,7 +244,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_answer_lasts_as_long_as_its_shortest_part() {
+	fn the_lowest_ttl_applies() {
 		let q = query("example.com", A);
 		let mut m = response(&q, 0, &[(5, 300, &[1, b'x', 0], 0), (A, 60, &[1, 2, 3, 4], 0), (AAAA, 90, &[0; 16], 0), (OPT, 0, &[], 0)]);
 		assert!(answers(&m, &q) && lasting(&m));
@@ -255,7 +255,7 @@ mod tests {
 	}
 
 	#[test]
-	fn no_answer_lasts_as_long_as_its_zone_says() {
+	fn negative_ttl_is_that_of_the_zone() {
 		let q = query("none.example.com", A);
 		let mut soa = vec![0; 22];
 		soa[18..].copy_from_slice(&30u32.to_be_bytes());
@@ -268,7 +268,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_answer_to_another_question_is_none() {
+	fn responses_must_match_the_question() {
 		let q = query("example.com", A);
 		assert!(!answers(&response(&query("example.org", A), 0, &[]), &q));
 		assert!(!answers(&response(&query("example.com", AAAA), 0, &[]), &q));
@@ -277,7 +277,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_refusal_answers_its_question() {
+	fn a_refusal_matches_the_question() {
 		let q = query("example.com", A);
 		let m = refusal(&q);
 		assert!(answers(&m, &q));
@@ -286,7 +286,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_broken_answer_is_not_read_past_its_end() {
+	fn invalid_responses_do_not_panic() {
 		let q = query("example.com", A);
 		let m = response(&q, 0, &[(A, 60, &[1, 2, 3, 4], 0), (SOA, 9, &[1, 2], 1)]);
 		assert!(read(&m).is_none());
