@@ -418,7 +418,6 @@ static const struct key in_keys[] = {
 	KEY_TO_ALL("address", read_listen_addresses),
 	KEY("port", read_port, struct conf_in, port),
 	KEY("key", read_key, struct conf_in, key),
-	OLD_KEY("listen", "address and port"),
 };
 
 static void read_inbound(struct conf_in *in)
