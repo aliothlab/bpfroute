@@ -10,6 +10,7 @@
 #include "confine.h"
 #include "crypto.h"
 #include "dns.h"
+#include "expect.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -45,7 +46,7 @@ static void servers_moved(struct watch *w, uint32_t events)
 
 static void __noreturn show_usage(void)
 {
-	fputs("usage: shadowsocks -c FILE [-t | -p FD [-r FD] [-s FD]]\n"
+	fputs("usage: shadowsocks -c FILE [-t | -p FD [-r FD] [-s FD] [-e FD]]\n"
 	      "       shadowsocks -V\n"
 	      "  -c FILE  configuration file, - for standard input\n"
 	      "  -t       check the configuration and exit\n"
@@ -54,6 +55,8 @@ static void __noreturn show_usage(void)
 	      "           bytes, and reject older requests after a restart\n"
 	      "  -s FD    read the addresses of the servers from this pipe: 16 bytes per\n"
 	      "           client, all zeros if the client has to resolve the name\n"
+	      "  -e FD    receive announcements of connections from this socket, and reply\n"
+	      "           when the server is connected\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);
@@ -87,15 +90,16 @@ static struct watch servers = { .fd = -1, .ready = servers_moved };
 struct options {
 	const char *path;
 	int record;
+	int expect;
 	bool check;
 };
 
 static struct options read_options(int argc, char **argv)
 {
-	struct options o = { .record = -1 };
+	struct options o = { .record = -1, .expect = -1 };
 	int c;
 
-	while ((c = getopt(argc, argv, "c:tp:r:s:V")) != -1) {
+	while ((c = getopt(argc, argv, "c:tp:r:s:e:V")) != -1) {
 		switch (c) {
 		case 'c':
 			o.path = optarg;
@@ -113,6 +117,9 @@ static struct options read_options(int argc, char **argv)
 		case 's':
 			servers.fd = atoi(optarg);
 			break;
+		case 'e':
+			o.expect = atoi(optarg);
+			break;
 		case 'V':
 			puts(VERSION);
 			exit(0);
@@ -128,10 +135,10 @@ static struct options read_options(int argc, char **argv)
 /* Set up everything that requires the event loop or is not permitted after
  * confine().
  */
-static void start_serving(int record)
+static void start_serving(const struct options *o)
 {
 	signal(SIGPIPE, SIG_IGN);
-	fresh_init(record);
+	fresh_init(o->record);
 	loop_init();
 	if (starter_pidfd >= 0 && !watch_set(&parent, EPOLLIN))
 		die("-p: %s", strerror(errno));
@@ -147,6 +154,8 @@ static void start_serving(int record)
 	if (conf.nclients)
 		helper_start();
 	tcp_init();
+	if (o->expect >= 0)
+		expect_init(o->expect);
 	udp_init();
 }
 
@@ -164,7 +173,7 @@ int main(int argc, char **argv)
 		die("config: %s: neither server nor client", o.path);
 	if (o.check)
 		return 0;
-	start_serving(o.record);
+	start_serving(&o);
 	confine(conf.nservers);
 	log_ready();
 	loop_run();

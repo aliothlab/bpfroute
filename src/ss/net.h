@@ -40,7 +40,11 @@ bool net_inside(const struct in6_addr *a);
  */
 bool net_itself(const struct client *c, const struct sockaddr_in6 *to);
 
+struct expected;
+
 void tcp_init(void);
+/* Connect to the server for a connection that has not arrived yet. */
+void tcp_expect(const struct client *c, const struct expected *e);
 void udp_init(void);
 
 /* Start the helper process, which keeps CAP_NET_RAW and CAP_NET_BIND_SERVICE.

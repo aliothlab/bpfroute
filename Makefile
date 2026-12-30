@@ -126,7 +126,7 @@ $(UNIT:%=test/unit/%): %: %.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) $(SANITIZE:%=-fsanitize=%) \
 		$(filter-out $(INCLUDED),$(filter %.c,$^)) -o $@ $(LDLIBS)
 
-SS_PARTS = $(filter-out $(addprefix src/ss/,main.c tcp.c udp.c where.c), \
+SS_PARTS = $(filter-out $(addprefix src/ss/,main.c expect.c tcp.c udp.c where.c), \
 	   $(SS_SOURCES))
 SS_SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 	 -fno-sanitize-recover=undefined
