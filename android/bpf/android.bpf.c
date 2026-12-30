@@ -7,7 +7,8 @@
  * Traffic for a proxy or for the DNS relay is marked and redirected to the
  * ingress of lo. A policy routing rule for the mark delivers it locally, and
  * sk_lookup finds the socket through the recorded flow. If the rule, the socket
- * or the daemon is missing, the packet is dropped.
+ * or the daemon is missing, the packet is dropped. The SYN of a proxied
+ * connection takes a detour through the daemon, see announce().
  */
 #include "older.h"
 #include <linux/inet_diag.h>
@@ -77,6 +78,11 @@ struct {
 	__type(key, struct refusal_key);
 	__type(value, struct refusal);
 } refusals SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 16);
+} syns SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -479,6 +485,20 @@ static __always_inline int turn_back(struct __sk_buff *skb, struct pkt *p)
 	return bpf_redirect(to, BPF_F_INGRESS);
 }
 
+/* Drop a packet as if it had been lost on the way: lo ignores frames for another
+ * address. TCX_DROP would be reported to TCP, which would reduce its congestion
+ * window, see net_xmit_eval().
+ */
+static __noinline int lose(struct __sk_buff *skb, struct pkt *p)
+{
+	const __u8 other = 2;
+
+	if (!frame(skb, p) ||
+	    bpf_skb_store_bytes(skb, 0, &other, sizeof(other), 0))
+		return TCX_DROP;
+	return bpf_redirect(LOOPBACK_IFINDEX, BPF_F_INGRESS);
+}
+
 /* Reject a packet immediately, with a response from its destination address. */
 static __noinline int refuse(struct __sk_buff *skb, struct pkt *p, int kind)
 {
@@ -666,6 +686,41 @@ static __always_inline bool tries_encrypted(const struct flow_key *key,
 	return uid == UID_DNS && key->dport == bpf_htons(PORT_DOT);
 }
 
+/* Pass the SYN to the daemon, which delivers it when the client has connected to
+ * the server, see android/handshake.c. Until then, the app is not connected
+ * either. If the event is lost, the app sends the SYN again. Returns false for a
+ * SYN with data, TCP Fast Open.
+ */
+static __noinline bool announce(struct __sk_buff *skb, const struct pkt *p,
+				__u8 out)
+{
+	__u32 len = skb->len - p->l3;
+	struct syn *syn;
+
+	/* two comparisons, otherwise the verifier does not know the minimum */
+	if (len < sizeof(struct iphdr) + sizeof(struct tcphdr))
+		return false;
+	barrier_var(len);
+	if (len > SYN_MAX)
+		return false;
+	syn = bpf_ringbuf_reserve(&syns, sizeof(*syn), 0);
+	if (!syn) {
+		count(STAT_INSERT_FAILED);
+		return true;
+	}
+	syn->key = p->key;
+	syn->mark = skb->mark | MARK;
+	syn->len = len;
+	syn->tcp = p->l4 - p->l3;
+	syn->out = out;
+	syn->v6 = p->v6;
+	if (bpf_skb_load_bytes(skb, p->l3, syn->packet, len))
+		bpf_ringbuf_discard(syn, 0);
+	else
+		bpf_ringbuf_submit(syn, 0);
+	return true;
+}
+
 static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 			       struct bpf_sock *sk, __u32 uid)
 {
@@ -712,6 +767,8 @@ static __noinline int connects(struct __sk_buff *skb, struct pkt *p,
 	early = out == OUT_REJECT && !there && tries_encrypted(&p->key, uid);
 	if (!note(&p->key, &f) || early)
 		return TCX_DROP;
+	if (proxy(out) && !refused(out) && announce(skb, p, out))
+		return lose(skb, p);
 	return send(skb, p, PKT_WHOLE, out);
 }
 
@@ -1400,6 +1457,9 @@ static __always_inline void choose_again(struct bpf_iter__tcp___seq *ctx,
 	__u64 more;
 	__u8 out;
 
+	/* not connected to a proxy yet, the next SYN is routed again */
+	if (was && was->way == CHOICE_TURNS && skc->skc_state == TCP_SYN_SENT)
+		return;
 	if (!was && listening[port >> 6] & 1ull << (port & 63)) {
 		now.way = CHOICE_INBOUND;
 		end_closed(ctx, sk, key, uid);

@@ -39,6 +39,7 @@
 #include "settings.h"
 #include "shadowsocks.h"
 #include "flows.h"
+#include "handshake.h"
 #include "journal.h"
 #include "lists.h"
 #include "parse.h"
@@ -169,6 +170,8 @@ static void __noreturn run(const char *config, pid_t guard, bool background)
 	if (conf->client_uid && !held)
 		shadowsocks_init();
 	prog_load(&in_use, held);
+	if (conf->client_uid && !held)
+		handshake_start();
 	loop_tick();
 	apps_start();
 	/* otherwise it would attach its programs to new interfaces */

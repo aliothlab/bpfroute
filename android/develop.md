@@ -67,9 +67,32 @@ git diff --stat $(git merge-base main android) android -- src
 | `cache` | 按网络分别缓存 | `dns = original` 在不同网络中的结果不同 |
 | `child` | 可以重启子进程，被终止的子进程立即重启 | 运行中重新加载配置；系统可能随时终止进程 |
 | `shadowsocks`、`ss/conf` | 由守护进程提供服务器地址 | 域名由守护进程通过系统或指定的 DNS 解析 |
+| `shadowsocks`、`ss/expect`、`ss/tcp` | 应用的连接到达之前先连接服务器 | 见[代理连接何时建立](#代理连接何时建立) |
 | `ss/confine.c` | 不使用 Landlock，允许 `mprotect()` | 内核没有启用 Landlock；Bionic 退出时调用 `mprotect()` |
 
 前四项只移动代码。
+
+## 设计
+
+### 代理连接何时建立
+
+应用的连接在客户端连上服务器之后才建立，BPF 模式和 VPN 模式相同。应用根据连接是否建立判断网络是否可用，如果提前建立，服务器无法连接时应用仍显示已连接。
+
+BPF 模式下，内核收到 SYN 后会立即代替监听的套接字完成握手，因此需要在 SYN 到达之前连接服务器：
+
+1. 应用发送 SYN，`announce()` 将其复制到环形缓冲区，原来的包在 `lo` 上丢弃。
+2. 守护进程（`handshake.c`）保存 SYN，并通知客户端。
+3. 客户端连接服务器，并返回结果。
+4. 守护进程按结果处理：
+   - 已连接：在 `lo` 上发送保存的 SYN，内核完成握手，客户端将该连接与已连上服务器的连接对应。
+   - 被拒绝：向应用发送 RST，应用收到 `ECONNREFUSED`。
+   - 没有响应：不处理。应用按内核的间隔重传 SYN，每次重传都重复以上步骤，与直接连接没有响应的主机相同。
+
+丢失通知或保存的 SYN 被覆盖时，由下一次重传恢复，因此各步骤都不需要确认。
+
+首批数据到达服务器的时间不变：原来由客户端等待与服务器的连接，现在由应用等待。实测在往返时间为 50 毫秒的链路上，应用从发起连接到收到首字节，改动前后均约为 110 毫秒，直连为 106 毫秒。
+
+Shadowsocks 2022 的服务器不返回是否已连上目的地，因此连接建立只表示服务器可用，不表示目的地可用。
 
 ## 编译
 
@@ -212,6 +235,7 @@ Android 发布新的大版本时，逐项对照源代码：
 | 没有权限的 UID 不能访问局域网，以及例外表的键 | `local.c`、`test/local.bpf.c` | `Connectivity` 的 `bpf/progs/netd.c`、`netd.h` |
 | 系统在网络可用之前清空例外表，只删除有接口编号的记录 | `local.c` | `BpfNetMaps.java` |
 | 小于 10000 的 UID 使用回环接口不需要权限。源代码中的 `USE_LOOPBACK_INTERFACE` 预计从 27Q2 开始生效，届时客户端也需要该权限 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
+| 目的 MAC 地址不是本接口的包被忽略，不通知发送方 | `bpf/android.bpf.c` 的 `lose()` | 内核 `net/ethernet/eth.c` 的 `eth_type_trans()`、`net/ipv4/ip_input.c` 的 `ip_rcv_core()` |
 | FIN 计入 `bytes_received`，且在状态改变之前更新。`SOCK_DONE` 只在收到 FIN 时设置 | `bpf/android.bpf.c` 的 `answered()` | 内核 `net/ipv4/tcp_input.c` 的 `tcp_data_queue()`、`tcp_fin()` |
 
 ### DNS

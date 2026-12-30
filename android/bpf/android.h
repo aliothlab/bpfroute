@@ -74,6 +74,24 @@ enum { NET_OTHER = 1, NET_DEFAULT, NET_SYSTEM };
 /* Unit of time in /proc, USER_HZ. Also used where seconds are too coarse. */
 #define TICKS 100
 
+/* Limit for the headers of a SYN without data: IPv6 with an extension header, and
+ * TCP with all options
+ */
+#define SYN_MAX 128
+/* First packet of a proxied connection, starting with the IP header. The checksum
+ * only covers the pseudo header, as for any packet that has not reached a device
+ * yet.
+ */
+struct syn {
+	struct flow_key key;
+	__u32 mark;
+	__u16 len;
+	__u16 tcp; /* offset of the TCP header */
+	__u8 out;
+	__u8 v6;
+	__u8 packet[SYN_MAX];
+};
+
 /* DNS relay, in addition to the outbounds */
 #define OUT_RELAY OUT_MAX
 /* index in the socket map, for each outbound and the relay by protocol */

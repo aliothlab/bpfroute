@@ -766,12 +766,53 @@ def refused():
         ok("F1", f"IPv{f}: no packets on the uplink", not cap.packets(WEB[f]))
 
 
+def reachable(yes):
+    """Whether the network delivers packets to the server. Otherwise they are
+    dropped without an error, as if the host had been switched off."""
+    for f, bits in ((4, 32), (6, 128)):
+        # only used without the address, because the local table comes first
+        sh(f"ip2 -n net -{f} route replace blackhole {SERVER[f]}/{bits}")
+        sh(f"ip2 -n net addr {'replace' if yes else 'del'} {SERVER[f]}/{bits} dev lo")
+
+
+def connecting(address, timeout):
+    """Return how long it takes to connect, and to receive a response."""
+    began = time.time()
+    s = socket.create_connection((address, 443), timeout)
+    connected = time.time() - began
+    s.sendall(b"echo ")
+    return f"{connected:.3f} {time.time() - began:.3f} {s.recv(5).decode()}"
+
+
+class Attempt(threading.Thread):
+    """A connection attempt by an app in the background."""
+
+    def __init__(self, address, timeout, uid=PROXIED):
+        super().__init__()
+        self.args = uid, connecting, address, timeout
+        self.start()
+
+    def run(self):
+        self.got = app(*self.args)
+
+    def result(self):
+        self.join()
+        return self.got
+
+    def seconds(self):
+        got = self.result()
+        return -1 if got.startswith("error") else float(got.split()[0])
+
+
 @case("F3")
 def client_dies():
+    held = Held(PROXIED, WEB[4])
     cap.packets()
     os.kill(pids("oem_2990")[0], signal.SIGKILL)
-    got = [app(PROXIED, tcp, WEB[f], 443, 5, 0.5) for f in (4, 6)] + [app(PROXIED, udp, WEB[4], 443, 5, True, 0.5)]
-    ok("F3", "proxied connections fail without the client", all(g.startswith("error") for g in got), got)
+    got = app(PROXIED, udp, WEB[4], 443, 5, True, 0.5)
+    ok("F3", "proxied traffic fails without the client", got.startswith("error") and not held.alive(), got)
+    one = Attempt(WEB[4], 20)
+    ok("F3", "a new connection is established after the client has restarted", one.seconds() > 0, one.got)
     ok("F3", "direct connections are not affected", direct(4, app(WECHAT, tcp, WEB[4])))
     ok("F3", "no direct packets of proxied apps", not cap.packets(WEB[6]))
     ok("F3", "the client is restarted", usable())
@@ -1396,6 +1437,81 @@ def server_away():
     ok("F15", "the proxy works again without intervention when the server is available", usable() and time.time() - began < 10, time.time() - began)
     got = app(PROXIED, udp, WEB[4])
     ok("F15", "UDP too", by_proxy(4, got), got)
+
+
+@case("F18", "F20")
+def server_vanishes():
+    held = [Held(PROXIED, WEB[f]) for f in (4, 6)]
+    cap.packets()
+    reachable(False)
+    got = [Attempt(WEB[f], 5) for f in (4, 6)]
+    ok("F18", "connections of apps are not established", [a.result() for a in got] == ["error timeout"] * 2, [a.got for a in got])
+    ok("F18", "no direct packets", not cap.packets(*WEB.values()))
+    short, long = Attempt(WEB[4], 60), Attempt(WEB[6], 60)
+    time.sleep(2)
+    reachable(True)
+    ok("F18", "a connection attempt succeeds with the next SYN when the server is available again", 2 < short.seconds() < 4 and 2 < long.seconds() < 4, (short.got, long.got))
+    reachable(False)
+    long = [Attempt(WEB[f], 60) for f in (4, 6)]
+    for h in held:
+        h.s.sendall(b"echo ")
+    time.sleep(20)
+    reachable(True)
+    took = [a.seconds() for a in long]
+    ok("F18", "also after the client has given up its own attempt", all(20 < t < 37 for t in took), took)
+    ok("F20", "established connections survive the interruptions, and no data is lost", all(h.s.recv(5) == b"echo " and h.alive() for h in held))
+
+
+@case("F19")
+def server_refuses():
+    server.kill()
+    server.wait()
+    cap.packets()
+    for f in (4, 6):
+        began = time.time()
+        got = app(PROXIED, tcp, WEB[f])
+        ok("F19", f"IPv{f}: refused immediately", got == "error ECONNREFUSED" and time.time() - began < 1, (got, time.time() - began))
+    ok("F19", "no direct packets", not cap.packets(*WEB.values()))
+    serve()
+    usable()
+
+
+def many(address, n):
+    s = [socket.socket(family(address)) for _ in range(n)]
+    for one in s:
+        one.setblocking(False)
+        one.connect_ex((address, 443))
+    for one in s:
+        one.settimeout(8)
+        one.sendall(b"echo ") if select.select([], [one], [], 8)[1] else None
+    return str(sum(one.recv(5) == b"echo " for one in s))
+
+
+@case("F21")
+def burst():
+    got = app(PROXIED, many, WEB[4], 500)
+    ok("F21", "500 connections at the same time are established", got == "500", got)
+
+
+@case("F22")
+def unfinished():
+    reachable(False)
+    cap.packets()
+    one = Attempt(WEB[4], 60)
+    time.sleep(1.5)
+    os.kill(pids("daemon")[0], signal.SIGKILL)
+    wait_for("the client to exit", lambda: not pids("oem_2990"), 5)
+    reachable(True)
+    ok("F22", "a connection attempt survives a restart of the daemon", 1.5 < one.seconds() < 17, one.got)
+    reachable(False)
+    one = Attempt(WEB[4], 60)
+    time.sleep(1.5)
+    bpfroute("stop")
+    ok("F22", "it is aborted when bpfroute is stopped", one.result() == "error ECONNABORTED", one.got)
+    ok("F22", "and does not continue without the proxy", not cap.packets(*WEB.values()))
+    reachable(True)
+    start()
+    usable()
 
 
 @case("F16")
