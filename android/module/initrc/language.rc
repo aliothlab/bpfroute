@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The language of the phone is another one: so is that of the state in KernelSU. Apart
-# from bpfroute.rc, since an update need not wait for this.
+# Update the state shown by KernelSU when the system language is changed. This is not part
+# of bpfroute.rc, because changes of that file require a reboot.
 on property:persist.sys.locale=* && property:sys.boot_completed=1
     exec_background u:r:ksu:s0 root root -- /data/adb/modules/bpfroute/bin/bpfroute app language

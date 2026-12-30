@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# KernelSU adds this to what init reads: it starts the service again whatever ends it.
-# service.sh starts it, and bpfroute stop ends it for good.
+# Added to the configuration of init by KernelSU. init restarts the service whenever it
+# exits. It is started by service.sh and stopped by bpfroute stop.
 service bpfroute /data/adb/modules/bpfroute/bin/bpfroute service
     user root
     group root

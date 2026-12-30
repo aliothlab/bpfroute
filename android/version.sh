@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Prints the version of the module and of the app: how many commits there are
-# since which release. A release for the phone has an annotated tag android-v…,
-# those of main are v…. Until there is one, it counts from the last of main.
+# Prints the version of the module and the app: the last release and the number of
+# commits since then. Releases for Android have annotated tags android-v…, those
+# of main v…. Before the first Android release, the last release of main is used.
 set -eu
 
 cd "$(dirname "$0")"

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The version for Android phones: make -C android NDK=... DEPS=...
-# DEPS has the libraries, which android/deps.sh builds.
+# Android version: make -C android NDK=... DEPS=...
+# DEPS is the directory of the libraries built by android/deps.sh.
 ARCH ?= aarch64
 API ?= 37
-NDK ?= $(error NDK is where the Android NDK is)
-DEPS ?= $(error DEPS is where deps.sh put the libraries for $(ARCH))
+NDK ?= $(error NDK must be set to the directory of the Android NDK)
+DEPS ?= $(error DEPS must be set to the libraries built by deps.sh for $(ARCH))
 BPFTOOL ?= bpftool
 
 TOOLS = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -16,25 +16,24 @@ OUT = out/$(ARCH)
 CFLAGS ?= -O2 -g -D_FORTIFY_SOURCE=3 -fstack-protector-strong \
 	  -fstack-clash-protection
 STD = -std=gnu23
-# as ../Makefile has it, but for macros: paths.h reads lib/log.h before a file can say
-# what its pr_fmt() is
+# same as in ../Makefile, except -Wno-macro-redefined: paths.h includes lib/log.h before a
+# file can define pr_fmt()
 WARN = -Wall -Wextra -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
        -Wold-style-definition -Wundef -Wvla \
        -Wcast-function-type -Wdate-time -Wenum-conversion \
        -Wimplicit-fallthrough -Wunused-const-variable -Wno-macro-redefined
 VERSION ?= $(shell ./version.sh 2>/dev/null || echo unknown)
 
-# What src/ takes for granted comes first, so that its files are used as they are.
+# older.h provides what bionic lacks, so that the files of src/ can be used unchanged.
 ALL_CFLAGS = $(STD) -include older.h -iquote $(OUT) -iquote $(S) \
 	     -isystem $(DEPS)/include $(CPPFLAGS) $(CFLAGS) $(WARN) \
 	     -ffunction-sections -fdata-sections \
 	     -DVERSION='"$(VERSION)"'
-# those of the files here
+# for the files of this directory
 OWN_CFLAGS = -include paths.h -include bpf/android.h \
 	     -include $(OUT)/bpfroute.skel.h -DSHADOWSOCKS='"./shadowsocks"'
-# What a file of src/ does for Arch alone, and what only that needs, is left out:
-# --gc-sections. The C library of the NDK cannot start a static program at another
-# address.
+# --gc-sections removes functions of src/ that are not used on Android. Position-independent
+# executables are not possible, as the C library of the NDK does not support static ones.
 ALL_LDFLAGS = -static -Wl,--gc-sections,-z,relro,-z,now $(LDFLAGS) -L$(DEPS)/lib
 
 SHARED = address addrs answers cache child conf dest dns domain entry fault \
@@ -45,11 +44,11 @@ SOURCES = $(filter-out probe.c,$(wildcard *.c)) $(LIB) \
 	  $(filter $(SHARED:%=$(S)/%.c),$(wildcard $(S)/*.c))
 HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
 
-# main.c is in probe.c
+# main.c is included by probe.c
 SS_SOURCES = probe.c $(LIB) $(filter-out %/main.c,$(wildcard $(S)/ss/*.c))
 SS_HEADERS = older.h trial.h $(S)/ss/main.c $(wildcard $(S)/ss/*.h $(S)/lib/*.h) $(S)/bpf/origin.h
 
-# The headers want to know the version of Android, which a target of bpf has not.
+# The headers need the API level, which is not defined for the target bpf.
 BPF_CFLAGS = -std=gnu23 -O2 -g -Wall -Wextra -mcpu=v3 -target bpf -include bpf/older.h \
 	     -D__ANDROID_MIN_SDK_VERSION__=$(API) \
 	     -isystem $(DEPS)/include -isystem $(LINUX) \
@@ -59,7 +58,7 @@ LINUX = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
 
 all: $(OUT)/bpfroute $(OUT)/shadowsocks $(OUT)/resolve
 
-# written only when it is another one, and then what has it in it is built again
+# only written if the version has changed, so that dependent files are not always rebuilt
 $(OUT)/version: FORCE
 	@mkdir -p $(OUT)
 	@echo '$(VERSION)' | cmp -s - $@ || echo '$(VERSION)' > $@
@@ -71,7 +70,7 @@ $(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h $(OUT)/version
 $(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS) $(OUT)/version
 	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
 
-# with the C library of the phone, which knows how to ask netd
+# dynamically linked with the C library of the phone, which sends queries to netd
 RUST = resolver/target/$(ARCH)-linux-android/release/resolve
 $(OUT)/resolve: $(wildcard resolver/Cargo.* resolver/src/*.rs resolver/src/*/*.rs)
 	@mkdir -p $(OUT)
@@ -90,7 +89,7 @@ $(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 	@mkdir -p $(OUT)
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
 
-# for editors, and for clangd in them
+# for clangd and check-style
 compile_commands.json: $(OUT)/bpfroute.skel.h
 	$(CC) $(ALL_CFLAGS) $(OWN_CFLAGS) -fsyntax-only -MJ $@.1 \
 		$(filter-out probe.c,$(wildcard *.c))
@@ -100,13 +99,13 @@ compile_commands.json: $(OUT)/bpfroute.skel.h
 	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
 	rm $@.[123]
 
-# What ../test/style/check.py has for src/, KERNEL as there. The options are those for
-# x86_64, which gcc and sparse of the PC know.
+# The checks of ../test/style/check.py. KERNEL: see there. Compiled for x86_64, as gcc and
+# sparse of the host do not support aarch64.
 check-style:
 	$(MAKE) ARCH=x86_64 compile_commands.json
 	test/style.py $(KERNEL)
 
-# what app/ has in it and gives to KernelSU
+# module package included in the app, which installs it with KernelSU
 module: all
 	rm -rf $(OUT)/module
 	mkdir -p $(OUT)/module/bin
@@ -120,14 +119,14 @@ module: all
 	rm -f $(OUT)/module.zip
 	cd $(OUT)/module && zip -qrX ../module.zip .
 
-# what test/run.py needs besides the module
+# files required by test/run.py
 test: module $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o $(OUT)/tls.pem
 
 $(OUT)/clat.o $(OUT)/local.o $(OUT)/qos.o: $(OUT)/%.o: test/%.bpf.c
 	$(TOOLS)/clang $(BPF_CFLAGS) -c $< -o $@
 
-# Who the phone of the test trusts, and a resolver by TLS that it has signed. other.pem
-# is one of nobody's.
+# CA trusted by the phone in the test, and the certificate it has signed for the encrypted
+# resolver. other.pem is self-signed.
 $(OUT)/tls.pem: test/tls.cnf
 	@mkdir -p $(OUT)
 	openssl req -x509 -config $< -extensions ca -subj /CN=trusted -keyout $(OUT)/ca.key -out $(OUT)/ca.pem 2>&1

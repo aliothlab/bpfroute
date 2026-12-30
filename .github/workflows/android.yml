@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The app of the phone, with the module in it: see android/README.md. What builds it runs
-# the code of its dependencies and does not see the key. What has the key only signs.
+# Builds the Android app, which contains the module, see android/develop.md. Building runs
+# code of the dependencies, so the key is only available in a separate job that signs.
 name: android
 
 on:
@@ -28,14 +28,14 @@ jobs:
       BPFTOOL_VERSION: v7.8.1
       BPFTOOL_SHA256: 112026bbdf48d0d00ccfc4926e59878d47943f97c197f959f110abe29c898ddc
     steps:
-      # The version is how many commits there are since which tag.
+      # The version contains the number of commits since the last tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # What is built has the version that git describe gives, not the name of the tag.
-      - name: Tag of the release
+      # The version is determined by git describe, not by the name of the tag.
+      - name: Check the tag
         if: github.ref_type == 'tag'
         run: |
           if [ "android-$(android/version.sh)" != "$GITHUB_REF_NAME" ]; then
@@ -63,8 +63,8 @@ jobs:
             echo "JAVA_HOME=$JAVA_HOME_21_X64"
           } >> "$GITHUB_ENV"
 
-      # What a run has built or fetched is kept even when a later step fails.
-      - name: Libraries built before
+      # The caches are saved even if a later step fails.
+      - name: Restore libraries
         id: deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -75,14 +75,14 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: android/deps.sh "$NDK" aarch64 "$RUNNER_TEMP/sources" "$DEPS"
 
-      - name: Keep the libraries
+      - name: Save libraries
         if: steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/deps
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
-      - name: Packages fetched before
+      - name: Restore packages
         id: packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -103,9 +103,9 @@ jobs:
           mv android/app/build/outputs/apk/release/approuting-release-unsigned.apk \
             "approuting-$(android/version.sh)-unsigned.apk"
 
-      # A key can be written once. When not all could be fetched it is one of this run,
-      # which the next one begins with.
-      - name: Keep the packages
+      # A cache cannot be overwritten. If the build has failed, the downloads may be incomplete
+      # and are saved with a key of this run. The next run starts with them.
+      - name: Save packages
         if: ${{ !cancelled() && steps.app.outcome != 'skipped' && steps.packages.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -124,7 +124,7 @@ jobs:
 
   sign:
     needs: build
-    # a fork has no key
+    # forks do not have the key
     if: github.repository == 'aliothlab/bpfroute'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -151,7 +151,7 @@ jobs:
           PATH=$ANDROID_HOME/build-tools/37.0.0:$PATH
           unsigned=$(echo approuting-*-unsigned.apk)
           apk=${unsigned%-unsigned.apk}.apk
-          # v3 is the one that Android 17 looks at
+          # Android 17 uses v3
           apksigner sign --ks "$RUNNER_TEMP/key.p12" --ks-type PKCS12 \
             --ks-pass env:KEYSTORE_PASSWORD --v1-signing-enabled false \
             --v2-signing-enabled false --v4-signing-enabled false \
@@ -188,7 +188,7 @@ jobs:
           pattern: approuting-*.apk
           merge-multiple: true
 
-      # It is a draft until the APK is there.
+      # gh creates a draft and publishes it after the upload.
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}

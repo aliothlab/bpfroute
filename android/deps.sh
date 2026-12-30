@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Builds the libraries that Android does not have, as static ones, with the
-# compiler of the NDK: libbpf with libelf and zlib for bpfroute, and libcrypto
-# for its shadowsocks client.
+# Builds static libraries that Android does not provide, with the compiler of the
+# NDK: libbpf with libelf and zlib for bpfroute, and libcrypto for its
+# shadowsocks client.
 #
 #	android/deps.sh NDK ARCH SOURCES PREFIX
 #
-# ARCH is aarch64, or x86_64 for an emulator. SOURCES is where the sources are
-# kept, which are fetched if they are not there.
+# ARCH is aarch64, or x86_64 for an emulator. SOURCES is the directory of the
+# source archives. Missing ones are downloaded.
 set -eu
 
 test $# -eq 4 || { sed -n '3,11s/^# \{0,1\}//p' "$0" >&2; exit 2; }
@@ -63,8 +63,9 @@ tar xf "$sources/$zlib.tar.gz"
 	install -Dm644 -t "$prefix/include" zlib.h zconf.h
 )
 
-# Only libelf of it. Its configure wants argp, fts and obstack, which bionic
-# does not have and libelf does not use. Its crc32() is that of zlib as well.
+# Only libelf is built, without configure, which requires argp, fts and obstack.
+# They are missing in bionic, and libelf does not use them. crc32() is also
+# provided by zlib.
 tar xf "$sources/$elfutils.tar.bz2"
 (
 	cd $elfutils
@@ -88,7 +89,7 @@ tar xf "$sources/$elfutils.tar.bz2"
 	#define N_(s) (s)
 	#include <eu-config.h>
 	EOF
-	# bionic's <libintl.h> is not there either
+	# <libintl.h> is missing in bionic as well
 	mkdir -p compat
 	echo '#define dgettext(d, s) (s)' > compat/libintl.h
 	for f in libelf/*.c lib/next_prime.c lib/eu-search.c; do
@@ -118,8 +119,9 @@ tar xf "$sources/$openssl.tar.gz"
 	aarch64) target=android-arm64 ;;
 	*) target=android-$arch ;;
 	esac
-	# Configure takes the version from there. The compiler has defined it already.
-	# asn1.h marks a pointer as nonstring, which clang takes for arrays alone.
+	# Configure reads the API level from CPPFLAGS. The compiler has already defined
+	# it. asn1.h uses the attribute nonstring for a pointer, which clang only
+	# supports for arrays.
 	CPPFLAGS="-U__ANDROID_API__ -D__ANDROID_API__=$api" \
 	./Configure $target -Wno-ignored-attributes --prefix="$prefix" \
 		--libdir=lib no-shared no-apps no-docs no-tests no-dso \
@@ -127,7 +129,7 @@ tar xf "$sources/$openssl.tar.gz"
 		no-cmp no-cms no-ct no-ts no-ocsp no-srp no-psk no-sock \
 		no-autoload-config no-ui-console \
 		-ffunction-sections -fdata-sections >/dev/null
-	# with c, ar does not say that it makes a new one
+	# c suppresses the message of ar about creating an archive
 	make -j"$jobs" ARFLAGS=rcs build_generated >/dev/null
 	make -j"$jobs" ARFLAGS=rcs libcrypto.a >/dev/null
 	install -Dm644 -t "$prefix/lib" libcrypto.a

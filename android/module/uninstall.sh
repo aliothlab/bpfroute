@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# When KernelSU removes the module. A configuration that the user has written stays, with
-# its keys.
+# Run by KernelSU when the module is removed. A configuration written by the user and its
+# keys are not deleted.
 bpfroute=/data/adb/modules/bpfroute/bin/bpfroute
 $bpfroute stop 2>/dev/null
 $bpfroute forget
