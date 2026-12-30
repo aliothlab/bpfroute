@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! One TCP connection of an app. The app's side of it ends here, and what it says goes on in
-//! another connection: to the server, or to where the app wants to go.
+//! A TCP connection of an app. It is terminated here, and its data is forwarded in another
+//! connection to the server, or directly to the destination.
 
 use crate::dns;
 use crate::engine::{Entry, MTU, RESOLVER, Tun, outdated};
@@ -29,20 +29,20 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant as Time, Sleep, sleep_until, timeout};
 
 const BUFFER: usize = 128 * 1024;
-/// The most that goes to the server at once.
+/// Maximum amount of data in one write to the server.
 const CHUNK: usize = 32 * 1024;
-/// Packets that are taken in before anything is answered.
+/// Maximum number of packets processed before a response is sent.
 const BATCH: usize = 32;
 const CONNECT: Duration = Duration::from_secs(30);
-/// By then the system has sent its first packet again. RFC 6298 has it wait for a second.
+/// The system retransmits a SYN after one second, RFC 6298, so it must arrive within this time.
 pub const REPEAT: Duration = Duration::from_secs(3);
-/// The first words of the app go to the server together with the request, if they come soon.
+/// Time to wait for the first data of the app, which is sent together with the request header.
 const FIRST_WORDS: Duration = Duration::from_millis(100);
-/// A request without an answer for so long is a miss.
+/// A request without a response within this time is considered failed.
 const ANSWER: Duration = Duration::from_secs(10);
-/// One side has said everything, and for so long nothing comes from the other.
+/// Timeout of a half-closed connection without data.
 const HALF_CLOSED: Duration = Duration::from_secs(120);
-/// The system does not take what is sent to it, which it does at once if it is there.
+/// The system acknowledges data immediately. If it does not, the connection no longer exists.
 const LOST: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(60);
 
 pub trait Stream: AsyncRead + AsyncWrite + Send {}
@@ -53,7 +53,8 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 	let engine = &tun.engine;
 	let mut uid = engine.owner(true, head.src, head.dst).await;
 	if uid < 0 {
-		// A socket that was closed at once has no owner any more, and nobody waits for it. One that is there says it again.
+		// The owner of a socket that was closed immediately cannot be found, and nobody is waiting
+		// for a response. Other sockets retransmit the SYN.
 		if !matches!(timeout(REPEAT, entry.queue.recv()).await, Ok(Some(_))) {
 			return;
 		}
@@ -62,7 +63,8 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 	let world = engine.world.borrow().clone();
 	let verdict = world.policy.of(uid);
 	if head.dst.ip() == RESOLVER.ip() {
-		// Port 853 is refused as well, so that the system asks in a way that says who wants to know.
+		// Port 853 is also rejected, so that the system uses unencrypted queries, for which the app
+		// is known.
 		if head.dst.port() != RESOLVER.port() {
 			return tun.refuse(&head, &syn);
 		}
@@ -96,7 +98,8 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 	talk(&mut entry, head, syn, remote, Some(uid), verdict, server).await;
 }
 
-/// The app gives up before there is a connection. Until then it only says again that it wants one.
+/// Completes when the app closes a connection that is not established yet. Until then it only
+/// retransmits the SYN.
 async fn gone(queue: &mut mpsc::Receiver<Bytes>) {
 	while let Some(p) = queue.recv().await {
 		if crate::packet::read(&p).is_some_and(|h| matches!(h.kind, crate::packet::Kind::Tcp { rst: true, .. })) {
@@ -105,7 +108,7 @@ async fn gone(queue: &mut mpsc::Receiver<Bytes>) {
 	}
 }
 
-/// Goes on until both sides have finished. `uid` is None for what is not written down.
+/// Runs until both directions are closed. `uid` is None if the connection is not recorded.
 async fn talk(
 	entry: &mut Entry<(SocketAddr, SocketAddr)>,
 	head: Head,
@@ -155,12 +158,12 @@ struct Notes<'a> {
 	dst: IpAddr,
 }
 
-/// Whether the other end has said something since the app did.
+/// Whether the remote end has responded to the last data of the app.
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {
 	None,
 	Expected(Time),
-	/// It came, or it was already counted that it did not.
+	/// A response was received, or the failure has been recorded.
 	Settled,
 }
 
@@ -168,10 +171,10 @@ struct Relay<'a, 't> {
 	end: &'a mut End<'t>,
 	queue: &'a mut mpsc::Receiver<Bytes>,
 	remote: Pin<Box<dyn Stream>>,
-	/// The server still has to be told where to go.
+	/// The request header has not been sent yet.
 	head: bool,
 	first_words: Pin<Box<Sleep>>,
-	/// As much of the app's data is being written, and has to be offered again.
+	/// Amount of data in a pending write, which must be repeated with the same length.
 	writing: Option<usize>,
 	shut: bool,
 	read_all: bool,
@@ -183,7 +186,7 @@ struct Relay<'a, 't> {
 }
 
 impl Relay<'_, '_> {
-	/// Ready when the connection is over, in whatever way.
+	/// Ready when the connection has ended for any reason.
 	fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
 		loop {
 			while self.end.port.waiting.len() < BATCH {
@@ -217,14 +220,14 @@ impl Relay<'_, '_> {
 		}
 	}
 
-	/// Whether something was moved.
+	/// Returns whether data was transferred.
 	fn to_remote(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
 		let mut moved = false;
 		loop {
 			let Relay { end, remote, writing, head, first_words, .. } = &mut *self;
 			let socket = end.socket();
 			let wrote = if socket.can_recv() {
-				// what is not taken now is offered again with the same length, as the stream wants it
+				// a pending write must be repeated with the same length
 				let result = socket.recv(|data| {
 					let len = writing.unwrap_or(data.len().min(CHUNK));
 					match remote.as_mut().poll_write(cx, &data[..len]) {
@@ -322,14 +325,14 @@ impl Relay<'_, '_> {
 		self.answer = Answer::Settled;
 	}
 
-	/// It is over: what the app said and nobody answered counts as well.
+	/// Called at the end. Data without a response counts as a failure.
 	fn ended(&mut self) {
 		if matches!(self.answer, Answer::Expected(_)) && (self.read_all || self.end.finished() || self.end.over()) {
 			self.missed();
 		}
 	}
 
-	/// Pending until the first of the times that matter now has come.
+	/// Pending until the next timeout.
 	fn wait(&mut self, cx: &mut Context<'_>) -> Poll<()> {
 		loop {
 			let now = Time::now();
@@ -362,7 +365,7 @@ impl Relay<'_, '_> {
 	}
 }
 
-/// The app's connection, up to here.
+/// The connection to the app.
 struct End<'a> {
 	port: Port<'a>,
 	interface: Interface,
@@ -382,7 +385,7 @@ impl<'a> End<'a> {
 			let len = if dst.is_ipv4() { 32 } else { 128 };
 			_ = all.push(IpCidr::new(ip, len));
 		});
-		// Everybody is behind the interface; it does not matter by whom.
+		// The gateway is not used, as all destinations are reached through the interface.
 		_ = match dst.ip() {
 			IpAddr::V4(a) => interface.routes_mut().add_default_ipv4_route(a).map(|_| ()),
 			IpAddr::V6(a) => interface.routes_mut().add_default_ipv6_route(a).map(|_| ()),
@@ -404,7 +407,7 @@ impl<'a> End<'a> {
 		self.sockets.get_mut(self.handle)
 	}
 
-	/// Takes in the packets that wait, and sends what there is to send.
+	/// Processes received packets and sends pending ones.
 	fn poll(&mut self) {
 		let now = self.now();
 		self.interface.poll(now, &mut self.port, &mut self.sockets);
@@ -415,18 +418,18 @@ impl<'a> End<'a> {
 		self.interface.poll_delay(now, &self.sockets).map(Duration::from)
 	}
 
-	/// The app has said everything, and all of it was taken.
+	/// The app has closed its direction, and all data was read.
 	fn finished(&mut self) -> bool {
 		let s = self.socket();
 		!s.may_recv() && !matches!(s.state(), tcp::State::Listen | tcp::State::SynReceived)
 	}
 
 	fn over(&mut self) -> bool {
-		// The last ACK of the app is not lost on the way.
+		// The last ACK cannot be lost, so TIME-WAIT is not necessary.
 		matches!(self.socket().state(), tcp::State::Closed | tcp::State::TimeWait | tcp::State::Listen)
 	}
 
-	/// Tells the app that there is no connection any more, unless it knows.
+	/// Closes the connection with an RST, unless it is already closed.
 	fn reset(&mut self) {
 		if !self.over() {
 			self.socket().abort();
@@ -465,7 +468,8 @@ impl Device for Port<'_> {
 		let mut c = DeviceCapabilities::default();
 		c.medium = Medium::Ip;
 		c.max_transmission_unit = MTU;
-		// What comes from the system was never on a wire.
+		// Checksums of packets from the system are not verified, as they were not transmitted over
+		// a network.
 		c.checksum = ChecksumCapabilities::ignored();
 		c.checksum.ipv4 = Checksum::Tx;
 		c.checksum.tcp = Checksum::Tx;

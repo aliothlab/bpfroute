@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Where the traffic of each app goes, as the app hands it over.
+//! Routes of apps, as configured by the app.
 
 use crate::journal::Why;
 use serde_json::Value;
@@ -14,7 +14,7 @@ pub enum Route {
 }
 
 impl Route {
-	/// Its number in what `hello` lists.
+	/// Index in the outbounds of `hello`.
 	pub fn out(self) -> u8 {
 		match self {
 			Route::Direct => 0,
@@ -33,7 +33,7 @@ impl Route {
 	}
 }
 
-/// To all or to one of those on the same link, and never further.
+/// Addresses that are only valid on the link: link-local, multicast and broadcast.
 fn on_link(ip: IpAddr) -> bool {
 	match ip {
 		IpAddr::V4(a) => a.is_multicast() || a.is_link_local() || a.is_broadcast(),
@@ -41,12 +41,12 @@ fn on_link(ip: IpAddr) -> bool {
 	}
 }
 
-/// What else belongs to the network that the phone is in now, by the first bits of the address.
+/// Additional prefixes of the current network.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Links(Vec<(IpAddr, u8)>);
 
 impl Links {
-	/// `address/length`, with spaces in between.
+	/// `address/length`, separated by spaces.
 	pub fn parse(text: &str) -> Option<Links> {
 		let one = |t: &str| {
 			let (ip, len) = t.split_once('/')?;
@@ -56,8 +56,8 @@ impl Links {
 		text.split_whitespace().map(one).collect::<Option<_>>().map(Links)
 	}
 
-	/// Whether it is in the local network, as Android has it: RFC 1918 and RFC 4193 besides
-	/// [`on_link`] wherever the phone is, and these.
+	/// Whether Android considers the address local: [`on_link`], RFC 1918, RFC 4193, and these
+	/// prefixes.
 	pub fn local(&self, ip: IpAddr) -> bool {
 		on_link(ip)
 			|| match ip {
@@ -71,7 +71,7 @@ impl Links {
 	}
 }
 
-/// A route, and the number of the rule that it comes from.
+/// A route and the ID of the matching rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
 	pub route: Route,
@@ -79,13 +79,14 @@ pub struct Verdict {
 }
 
 impl Verdict {
-	/// Why it does not get through although its route would let it.
+	/// Reason why the traffic is blocked although the route allows it.
 	pub fn bars(self, dst: IpAddr, links: &Links) -> Option<Why> {
 		match self.route {
 			Route::Reject => None,
-			// no server can hand it to those next to the phone
+			// the server cannot reach the link of the phone
 			Route::Proxy => on_link(dst).then_some(Why::Link),
-			// Android asks the user which apps may connect to the local network. This one must not do it for them.
+			// Android requires a permission for access to the local network. Without this check,
+			// apps could bypass it.
 			Route::Direct => links.local(dst).then_some(Why::Lan),
 		}
 	}
@@ -99,7 +100,7 @@ pub struct Policy {
 }
 
 impl Policy {
-	/// Nothing gets through before the app has said what may.
+	/// Rejects all traffic until the app has set the routes.
 	pub fn closed() -> Policy {
 		Policy { generation: 0, other: Verdict { route: Route::Reject, rule: None }, apps: HashMap::new() }
 	}
@@ -115,7 +116,7 @@ impl Policy {
 		})
 	}
 
-	/// What belongs to nobody that is known is not let through: it could be from an app that may not connect.
+	/// Traffic with an unknown owner is rejected, because it may belong to a blocked app.
 	pub fn of(&self, uid: i32) -> Verdict {
 		match uid {
 			0.. => *self.apps.get(&uid).unwrap_or(&self.other),
@@ -152,7 +153,7 @@ mod tests {
 		for ip in ["203.0.113.1", "172.32.0.1", "100.128.0.1", "2001:db8:2::1", "::100.64.0.1"] {
 			assert_eq!([Route::Proxy, Route::Direct].map(|r| why(r, ip)), [None, None], "{ip}");
 		}
-		// what belongs to one network does not to another
+		// prefixes only apply to the network they belong to
 		for ip in ["100.64.0.1", "100.127.255.255", "2001:db8:1::9"] {
 			assert_eq!([Route::Proxy, Route::Direct, Route::Reject].map(|r| why(r, ip)), [None, Some(Why::Lan), None], "{ip}");
 			assert_eq!(bars(Route::Direct, ip, &Links::default()), None, "{ip}");

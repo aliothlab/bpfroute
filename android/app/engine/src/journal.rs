@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What the app shows: the connections, whether the server answers, and which apps have
-//! trouble. The lines are those of `app flows` and `app state` in android/interface.md. Besides,
-//! `why` says what kept something from going where its route would let it go.
+//! Information displayed by the app: connections, state of the server, and apps with connection
+//! problems. The format is that of `app flows` and `app state` in android/interface.md, with an
+//! additional field `why`: the reason why traffic was blocked although its route allows it.
 
 use crate::policy::Verdict;
 use resolver::Reason;
@@ -15,19 +15,20 @@ use tokio::sync::{mpsc, watch};
 const MADE: usize = 4096;
 const REFUSED: usize = 4096;
 const NAMES: usize = 8192;
-/// So many connections in a row, to more than one place, and an app has trouble.
+/// Number of consecutive failed connections, to more than one destination, after which an app is
+/// reported.
 const TROUBLES: u32 = 3;
-/// So many connections in a row without an answer, and it may be the server.
+/// Number of consecutive connections without a response after which the server is tested.
 const DOUBTS: u32 = 3;
 const TRY_EVERY: Duration = Duration::from_secs(60);
-/// How often it is written down that a connection still gets answers.
+/// Interval at which responses of a connection are recorded.
 pub const HEARD: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
 	Tcp,
 	Udp,
-	/// By its number.
+	/// Protocol number.
 	Other(u8),
 }
 
@@ -42,16 +43,17 @@ impl Protocol {
 	}
 }
 
-/// Why something was refused that its route would let through.
+/// Why traffic was rejected although its route allows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-	/// It is for those on the same link, whom a proxy does not reach.
+	/// The destination is only valid on the link, and cannot be reached through a proxy.
 	Link,
-	/// It is for the local network, which this app does not open to others.
+	/// The destination is in the local network, for which this app would bypass the permission of
+	/// the other app.
 	Lan,
-	/// It is neither TCP nor UDP.
+	/// Neither TCP nor UDP.
 	Protocol,
-	/// There are too many connections.
+	/// Too many connections.
 	Full,
 }
 
@@ -71,7 +73,8 @@ pub enum Health {
 	Ok,
 	Unresolved(Reason),
 	Unreachable,
-	/// The same, in the local network, which the user may have to open to this app.
+	/// The server is in the local network and cannot be reached. The user may have to grant the
+	/// permission to this app.
 	Local,
 	Silent,
 }
@@ -86,7 +89,7 @@ impl Health {
 		}
 	}
 
-	/// Which step of finding the server has failed, or `local`.
+	/// Reason why the server could not be resolved, or `local`.
 	pub fn reason(self) -> Option<String> {
 		match self {
 			Health::Unresolved(reason) => Some(reason.to_string()),
@@ -97,10 +100,10 @@ impl Health {
 }
 
 struct Record {
-	/// Unix seconds.
+	/// Unix time in seconds.
 	since: u64,
 	last: u64,
-	/// 0 for one that was let through.
+	/// 0 if the connection was allowed.
 	refused: u32,
 	protocol: Protocol,
 	dst: SocketAddr,
@@ -110,7 +113,7 @@ struct Record {
 	generation: u32,
 	name: Option<Arc<str>>,
 	ended: Option<u64>,
-	/// The number of the change that added it, and of the last one.
+	/// Sequence numbers of the changes that have added and last modified it.
 	added: u64,
 	changed: u64,
 }
@@ -129,16 +132,16 @@ struct Inner {
 	change: u64,
 	made: BTreeMap<u64, Record>,
 	refused: BTreeMap<u64, Record>,
-	/// The record that a repeated refusal is added to.
+	/// The record that counts repeated rejections.
 	repeated: HashMap<(i32, Protocol, SocketAddr), u64>,
 	names: HashMap<(i32, IpAddr), Arc<str>>,
 	health: Option<Health>,
-	/// Connections without an answer since the server last answered.
+	/// Consecutive connections without a response from the server.
 	silent: u32,
 	answered: bool,
 	tried: Option<Instant>,
 	misses: HashMap<i32, Misses>,
-	/// When an app last got an answer over TCP or QUIC.
+	/// Time of the last response to an app over TCP or QUIC.
 	heard: HashMap<i32, Instant>,
 	round: u64,
 }
@@ -157,11 +160,11 @@ impl Inner {
 pub struct Journal {
 	inner: Mutex<Inner>,
 	records: watch::Sender<u64>,
-	/// Goes up when `state` says something else.
+	/// Incremented when the result of `state` changes.
 	pub state: watch::Sender<u64>,
 }
 
-/// The record of a connection, which ends with it.
+/// Record of a connection. Dropping it records the end.
 pub struct Open {
 	journal: Arc<Journal>,
 	id: u64,
@@ -196,7 +199,7 @@ impl Journal {
 		self.state.send_modify(|n| *n += 1);
 	}
 
-	/// The app with this uid got `address` as an answer for `name`.
+	/// The app with this UID has received `address` in a response for `name`.
 	pub fn learn(&self, uid: i32, name: &str, addresses: &[IpAddr]) {
 		let mut i = self.lock();
 		if i.names.len() + addresses.len() > NAMES {
@@ -236,7 +239,7 @@ impl Journal {
 		self.changed(i);
 	}
 
-	/// Every refusal of an app by the same port of the same address is one record.
+	/// Rejected connections of an app to the same address and port are combined into one record.
 	pub fn refuse(&self, protocol: Protocol, uid: i32, dst: SocketAddr, verdict: Verdict, why: Option<Why>, generation: u32) {
 		let mut i = self.lock();
 		i.change += 1;
@@ -265,7 +268,7 @@ impl Journal {
 		self.changed(i);
 	}
 
-	/// Those that are open go on, but are not shown any more.
+	/// Open connections are not closed, but no longer displayed.
 	pub fn clear(&self) {
 		let mut i = self.lock();
 		i.made.clear();
@@ -276,8 +279,8 @@ impl Journal {
 		self.changed(i);
 	}
 
-	/// The server sent something that only it can have sent. The app is named when it was the first
-	/// answer to a connection of its own.
+	/// The server has sent authenticated data. `uid` is set for the first response to a connection
+	/// of an app.
 	pub fn answered(&self, uid: Option<i32>) {
 		let mut i = self.lock();
 		let was = i.health.replace(Health::Ok);
@@ -293,9 +296,9 @@ impl Journal {
 		}
 	}
 
-	/// The server took a connection of this app and what it said at `since`, and nothing came back.
-	/// True when it is time to find out whether that is the fault of the server. An app that had an
-	/// answer to anything since then gets along without this one: browsers try QUIC and TCP at once.
+	/// The server has accepted a connection of this app and its data, sent at `since`, but there
+	/// was no response. Returns true if the server should be tested. Ignored if the app has
+	/// received any response since then: browsers try QUIC and TCP at the same time.
 	pub fn missed(&self, uid: i32, dst: IpAddr, since: Instant) -> bool {
 		let mut i = self.lock();
 		if i.heard.get(&uid).is_some_and(|t| *t + HEARD > since) {
@@ -316,7 +319,7 @@ impl Journal {
 		due
 	}
 
-	/// The same, when nothing of this app was in it.
+	/// Same, for connections that do not belong to an app.
 	pub fn doubt(&self) -> bool {
 		let mut i = self.lock();
 		i.silent += 1;
@@ -334,7 +337,7 @@ impl Journal {
 		}
 	}
 
-	/// The server can be reached again, which does not say that it answers.
+	/// A connection to the server was established, which does not mean that it responds.
 	pub fn reached(&self) {
 		let mut i = self.lock();
 		if matches!(i.health, Some(Health::Unreachable | Health::Local | Health::Unresolved(_))) {
@@ -344,7 +347,7 @@ impl Journal {
 		}
 	}
 
-	/// Nothing is known of another server, or of this one through another network.
+	/// Called when the server or the network has changed.
 	pub fn forget_server(&self) {
 		let mut i = self.lock();
 		(i.health, i.silent, i.answered, i.tried) = (None, 0, false, None);
@@ -353,7 +356,7 @@ impl Journal {
 		self.told();
 	}
 
-	/// An app has no trouble with a route that it does not have any more.
+	/// Resets the state of apps whose route has changed.
 	pub fn forget_troubles(&self, keep: impl Fn(i32) -> bool) {
 		let mut i = self.lock();
 		i.misses.retain(|&uid, _| keep(uid));
@@ -365,7 +368,7 @@ impl Journal {
 	/// `{"server":"ok","reason":null,"troubles":[…]}`
 	pub fn state(&self) -> String {
 		let i = self.lock();
-		// while the server itself may be the reason, it is not held against the apps
+		// failures are only attributed to apps if the server responds
 		let sure = i.answered && i.health == Some(Health::Ok);
 		let mut troubles: Vec<_> = i.misses.iter().filter(|(_, m)| sure && m.count >= TROUBLES && m.several).collect();
 		troubles.sort_by_key(|(uid, _)| **uid);
@@ -377,7 +380,7 @@ impl Journal {
 		.to_string()
 	}
 
-	/// Hands over the lines of all there is and then of what changes, as long as somebody takes them.
+	/// Sends all records, followed by changes, until the receiver is dropped.
 	pub async fn follow(&self, to: mpsc::Sender<Vec<u8>>) {
 		let mut changes = self.records.subscribe();
 		let mut round = None;
@@ -470,7 +473,7 @@ mod tests {
 		String::from_utf8(text).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 	}
 
-	/// What a page that is opened now gets first.
+	/// Initial output for a new receiver.
 	async fn lines(j: &Journal) -> Vec<Value> {
 		let (to, mut from) = mpsc::channel(1);
 		tokio::select! {
@@ -497,7 +500,7 @@ mod tests {
 		let t: Vec<_> = all.iter().map(|v| v["t"].as_str().unwrap()).collect();
 		assert_eq!(t, ["hello", "begin", "begin", "end", "now", "end"]);
 		assert_eq!((&all[1]["name"], &all[1]["uid"], &all[1]["out"], &all[1]["gen"]), (&json!("example.com"), &json!(10123), &json!(1), &json!(7)));
-		// another app did not ask for that name
+		// this app has not resolved the name
 		assert_eq!(all[2]["name"], Value::Null);
 		assert_eq!(all[5]["id"], all[1]["id"]);
 	}
@@ -543,7 +546,7 @@ mod tests {
 		j.answered(Some(1));
 		for n in 0..5 {
 			j.missed(10123, at(1).ip(), Instant::now());
-			// one place alone may be gone
+			// a single destination may be down
 			assert_eq!(state(&j)["troubles"], json!([]), "{n}");
 		}
 		j.answered(None);
@@ -553,7 +556,7 @@ mod tests {
 		let before = Instant::now();
 		j.answered(Some(10123));
 		assert_eq!(state(&j)["troubles"], json!([]));
-		// what was sent before that answer does not count, however late it is given up
+		// connections started before the last response do not count, even if they fail later
 		for n in 1..=TROUBLES as u8 {
 			assert!(!j.missed(10123, at(n).ip(), before));
 		}

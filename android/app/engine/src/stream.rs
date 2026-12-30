@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! A connection through the server: SIP022 3.1. The one that comes with the library sends a
-//! head without data and without padding now and then, which a server has to refuse.
+//! A TCP connection through the server, SIP022 3.1. Not implemented with the library, as it
+//! sometimes sends a request header without data and padding, which servers must reject.
 
 use crate::server::random;
 use bytes::{BufMut, BytesMut};
@@ -20,11 +20,11 @@ pub struct Stream {
 	inner: CryptoStream<TcpStream>,
 	context: SharedContext,
 	head: Head,
-	/// The first words of the server have shown that they answer this request.
+	/// The response header matches this request.
 	checked: bool,
 }
 
-/// Where to go, until it was sent together with the first words.
+/// The request header, until it has been sent together with the first data.
 enum Head {
 	Waiting(Address),
 	Sending { all: BytesMut, words: usize },
@@ -50,7 +50,7 @@ fn head(target: &Address, words: &[u8]) -> BytesMut {
 }
 
 impl AsyncWrite for Stream {
-	/// The head goes with the first words, or alone when there are none.
+	/// Sends the request header with the first data, or without data on flush.
 	fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
 		let this = &mut *self;
 		loop {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What forwards the traffic when the app runs as a VPN.
+//! Forwards the traffic in VPN mode.
 
 pub mod bridge;
 pub mod dns;

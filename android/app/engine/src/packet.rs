@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What is read from the interface, and the packets that are made here: refusals and UDP.
+//! Parses packets from the interface, and creates error messages and UDP packets.
 
 use bytes::Bytes;
 use smoltcp::phy::ChecksumCapabilities;
@@ -10,7 +10,7 @@ use smoltcp::wire::{
 use std::net::{IpAddr, SocketAddr};
 
 const HOP_LIMIT: u8 = 64;
-/// How much of a refused packet follows its own header: RFC 1812 4.3.2.3, RFC 4443 2.4.
+/// Length of the original packet in ICMP errors, RFC 1812 4.3.2.3, RFC 4443 2.4.
 const QUOTE_V4: usize = 576 - 20 - 8 - 20;
 const QUOTE_V6: usize = IPV6_MIN_MTU - 40 - 8 - 40;
 
@@ -18,25 +18,25 @@ const QUOTE_V6: usize = IPV6_MIN_MTU - 40 - 8 - 40;
 pub enum Kind {
 	Tcp { syn: bool, ack: bool, rst: bool },
 	Udp,
-	/// Such as a ping: what no proxy takes. The number is that of the protocol.
+	/// Protocol number, such as that of ICMP. Not supported by the proxy.
 	Other(u8),
 }
 
-/// One that is well-formed and has one sender.
+/// Header of a valid packet with a unicast source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
 	pub kind: Kind,
 	pub src: SocketAddr,
 	pub dst: SocketAddr,
-	/// It is for several receivers, or for all. Nobody answers it: RFC 1122 3.2.2.
+	/// Multicast or broadcast. No errors are sent in response, RFC 1122 3.2.2.
 	pub many: bool,
-	/// Where the TCP, UDP or ICMP header starts.
+	/// Offset of the TCP, UDP or ICMP header.
 	at: usize,
 	end: usize,
 }
 
-/// None for what is dropped: what is broken, and what the kernel itself says about the interface
-/// and about what it was sent. A packet that came in parts has gone through [`Parts`] before.
+/// Returns None for packets that are ignored: invalid ones, and messages of the kernel, such as
+/// neighbor discovery and ICMP errors. Fragments must be reassembled by [`Parts`] first.
 pub fn read(p: &[u8]) -> Option<Head> {
 	let (src, dst, protocol, at, end) = match p.first()? >> 4 {
 		4 => {
@@ -67,7 +67,7 @@ pub fn read(p: &[u8]) -> Option<Head> {
 			let u = UdpPacket::new_checked(body).ok()?;
 			(Kind::Udp, u.src_port(), u.dst_port())
 		}
-		// Only an echo request is from an app.
+		// Only echo requests are sent by apps.
 		IpProtocol::Icmp if body.first() != Some(&8) => return None,
 		IpProtocol::Icmpv6 if body.first() != Some(&128) => return None,
 		IpProtocol::Igmp | IpProtocol::Ipv6NoNxt => return None,
@@ -83,8 +83,8 @@ fn many(a: IpAddr) -> bool {
 	a.is_multicast() || a == IpAddr::from([255; 4])
 }
 
-/// Datagrams that are larger than the interface takes. The kernel cuts them and hands over the
-/// parts in order, though those of others may come between.
+/// Reassembles datagrams larger than the MTU. The kernel sends the fragments in order, but they may
+/// be interleaved with other packets.
 #[derive(Default)]
 pub struct Parts(Vec<Part>);
 
@@ -92,12 +92,12 @@ struct Part {
 	src: IpAddr,
 	dst: IpAddr,
 	id: u32,
-	/// Its header, without what is only there for the parts, and the data up to here.
+	/// The header without fragmentation fields, and the data received so far.
 	packet: Vec<u8>,
 	header: usize,
 }
 
-/// Where a part belongs, and where its own data starts.
+/// Offset of a fragment in the datagram, and the start of its data.
 struct Cut {
 	part: Part,
 	offset: usize,
@@ -107,10 +107,10 @@ struct Cut {
 }
 
 impl Parts {
-	/// Datagrams that are put together at the same time.
+	/// Maximum number of datagrams that are reassembled at the same time.
 	const MOST: usize = 8;
 
-	/// Gives back what is whole.
+	/// Returns the datagram when it is complete.
 	pub fn join(&mut self, p: Bytes) -> Option<Bytes> {
 		let Some(cut) = cut(&p) else { return Some(p) };
 		let Cut { part, offset, more, at, end } = cut;
@@ -121,7 +121,7 @@ impl Parts {
 		}
 		let mut whole = whole.filter(|w| w.packet.len() - w.header == offset)?;
 		whole.packet.extend_from_slice(p.get(at..end)?);
-		// the length in the header of IPv6 is without that header
+		// the length field of IPv6 does not include the header
 		if whole.packet.len() > u16::MAX as usize + if whole.src.is_ipv4() { 0 } else { 40 } {
 			return None;
 		}
@@ -151,7 +151,7 @@ impl Part {
 	}
 }
 
-/// None for a packet that is whole, or broken.
+/// Returns None for packets that are not fragments, or are invalid.
 fn cut(p: &[u8]) -> Option<Cut> {
 	if p.first()? >> 4 == 4 {
 		let ip = Ipv4Packet::new_checked(p).ok()?;
@@ -164,7 +164,7 @@ fn cut(p: &[u8]) -> Option<Cut> {
 	}
 	let ip = Ipv6Packet::new_checked(p).ok()?;
 	let end = 40 + ip.payload_len() as usize;
-	// where the kind of the next header is said
+	// position of the last next header field
 	let (mut says, mut at) = (6, 40);
 	for _ in 0..8 {
 		match IpProtocol::from(*p.get(says)?) {
@@ -187,7 +187,7 @@ fn cut(p: &[u8]) -> Option<Cut> {
 	None
 }
 
-/// Goes past the extension headers, of which the kernel itself writes hardly any.
+/// Skips extension headers, which the kernel rarely uses.
 fn transport(p: &[u8], mut next: IpProtocol) -> Option<(IpProtocol, usize)> {
 	let mut at = 40;
 	for _ in 0..8 {
@@ -222,7 +222,7 @@ fn packet(ip: IpRepr, body: impl FnOnce(&mut [u8])) -> Vec<u8> {
 	p
 }
 
-/// RFC 9293 3.10.7.1: the answer to a segment of a connection that does not exist.
+/// Response to a segment without a connection, RFC 9293 3.10.7.1.
 pub fn reset(head: &Head, p: &[u8]) -> Option<Vec<u8>> {
 	let t = TcpPacket::new_unchecked(&p[head.at..head.end]);
 	if t.rst() {
@@ -248,7 +248,7 @@ pub fn reset(head: &Head, p: &[u8]) -> Option<Vec<u8>> {
 	}))
 }
 
-/// Tells the sender that it is not let through.
+/// ICMP error for a rejected packet.
 pub fn unreachable(head: &Head, p: &[u8]) -> Vec<u8> {
 	let other = matches!(head.kind, Kind::Other(_));
 	match (head.src.ip(), head.dst.ip()) {
@@ -399,7 +399,7 @@ mod tests {
 		for (from, to) in [(src, "0.0.0.0:1"), ("224.0.0.1:1".parse().unwrap(), V4.1), (src, "203.0.113.7:0")] {
 			assert_eq!(read(&datagram(from, to.parse().unwrap(), b"x")), None);
 		}
-		// what the kernel says itself: a port that is closed, and groups that it is in
+		// messages of the kernel: closed port, and multicast group membership
 		let mut icmp = good.clone();
 		(icmp[9], icmp[20]) = (1, 3);
 		assert_eq!(read(&icmp), None);
@@ -426,7 +426,8 @@ mod tests {
 		}
 	}
 
-	/// As the kernel cuts it: every part but the last one has a multiple of 8 bytes.
+	/// Fragments a packet like the kernel: the length of all fragments except the last is a
+	/// multiple of 8.
 	fn parts(p: &[u8], size: usize, id: u8) -> Vec<Bytes> {
 		let v4 = p[0] >> 4 == 4;
 		let header = if v4 { 20 } else { 40 };
@@ -465,7 +466,7 @@ mod tests {
 			let data: Vec<u8> = (0..65_000).map(|i| (i / 7) as u8).collect();
 			let p = datagram(src, dst, &data);
 			assert_eq!(all.join(p.clone().into()), Some(p.clone().into()));
-			// two at once
+			// two datagrams at the same time
 			let (a, b) = (parts(&p, 8976, 1), parts(&datagram(src, dst, &data[..20_000]), 8976, 2));
 			let mut done = 0;
 			for i in 0..a.len() {
@@ -478,21 +479,21 @@ mod tests {
 				}
 			}
 			assert_eq!((done, all.0.len()), (2, 0));
-			// one without a part of it, which the next one with this number does not take over
+			// a missing fragment is not replaced by one of the next datagram with the same ID
 			for p in [&a[0], &a[2], &a[3]] {
 				assert_eq!(all.join(p.clone()), None);
 			}
 			assert_eq!(all.0.len(), 0);
-			// they do not wait forever
+			// incomplete datagrams are discarded
 			for id in 0..20 {
 				assert_eq!(all.join(parts(&p, 8976, id)[0].clone()), None);
 			}
 			assert_eq!(all.0.len(), Parts::MOST);
-			// the largest that there is
+			// maximum size
 			let data = vec![7; if ends == V4 { 65_507 } else { 65_527 }];
 			let mut largest = parts(&datagram(src, dst, &data), 8976, 9).into_iter().filter_map(|p| all.join(p));
 			whole(&data, largest.next().unwrap());
-			// longer than a packet can be
+			// exceeds the maximum size of a packet
 			for i in 0..9usize {
 				let mut p = if i == 0 { a[0].to_vec() } else { a[1].to_vec() };
 				if ends == V4 {

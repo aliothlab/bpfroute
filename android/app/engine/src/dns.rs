@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Answers what the system asks for an app: by the proxy, or by the resolver of the network.
+//! Answers DNS queries of apps through the proxy or using the resolver of the network.
 //!
-//! The system keeps one cache for all apps. An address that the network gives may not be the
-//! one for an app that uses the proxy, and the other way round. So it gets every answer with
-//! a TTL of 0, which it does not keep, and the caches are here, one for each way.
+//! The system has one cache for all apps. Direct and proxied apps may need different addresses for
+//! the same name. Therefore all responses are sent to the system with a TTL of 0, so that it does
+//! not cache them, and there are separate caches here.
 
 use crate::engine::{Engine, RESOLVER, World};
 use crate::journal::{Health, Protocol};
@@ -20,12 +20,12 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 const CACHE: usize = 4096;
-/// Nobody should have an address for longer than this after it has changed.
+/// Maximum time for which a changed address may be used.
 const LONGEST: u32 = 3600;
-/// For each of the packets, before TCP is tried.
+/// Timeout of each UDP attempt, before TCP is used.
 const PATIENCE: [Duration; 2] = [Duration::from_millis(1000), Duration::from_millis(1000)];
 const TCP: Duration = Duration::from_secs(8);
-/// The session with the server ends when nobody has asked for so long.
+/// The session with the server is closed after this time without queries.
 const IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -34,7 +34,7 @@ pub struct Dns {
 	live: tokio::sync::Mutex<Option<Arc<Live>>>,
 }
 
-/// The session that all questions share.
+/// Session shared by all queries.
 struct Live {
 	session: Session,
 	remote: SocketAddr,
@@ -48,7 +48,7 @@ impl Dns {
 		self.cache.lock().unwrap().clear();
 	}
 
-	/// None when there is no answer to be had, and the system asks again.
+	/// Returns None if there is no response. The system then sends the query again.
 	pub async fn answer(&self, engine: &Arc<Engine>, uid: i32, q: &[u8], tcp: bool) -> Option<Vec<u8>> {
 		let name = message::question(q)?;
 		let world = engine.world.borrow().clone();
@@ -96,7 +96,7 @@ impl Dns {
 		cache.insert(key, (now + ttl.min(LONGEST) as u64, m.to_vec()));
 	}
 
-	/// An app asked somebody else.
+	/// Handles a response from another resolver used by an app.
 	pub fn overhear(&self, engine: &Engine, uid: i32, m: &[u8]) {
 		if m.len() > 12
 			&& m[2] & 0x80 != 0
@@ -123,7 +123,7 @@ impl Dns {
 				}
 			}
 		}
-		// A server may not take UDP at all.
+		// The server may not support UDP.
 		let mut s = engine.note(server.connect(world.network, &world.links, world.remote).await)?;
 		let answer = async {
 			s.write_all(&message::framed(q)).await?;
@@ -135,7 +135,7 @@ impl Dns {
 			Ok(Ok(mut m)) if message::answers(&m, q) => {
 				engine.journal.answered(None);
 				if !tcp && m.len() > limit(q) {
-					// the system asks again, by TCP
+					// the system sends the query again over TCP
 					m = message::refusal(q);
 					m[2] |= 2;
 					m[3] &= 0xf0;
@@ -174,9 +174,9 @@ impl Dns {
 	}
 }
 
-/// The largest answer that the system takes by UDP: RFC 6891 6.2.3, or 512.
+/// Maximum size of a UDP response accepted by the system: RFC 6891 6.2.3, or 512.
 fn limit(q: &[u8]) -> usize {
-	// an OPT record at the end, without options or with some, starts with the root and type 41
+	// an OPT record at the end starts with the root domain and type 41
 	match q.windows(5).rposition(|w| w[..3] == [0, 0, 41]) {
 		Some(at) if q.get(11) != Some(&0) => u16::from_be_bytes([q[at + 3], q[at + 4]]).max(512) as usize,
 		_ => 512,
@@ -221,7 +221,7 @@ impl Live {
 	}
 }
 
-/// RFC 1035 4.2.2: what the system asks by TCP.
+/// Handles queries of the system over TCP, RFC 1035 4.2.2.
 pub async fn serve(engine: Arc<Engine>, uid: i32, mut s: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()> {
 	loop {
 		let mut q = vec![0; s.read_u16().await? as usize];
@@ -231,7 +231,7 @@ pub async fn serve(engine: Arc<Engine>, uid: i32, mut s: impl AsyncRead + AsyncW
 	}
 }
 
-/// Asks the resolver of the network that the phone is in, in the way that the system does.
+/// Queries the resolver of the current network, like the system does.
 #[cfg(target_os = "android")]
 async fn by_network(q: &[u8]) -> Option<Vec<u8>> {
 	use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -243,20 +243,19 @@ async fn by_network(q: &[u8]) -> Option<Vec<u8>> {
 		fn android_res_nsend(network: u64, msg: *const u8, len: usize, flags: u32) -> i32;
 		fn android_res_nresult(fd: i32, rcode: *mut i32, answer: *mut u8, len: usize) -> i32;
 	}
-	// SAFETY: it only reads q
+	// SAFETY: only reads q
 	let fd = unsafe { android_res_nsend(0, q.as_ptr(), q.len(), 0) };
 	if fd < 0 {
 		return None;
 	}
-	// SAFETY: a new descriptor, which is ours and stays the same as long as it is there
+	// SAFETY: a new descriptor, owned by us and unchanged while it exists
 	let fd = unsafe { AsyncFd::register_with_interest(OwnedFd::from_raw_fd(fd), Interest::READABLE) }.ok()?;
 	_ = timeout(Duration::from_secs(30), fd.readable()).await.ok()?.ok()?;
 	let mut m = vec![0; 65535];
 	let mut rcode = 0;
 	let raw = {
 		let raw = fd.as_raw_fd();
-		// it closes what it is given
-		// SAFETY: a copy of a descriptor that is open
+		// android_res_nresult() closes the descriptor. SAFETY: duplicates an open descriptor
 		let copy = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 0) };
 		drop(fd);
 		copy
@@ -264,13 +263,13 @@ async fn by_network(q: &[u8]) -> Option<Vec<u8>> {
 	if raw < 0 {
 		return None;
 	}
-	// SAFETY: there is room for as much as it is told
+	// SAFETY: writes at most the given length
 	let n = unsafe { android_res_nresult(raw, &mut rcode, m.as_mut_ptr(), m.len()) };
 	m.truncate(usize::try_from(n).ok()?);
 	message::answers(&m, q).then_some(m)
 }
 
-/// Where the tests run, the address of the resolver is set by them.
+/// In tests on the host, they set the address of the resolver.
 #[cfg(not(target_os = "android"))]
 pub static NETWORK: std::sync::OnceLock<SocketAddr> = std::sync::OnceLock::new();
 

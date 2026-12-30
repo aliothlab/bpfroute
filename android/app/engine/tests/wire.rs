@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The engine between two network namespaces, with a real interface, the TCP of Linux as the
-//! app, and shadowsocks-rust as the server. Needs root.
+//! Tests the engine between two network namespaces, with a real interface, the TCP implementation
+//! of Linux, and shadowsocks-rust as the server. Requires root.
 //!
-//! In the first namespace are the engine, the server and all the places on lo. In the second
-//! one is the interface with the default route, where a VPN has it, and the sockets of the
-//! apps. An app is known by the port that it sends from.
+//! The first namespace contains the engine, the server, and all destinations on lo. The second one
+//! contains the interface with the default route, like a VPN, and the sockets of the apps. An app
+//! is identified by the source port.
 
 use engine::engine::{Engine, Host, RESOLVER};
 use engine::policy::{Links, Policy};
@@ -27,11 +27,11 @@ const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 const OTHER_KEY: &str = "AQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 const V4: &str = "203.0.113.1";
 const V6: &str = "2001:db8::7";
-/// Some machines that build have no IPv6 at all. A phone has.
+/// Some build environments do not support IPv6, unlike phones.
 static FAMILIES: LazyLock<&[&str]> = LazyLock::new(|| if UdpSocket::bind("[::]:0").is_ok() { &[V4, V6] } else { &[V4] });
 const SERVER: u16 = 8388;
 const TCP_ONLY: u16 = 8389;
-/// Takes connections, and says nothing.
+/// Accepts connections and never responds.
 const MUTE: u16 = 8390;
 const ECHO: u16 = 7001;
 const GREETS: u16 = 7002;
@@ -39,22 +39,22 @@ const SOURCE: u16 = 7003;
 const SINK: u16 = 7004;
 const SILENT: u16 = 7005;
 const CLOSED: u16 = 7009;
-/// In the local network, though there is none here.
+/// A private address. No other interface has this network here.
 const LAN: &str = "192.168.77.1";
 
-/// The uids of the apps, by the thousands of the port.
+/// UIDs of the apps: the source port divided by 1000.
 const PROXIED: u16 = 20;
 const DIRECT: u16 = 21;
 const BLOCKED: u16 = 22;
 const PROXIED_TOO: u16 = 23;
-/// The system finds its owner only after a while.
+/// The owner is only found after several attempts.
 const LATE: u16 = 28;
 const NOBODY: u16 = 29;
 const POLICY: &str = r#"{"gen":5,"default":["proxy",9],"apps":{"10021":["direct",2],"10022":["reject",1]}}"#;
 
 struct Ports;
 
-/// How often the owner of [`LATE`] is not found yet.
+/// Number of failed attempts to find the owner of [`LATE`].
 static NOT_YET: AtomicUsize = AtomicUsize::new(0);
 
 impl Host for Ports {
@@ -114,7 +114,7 @@ struct In6Rtmsg {
 	index: i32,
 }
 
-/// The addresses of an interface, one after the other, and then it is up.
+/// Adds the addresses to an interface and sets it up.
 fn configure(name: &str, v4: &[(&str, u8)], v6: &[&str], default: bool) {
 	unsafe {
 		let s4 = check(libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0));
@@ -181,7 +181,7 @@ fn new_interface() -> OwnedFd {
 	}
 }
 
-/// The sockets of the apps. Only the thread in the second namespace makes them.
+/// Sockets of the apps. Only created by the thread in the second namespace.
 static NEXT: AtomicU16 = AtomicU16::new(0);
 
 fn socket(app: u16, kind: libc::c_int, to: SocketAddr) -> std::io::Result<OwnedFd> {
@@ -221,12 +221,12 @@ fn bytes(n: usize) -> Vec<u8> {
 	(0..n).map(|i| (i * 31 + i / 251) as u8).collect()
 }
 
-/// The places behind the server, which are also those that a direct connection reaches.
+/// Destinations, reached both through the server and directly.
 struct Places {
-	/// Connections to SILENT that are open.
+	/// Open connections to SILENT.
 	silent: Arc<AtomicUsize>,
 	sunk: Arc<AtomicUsize>,
-	/// Questions that came to 1.1.1.1.
+	/// Number of queries received by 1.1.1.1.
 	asked: Arc<AtomicUsize>,
 }
 
@@ -288,7 +288,7 @@ fn places() -> Places {
 		while let Ok(1..) = s.read(&mut b) {}
 		silent.fetch_sub(1, SeqCst);
 	});
-	// what a trial of the server asks: any answer will do
+	// used by the test of the server, which accepts any response
 	listen(80, |mut s| {
 		let mut b = [0; 1024];
 		_ = s.read(&mut b);
@@ -317,7 +317,7 @@ fn places() -> Places {
 	p
 }
 
-/// Answers every question with the same address, and "big…" with a lot of them.
+/// Answers all queries with the same address, and "big…" with many addresses.
 fn resolver(at: &str, address: [u8; 4], asked: Arc<AtomicUsize>) {
 	let answer = move |q: &[u8]| {
 		let mut m = q.to_vec();
@@ -471,14 +471,14 @@ fn the_destination_sends_first(_: &Test) {
 
 fn connections_can_be_half_closed(t: &Test) {
 	for app in [PROXIED, DIRECT] {
-		// the app has finished, and the answer comes after that
+		// half-closed by the app before the response
 		let mut s = tcp(app, at(V4, SINK)).unwrap();
 		s.write_all(&bytes(5_000_000)).unwrap();
 		s.shutdown(Shutdown::Write).unwrap();
 		let mut b = String::new();
 		s.read_to_string(&mut b).unwrap();
 		assert_eq!((b.as_str(), t.places.sunk.load(SeqCst)), ("done", 5_000_000));
-		// the place closes, and the app learns of it
+		// closed by the destination
 		let mut s = tcp(app, at(V4, SOURCE)).unwrap();
 		s.write_all(&[2]).unwrap();
 		let mut b = Vec::new();
@@ -561,7 +561,7 @@ fn the_owner_lookup_is_repeated(t: &Test) {
 
 fn closed_sockets_are_not_recorded(t: &Test) {
 	udp(NOBODY, at(V4, ECHO)).send(b"x").unwrap();
-	// closed while it still wants a connection
+	// closed before the connection is established
 	assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, at(V4, ECHO)).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
 	sleep(Duration::from_secs(4));
 	assert_eq!(t.refused().len(), 0);
@@ -569,7 +569,7 @@ fn closed_sockets_are_not_recorded(t: &Test) {
 
 fn a_closed_port_ends_the_connection(t: &Test) {
 	assert_eq!(tcp(DIRECT, at(V4, CLOSED)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-	// the server does not say why it ends a connection
+	// the server closes the connection without a reason
 	let mut s = tcp(PROXIED, at(V4, CLOSED)).unwrap();
 	s.write_all(b"x").unwrap();
 	assert!(!matches!(s.read(&mut [0; 9]), Ok(1..)));
@@ -582,7 +582,7 @@ fn connections_end_with_the_app(t: &Test) {
 		let mut s = tcp(app, at(V4, SILENT)).unwrap();
 		s.write_all(b"x").unwrap();
 		wait(|| t.places.silent.load(SeqCst) == before + 1);
-		// a reset instead of a FIN
+		// RST instead of FIN
 		let l = libc::linger { l_onoff: 1, l_linger: 0 };
 		unsafe { check(libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const l).cast(), 8)) };
 		drop(s);
@@ -603,13 +603,13 @@ fn udp_in_both_directions(_: &Test) {
 		for &ip in *FAMILIES {
 			let s = udp(app, at(ip, ECHO));
 			let mut b = vec![0; 65536];
-			// shadowsocks-rust drops empty ones at the server
+			// empty datagrams are dropped by shadowsocks-rust
 			for n in [if app == DIRECT { 0 } else { 2 }, 1, 512, 1200, 1452, 4000, 8950, 8973, 30_000, 65_000] {
 				s.send(&bytes(n)).unwrap();
 				assert_eq!(s.recv(&mut b).unwrap_or_else(|e| panic!("{app} {n}: {e}")), n);
 				assert!(b[..n] == bytes(n));
 			}
-			// The largest that there is does not fit into another one that is encrypted.
+			// The maximum size of a datagram, which exceeds the limit when it is encrypted.
 			let most = if ip.contains(':') { 65_527 } else { 65_507 };
 			s.send(&bytes(most)).unwrap();
 			match app {
@@ -660,7 +660,7 @@ fn dns_uses_the_route_of_the_app(t: &Test) {
 	for app in [BLOCKED, NOBODY] {
 		assert_eq!(t.ask(app, "example.com").unwrap()[3] & 15, 5, "refused");
 	}
-	// the name is shown with the connection, but only for whom it was looked up
+	// the domain is only displayed for the app that has resolved it
 	let connect = |app| _ = udp(app, at("192.0.2.1", 9)).send(b"x");
 	connect(PROXIED);
 	sleep(Duration::from_millis(100));
@@ -738,7 +738,7 @@ fn other_protocols_are_rejected_and_recorded(t: &Test) {
 		let mut b = [0u8; 1500];
 		loop {
 			check(unsafe { libc::recv(answers.as_raw_fd(), b.as_mut_ptr().cast(), b.len(), 0) } as _);
-			// not one that an earlier test left
+			// ignore errors for earlier tests
 			if b[37] == protocol as u8 {
 				break;
 			}
@@ -760,7 +760,7 @@ fn the_local_network_uses_the_route_of_the_app(t: &Test) {
 	let said = |refused: Vec<Value>| refused.iter().map(|r| (r["uid"].as_i64().unwrap() as u16 - 10000, r["out"].as_i64().unwrap(), r["why"].clone())).collect::<Vec<_>>();
 	assert_eq!(said(t.refused()), [(DIRECT, 0, "lan".into()), (DIRECT, 0, "lan".into()), (BLOCKED, 254, Value::Null), (BLOCKED, 254, Value::Null)]);
 	t.engine.journal.clear();
-	// what else is in the network that the phone is in
+	// additional prefixes of the current network
 	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"it is not");
 	t.engine.set_links(Links::parse("203.0.113.0/29 2001:db8::/64").unwrap());
 	for ip in *FAMILIES {
@@ -770,7 +770,7 @@ fn the_local_network_uses_the_route_of_the_app(t: &Test) {
 	t.engine.set_links(Links::default());
 	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"nor any more");
 	t.engine.journal.clear();
-	// nobody answers what is for several
+	// multicast, link-local and broadcast addresses are never answered
 	let groups: &[_] = if FAMILIES.len() > 1 { &["239.255.255.250", "169.254.7.7", "ff05::c"] } else { &["239.255.255.250", "169.254.7.7"] };
 	for ip in groups {
 		let s = udp(PROXIED, at(ip, 1900));
@@ -840,7 +840,7 @@ fn an_unreachable_server(t: &Test) {
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &Value::Null));
 	echo(tcp(DIRECT, at(V4, ECHO)).unwrap(), b"this one does not need it");
-	// one in the local network, where the system may not let this app go
+	// a server in the local network, to which access may be denied by the system
 	t.engine.set_server(Server::new(LAN, CLOSED, KEY, Via::default()));
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &"local".into()));
@@ -862,7 +862,7 @@ fn a_server_that_does_not_respond(t: &Test) {
 		_ = s.write_all(b"x");
 		s.shutdown(Shutdown::Write).unwrap();
 		if port == MUTE {
-			// after 10 seconds without an answer
+			// after 10 seconds without a response
 			t.wait_for("silent", |s| s["server"] == "silent");
 		} else {
 			_ = s.read(&mut [0; 9]);
@@ -883,7 +883,7 @@ fn an_app_whose_destinations_do_not_respond(t: &Test) {
 	t.wait_for("trouble", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
 	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"now it does");
 	t.wait_for("no trouble", |s| s["troubles"].as_array().unwrap().is_empty());
-	// Whoever still gets something else is fine, however long ago that began.
+	// A response to any older connection is sufficient.
 	let mut long = tcp(PROXIED_TOO, at(V4, ECHO)).unwrap();
 	for ip in [V4, "203.0.113.3", V4, "203.0.113.3"] {
 		sleep(Duration::from_millis(1200));
@@ -898,7 +898,7 @@ fn an_app_whose_destinations_do_not_respond(t: &Test) {
 	quic_without_a_response(t);
 }
 
-/// The first packet of a QUIC client, in all that can be seen from outside.
+/// The first packet of a QUIC client, as far as it is not encrypted.
 fn initial(version: u32, size: usize) -> Vec<u8> {
 	let mut p = vec![0; size];
 	p[0] = 0xc3;
@@ -919,8 +919,8 @@ fn quic_without_a_response(t: &Test) {
 		}
 	};
 	let quic = initial(1, 1200);
-	// Nothing says that these have to be answered: too short, no version, or something else. Nor
-	// does one that the app itself gave up at once.
+	// No response is expected for these: too short, no version, or a different protocol. The same
+	// applies to connections that the app has closed immediately.
 	let short = initial(1, 1199);
 	let versions = initial(0, 1200);
 	let others = [ask(&short), ask(&versions), ask(&[0x80; 1200])];
@@ -931,14 +931,14 @@ fn quic_without_a_response(t: &Test) {
 	}
 	sleep(Duration::from_secs(8));
 	assert!(none(t), "{}", t.state());
-	// Those that were tried again are.
+	// Connections with further packets count.
 	drop(once);
 	let all = ask(&quic);
 	again(&all, &quic);
 	sleep(Duration::from_secs(6));
 	assert!(none(t), "not reported within 10 seconds");
 	t.wait_for("trouble with QUIC", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
-	// What is no connection clears nothing.
+	// A response without a QUIC connection does not reset the count.
 	let ping = udp(PROXIED_TOO, at(V4, ECHO));
 	ping.send(b"x").unwrap();
 	ping.recv(&mut [0; 9]).unwrap();
@@ -947,7 +947,7 @@ fn quic_without_a_response(t: &Test) {
 	works.send(&quic).unwrap();
 	works.recv(&mut [0; 1500]).unwrap();
 	t.wait_for("QUIC works", |s| s["troubles"].as_array().unwrap().is_empty());
-	// A browser asks both ways, and TCP is enough.
+	// Browsers try QUIC and TCP at the same time, and a response over TCP is sufficient.
 	let all = ask(&quic);
 	sleep(Duration::from_millis(100));
 	echo(tcp(PROXIED_TOO, at(V4, ECHO)).unwrap(), b"over TCP");
@@ -984,7 +984,7 @@ fn the_resolver_for_the_server_can_be_changed(t: &Test) {
 fn stop_releases_all_resources(t: &Test) {
 	t.engine.stop();
 	sleep(Duration::from_millis(200));
-	// the interface goes when nobody has it open any more
+	// the interface is removed when all descriptors are closed
 	wait(|| tcp(PROXIED, at(V4, ECHO)).is_err_and(|e| e.kind() == ErrorKind::NetworkUnreachable));
 	let _guard = t.runtime.enter();
 	t.engine.start(new_interface()).unwrap();
@@ -1022,7 +1022,7 @@ fn main() {
 	unsafe {
 		check(libc::unshare(libc::CLONE_NEWNET | libc::CLONE_NEWNS));
 		check(libc::mount(c"none".as_ptr(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()));
-		// the server looks up what a trial asks for
+		// the server resolves the host name used by the test
 		let hosts = std::env::temp_dir().join(format!("hosts.{}", std::process::id()));
 		std::fs::write(&hosts, format!("{V4} connectivitycheck.gstatic.com\n")).unwrap();
 		let hosts = std::ffi::CString::new(hosts.into_os_string().into_encoded_bytes()).unwrap();
@@ -1103,7 +1103,7 @@ fn main() {
 				println!("{} {name} ({:.1} s)", if ok { "ok  " } else { "FAIL" }, began.elapsed().as_secs_f32());
 				failed += !ok as usize;
 			}
-			// it is all in this process
+			// everything runs in this process
 			std::process::exit(failed.min(1) as i32);
 		})
 		.unwrap();

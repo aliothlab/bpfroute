@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What one port of an app sends over UDP, to however many places.
+//! UDP traffic from one port of an app to any number of destinations.
 
 use crate::engine::{Entry, RESOLVER, Tun, World, outdated};
 use crate::journal::{HEARD, Open, Protocol};
@@ -19,19 +19,20 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep_until};
 
-/// As BPF has it. RFC 4787 REQ-5 wants at least this for what is no request with one answer.
+/// Same as in the BPF programs. RFC 4787 REQ-5 requires at least this value, except for well-known
+/// ports.
 const IDLE: Duration = Duration::from_secs(120);
 const DATAGRAM: usize = 65536;
-/// A QUIC connection without an answer for so long is a miss,
+/// A QUIC connection without a response within this time is considered failed,
 const ANSWER: Duration = Duration::from_secs(10);
-/// if the app still tried after so long.
+/// if the app has sent another packet after this time.
 const AGAIN: Duration = Duration::from_secs(2);
 
 struct Place {
 	used: Instant,
-	/// When it was last written down that the server has sent something from there.
+	/// When a response from this destination was last recorded.
 	answered: Option<Instant>,
-	/// Set by a packet that has to be answered. Other packets promise nothing.
+	/// Set by packets that require a response.
 	quic: Option<Quic>,
 	_open: Open,
 }
@@ -43,7 +44,7 @@ struct Quic {
 }
 
 impl Place {
-	/// When there is something to do about it.
+	/// Time of the next event.
 	fn next(&self) -> Instant {
 		let idle = self.used + IDLE;
 		self.quic.as_ref().filter(|_| self.answered.is_none()).and_then(Quic::due).map_or(idle, |t| t.min(idle))
@@ -51,20 +52,20 @@ impl Place {
 }
 
 impl Quic {
-	/// The first packet of a client has a long header, a version, and this size: RFC 8999 5.1,
-	/// RFC 9000 14.1. A server answers it even if it does not know the version.
+	/// Detects the first packet of a client: long header, a version, and the minimum size, RFC 8999
+	/// 5.1, RFC 9000 14.1. Servers respond to it even if they do not support the version.
 	fn new(data: &[u8]) -> Option<Quic> {
 		let first = data.len() >= 1200 && data[0] & 0xc0 == 0xc0 && data[1..5] != [0; 4];
 		first.then(|| Quic { since: Instant::now(), again: false, missed: false })
 	}
 
-	/// When it is a miss, unless there is an answer.
+	/// When it is considered failed without a response.
 	fn due(&self) -> Option<Instant> {
 		(self.again && !self.missed).then(|| self.since + ANSWER)
 	}
 }
 
-/// Where the packets go out.
+/// How packets are sent.
 enum Way {
 	None,
 	Proxy(Session),
@@ -86,7 +87,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 	let mut port: Option<Port> = None;
 	let mut old: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(pending());
 	let mut buf = vec![0; DATAGRAM];
-	// until when a socket without an owner can show that it is still there
+	// until when an app must send again before a missing owner is considered final
 	let mut unknown: Option<Instant> = None;
 	loop {
 		let next = port.as_ref().map_or(unknown, |p| p.places.values().map(Place::next).min());
@@ -114,7 +115,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						}
 						continue;
 					}
-					// another app may have the port by now
+					// the port may be used by another app now
 					if port.as_ref().is_none_or(|port| port.uid != uid) {
 						let new = Port::new(uid, verdict, &world);
 						old = Box::pin(watch(tun.clone(), uid, verdict, new.server.clone()));
@@ -132,7 +133,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 				let port = port.as_mut().expect("set above");
 				match r {
 					Ok((n, from)) => port.take(&tun, src, from, &buf[..n]),
-					// such as the word of a router that nobody is there
+					// such as an ICMP error
 					Err(_) => {}
 				}
 			}
@@ -193,7 +194,8 @@ impl Port {
 		let network = tun.engine.world.borrow().network;
 		if network != self.network {
 			self.network = network;
-			// the server knows the session, but nobody else knows a port in another network
+			// a session with the server continues, but direct sockets are bound to the previous
+			// network
 			self.way = match std::mem::replace(&mut self.way, Way::None) {
 				Way::Proxy(s) => self.proxy(tun, Some(s)).await,
 				_ => Way::None,
@@ -211,7 +213,7 @@ impl Port {
 			Way::Proxy(s) => s.send(head.dst, data).await,
 			Way::Direct(all) => direct(&mut all[head.dst.is_ipv6() as usize], head.dst, data).await,
 		};
-		// what cannot go out at all, not what was lost
+		// errors that prevent sending, not lost packets
 		if sent.is_err_and(|e| e.kind() == io::ErrorKind::NetworkUnreachable || matches!(e.raw_os_error(), Some(libc::EMSGSIZE | libc::EPERM))) {
 			tun.refuse(head, p);
 		}
@@ -228,7 +230,7 @@ impl Port {
 		}
 	}
 
-	/// Whatever nobody answered in time.
+	/// Records failures of connections without a response.
 	fn missed(&mut self, tun: &Tun) {
 		for (dst, place) in &mut self.places {
 			if let Some(quic) = &mut place.quic
@@ -271,7 +273,7 @@ async fn direct(socket: &mut Option<UdpSocket>, to: SocketAddr, data: &[u8]) -> 
 	Ok(())
 }
 
-/// One question to the resolver in the VPN.
+/// A query to the resolver in the VPN.
 pub async fn query(tun: Arc<Tun>, head: Head, p: Bytes) {
 	let q = head.payload(&p);
 	if message::question(q).is_none() {

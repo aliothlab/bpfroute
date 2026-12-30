@@ -25,7 +25,7 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# What of it is fast is written in assembly. The rest is for the handshakes of the resolver.
+# The fast part is written in assembly. The rest is only used for handshakes of the resolver.
 [profile.release.package.aws-lc-sys]
 opt-level = "s"
 

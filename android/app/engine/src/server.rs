@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The Shadowsocks 2022 server: how it is reached, and whether it answers.
+//! Connections to the Shadowsocks 2022 server, and its state.
 
 use crate::journal::Health;
 use crate::policy::Links;
@@ -26,15 +26,15 @@ use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
 const METHOD: CipherKind = CipherKind::AEAD2022_BLAKE3_AES_256_GCM;
-/// Seconds for which an address is used without asking again.
+/// Minimum time in seconds for which an address is used.
 const SHORTEST: u32 = 60;
-/// And for which it is taken that its name still cannot be resolved.
+/// Time in seconds for which a failed resolution is remembered.
 const AGAIN: u32 = 2;
-/// For each address but the last one.
+/// Timeout for each address except the last one.
 const CONNECT: Duration = Duration::from_secs(3);
 const CONNECT_LAST: Duration = Duration::from_secs(10);
 
-/// What a trial asks for, as the module does.
+/// Host name used for tests, same as in the module.
 const HOST: &str = "connectivitycheck.gstatic.com";
 const REQUEST: &str = "GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n";
 const ANSWER: Duration = Duration::from_millis(5500);
@@ -42,42 +42,42 @@ const ANSWER: Duration = Duration::from_millis(5500);
 pub struct Server {
 	host: String,
 	port: u16,
-	/// Who is asked for its address.
+	/// Resolvers for its host name.
 	via: Via,
 	config: ServerConfig,
 	context: SharedContext,
 	known: Mutex<Option<Known>>,
 }
 
-/// What the name stands for in the network with this number.
+/// Result of the resolution in the network with this number.
 struct Known {
 	network: u64,
 	lookup: Arc<OnceCell<Lookup>>,
-	/// The address that has worked while another one did not.
+	/// The address that worked when another one had failed.
 	works: Option<SocketAddr>,
 }
 
-/// What came of one, and until when that holds.
+/// Result of a resolution, and when it expires.
 struct Lookup {
 	until: u64,
 	addresses: Result<Vec<SocketAddr>, Health>,
 }
 
 impl Known {
-	/// Whether it holds, or is not there yet: all who want to know wait for the same.
+	/// Whether it is still valid or in progress. Concurrent requests wait for the same result.
 	fn current(&self, network: u64) -> bool {
 		self.network == network && self.lookup.get().is_none_or(|l| l.until > clock())
 	}
 }
 
 impl Server {
-	/// `key` is that of 2022-blake3-aes-256-gcm, in Base64.
+	/// `key` is a Base64 key for 2022-blake3-aes-256-gcm.
 	pub fn new(host: &str, port: u16, key: &str, via: Via) -> Option<Server> {
 		let config = ServerConfig::new((host, port), key, METHOD).ok()?;
 		Some(Server { host: host.into(), port, via, config, context: Context::new_shared(ServerType::Local), known: Mutex::default() })
 	}
 
-	/// The app itself is outside of the VPN, so this goes to the network that the phone is in.
+	/// Uses the current network of the phone, as the app itself is excluded from the VPN.
 	async fn addresses(&self, network: u64) -> Result<Vec<SocketAddr>, Health> {
 		if let Ok(ip) = self.host.parse::<IpAddr>() {
 			return Ok(vec![(ip, self.port).into()]);
@@ -91,7 +91,7 @@ impl Server {
 			(k.lookup.clone(), k.works)
 		};
 		let mut addresses = lookup.get_or_init(|| self.look_up()).await.addresses.clone()?;
-		// stable: the others stay in their order
+		// stable, so that the order of the others is kept
 		addresses.sort_by_key(|a| Some(*a) != works);
 		Ok(addresses)
 	}
@@ -113,24 +113,24 @@ impl Server {
 				if i > 0
 					&& let Some(k) = &mut *self.known.lock().unwrap()
 				{
-					// the next one begins with it
+					// try this address first next time
 					k.works = Some(*a);
 				}
 				return Ok(s);
 			}
 		}
-		// the name may stand for another address by now
+		// the address of the name may have changed
 		*self.known.lock().unwrap() = None;
 		Err(if all.iter().any(|a| links.local(a.ip())) { Health::Local } else { Health::Unreachable })
 	}
 
-	/// Nothing is sent to `target` before something is written.
+	/// The request for `target` is sent with the first data.
 	pub async fn connect(&self, network: u64, links: &Links, target: impl Into<Address>) -> Result<Stream, Health> {
 		let s = self.dial(network, links).await?;
 		Ok(Stream::new(self.context.clone(), s, &self.config, target.into()))
 	}
 
-	/// One real request. How many milliseconds it took to connect and to get an answer.
+	/// Sends a request through the server. Returns the time until the response in milliseconds.
 	pub async fn trial(&self, network: u64, links: &Links) -> Result<u32, Health> {
 		self.addresses(network).await?;
 		let began = Instant::now();
@@ -147,11 +147,11 @@ impl Server {
 	}
 }
 
-/// The numbers of the packets of one session of the server that were seen: SIP022 3.2.
+/// Sliding window of the packet IDs received in a session of the server, SIP022 3.2.
 #[derive(Default)]
 struct Window {
 	session: u64,
-	/// One more than the highest.
+	/// Highest ID plus one.
 	next: u64,
 	seen: [u64; Window::WORDS],
 }
@@ -177,12 +177,13 @@ impl Window {
 	}
 }
 
-/// A session of UDP with the server, which knows it by its number: it goes on from another address.
+/// A UDP session with the server. It is identified by its ID, so the address of the client may
+/// change.
 pub struct Session {
 	socket: ProxySocket<shadowsocks::net::UdpSocket>,
 	id: u64,
 	packets: AtomicU64,
-	/// The server's own session, and the one before it.
+	/// For the current session of the server and the previous one.
 	windows: Mutex<[Window; 2]>,
 }
 
@@ -190,13 +191,13 @@ impl Session {
 	pub async fn open(server: &Server, network: u64, before: Option<Session>) -> Result<Session, Health> {
 		let to = server.addresses(network).await?;
 		let mut last = Err(Health::Unreachable);
-		// apps see a larger MTU than the path to the server has
+		// the MTU of the interface is larger than that of the path to the server
 		let mut options = ConnectOpts::default();
 		options.udp.allow_fragmentation = true;
 		for a in to {
 			let mut config = server.config.clone();
 			config.set_addr(a);
-			// fails when there is no way to that address
+			// fails if there is no route to the address
 			if let Ok(socket) = ProxySocket::connect_with_opts(server.context.clone(), &config, &options).await {
 				last = Ok(socket);
 				break;
@@ -217,7 +218,7 @@ impl Session {
 		Ok(())
 	}
 
-	/// The next packet that the server sent for this session, at the start of `buf`.
+	/// Receives the next packet of this session into `buf`.
 	pub async fn receive(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
 		loop {
 			match self.socket.recv_with_ctrl(buf).await {
@@ -226,7 +227,7 @@ impl Session {
 				}
 				Ok(_) => {}
 				Err(ProxySocketError::IoError(e)) => return Err(e),
-				// not from the server, or too old
+				// not authentic, or a replay
 				Err(_) => {}
 			}
 		}
@@ -245,17 +246,17 @@ impl Session {
 	}
 }
 
-/// Seconds, also those in which the phone sleeps.
+/// Time in seconds, including suspend.
 pub fn clock() -> u64 {
 	let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-	// SAFETY: it writes to t alone
+	// SAFETY: only writes to t
 	unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
 	t.tv_sec as u64
 }
 
 pub fn random() -> u64 {
 	let mut n = [0; 8];
-	// SAFETY: it writes the eight bytes that it is given
+	// SAFETY: writes to the eight bytes of n
 	let got = unsafe { libc::getrandom(n.as_mut_ptr().cast(), n.len(), 0) };
 	assert_eq!(got, 8, "getrandom");
 	u64::from_ne_bytes(n)
@@ -290,7 +291,7 @@ mod tests {
 		assert!(Server::new("203.0.113.1", 443, &format!("{}=", "A".repeat(43)), Via::default()).is_some());
 	}
 
-	/// Counts the queries, which it answers when it is told what with.
+	/// A resolver that counts queries and returns the given result.
 	async fn resolver(rcode: u8) -> (String, Arc<AtomicU64>) {
 		let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
 		let (at, count) = (s.local_addr().unwrap().to_string(), Arc::new(AtomicU64::new(0)));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What `Native` in Engine.kt calls, and what it is told.
+//! Implements the functions of `Native` in Engine.kt.
 
 use crate::engine::{Engine, Host};
 use crate::journal::Health;
@@ -21,10 +21,10 @@ use tokio::net::UnixStream;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 
-/// There is one for as long as the process runs.
+/// Created once per process.
 static ENGINE: OnceLock<(Runtime, Arc<Engine>)> = OnceLock::new();
 
-/// Two threads: the phone has better things to do with the others.
+/// Two threads are sufficient and leave the other cores to apps.
 const THREADS: usize = 2;
 
 struct App {
@@ -75,7 +75,7 @@ fn engine() -> &'static (Runtime, Arc<Engine>) {
 	ENGINE.get().expect("not initialized")
 }
 
-/// Before anything else, and only once.
+/// Must be called first, and only once.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn open<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JObject<'l>) {
 	env.with_env(|env| -> jni::errors::Result<()> {
@@ -105,8 +105,8 @@ pub fn set_policy<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// How a resolver is written: 0 wrongly, 1 with its address, 2 with a name, which has to be
-/// resolved first. Only what the module takes as well: interface.md.
+/// Validates a resolver: 0 if it is invalid, 1 if it is specified by address, 2 if by host name,
+/// which must be resolved first. Accepts the same values as the module, see interface.md.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn resolver<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>) -> jint {
 	env.with_env(|env| -> jni::errors::Result<jint> {
@@ -125,7 +125,7 @@ fn text<'l>(env: &Env<'l>, s: &JString<'l>) -> jni::errors::Result<Option<String
 	if s.is_null() { Ok(None) } else { s.try_to_string(env).map(Some) }
 }
 
-/// Without a resolver it is that of the network, and without a bootstrap as well.
+/// If the resolver or the bootstrap resolver is missing, that of the network is used.
 fn via(resolver: Option<&str>, bootstrap: Option<&str>) -> Option<Via> {
 	let endpoint = |text: &str| kind(text).and_then(|_| text.parse::<Endpoint>().ok());
 	Some(Via {
@@ -140,14 +140,14 @@ fn via(resolver: Option<&str>, bootstrap: Option<&str>) -> Option<Via> {
 	})
 }
 
-/// None if a part of it is wrong.
+/// Returns None if a value is invalid.
 fn server<'l>(env: &Env<'l>, host: &JString<'l>, port: jint, key: &JString<'l>, dns: &JString<'l>, bootstrap: &JString<'l>) -> jni::errors::Result<Option<Server>> {
 	let (host, key) = (host.try_to_string(env)?, key.try_to_string(env)?);
 	let (dns, bootstrap) = (text(env, dns)?, text(env, bootstrap)?);
 	Ok((|| Server::new(&host, port.try_into().ok()?, &key, via(dns.as_deref(), bootstrap.as_deref())?))())
 }
 
-/// Without a host there is none.
+/// No server is used if the host is missing.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jboolean {
 	env.with_env(|env| -> jni::errors::Result<jboolean> {
@@ -159,7 +159,7 @@ pub fn set_server<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// Who answers behind the proxy.
+/// Sets the resolver used through the proxy.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn set_remote_dns<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, address: JString<'l>) -> jboolean {
 	env.with_env(|env| -> jni::errors::Result<jboolean> {
@@ -169,8 +169,8 @@ pub fn set_remote_dns<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, address: JStr
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// One real request, and the line that `app server test` of the module has for it: interface.md.
-/// May take a while.
+/// Sends a request through the server and returns a line in the format of `app server test`, see
+/// interface.md. Blocks.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jstring {
 	env.with_env(|env| -> jni::errors::Result<jstring> {
@@ -193,10 +193,10 @@ fn trial_line(result: std::result::Result<u32, Health>) -> Value {
 	}
 }
 
-/// Goes on with this interface, which belongs to the engine from now on.
+/// Uses this interface from now on. The engine owns the descriptor.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn start<'l>(_: EnvUnowned<'l>, _: JObject<'l>, fd: jint) -> jboolean {
-	// SAFETY: the app has detached it
+	// SAFETY: the app has detached the descriptor
 	let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
 	let (runtime, engine) = engine();
 	let _inside = runtime.enter();
@@ -208,7 +208,7 @@ pub fn stop<'l>(_: EnvUnowned<'l>, _: JObject<'l>) {
 	engine().1.stop();
 }
 
-/// What else is in the local network now: `address/length`, with spaces in between.
+/// Sets the additional prefixes of the local network: `address/length`, separated by spaces.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn set_links<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>) -> jboolean {
 	env.with_env(|env| -> jni::errors::Result<jboolean> {
@@ -218,7 +218,7 @@ pub fn set_links<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, text: JString<'l>)
 	.resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// The phone is in another network.
+/// Called when the phone has changed to another network.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn moved<'l>(_: EnvUnowned<'l>, _: JObject<'l>) {
 	engine().1.network_changed();
@@ -242,17 +242,17 @@ async fn follow_into(engine: Arc<Engine>, fd: OwnedFd) -> Result<()> {
 		Ok(())
 	};
 	tokio::select! {
-		// the app says nothing, but it shuts its end
+		// the app does not send data, but closes its end
 		_ = reader.read_u8() => Ok(()),
 		() = engine.journal.follow(to) => Ok(()),
 		result = write => result,
 	}
 }
 
-/// Writes the connections into a socket until its other end is shut.
+/// Writes the connections to a socket until the other end is closed.
 #[jni_mangle("io.github.aliothlab.approuting.vpn.Native")]
 pub fn follow<'l>(_: EnvUnowned<'l>, _: JObject<'l>, fd: jint) {
-	// SAFETY: the app has detached it
+	// SAFETY: the app has detached the descriptor
 	let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
 	let (runtime, engine) = engine();
 	runtime.spawn(follow_into(engine.clone(), fd));

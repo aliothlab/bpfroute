@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Takes each packet of the interface to the connection that it belongs to.
+//! Reads packets from the interface and passes them to their connections.
 
 use crate::dns::Dns;
 use crate::journal::{Health, Journal, Protocol, Why};
@@ -19,33 +19,34 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::sleep;
 
-/// Of the interface. There is no wire below it that would want smaller packets.
+/// MTU of the interface. There is no physical link that would require smaller packets.
 pub const MTU: usize = 9000;
-/// The address in the VPN that the system asks for names.
+/// Address of the resolver in the VPN.
 pub const RESOLVER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 2)), 53);
-/// Each may have two descriptors, and a process on Android has 32768.
+/// A connection may need two descriptors, and the limit for a process on Android is 32768.
 const CONNECTIONS: usize = 8192;
-/// Those beyond that whose owners are asked for at the same time. The others are only refused.
+/// Maximum number of owner lookups for connections above the limit. Others are rejected without a
+/// record.
 const ASKED: usize = 64;
-/// Packets that wait for a connection. The window is smaller.
+/// Queue length of a connection in packets. The window is smaller.
 const QUEUE: usize = 256;
-/// How long to wait before the owner of a socket is asked for again.
+/// Delays between attempts to look up the owner of a socket.
 const AGAIN: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(200)];
 
-/// What only the system knows.
+/// Functions provided by the system.
 pub trait Host: Send + Sync + 'static {
-	/// The uid of the socket, or -1. May take a while.
+	/// Returns the UID of the socket, or -1. Blocks.
 	fn owner(&self, tcp: bool, src: SocketAddr, dst: SocketAddr) -> i32;
 }
 
-/// What can change while there are connections.
+/// State that can change while there are connections.
 #[derive(Clone)]
 pub struct World {
 	pub policy: Arc<Policy>,
 	pub server: Option<Arc<Server>>,
-	/// Who answers behind the proxy.
+	/// Resolver used through the proxy.
 	pub remote: SocketAddr,
-	/// Goes up when the phone changes to another network.
+	/// Incremented when the phone changes to another network.
 	pub network: u64,
 	pub links: Arc<Links>,
 }
@@ -55,13 +56,13 @@ pub struct Engine {
 	pub journal: Arc<Journal>,
 	pub world: watch::Sender<World>,
 	pub dns: Dns,
-	/// Dropping it ends all that belongs to the interface.
+	/// Dropping it closes everything that belongs to the interface.
 	running: Mutex<Option<watch::Sender<()>>>,
 }
 
 type Table<K> = Mutex<HashMap<K, mpsc::Sender<Bytes>>>;
 
-/// All there is for one interface.
+/// State of an interface.
 pub struct Tun {
 	pub engine: Arc<Engine>,
 	fd: AsyncFd<OwnedFd>,
@@ -71,7 +72,7 @@ pub struct Tun {
 	stopped: watch::Receiver<()>,
 }
 
-/// A connection as the reader of the interface sees it.
+/// Entry of a connection in the table used by the reader of the interface.
 pub struct Entry<K: Eq + Hash + Copy> {
 	pub tun: Arc<Tun>,
 	pub queue: mpsc::Receiver<Bytes>,
@@ -83,7 +84,7 @@ impl<K: Eq + Hash + Copy> Drop for Entry<K> {
 	fn drop(&mut self) {
 		self.queue.close();
 		let mut all = (self.table)(&self.tun).lock().unwrap();
-		// there may be another one in its place by now
+		// it may have been replaced in the meantime
 		if all.get(&self.key).is_some_and(mpsc::Sender::is_closed) {
 			all.remove(&self.key);
 		}
@@ -101,9 +102,9 @@ impl Engine {
 		})
 	}
 
-	/// Goes on with this interface, and with no other. To be called in the runtime.
+	/// Uses this interface from now on, and closes the previous one. Must be called in the runtime.
 	pub fn start(self: &Arc<Self>, fd: OwnedFd) -> io::Result<()> {
-		// SAFETY: it only sets a flag of a descriptor that is owned here
+		// SAFETY: only sets a flag of an owned descriptor
 		unsafe {
 			let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
 			if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
@@ -111,7 +112,7 @@ impl Engine {
 			}
 		}
 		let (stop, stopped) = watch::channel(());
-		// SAFETY: an OwnedFd stays the same descriptor as long as it is there
+		// SAFETY: an OwnedFd does not change its descriptor while it exists
 		let fd = unsafe { AsyncFd::register(fd) }?;
 		let tun = Arc::new(Tun { engine: self.clone(), fd, tcp: Table::default(), udp: Table::default(), beyond: Arc::new(Semaphore::new(ASKED)), stopped });
 		tokio::spawn(tun.read());
@@ -151,8 +152,8 @@ impl Engine {
 		self.journal.forget_server();
 	}
 
-	/// The system does not find the owner while it makes the VPN anew, or when it is too busy. So
-	/// it is asked again before the owner counts as unknown.
+	/// The system may not find the owner while the VPN is being re-established or under load.
+	/// Therefore the lookup is repeated before the owner is considered unknown.
 	pub async fn owner(&self, tcp: bool, src: SocketAddr, dst: SocketAddr) -> i32 {
 		for wait in AGAIN {
 			let uid = self.ask(tcp, src, dst).await;
@@ -169,7 +170,7 @@ impl Engine {
 		tokio::task::spawn_blocking(move || host.owner(tcp, src, dst)).await.unwrap_or(-1)
 	}
 
-	/// Finds out whether it is the server that does not answer.
+	/// Tests whether the server responds.
 	pub fn doubt(self: &Arc<Self>) {
 		let engine = self.clone();
 		tokio::spawn(async move {
@@ -187,7 +188,7 @@ impl Engine {
 		});
 	}
 
-	/// A server, and what is written down about it.
+	/// Records errors of the server.
 	pub fn note<T>(&self, result: Result<T, Health>) -> Option<T> {
 		match result {
 			Ok(t) => {
@@ -213,7 +214,7 @@ impl Tun {
 				_ = stopped.changed() => return,
 				ready = self.fd.readable() => {
 					let Ok(mut ready) = ready else { return };
-					// lets the others run now and then
+					// yield to other tasks regularly
 					for _ in 0..64 {
 						buf.reserve(MTU);
 						match ready.try_io(|fd| self.read_one(fd, &mut buf)) {
@@ -224,7 +225,7 @@ impl Tun {
 								}
 							}
 							Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
-							// the system took the interface away
+							// the system has removed the interface
 							Ok(Err(_)) => return,
 							Err(_) => break,
 						}
@@ -236,7 +237,7 @@ impl Tun {
 	}
 
 	fn read_one(&self, fd: &AsyncFd<OwnedFd>, buf: &mut BytesMut) -> io::Result<usize> {
-		// SAFETY: there is room for MTU bytes after what is initialized, which is nothing
+		// SAFETY: the buffer is empty and has space for MTU bytes
 		unsafe {
 			let n = libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), MTU);
 			if n < 0 {
@@ -247,9 +248,9 @@ impl Tun {
 		}
 	}
 
-	/// Hands one packet to the system. One that it has no room for is lost, as on any other wire.
+	/// Sends a packet to the system. If there is no space, it is dropped, as on any network.
 	pub fn write(&self, p: &[u8]) {
-		// SAFETY: it only reads p
+		// SAFETY: only reads p
 		_ = unsafe { libc::write(self.fd.as_raw_fd(), p.as_ptr().cast(), p.len()) };
 	}
 
@@ -270,7 +271,7 @@ impl Tun {
 			Kind::Udp if head.dst == RESOLVER => {
 				tokio::spawn(udp::query(self.clone(), head, p));
 			}
-			// It answers nothing else, as in tcp.rs.
+			// Only port 53 is supported, as in tcp.rs.
 			Kind::Udp if head.dst.ip() == RESOLVER.ip() => self.refuse(&head, &p),
 			Kind::Udp => {
 				let key = head.src;
@@ -282,7 +283,7 @@ impl Tun {
 					self.beyond(Protocol::Udp, head, p);
 				}
 			}
-			// The system knows whose TCP and UDP is, and nothing else.
+			// The system can only look up the owners of TCP and UDP sockets.
 			Kind::Other(n) => {
 				let policy = self.engine.world.borrow().policy.clone();
 				self.engine.journal.refuse(Protocol::Other(n), -1, head.dst, policy.of(-1), Some(Why::Protocol), policy.generation);
@@ -301,7 +302,7 @@ impl Tun {
 		Some((Entry { tun: self.clone(), queue, key, table }, tx))
 	}
 
-	/// Refuses what there is no room for.
+	/// Rejects packets above the connection limit.
 	fn beyond(self: &Arc<Self>, protocol: Protocol, head: Head, p: Bytes) {
 		let Ok(permit) = self.beyond.clone().try_acquire_owned() else { return self.refuse(&head, &p) };
 		let tun = self.clone();
@@ -315,7 +316,7 @@ impl Tun {
 		});
 	}
 
-	/// Tells an app at once, so that it does not wait.
+	/// Sends an error to the app, so that it does not wait for a timeout.
 	pub fn refuse(&self, head: &Head, p: &[u8]) {
 		if head.many {
 			return;
@@ -331,7 +332,7 @@ impl Tun {
 	}
 }
 
-/// Gives the packet back if there is no connection for it.
+/// Returns the packet if there is no connection for it.
 fn pass<K: Eq + Hash>(table: &Table<K>, key: &K, p: Bytes) -> Option<Bytes> {
 	match table.lock().unwrap().get(key) {
 		None => Some(p),
@@ -342,7 +343,7 @@ fn pass<K: Eq + Hash>(table: &Table<K>, key: &K, p: Bytes) -> Option<Bytes> {
 	}
 }
 
-/// Resolves when a connection with this verdict has to end.
+/// Completes when connections with this verdict must be closed.
 pub async fn outdated(tun: &Tun, uid: i32, verdict: Verdict, server: Option<Arc<Server>>) {
 	let mut stopped = tun.stopped.clone();
 	let mut world = tun.engine.world.subscribe();
