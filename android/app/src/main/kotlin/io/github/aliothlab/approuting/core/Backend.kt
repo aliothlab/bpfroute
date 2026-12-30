@@ -41,6 +41,9 @@ interface Backend {
 
 	suspend fun setRoutes(routes: Routes)
 
+	/** The [routes] that the other mode has to use while this one is still running. */
+	fun meanwhile(routes: Routes) = routes
+
 	suspend fun server(): Configured?
 
 	/** The server key, or empty. */

@@ -3,7 +3,6 @@ package io.github.aliothlab.approuting.data
 
 import android.content.Context
 import android.content.Intent
-import android.os.Process
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -198,7 +197,7 @@ class Store(
 				val now = prepare(next, install = true)
 				if (old != null && now.kept == Kept.RESTART) throw BackendException(Problem.RESTART)
 				val has = next.server()
-				if (old != null) bring(old, next, visit) else if (has != null) {
+				if (old != null) handOver(old, next, carry(old, next), visit) else if (has != null) {
 					next.adopt()
 					fresh = false
 				}
@@ -238,7 +237,8 @@ class Store(
 
 	suspend fun restart() = attempt { backend.restart() }
 
-	private suspend fun bring(old: Backend, next: Backend, visit: suspend () -> Unit) {
+	/** Copies the settings to [next]. Returns the routes, or null if they are unknown. */
+	private suspend fun carry(old: Backend, next: Backend): Routes? {
 		val server = server()
 		if (server.complete) next.setServer(server)
 		// Root access may have been lost when switching away from the module. In this case, the known data is used.
@@ -248,21 +248,26 @@ class Store(
 			null
 		}
 		all?.let { next.learn(it) }
-		val wanted = if (known) routes else kept
-		// Until the user has changed the settings, direct connections of the VPN appear as traffic of this app.
-		val both = if (running && guarded) wanted?.let { it.copy(apps = it.apps + ("${context.packageName}@${Process.myUid() / PER_USER}" to Route.DIRECT)) } else null
-		(both ?: wanted)?.let { next.setRoutes(it) }
+		val routes = if (known) routes else kept
+		routes?.let { next.setRoutes(it) }
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
 		options.switches[Setting.LAN]?.let { if (it != next.options().switches[Setting.LAN]) next.set(Setting.LAN, it) }
+		return routes
+	}
+
+	/** Starts [next] if [old] is running, then stops [old]. If either fails, [old] remains in use. */
+	private suspend fun handOver(old: Backend, next: Backend, routes: Routes?, visit: suspend () -> Unit) {
 		val runs = running
 		if (!runs && !guarded) return
+		val beside = routes?.let(old::meanwhile)
 		try {
 			if (runs) {
 				prefs.edit { putString(NEXT, backends.entries.first { it.value == next }.key.name) }
+				if (beside != routes) next.setRoutes(beside!!)
 				next.start()
 			}
 			if (guarded) leave(old, visit)
-			if (both != null) next.setRoutes(wanted!!)
+			if (runs && beside != routes) next.setRoutes(routes!!)
 			old.stop()
 		} catch (e: Throwable) {
 			// It may still be starting, and both must not run at the same time.

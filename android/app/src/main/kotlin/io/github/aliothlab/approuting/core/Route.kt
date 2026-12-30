@@ -17,7 +17,10 @@ const val PER_USER = 100_000
 const val FIRST_APP = 10_000
 const val SYSTEM_UID = 1_000
 
-/** Routes configured by the user: the default, and packages with a different route as "package@user". */
+/** Name of a package in the routes, for the user that [uid] belongs to. */
+fun key(packageName: String, uid: Int) = "$packageName@${uid / PER_USER}"
+
+/** Routes configured by the user: the default, and packages with a different route by their [key]. */
 data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route> = emptyMap()) {
 	/** The route set for an app, or null if it uses the default. The first matching rule applies. */
 	fun own(app: App): Route? = app.keys.mapNotNull(apps::get).maxByOrNull(ORDER::indexOf)
@@ -87,7 +90,7 @@ data class App(
 	/** The member that runs in [process], if it is unique. "name:part" belongs to "name". */
 	fun member(process: String) = members.singleOrNull { it.process == process.substringBefore(':') }
 
-	val keys get() = members.map { "${it.packageName}@${uid / PER_USER}" }
+	val keys get() = members.map { key(it.packageName, uid) }
 }
 
 /** Pinyin of a name for the search: all syllables, and only the initials. */

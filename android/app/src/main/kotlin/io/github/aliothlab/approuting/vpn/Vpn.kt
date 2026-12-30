@@ -33,6 +33,7 @@ import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
 import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
+import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
@@ -41,6 +42,7 @@ import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.failure
 import io.github.aliothlab.approuting.core.int
+import io.github.aliothlab.approuting.core.key
 import io.github.aliothlab.approuting.core.parse
 import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.core.troubles
@@ -142,7 +144,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	}
 
 	fun moved(name: String, uid: Int, added: Boolean) = scope.launch {
-		if ("$name@${Plan.user(uid)}" in routes().apps) known.moved(name, uid.takeIf { added })
+		if (key(name, uid) in routes().apps) known.moved(name, uid.takeIf { added })
 		apply()
 	}
 
@@ -285,6 +287,10 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		prefs.edit { putString(ROUTES, routes.text()).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
 		if (!apply()) end(Run.REVOKED)
 	}
+
+	/** Direct connections of the engine belong to this app. */
+	override fun meanwhile(routes: Routes) =
+		if (shape == null || !now.value.guarded) routes else routes.copy(apps = routes.apps + (key(context.packageName, Process.myUid()) to Route.DIRECT))
 
 	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)?.let { dns -> Resolver(dns, prefs.getString(BOOTSTRAP, null)) }) }
 

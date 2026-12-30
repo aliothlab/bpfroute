@@ -10,6 +10,7 @@ import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
+import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
@@ -48,6 +49,9 @@ class FakeVpn : Backend {
 	override suspend fun setRoutes(routes: Routes) {
 		this.routes = routes
 	}
+
+	override fun meanwhile(routes: Routes) =
+		if (status.value.guarded) routes.copy(apps = routes.apps + ("io.github.aliothlab.approuting@0" to Route.DIRECT)) else routes
 
 	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns) }
 
