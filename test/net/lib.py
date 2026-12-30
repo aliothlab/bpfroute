@@ -810,6 +810,19 @@ def reach(src_name, src, dst, port, out, protos=("tcp", "udp")):
         check(f"{src_name} {proto} {dst}:{port} -> {out}", via(got, out, dst, port), got)
 
 
+def others_than(dst):
+    """The same address with another port, and other addresses, for some of
+    which the rules select another outbound."""
+    v = ver(dst)
+    return [(dst, 443), (CF_DNS[v], 443)] + [(a[v], 80) for a in (FOREIGN, CN, CF_DNS) if a[v] != dst]
+
+
+def reach_from_others(src_name, src, dst, out):
+    others = others_than(dst)
+    for (a, p), got in zip(others, at(src, udp_from_others, dst, 80, others).split(" | ")):
+        check(f"{src_name} udp {dst}:80 -> {out}, response from {a}:{p}", got.startswith(f"from={a}:{p} ") and via(got, out, a, p), got)
+
+
 def refused(src_name, src, dst, port, protos=("tcp", "udp"), prompt=True):
     """The connection fails and nothing arrives. With prompt, it has to fail
     immediately."""

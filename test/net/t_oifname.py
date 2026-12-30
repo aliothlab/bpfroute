@@ -227,6 +227,10 @@ def tests_oifname():
             for (d, out), one in zip(want, got):
                 check(f"one socket, several destinations: {d} -> {out}", via(one, out, d, 80) and one.startswith(f"from={d} "), one)
 
+        case("OIF-38")
+        for v in (4, 6):
+            reach_from_others("host", HOST_DEFAULT, OUT[v], "wg0")
+
         case("OIF-03")
         for v in (4, 6):
             for who, src in LAN:
@@ -261,6 +265,9 @@ def tests_oifname():
                 main.reach("device on main", (OUT[v], 80), "wg0"); main.reach("device on main", (FOREIGN[v], 80), "main")
                 proton.reach("device on proton", (FOREIGN[v], 80), "wg0")
             main.reach("device on main, by name", ("a.reddit.com", 80), "wg0", tuple(LEARNED.values()))
+            case("OIF-38")
+            for v in (4, 6):
+                main.reach_from_others("device on main", (OUT[v], 80), "wg0")
         vpn.kept_in("devices")
 
         case("OIF-08")

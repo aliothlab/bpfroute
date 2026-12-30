@@ -62,6 +62,15 @@ def tests_udp_shapes():
             case("UDP-02")
             got = at(src, udp, CN[v], 80, 3000)
             check(f"{who} udp 3000 bytes {CN[v]} -> direct", via(got, "direct", CN[v], 80) and "len=3000" in got, got)
+    case("UDP-03")
+    for v in (4, 6):
+        reach_from_others("host", HOST_DEFAULT, FOREIGN[v], "main")
+        reach_from_others("hk-group", HOST_HK, FOREIGN[v], "hk")
+        reach_from_others("direct-group", HOST_DIRECT, FOREIGN[v], "direct")
+        reach_from_others("c1", C1, FOREIGN[v], "main")
+        reach_from_others("c2", C2, FOREIGN[v], "proton")
+        if rig.hotspot != "direct":
+            reach_from_others("hotspot", G, FOREIGN[v], rig.hotspot)
     case("UDP-02")
     # sslocal does not send datagrams that exceed one packet to its server, so
     # the proxied case uses 1400 bytes fragmented on a path with an MTU of 1280

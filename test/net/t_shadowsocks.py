@@ -53,6 +53,11 @@ class Tunnels:
             got = self.ask(target, proto)
             check(f"{who} {proto} {target[0]}:{target[1]} -> {out}", any(via(got, out, a, target[1]) for a in dst or target[:1]), got)
 
+    def reach_from_others(self, who, target, out):
+        others = others_than(target[0])
+        for (a, p), got in zip(others, at(self.src, udp_from_others, "127.0.0.1", self.ports[target], others).split(" | ")):
+            check(f"{who} udp {target[0]}:{target[1]} -> {out}, response from {a}:{p}", via(got, out, a, p), got)
+
     def __enter__(self):
         return self
 
@@ -83,6 +88,13 @@ def tests_inbound():
             for who, t in (("from the internet", far), ("from the hotspot", near)):
                 t.reach(who, (FOREIGN[4], 80), "main"); t.reach(who, (FOREIGN[6], 80), "main")
                 t.reach(who, (CN[4], 80), "direct"); t.reach(who, (CN[6], 80), "direct")
+            case("INB-09")
+            # the server sends from a port that the kernel chooses
+            sh("nft insert rule inet KILLSWITCH input iifname eth0 udp dport 32768-60999 accept")
+            for who, t in (("from the internet", far), ("from the hotspot", near)):
+                for v in (4, 6):
+                    t.reach_from_others(who, (FOREIGN[v], 80), "main"); t.reach_from_others(who, (CN[v], 80), "direct")
+            sh("nft -f /etc/nftables.conf")
             case("INB-02")
             far.reach("by its address:", (OTHER[4], 80), "proton")
             near.reach("by its MAC address:", (OTHER[4], 80), "hk"); near.reach("by its MAC address:", (OTHER[6], 80), "hk")
