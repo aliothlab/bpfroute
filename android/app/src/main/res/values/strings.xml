@@ -270,7 +270,7 @@
 	<string name="err_start_title">Couldn’t start</string>
 	<string name="err_config_title">Invalid configuration file</string>
 	<string name="err_config_body">Check /data/adb/bpfroute/bpfroute.conf, then try again</string>
-	<string name="mode_err_custom">bpfroute.conf has domain or IP rules, which the app can’t edit. Adjust it as described in the module’s README, then try again.</string>
+	<string name="mode_err_custom">bpfroute.conf has rules that the app doesn’t support, such as domain or IP rules. Remove them, then try again.</string>
 	<string name="uid_system">Android System</string>
 	<string name="uid_phone">Calling Services</string>
 	<string name="uid_network">Mobile Network Services</string>

@@ -696,7 +696,7 @@ class ScreenTest {
 		module.errors["app routes set"] = "custom"
 		tap("微博")
 		tap("直连")
-		text("bpfroute.conf 中有域名或 IP 规则，App 无法修改。请按模块的 README 调整，然后重试。").assertIsDisplayed()
+		text("bpfroute.conf 中有 App 不支持的规则（如域名或 IP 规则）。请删除这些规则，然后重试。").assertIsDisplayed()
 	}
 
 	@Test
