@@ -7,7 +7,7 @@
 //! is identified by the source port.
 
 use engine::engine::{Engine, Host, RESOLVER};
-use engine::policy::{Links, Policy};
+use engine::policy::{Links, Network, Policy};
 use engine::server::Server;
 use resolver::Via;
 use serde_json::Value;
@@ -991,7 +991,7 @@ fn quic_without_a_response(t: &Test) {
 fn the_server_test_reports_the_error(t: &Test) {
 	let trial = |host: &str, port, key| {
 		let s = Server::new(host, port, key, Via::default()).unwrap();
-		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
+		let trial = t.runtime.spawn(async move { s.trial(&Network::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
 	assert_eq!(trial("127.0.0.1", SERVER, KEY), Ok(()));
@@ -1003,7 +1003,7 @@ fn the_server_test_reports_the_error(t: &Test) {
 fn the_resolver_for_the_server_can_be_changed(t: &Test) {
 	let trial = |resolver: &str, name| {
 		let s = Server::new(name, SERVER, KEY, Via { resolvers: vec![resolver.parse().unwrap()], bootstrap: None }).unwrap();
-		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
+		let trial = t.runtime.spawn(async move { s.trial(&Network::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
 		t.runtime.block_on(trial).unwrap()
 	};
 	assert_eq!(trial("203.0.113.10", "vpn.example.com"), Ok(()));

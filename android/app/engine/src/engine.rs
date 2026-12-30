@@ -4,7 +4,7 @@
 use crate::dns::Dns;
 use crate::journal::{Health, Journal, Protocol};
 use crate::packet::{self, Head, Kind, Parts};
-use crate::policy::{Links, Policy, Route, Verdict, Why};
+use crate::policy::{Links, Network, Policy, Route, Verdict, Why};
 use crate::server::Server;
 use crate::{tcp, udp};
 use bytes::{Bytes, BytesMut};
@@ -49,9 +49,7 @@ pub struct World {
 	pub server: Option<Arc<Server>>,
 	/// Resolver used through the proxy.
 	pub remote: SocketAddr,
-	/// Incremented when the phone changes to another network.
-	pub network: u64,
-	pub links: Arc<Links>,
+	pub network: Network,
 }
 
 pub struct Engine {
@@ -99,7 +97,7 @@ impl Engine {
 		Arc::new(Engine {
 			host,
 			journal: Journal::new(),
-			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: 0, links: Arc::default() }),
+			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: Network::default() }),
 			dns: Dns::default(),
 			running: Mutex::default(),
 		})
@@ -146,11 +144,11 @@ impl Engine {
 	}
 
 	pub fn set_links(&self, links: Links) {
-		self.world.send_modify(|w| w.links = Arc::new(links));
+		self.world.send_modify(|w| w.network.links = Arc::new(links));
 	}
 
 	pub fn network_changed(&self) {
-		self.world.send_modify(|w| w.network += 1);
+		self.world.send_modify(|w| w.network.number += 1);
 		self.dns.forget();
 		self.journal.forget_server();
 	}
@@ -179,9 +177,9 @@ impl Engine {
 		tokio::spawn(async move {
 			let world = engine.world.borrow().clone();
 			let Some(server) = world.server else { return };
-			let result = server.trial(world.network, &world.links).await;
+			let result = server.trial(&world.network).await;
 			let now = engine.world.borrow().clone();
-			if now.network != world.network || !now.server.is_some_and(|s| Arc::ptr_eq(&s, &server)) {
+			if now.network.number != world.network.number || !now.server.is_some_and(|s| Arc::ptr_eq(&s, &server)) {
 				return;
 			}
 			match result {

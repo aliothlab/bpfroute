@@ -175,7 +175,7 @@ pub fn set_remote_dns<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, address: JStr
 pub fn test<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JString<'l>, port: jint, key: JString<'l>, dns: JString<'l>, bootstrap: JString<'l>) -> jstring {
 	env.with_env(|env| -> jni::errors::Result<jstring> {
 		let line = match server(env, &host, port, &key, &dns, &bootstrap)? {
-			Some(server) => trial_line(engine().0.block_on(server.trial(0, &engine().1.world.borrow().links.clone()))),
+			Some(server) => trial_line(engine().0.block_on(server.trial(&engine().1.world.borrow().network.clone()))),
 			None => json!({"t": "error", "code": "syntax"}),
 		};
 		Ok(env.new_string(line.to_string())?.into_raw())

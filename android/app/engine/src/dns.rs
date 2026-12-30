@@ -83,7 +83,7 @@ impl Dns {
 	fn keep(&self, engine: &Engine, world: &World, key: (Route, bool, Vec<u8>), ttl: u32, m: &[u8]) {
 		let now = clock();
 		let mut cache = self.cache.lock().unwrap();
-		let current = |now: &World| (now.network, now.remote) == (world.network, world.remote);
+		let current = |now: &World| (now.network.number, now.remote) == (world.network.number, world.remote);
 		if !current(&engine.world.borrow()) {
 			return;
 		}
@@ -124,7 +124,7 @@ impl Dns {
 			}
 		}
 		// The server may not support UDP.
-		let mut s = engine.note(server.connect(world.network, &world.links, world.remote).await)?;
+		let mut s = engine.note(server.connect(&world.network, world.remote).await)?;
 		let answer = async {
 			s.write_all(&message::framed(q)).await?;
 			let mut m = vec![0; s.read_u16().await? as usize];
@@ -154,13 +154,13 @@ impl Dns {
 	async fn live(&self, engine: &Arc<Engine>, server: &Arc<Server>, world: &World) -> Result<Arc<Live>, Health> {
 		let mut slot = self.live.lock().await;
 		if let Some(live) = &*slot
-			&& (live.network, live.remote) == (world.network, world.remote)
+			&& (live.network, live.remote) == (world.network.number, world.remote)
 			&& Arc::ptr_eq(&live.server, server)
 		{
 			return Ok(live.clone());
 		}
-		let session = Session::open(server, world.network, None).await?;
-		let live = Arc::new(Live { session, remote: world.remote, network: world.network, server: server.clone(), waiting: Mutex::default() });
+		let session = Session::open(server, world.network.number, None).await?;
+		let live = Arc::new(Live { session, remote: world.remote, network: world.network.number, server: server.clone(), waiting: Mutex::default() });
 		*slot = Some(live.clone());
 		let (engine, reader) = (engine.clone(), live.clone());
 		tokio::spawn(async move {

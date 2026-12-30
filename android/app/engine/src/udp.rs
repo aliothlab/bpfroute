@@ -128,7 +128,7 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						unknown = Some(Instant::now() + REPEAT);
 						continue;
 					}
-					if let Err(why) = verdict.admits(head.dst.ip(), &world.links) {
+					if let Err(why) = verdict.admits(head.dst.ip(), &world.network.links) {
 						if port.is_some() {
 							tun.reject(&world.policy, uid, why, &head, &p);
 							continue;
@@ -213,7 +213,7 @@ async fn receive(way: Option<&Way>, buf: &mut [u8]) -> io::Result<(usize, Socket
 impl Port {
 	fn new(uid: i32, verdict: Verdict, world: &World) -> Port {
 		let server = if verdict.route == Route::Proxy { world.server.clone() } else { None };
-		Port { uid, verdict, server, network: world.network, way: Way::None, places: HashMap::new() }
+		Port { uid, verdict, server, network: world.network.number, way: Way::None, places: HashMap::new() }
 	}
 
 	async fn send(&mut self, tun: &Tun, head: &Head, p: &[u8]) {
@@ -223,7 +223,7 @@ impl Port {
 				quic.again |= quic.since.elapsed() >= AGAIN;
 			}
 		}
-		let network = tun.engine.world.borrow().network;
+		let network = tun.engine.world.borrow().network.number;
 		if network != self.network {
 			self.network = network;
 			// a session with the server continues, but direct sockets are bound to the previous
@@ -282,7 +282,7 @@ impl Port {
 		let tun = entry.tun.clone();
 		let world = tun.engine.world.borrow().clone();
 		let verdict = world.policy.of(self.uid);
-		let refused: Vec<_> = self.places.keys().filter(|dst| verdict.admits(dst.ip(), &world.links).is_err()).collect();
+		let refused: Vec<_> = self.places.keys().filter(|dst| verdict.admits(dst.ip(), &world.network.links).is_err()).collect();
 		if refused.is_empty() || tun.is_over() {
 			return;
 		}

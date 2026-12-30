@@ -68,7 +68,7 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 		tokio::spawn(dns::serve(tun.engine.clone(), uid, theirs));
 		return talk(&mut entry, head, syn, Box::pin(ours), None, verdict, None).await;
 	}
-	if let Err(why) = verdict.admits(head.dst.ip(), &world.links) {
+	if let Err(why) = verdict.admits(head.dst.ip(), &world.network.links) {
 		return tun.reject(&world.policy, uid, why, &head, &syn);
 	}
 	let _open = engine.journal.begin(Protocol::Tcp, uid, head.dst, verdict, world.policy.generation);
@@ -79,7 +79,7 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 			_ = s.set_nodelay(true);
 			return Some(Box::pin(s) as Pin<Box<dyn Stream>>);
 		}
-		let s = engine.note(server.as_ref()?.connect(world.network, &world.links, head.dst).await)?;
+		let s = engine.note(server.as_ref()?.connect(&world.network, head.dst).await)?;
 		Some(Box::pin(s) as Pin<Box<dyn Stream>>)
 	};
 	let outdated = outdated(&tun, uid, verdict, server.clone());

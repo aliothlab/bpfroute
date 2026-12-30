@@ -4,6 +4,7 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
@@ -64,6 +65,14 @@ impl Links {
 				IpAddr::V6(a) => a.is_unique_local(),
 			} || self.0.iter().any(|&net| within(ip, net))
 	}
+}
+
+/// The network the phone is connected to.
+#[derive(Clone, Debug, Default)]
+pub struct Network {
+	/// Incremented when the phone changes to another network.
+	pub number: u64,
+	pub links: Arc<Links>,
 }
 
 fn within(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {

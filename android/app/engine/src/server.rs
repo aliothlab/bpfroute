@@ -2,7 +2,7 @@
 //! Connections to the Shadowsocks 2022 server, and its state.
 
 use crate::journal::Health;
-use crate::policy::Links;
+use crate::policy::Network;
 use crate::stream::Stream;
 use resolver::lookup::ROOTS;
 use resolver::{Via, look_up};
@@ -104,8 +104,8 @@ impl Server {
 		Lookup { until: clock() + ttl as u64, addresses }
 	}
 
-	async fn dial(&self, network: u64, links: &Links) -> Result<TcpStream, Health> {
-		let all = self.addresses(network).await?;
+	async fn dial(&self, network: &Network) -> Result<TcpStream, Health> {
+		let all = self.addresses(network.number).await?;
 		for (i, a) in all.iter().enumerate() {
 			let patience = if i + 1 < all.len() { CONNECT } else { CONNECT_LAST };
 			if let Ok(Ok(s)) = timeout(patience, TcpStream::connect(a)).await {
@@ -121,20 +121,20 @@ impl Server {
 		}
 		// the address of the name may have changed
 		*self.known.lock().unwrap() = None;
-		Err(if all.iter().any(|a| links.local(a.ip())) { Health::Local } else { Health::Unreachable })
+		Err(if all.iter().any(|a| network.links.local(a.ip())) { Health::Local } else { Health::Unreachable })
 	}
 
 	/// The request for `target` is sent with the first data.
-	pub async fn connect(&self, network: u64, links: &Links, target: impl Into<Address>) -> Result<Stream, Health> {
-		let s = self.dial(network, links).await?;
+	pub async fn connect(&self, network: &Network, target: impl Into<Address>) -> Result<Stream, Health> {
+		let s = self.dial(network).await?;
 		Ok(Stream::new(self.context.clone(), s, &self.config, target.into()))
 	}
 
 	/// Sends a request through the server. Returns the time until the response in milliseconds.
-	pub async fn trial(&self, network: u64, links: &Links) -> Result<u32, Health> {
-		self.addresses(network).await?;
+	pub async fn trial(&self, network: &Network) -> Result<u32, Health> {
+		self.addresses(network.number).await?;
 		let began = Instant::now();
-		let mut s = self.connect(network, links, (HOST.to_string(), 80)).await?;
+		let mut s = self.connect(network, (HOST.to_string(), 80)).await?;
 		let mut first = [0; 1];
 		let answer = async {
 			s.write_all(REQUEST.as_bytes()).await?;
