@@ -128,6 +128,15 @@ route {
 }
 ```
 
+下载中国大陆的 IP 列表和域名列表，来自 [china-operator-ip](https://github.com/gaoyifan/china-operator-ip) 和 [dnsmasq-china-list](https://github.com/felixonmars/dnsmasq-china-list)：
+
+```bash
+curl -fsS https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china{,6}.txt |
+	sudo tee /var/lib/bpfroute/cn.ip >/dev/null
+curl -fsS https://raw.githubusercontent.com/felixonmars/dnsmasq-china-list/master/accelerated-domains.china.conf |
+	sed -n 's|^server=/\(.*\)/.*|\1|p' | sudo tee /var/lib/bpfroute/cn.domain >/dev/null
+```
+
 创建密钥文件，内容为服务器的密码：
 
 ```bash
