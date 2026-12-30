@@ -6,6 +6,10 @@
 /* prepare their configuration, and drop the capabilities needed only for them
  */
 void shadowsocks_init(void);
+/* Also pass a descriptor to the client, with this option. Call it before
+ * shadowsocks_run().
+ */
+void shadowsocks_give(const char *option, int fd);
 /* Start the processes. started is called whenever one of them has started, and
  * may be NULL.
  */

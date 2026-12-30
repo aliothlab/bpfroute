@@ -44,14 +44,24 @@
 #define CAPS_SERVER CAP(CAP_NET_BIND_SERVICE)
 #define CAPS_CLIENT (CAP(CAP_NET_BIND_SERVICE) | CAP(CAP_NET_RAW))
 
+/* descriptor passed with an option */
+struct given {
+	const char *option;
+	int fd;
+};
+
+#define GIVEN 2
+/* first descriptor used for them, after stderr and the pidfd */
+#define GIVEN_FD 4
+
 struct role {
 	const char *name;
 	const char *title; /* process title and user name */
 	__u32 caps;
 	void (*put)(int fd);
 	int conf; /* memfd with the configuration, as it contains the keys */
-	const char *option;
-	int given; /* descriptor passed with this option, or -1 */
+	struct given given[GIVEN];
+	int ngiven;
 	uid_t uid;
 	gid_t gid;
 	struct supervised process;
@@ -63,13 +73,11 @@ static bool role_start(struct supervised *s);
 
 static struct role roles[] = {
 	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
-	  .option = "-r", .given = -1,
 	  .process = { .name = "shadowsocks: server",
 		       .start = role_start,
 		       .again = 1,
 		       .early = 5 } },
 	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
-	  .option = "-s", .given = -1,
 	  .process = { .name = "shadowsocks: client",
 		       .start = role_start,
 		       .again = 1,
@@ -77,6 +85,18 @@ static struct role roles[] = {
 };
 
 static struct role *const end = roles + ARRAY_SIZE(roles);
+
+static void role_give(struct role *r, const char *option, int fd)
+{
+	if (r->ngiven == GIVEN)
+		die("%s: too many descriptors", r->name);
+	r->given[r->ngiven++] = (struct given){ option, fd };
+}
+
+void shadowsocks_give(const char *option, int fd)
+{
+	role_give(&roles[1], option, fd);
+}
 
 static void put_address(int fd, const char *what, const struct ip *ip,
 			__u16 port)
@@ -144,9 +164,9 @@ static void put_clients(int fd)
  * order of the configuration. A zero address means that the client has to
  * resolve the name. The daemon does not do this itself, because it runs as root
  * and responses are untrusted. It keeps both ends of the pipe; the running
- * client reads from it.
+ * client reads from the first one.
  */
-static int addresses = -1;
+static int addresses[2] = { -1, -1 };
 
 /* Outbounds of type shadowsocks in the order of the configuration, as known to
  * the client. The order in conf.outs is different, see place.h.
@@ -170,14 +190,14 @@ static void tell_client(void)
 
 	for (i = 0; i < nservers; i++)
 		ips[i] = servers[i].ip;
-	if (write(addresses, ips, n) == (ssize_t)n)
+	if (write(addresses[1], ips, n) == (ssize_t)n)
 		return;
 	/* the pipe is full of obsolete addresses, because the client has not
 	 * been reading
 	 */
-	while (read(roles[1].given, old, n) > 0)
+	while (read(addresses[0], old, n) > 0)
 		;
-	if (write(addresses, ips, n) != (ssize_t)n)
+	if (write(addresses[1], ips, n) != (ssize_t)n)
 		pr_warn("failed to pass server addresses to client: %s",
 			strerror(errno));
 }
@@ -289,16 +309,14 @@ static void note_servers(void)
 static void watch_hosts(void)
 {
 	const struct server *s;
-	int fds[2];
 
 	for (s = servers; s < servers + nservers && !s->host; s++)
 		;
 	if (s == servers + nservers)
 		return;
-	if (pipe2(fds, O_CLOEXEC | O_NONBLOCK))
+	if (pipe2(addresses, O_CLOEXEC | O_NONBLOCK))
 		die("pipe: %s", strerror(errno));
-	roles[1].given = fds[0];
-	addresses = fds[1];
+	role_give(&roles[1], "-s", addresses[0]);
 	hosts = (struct watch){ .fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK),
 				.ready = on_hosts };
 	if (hosts.fd < 0 ||
@@ -346,7 +364,7 @@ static void open_record(void)
 
 	if (fd < 0 || ftruncate(fd, sizeof(__u64)))
 		die(RECORD ": %s", strerror(errno));
-	roles[0].given = fd;
+	role_give(&roles[0], "-r", fd);
 }
 
 void shadowsocks_init(void)
@@ -417,16 +435,17 @@ static void drop_privileges(const struct role *r)
 }
 
 /* Start one of the programs. It inherits only the descriptors of its
- * configuration, a pidfd of the daemon, the pipe or the timestamp file, and
- * stderr, and an empty environment. It drops its remaining privileges after it
+ * configuration, a pidfd of the daemon, those given to it, and stderr, and an
+ * empty environment. It drops its remaining privileges after it
  * has started to listen, see src/ss/confine.c.
  */
 static void __noreturn exec_role(const struct role *r, int self)
 {
-	const char *argv[8] = { r->title, "-c", "-", "-p", "3" };
+	const char *argv[6 + 2 * GIVEN] = { r->title, "-c", "-", "-p", "3" };
 	const char *stream = getenv("JOURNAL_STREAM");
 	char env[64], *envp[] = { env, NULL };
-	int given = -1, last = 3;
+	char numbers[GIVEN][sizeof("4")];
+	int fds[GIVEN], i, last = 3;
 	sigset_t unblocked;
 
 	snprintf(env, sizeof(env), "JOURNAL_STREAM=%s", stream ? stream : "");
@@ -435,12 +454,15 @@ static void __noreturn exec_role(const struct role *r, int self)
 	if (lseek(r->conf, 0, SEEK_SET) || dup2(r->conf, STDIN_FILENO) < 0)
 		die("%s: failed to pass configuration: %s", r->name,
 		    strerror(errno));
-	self = fcntl(self, F_DUPFD, 5);
-	if (r->given >= 0) {
-		given = fcntl(r->given, F_DUPFD, 5);
-		last = dup2(given, 4);
-		argv[5] = r->option;
-		argv[6] = "4";
+	/* the numbers below may be in use by the others */
+	self = fcntl(self, F_DUPFD, GIVEN_FD + GIVEN);
+	for (i = 0; i < r->ngiven; i++)
+		fds[i] = fcntl(r->given[i].fd, F_DUPFD, GIVEN_FD + GIVEN);
+	for (i = 0; i < r->ngiven && last >= 0; i++) {
+		last = dup2(fds[i], GIVEN_FD + i);
+		snprintf(numbers[i], sizeof(numbers[i]), "%d", GIVEN_FD + i);
+		argv[5 + 2 * i] = r->given[i].option;
+		argv[6 + 2 * i] = numbers[i];
 	}
 	if (self < 0 || dup2(self, 3) < 0 || last < 0 ||
 	    syscall(SYS_close_range, last + 1, ~0U, 0))
@@ -462,7 +484,7 @@ static bool role_start(struct supervised *s)
 
 	if (self < 0)
 		return false;
-	if (r == &roles[1] && r->given >= 0)
+	if (r == &roles[1] && addresses[1] >= 0)
 		tell_client();
 	pid = child_fork(&s->child);
 	if (!pid)
