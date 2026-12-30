@@ -48,6 +48,16 @@
 - 除第一个分片外，其他分片没有端口。
 - ICMP 错误中引用的包也需要改写。
 
+### 直连流量的转发
+
+局域网设备的直连流量在 `tcx/ingress` 只设置标记，之后仍由内核转发。`bpf_redirect_neigh()` 可以在这里将包直接发往外网接口，但会跳过以下处理，这些都要在 eBPF 程序中重新实现：
+
+- 连接跟踪和地址转换
+- 防火墙的 `forward` 规则
+- 减少 TTL、检查 MTU 和发送相应的 ICMP 错误（`net/ipv4/ip_forward.c:ip_forward`）
+
+内核提供的快速转发是 nftables 的 flowtable，由防火墙规则启用。它位于 `tcx/ingress` 之后，已建立的连接跳过路由和 `forward`，仍进行地址转换（`net/netfilter/nf_flow_table_ip.c:nf_flow_offload_ip_hook`）。
+
 ### WebRTC
 
 `proto(stun)` 检查 UDP 流的第一个数据报是否为 STUN（RFC 8489 5、6.3）：前两位为 0，第 4 至 7 字节为 `2112a442`，长度字段是 4 的倍数，且加上 20 字节首部等于数据报长度。
@@ -89,7 +99,7 @@
 | 方案 | 原因 |
 | --- | --- |
 | `SO_BINDTODEVICE` | 网卡重建后编号改变，已绑定的套接字失效。使用标记时连接可以继续 |
-| 在 `tcx` 中 `bpf_redirect()` 到网卡 | 需要自行处理来源地址、MTU 和地址转换，连接跟踪记录的接口也不正确 |
+| 在 `tcx` 中 `bpf_redirect()` 到网卡 | 来源地址和连接跟踪记录的接口与实际网卡不一致，局域网设备的流量还会跳过[内核的转发处理](#直连流量的转发) |
 | 修改 `main` 表 | 该表由 systemd-networkd 管理（W3） |
 | 按用户 ID 或来源网段添加路由规则 | 无法区分程序和域名 |
 
