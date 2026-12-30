@@ -127,6 +127,10 @@ def check_own(ok, got):
 
 def monitored(far, near, mac):
     stream = Stream(); stream.read()
+    # another host sends to the socket that the server uses for the device
+    sh("nft insert rule inet KILLSWITCH input iifname eth0 udp dport 32768-60999 accept")
+    at(far.src, udp_from_others, "127.0.0.1", far.ports[CN[4], 80], [(CF_DNS[4], 7)])
+    sh("nft -f /etc/nftables.conf")
     far.ask((FOREIGN[4], 80)); near.ask((FOREIGN[4], 80), "udp"); near.ask(("shared.example.com", 80))
     seen = stream.read(2, lambda rows: any(e["t"] == "dns" for e in rows))
     begun = [e for e in seen if e["t"] == "begin"]
@@ -135,6 +139,10 @@ def monitored(far, near, mac):
         e = got[0] if got else {}
         check(f"{who}: device with address and inbound, without a process",
               len(got) == 1 and e["dir"] == "lan" and e["inbound"] == "main" and e["mac"] == device and e["proc"] is e["if"] is None and e["sport"], got or begun)
+    got = [e for e in begun if (e["src"], e["sport"]) == (CF_DNS[4], 7)]
+    check("datagram from another host: incoming on the uplink, without the device or a process",
+          len(got) == 1 and (got[0]["dir"], got[0]["dst"], got[0]["if"]) == ("in", HOST[4], "eth0") and
+          got[0]["proc"] is got[0]["pid"] is got[0]["device"] is got[0]["out"] is None, got or begun)
     got = [e for e in seen if e["t"] == "dns" and e["name"] == "shared.example.com"]
     check("query for the name: attributed to the device", bool(got) and all((e["dir"], e["src"], e["inbound"], e["mac"]) == ("lan", DEVICE, "main", mac) for e in got), got)
     got = [e for e in begun if e["dst"] in LEARNED.values()]

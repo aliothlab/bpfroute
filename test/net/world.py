@@ -4,7 +4,8 @@ receives.
   TCP 80, 443, 853, 3478  one line, then close
   TCP 7                   one line for each line received
   TCP 9                   reads until EOF, responds with byte count and SHA-256
-  UDP 80, 443, 3478, 7    one datagram for each datagram
+  UDP 80, 443, 3478, 7    one datagram for each datagram, sent from another of
+                          these addresses and ports for "from ADDRESS PORT"
 """
 import hashlib, json, selectors, socket, sys, threading
 
@@ -36,12 +37,13 @@ def serve(c, peer, here, port):
     finally:
         c.close()
 
+udp = {}
 for a in sys.argv[2:]:
     for p in (80, 443, 853, 3478, 7, 9):
         t = socket.socket(fam(a)); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         t.bind(place(a, p)); t.listen(1024); sel.register(t, selectors.EVENT_READ, ("tcp", a, p))
     for p in (80, 443, 3478, 7, 34684):
-        u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind(place(a, p)); sel.register(u, selectors.EVENT_READ, ("udp", a, p))
+        u = socket.socket(fam(a), socket.SOCK_DGRAM); u.bind(place(a, p)); udp[a, p] = u; sel.register(u, selectors.EVENT_READ, ("udp", a, p))
 
 while True:
     for key, _ in sel.select():
@@ -57,6 +59,8 @@ while True:
         else:
             data, peer = s.recvfrom(65536)
             log.write(json.dumps({"proto": "udp", "src": addr(peer), "dst": f"{here}:{port}", "len": len(data)}) + "\n")
+            if data.startswith(b"from "):
+                here, port = data.decode().split()[1:]; port = int(port); s = udp[here, port]
             try:
                 s.sendto(f"src={addr(peer)} dst={here}:{port} len={len(data)}".encode(), peer)
             except OSError:

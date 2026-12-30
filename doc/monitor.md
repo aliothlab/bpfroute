@@ -40,7 +40,7 @@
 | `proto` | `tcp`、`udp`、`icmp` 等，没有名称的协议为 `ip/编号` |
 | `src` `sport` | 发起方的地址和端口。`out` 的 TCP 为 `null`，因为匹配时内核尚未选择。入站设备为连接 `inbound` 时使用的地址 |
 | `dst` `dport` | 原目的地址和端口，而不是代理的地址。没有端口的协议为 `null` |
-| `proc` | 本机进程的可执行文件名：`out` 为发起方，`in` 为接收方。bpfroute 启动时不属于任何进程的套接字为 `null`，`lan` 为 `null` |
+| `proc` | 本机进程的可执行文件名：`out` 为发起方，`in` 为接收方。bpfroute 启动时不属于任何进程的套接字、服务端为入站设备使用的套接字为 `null`，`lan` 为 `null` |
 | `pid` | 进程号 |
 | `unit` | 创建套接字时所在的 systemd 服务，如 `sshd.service`，即向上查找到的第一个以 `.service` 结尾的 cgroup。不属于服务、cgroup 已删除、嵌套超过 24 层，或查找 8192 个 cgroup 仍未找到时为 `null`。`lan` 为 `null` |
 | `if` | `lan` 和 `in` 的来源接口。连接到网桥的容器为网桥，VLAN 为 VLAN 接口。`out` 和入站设备为 `null`。`in` 在建立连接时没有返回路由，或接口已消失时为 `null` |

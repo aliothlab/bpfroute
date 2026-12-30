@@ -336,6 +336,22 @@ def udp_unconnected(targets):
     return " | ".join(out)
 
 
+def udp_from_others(dst, port, others):
+    """Send to one address only and request a response from each of the others.
+    """
+    s = socket.socket(fam(dst), socket.SOCK_DGRAM); s.settimeout(T)
+    # allowed by the firewall, which does not know the other addresses
+    s.bind(("", 5201))
+    out = []
+    for addr, p in others:
+        try:
+            s.sendto(f"from {addr} {p}".encode(), (dst, port)); data, peer = s.recvfrom(300)
+            out.append(f"from={peer[0]}:{peer[1]} {data.decode()}")
+        except OSError as e:
+            out.append("ERR " + name(e))
+    return " | ".join(out)
+
+
 def tcp_bulk(dst, size=2 << 20):
     data = os.urandom(size)
     s = socket.socket(fam(dst)); s.settimeout(60)

@@ -1251,7 +1251,7 @@ static bool resolver(const struct flow_event *s)
 static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
 {
-	bool device = s->flags & EVENT_DEVICE, in = dir == DIR_IN;
+	bool in = dir == DIR_IN, device = !in && s->flags & EVENT_DEVICE;
 	struct addr src = device ? addr_v6(s->origin.addr) :
 				   addr_of(&s->key.saddr);
 	struct addr dst = addr_of(&s->key.daddr);
@@ -1349,24 +1349,27 @@ static void end_listening(uint64_t cookie)
 	tab_del(&listening, &cookie);
 }
 
+/* Report a connection or a datagram from a new peer. The program is unknown if
+ * the socket was created for a device behind an inbound, which never contacted
+ * this peer.
+ */
 static void inbound(const struct flow_event *s)
 {
 	const struct listener *l;
-	struct who who = who_of(s);
+	struct who who = {};
 
 	if (s->key.proto == IPPROTO_TCP) {
 		l = listener_of(&s->key);
-		memset(&who, 0, sizeof(who));
 		if (l) {
 			who.pid = l->pid;
 			who.program = l->program;
 		}
+	} else if (!(s->flags & EVENT_DEVICE)) {
+		who.pid = s->pid;
+		who.program = s->program;
 	}
-	/* for a socket that belongs to a device, the client is unknown */
-	if (!(s->flags & EVENT_DEVICE)) {
-		who.ifindex = s->ifindex;
-		who.lan = s->flags & EVENT_FROM_LAN;
-	}
+	who.ifindex = s->ifindex;
+	who.lan = s->flags & EVENT_FROM_LAN;
 	send_begin(s, DIR_IN, &who);
 }
 
