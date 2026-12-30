@@ -26,7 +26,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
 #include <bpf/bpf.h>
+#include "address.h"
 #include "conntrack.h"
 #include "entry.h"
 #include "nl.h"
@@ -321,6 +323,25 @@ static __u64 source_of(const struct pass *p, const void *key,
 	return n->source;
 }
 
+/* The proxy can no longer receive the packets of the connection, and the kernel
+ * drops them while its socket exists, see ip_forward().
+ */
+static void close_proxied(const struct flow_key *key, const struct flow *f)
+{
+	struct inet_diag_sockid id = {
+		.idiag_sport = key->dport,
+		.idiag_dport = key->sport,
+		.idiag_cookie = { INET_DIAG_NOCOOKIE, INET_DIAG_NOCOOKIE },
+	};
+	bool v4 = is_v4(&key->saddr);
+
+	if (key->proto != IPPROTO_TCP || !has_own_path(f))
+		return;
+	memcpy(id.idiag_src, v4 ? &key->daddr.a[3] : key->daddr.a, v4 ? 4 : 16);
+	memcpy(id.idiag_dst, v4 ? &key->saddr.a[3] : key->saddr.a, v4 ? 4 : 16);
+	nl_close_socket(v4 ? AF_INET : AF_INET6, IPPROTO_TCP, &id);
+}
+
 /* Whether the interface of the flow is no longer in lan, or gone. */
 static bool left_lan(const struct pass *p, const struct flow_key *key)
 {
@@ -339,6 +360,7 @@ static void each_use(void *ctx, const void *key, const void *value)
 	if (NOTED_BITS(n->state) & NOTED_GONE)
 		return;
 	if (left_lan(p, key)) {
+		close_proxied(key, value);
 		take_out(p, key, n);
 		return;
 	}
@@ -519,6 +541,7 @@ void sweep_start(void)
 
 static void each_path(void *ctx, const void *key, const void *value)
 {
+	close_proxied(key, value);
 	note_path(ctx, key, value);
 }
 

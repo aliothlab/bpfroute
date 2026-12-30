@@ -64,7 +64,7 @@ def tests_conntrack():
     path = f"/etc/{rig.daemon}/{rig.daemon}.conf"
     kept = open(path).read(); assert RULE in kept
     timeout = open(TRACKED).read()
-    flows = []
+    flows, held = [], []
 
     def begin(out):
         """Two flows that use this outbound."""
@@ -92,8 +92,13 @@ def tests_conntrack():
         go("main", "started with a rule for a proxy, the flow is still sending")
 
         case("CT-02")
-        begin("main")
+        begin("main"); held = [Flow(G, "tcp", FOREIGN[v]) for v in (4, 6)]
+        for f in held:
+            f.read()
         stop(); go("direct", "stopped, the proxied flow continues")
+        for f in held:
+            began = time.time(); got = f.again()
+            check("a proxied connection is closed", got == "closed" or "ConnectionResetError" in got, got); in_time("without waiting for a timeout", time.time() - began, 3); f.close()
         write(routed("direct")); start(); go("direct", "started with a direct rule")
 
         case("CT-03")

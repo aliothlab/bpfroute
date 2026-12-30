@@ -21,7 +21,7 @@ void sweep(bool full);
 void sweep_start(void);
 
 /* The programs were detached, so flows that took another path are now forwarded:
- * delete their connection tracking entries.
+ * close their connections and delete their connection tracking entries.
  */
 void sweep_stop(void);
 

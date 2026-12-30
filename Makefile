@@ -119,7 +119,7 @@ test/unit/records-check: src/records.c
 test/unit/upstream-check: src/upstream.c
 test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
-test/unit/sweep-check: src/sweep.c
+test/unit/sweep-check: src/sweep.c src/address.c
 test/unit/child-check: src/child.c
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)

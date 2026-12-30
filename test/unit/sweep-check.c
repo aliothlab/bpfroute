@@ -18,6 +18,7 @@
 
 #define NOW 1000000
 #define LOCAL 7
+#define REMOTE 8
 
 static struct {
 	union {
@@ -27,6 +28,7 @@ static struct {
 	struct flow flow;
 	bool gone;
 	bool forgotten;
+	bool closed;
 } rows[NOTED_MAX];
 static int nentries;
 /* the table that contains the entries, all others are empty */
@@ -82,6 +84,17 @@ static noinline int fake_lookup(int fd, const void *key, void *value)
 	default:
 		abort();
 	}
+}
+
+int nl_close_socket(int family, int protocol, const struct inet_diag_sockid *id)
+{
+	int i = ntohl(id->idiag_dst[1]);
+
+	if (family != AF_INET6 || protocol != 6 ||
+	    id->idiag_src[0] != htonl(REMOTE))
+		abort();
+	rows[i].closed = true;
+	return 0;
 }
 
 void conntrack_forget(const struct flow_key *key)
@@ -244,6 +257,7 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 
 	rows[i].key.saddr.a[0] = htonl(LOCAL);
 	rows[i].key.saddr.a[1] = htonl(i);
+	rows[i].key.daddr.a[0] = htonl(REMOTE);
 	rows[i].key.proto = proto;
 	rows[i].key.ifindex = WLAN;
 	rows[i].flow.gen = 1;
@@ -500,13 +514,16 @@ static void test_paths(void)
 		check(t[i].what,
 		      rows[idle].forgotten == t[i].forgotten &&
 			      rows[left].forgotten == t[i].forgotten);
+		check(t[i].what, rows[left].closed == t[i].forgotten &&
+					 !rows[idle].closed);
 		held = add(1, 10, 6, FLOW_ANSWERED);
 		rows[held].flow.out = t[i].out;
 		rows[held].flow.gen = t[i].gen;
 		sweep_stop();
 		check(t[i].what,
 		      rows[used].forgotten == t[i].forgotten &&
-			      rows[held].forgotten == t[i].forgotten);
+			      rows[held].forgotten == t[i].forgotten &&
+			      rows[held].closed == t[i].forgotten);
 	}
 }
 
