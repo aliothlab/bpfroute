@@ -52,7 +52,7 @@ net: eth9: failed to attach: Numerical result out of range, retrying every 5 s
 
 | 级别 | 日志 | 说明 |
 | --- | --- | --- |
-| `info` | `bpfroute v0.2.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)` | 启动时的第一条日志，包含版本和配置文件 |
+| `info` | `bpfroute v0.1.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)` | 启动时的第一条日志，包含版本和配置文件 |
 | `info` | `load: recovered links from previous run, programs still attached` | 检测到上次运行时加载的内核程序，继续使用 |
 | `info` | `load: rejecting outgoing connections until startup is finished` | `not-ready = reject` 生效，启动完成前阻止本机发起连接 |
 | `info` | `load: still rejecting outgoing connections until startup is finished` | 上次启动未完成，继续阻止本机发起连接 |

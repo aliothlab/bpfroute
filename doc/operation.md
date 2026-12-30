@@ -116,7 +116,7 @@ journalctl -t bpfroute -g '^net:'     # 单个模块
 日志记录启动过程、系统改动、接口变化和错误，不记录单条连接。每条日志以模块名开头：
 
 ```
-bpfroute v0.2.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)
+bpfroute v0.1.0 running on Linux 7.3.11-arch1-1 (/etc/bpfroute/bpfroute.conf)
 config: outbound proxy: shadowsocks, port 34685, resolvers: 1.1.1.1:53
 load: loaded 28 programs
 net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added
