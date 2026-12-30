@@ -210,6 +210,7 @@ sudo bpfroute flush
 | `/usr/bin/bpfroute` | 主程序 |
 | `/usr/lib/bpfroute/shadowsocks` | 内置 Shadowsocks 程序，由主程序启动 |
 | `/usr/lib/systemd/system/bpfroute.service` | systemd 服务 |
+| `/usr/lib/systemd/system/bpfroute-disconnect.service` | 关机时断开内置服务端的客户端，随 `bpfroute.service` 启动 |
 | `/etc/bpfroute/bpfroute.conf` | 配置文件，重新安装时保留 |
 | `/var/lib/bpfroute/` | IP 列表、域名列表和 GeoIP 数据库 |
 
