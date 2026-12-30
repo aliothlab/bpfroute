@@ -32,12 +32,17 @@ case $("$MODPATH/bin/bpfroute" app language 2>/dev/null) in
 esac
 ln -sf $live/bin/bpfroute /data/adb/ksu/bin/bpfroute
 
+# The service definition without the comments, which init ignores.
+definition() {
+	grep -v '^#' "$1"
+}
+
 # It is there at once. But init reads what a module tells it when the phone starts: one
 # that is the first waits for that, and so does one that tells it something else.
 if [ ! -e $live/initrc/bpfroute.rc ]; then
 	cat /proc/sys/kernel/random/boot_id >$home/run/unknown
 	hot=true
-elif cmp -s "$MODPATH/initrc/bpfroute.rc" $live/initrc/bpfroute.rc; then
+elif [ "$(definition "$MODPATH/initrc/bpfroute.rc")" = "$(definition $live/initrc/bpfroute.rc)" ]; then
 	hot=true
 fi
 if [ "$hot" ]; then

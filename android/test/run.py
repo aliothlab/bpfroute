@@ -1056,6 +1056,8 @@ def installed_by():
     ok("K8", "one that init has to be told something else for waits for the next start", r == (True, [], False) and parts() == old and state()["module"] == "restart" and state()["run"] == "on", (r, state()))
     shutil.rmtree(STAGED)
     os.unlink(LIVE + "/update")
+    r = ksud_install(packed("comment", **{"initrc/bpfroute.rc": b"# a comment\n" + open(LIVE + "/initrc/bpfroute.rc", "rb").read()}))
+    ok("K8", "a changed comment in the service definition does not require a reboot", r == (True, [], True), r)
 
 
 @case("K16")
