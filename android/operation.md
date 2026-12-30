@@ -1,89 +1,138 @@
-# 使用手机版
+# Android 版运行与维护
 
-## KernelSU 模块列表
+本文只列出与 Linux 版不同的部分，其余见[运行与维护](../doc/operation.md)。
 
-说明中显示当前状态：“正在启动…”“运行中”“走代理的应用暂时无法联网”“已停止”。旁边的开关只表示模块已启用，停止以后它仍然是打开的。
+所有命令都需要 root 权限：在手机的终端中先执行 `su`，或在电脑上使用 `adb shell "su -c '命令'"`。
 
-说明有简体中文和英文。在 App 中单独设置过语言时使用该语言，否则使用系统语言，两者都不是简体中文时使用英文。系统语言更改后说明随之更改，这一项在安装后首次重启起生效。
-
-## 使用
-
-都要 root（`adb shell su -c '…'`，或手机上的终端里先 `su`）：
+## 启动与停止
 
 | 命令 | 作用 |
 | --- | --- |
-| `bpfroute check` | 检查配置，没有问题就什么都不说 |
-| `bpfroute start` | 启动，以后手机启动时自动启动 |
-| `bpfroute reload` | 换上新的配置。先检查，有错就继续用原来的。出站不变的直连不断开，走代理的会重连 |
-| `bpfroute stop` | 停止，网络恢复成没有它的样子。重启手机也不会自己启动，直到 `bpfroute start` |
-| `bpfroute flows` | 最近的连接：哪个应用、去哪里、走了哪个出站 |
-| `bpfroute apps` | 列出名单、用到它们的规则和里面的应用 |
-| `bpfroute apps set` | 换名单，见下面 |
-| `bpfroute stat` | 出错的计数，正常时全是 0，更新模块时清零，含义见 [stat.md](../doc/stat.md) |
-| `bpfroute log` | 日志，去掉了地址和服务器的名字，可以直接贴给别人看 |
-| `bpfroute flush` | 忘掉域名和地址的对应，清空 DNS 缓存 |
-| `bpfroute app …` | 给 App 用的，见下面 |
+| `bpfroute start` | 启动，并在手机启动时自动启动 |
+| `bpfroute reload` | 检查并应用新配置。配置有误时继续使用原配置 |
+| `bpfroute stop` | 停止，所有流量恢复直连，重启手机后也不会启动 |
 
-### 换名单
+应用新配置时，走代理的连接会断开，出站不变的直连连接不中断。
 
-`bpfroute apps set` 从标准输入读，每行是名单的名字和一个包名（可以带 `@用户`），最后一行是 `end`：
+### 进程被终止
+
+bpfroute 有管理进程、守护进程和 Shadowsocks 客户端三个进程。被系统或清理工具终止后，它们会在几秒内自动重新启动：
+
+| 被终止的进程 | 恢复之前的流量 |
+| --- | --- |
+| 管理进程 | 不受影响 |
+| 守护进程或客户端 | 直连的连接不中断。走代理的连接断开，不会改为直连 |
+
+终止进程的程序会记录在[日志](#日志)中。
+
+## 更新应用集合
+
+`bpfroute apps` 列出[应用集合](configuration.md#应用集合)、使用它们的规则和其中的应用。
+
+`bpfroute apps set` 从标准输入读取全部集合的新内容，立即生效，无需重新加载配置。每行为集合名称和包名，最后一行为 `end`：
 
 ```bash
-printf 'proxied org.telegram.messenger\nproxied com.android.chrome\nend\n' | adb shell "su -c 'bpfroute apps set'"
+adb shell "su -c 'bpfroute apps set'" <<EOF
+proxied org.telegram.messenger
+proxied com.android.chrome@0
+end
+EOF
 ```
 
-- 读到的是所有名单完整的新内容，没有提到的名单变成空的。每个名单一个文件，最多一共 4096 个应用。
-- 先全部检查，有一处不对就什么都不改，并说明是第几行。没有 `end` 也不改：那是没有写完。
-- 命令返回时已经生效。只有出站变了的应用断开重连，别的连接都不断，客户端也不重新启动。
-- 没有在运行时只换文件，启动后生效。
+- 未列出的集合会被清空。所有应用最多 4096 个。
+- 内容有误或缺少 `end` 时，不做任何修改。
+- 只断开出站改变的应用的连接。
 
-### 交给 App 管
+## 由 App 管理
 
-[app/](app) 是“分流”App：开关、每个应用的出站、当前的规则、连接。要 Android 17。有两种运行模式：BPF 模式用这个模块，App 只在打开时经 `su` 问它，自己不联网，也没有常驻的程序；VPN 模式不要 root，见 [app/README.md](app/README.md)。
+“分流”App 的 BPF 模式通过 [`bpfroute app`](interface.md) 命令管理模块。退出 App 不影响分流。
 
-划掉它不影响正在运行的分流。密钥放在它的目录里，所以清除它的数据以后，走代理的应用不能联网，直到重新填写密码。
+App 只能管理以下配置：一个服务器及其 DNS、各应用的出站、默认出站、局域网直连。其他规则（如域名、IP）需要手动编辑，App 不会修改包含这些规则的配置。
 
-`bpfroute app …` 读写状态、服务器、每个应用的出站、当前的规则和连接，每行一个 JSON 对象，写法在 [interface.md](interface.md)。
+首次选择 BPF 模式时，App 接管符合条件的已有配置：
 
-App 只管固定样子的配置：一个服务器和解析它的 DNS，规则是上面例子里的那几条，加上每个应用的出站和局域网的那一条。现有的配置是这样时，`bpfroute app server adopt` 接管它，原来的文件留作 `bpfroute.conf.old`。里面还有按域名、国家、IP 写的规则时它不动，由你自己写。
+- 原配置保存为 `/data/adb/bpfroute/bpfroute.conf.old`。
+- 密钥移动到 App 的数据目录。重启手机后，首次解锁之前无法读取密钥，走代理的应用不能联网，解锁后自动恢复。清除 App 的数据后需要重新填写密码。
 
-接管以后密钥搬到 App 的目录，手机解锁以后才能读。所以手机重启后、第一次解锁之前，直连的应用照常，走代理的不能联网；解锁后自己恢复。密钥留在 `/data/adb/bpfroute/` 的，解锁之前也能走代理。
+### KernelSU 中的状态
 
-### 日志
+KernelSU 模块列表中的说明显示当前状态：
 
-日志在 `/data/adb/bpfroute/run/bpfroute.log`，超过 1 MiB 时，旧的改名为 `bpfroute.log.old`。里面有服务器的地址和名字，给别人看请用 `bpfroute log`。
-
-写法和级别同 [log.md](../doc/log.md)。只有手机上有的行里，要去管的是：
-
-| 行 | 意思 |
+| 说明 | 状态 |
 | --- | --- |
-| `net: tun0: not in uplink, not routing its traffic` | 有一个接口不归它管，通常是别的 VPN |
-| `names: failed to resolve server …` | 解析不到代理服务器的域名，后面是原因，过几秒再问 |
-| `apps: app(…): not installed` | 配置里写的应用没有装，装上后自动生效 |
-| `apps: app(…): has the same UID as …` | 后面这几个和它共用一个 UID，规则里没有写，但对它们也成立 |
-| `settings: Private DNS has a host name: …` | 见上面的“私人 DNS” |
-| `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 正在起作用 |
-| `rejecting proxy traffic: …` | 冒号后面是原因：App 里选了仅拦截，或者密钥现在读不到。直连的照常 |
-| `service: the phone is unlocked, reading the key` | 手机解锁了，走代理的恢复 |
-| `service: command stop, process … of sh … (user 0), of … (user …), …` | 谁执行了停止、启动、重新加载这些命令：它的进程，它的上级，上级的上级，直到第一个，每个都有名字、进程号、UID。上级里有应用时，UID 在 10000 以上的那个就是它，名字是包名 |
-| `service: stopped, all apps connect directly` | 停止做完了，从这时起所有应用均为直连 |
-| `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到了结束的信号，是谁发的 |
-| `service: process is missing, asking init to start it` | 没有人执行 `bpfroute stop`，管理进程却不见了，init 也没有重新启动它。守护进程正在请 init 启动 |
-| `service: failed to update the state shown by KernelSU: …` | 状态没有写进 KernelSU，模块列表里显示的是旧的。不影响分流 |
-| `settings: Private DNS no longer has a host name` | “私人 DNS”改回“自动”或“关闭”，加密查询重新被拒绝 |
-| `settings: failed to read Private DNS: …` | 读不到系统的“私人 DNS”设置，当作没有填主机名 |
-| `settings: inotify: /data/system/users/0: …` | 看不到设置改变，换网时才重新读“私人 DNS” |
-| `daemon: …, restarting in N s` | 守护进程意外结束，已判定的照旧，会自己恢复 |
-| `service: updated, replacing the daemon, …` | 刚更新了模块，正在换成新的 |
-| `load: counters of the previous version: …` | 更新前 `bpfroute stat` 中不为 0 的计数。更新后从 0 重新开始 |
-| `service: killed by another program, continuing as process …` | 管理进程被别的程序结束，已经由 init 重新启动；守护进程还在时连接都没有断 |
-| `service: process … (…) ended by SIGKILL of process … (名字), user …, a child of …, … s ago` | 是谁杀的：它的进程名、UID、父进程，多少秒以前 |
-| `service: /sys/fs/cgroup/cgroup.procs: …, may be killed together with its parent process` | 没能离开启动它的程序所在的组，那个程序被清理时它也会一起结束 |
+| 正在启动… | 正在启动，或进程被终止后正在恢复 |
+| 运行中 | 正常 |
+| 走代理的应用暂时无法联网 | App 正在切换运行模式 |
+| 运行中 · 无法读取服务器密码 | 手机尚未解锁，或密钥文件不存在 |
+| 已停止 | 所有应用直连 |
 
-**被系统清理时**：启动以后，它一共有三个进程：管理进程、守护进程、Shadowsocks 客户端。手机的内核做不到拒绝强杀，所以由 init 看着管理进程，管理进程看着守护进程，守护进程看着客户端，少了哪个都在几秒内重新启动，三个同时被杀也一样，直到 `bpfroute stop`。init 是系统的第一个进程，没有谁杀得了它。init 也有放弃的时候：重新启动时找不到程序文件，或者有别的程序让它停止这个服务。这时守护进程过 3 秒请它再启动。只有管理进程被杀时连接都不断；另外两个被杀时，走代理的重连。恢复之前走代理的不通，不会改为直连。
+模块的开关只表示是否启用模块，停止分流后仍为打开。
 
-## 知道就好
+说明的语言与 App 相同，支持简体中文和英文。
 
-- 第一次启动它之前系统记住的 DNS 答案，过期之前 `domain(…)` 对它们不成立；开关一次飞行模式就清空。
-- 开着别的 VPN 时，进了那个 VPN 的应用由那个 VPN 负责，这里只管没有进去的。日志里会说有一个不归它管的接口。
-- 连到手机热点的设备照系统原样上网，不分流。
+## 日志
+
+日志保存在 `/data/adb/bpfroute/run/bpfroute.log`，超过 1 MiB 时，旧日志保存为 `bpfroute.log.old`。日志包含服务器地址，分享时使用 `bpfroute log` 的输出，其中的地址和服务器名称已隐去。
+
+格式和级别见[日志参考](../doc/log.md)。以下是 Android 版特有的常见日志，级别为“—”的始终记录。
+
+### 启动与停止
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `info` | `service: rejecting new connections of apps until startup is finished` | `not-ready = reject` 生效，启动完成前应用不能联网 |
+| `notice` | `rejecting proxy traffic: …` | 走代理的应用不能联网。`block mode`：App 正在切换运行模式；`failed to read a server key`：无法读取密钥 |
+| `info` | `service: the phone is unlocked, reading the key` | 手机已解锁，走代理的应用恢复联网 |
+| `info` | `service: updated, replacing the daemon, programs still attached` | 模块已更新，正在切换到新版本 |
+| `info` | `load: counters of the previous version: …` | 更新前的错误统计，更新后重新计数 |
+| — | `service: command stop, process … of … (user …)` | 执行启动、停止或重新加载命令的进程及其各级父进程 |
+| — | `service: stopped, all apps connect directly` | 停止完成 |
+| — | `service: the app has been uninstalled, removing the module` | App 已卸载，停止分流并移除模块 |
+
+### 进程
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `warning` | `service: process … (…) ended by SIGKILL of process … (…), user …, a child of …, … s ago` | 进程被终止，以及执行终止的进程、其 UID 和父进程 |
+| `warning` | `service: killed by another program, continuing as process …` | 管理进程被终止后已重新启动 |
+| `warning` | `service: process is missing, asking init to start it` | 管理进程未自动重新启动，守护进程正在请求 init 启动 |
+| `info` | `service: shutting down, SIGTERM of process … (…), user …` | 管理进程收到停止信号，以及发送信号的进程 |
+| `warning` | `daemon: …, restarting in … s` | 守护进程意外退出，正在重新启动 |
+| `warning` | `service: /sys/fs/cgroup/cgroup.procs: …, may be killed together with its parent process` | 未能移出父进程的 cgroup，父进程被清理时可能一起终止 |
+
+### 应用和网络
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `info` | `net: tun0: not in uplink, not routing its traffic` | 接口不在 `uplink` 中，通常属于其他 VPN |
+| `warning` | `names: failed to resolve server …` | 服务器域名解析失败，包含原因，稍后自动重试 |
+| `warning` | `apps: app(…): not installed` | 配置中的应用未安装，安装后生效 |
+| `warning` | `apps: app(…): has the same UID as …, the rule applies to them as well` | 规则对共用同一 UID 的应用同时生效 |
+| `warning` | `server: no response, the key or the time does not match` | 服务器没有响应，密钥或手机时间不正确 |
+| `info` | `server: responds, but some destinations do not` | 服务器正常，部分目的地没有响应 |
+
+### 系统设置
+
+| 级别 | 日志 | 说明 |
+| --- | --- | --- |
+| `notice` | `settings: Private DNS has a host name: …` | [私人 DNS](configuration.md#私人-dns) 设置了主机名，`domain()` 不生效 |
+| `info` | `settings: Private DNS no longer has a host name` | 私人 DNS 恢复为自动或关闭 |
+| `warning` | `settings: failed to read Private DNS: …` | 无法读取私人 DNS 设置，按未设置主机名处理 |
+| `warning` | `settings: inotify: /data/system/users/0: …` | 无法监视设置，切换网络时才会检测到私人 DNS 的变化 |
+| `warning` | `service: failed to update the state shown by KernelSU: …` | KernelSU 中显示的状态不是最新，不影响分流 |
+
+## 已知限制
+
+- 首次启动 bpfroute 之前，系统已缓存的 DNS 响应过期后，`domain()` 才对相应的域名生效。打开并关闭一次飞行模式可以立即清空缓存。
+- 使用其他 VPN 的应用由该 VPN 处理，不分流。
+- 连接到手机热点的设备不分流。
+- Wi‑Fi 芯片自行发送的保活包（UDP 4500 端口，1 字节）不经过内核，无法处理。
+
+## 安装的文件
+
+| 路径 | 说明 |
+| --- | --- |
+| `/data/adb/modules/bpfroute/` | 模块 |
+| `/data/adb/bpfroute/bpfroute.conf` | 配置文件 |
+| `/data/adb/bpfroute/` | 密钥、应用集合和 IP、域名列表 |
+| `/data/adb/bpfroute/run/` | 日志和运行时数据 |
