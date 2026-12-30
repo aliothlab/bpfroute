@@ -699,35 +699,54 @@ PROPERTIES = "/dev/socket/property_service"
 UNLOCKED = "sys.user.0.ce_available"
 
 
-class Property:
+class Properties:
     """System properties as read by processes, see prop_area.h, prop_info.h and
-    system_properties.cpp of bionic. A single file contains all of them."""
+    system_properties.cpp of bionic. A single file contains all of them. Each
+    component of a name is a node. Nodes with the same parent form a binary tree,
+    ordered by the length of the component, then by the component itself."""
 
-    def __init__(self, name):
-        parts, root, backup = name.split("."), 20, 92
-        data, at = b"", root + backup
-        node = lambda n, prop, children: struct.pack("5I", len(n), prop, 0, 0, children) + n.encode() + b"\0" * (4 - len(n) % 4)
-        places = []
-        for part in parts:
-            places.append(at)
-            at += len(node(part, 0, 0))
-        self.info = 128 + at
-        for i, part in enumerate(parts):
-            data += node(part, at if i == len(parts) - 1 else 0, places[i + 1] if i + 1 < len(parts) else 0)
-        data = struct.pack("5I", 0, 0, 0, 0, places[0]) + b"\0" * backup + data + struct.pack("I92s", 0, b"") + name.encode() + b"\0"
-        used = len(data)
+    def __init__(self, *names):
+        tree = {}
+        for name in names:
+            at = tree
+            for part in name.split("."):
+                at = at.setdefault(part, {})
+        data, self.info, root = bytearray(20 + 92), {}, 128
+
+        def put(b):
+            data.extend(b + b"\0" * (-len(b) % 4))
+            return len(data) - len(b) - (-len(b) % 4)
+
+        def nodes(of, before):
+            """Offset of the root node. This tree only has right children."""
+            first = last = 0
+            for part in sorted(of, key=lambda n: (len(n), n)):
+                name = ".".join(before + [part])
+                at = put(struct.pack("5I", len(part), 0, 0, 0, 0) + part.encode() + b"\0")
+                if last:
+                    struct.pack_into("I", data, last + 12, at)
+                first, last = first or at, at
+                if not of[part]:
+                    info = put(struct.pack("I92s", 0, b"") + name.encode() + b"\0")
+                    struct.pack_into("I", data, at + 4, info)
+                    self.info[name] = root + info
+                else:
+                    struct.pack_into("I", data, at + 16, nodes(of[part], before + [part]))
+            return first
+        struct.pack_into("I", data, 16, nodes(tree, []))
         with open("/dev/__properties__", "w+b") as f:
-            f.write((struct.pack("4I", used, 0, 0x504F5250, 0xFC6ED0AB) + b"\0" * 112 + data).ljust(8192, b"\0"))
+            f.write((struct.pack("4I", len(data), 0, 0x504F5250, 0xFC6ED0AB) + b"\0" * 112 + data).ljust(8192, b"\0"))
             f.flush()
             os.chmod(f.name, 0o444)
             self.map = mmap.mmap(f.fileno(), 8192)
 
-    def set(self, value):
+    def set(self, name, value):
         """Update the value, its serial number and the global one, and wake up
         waiting processes."""
-        self.map[self.info + 4:self.info + 96] = value.encode().ljust(92, b"\0")
-        serial = struct.unpack("I", self.map[self.info:self.info + 4])[0]
-        self.map[self.info:self.info + 4] = struct.pack("I", len(value) << 24 | (serial + 2 & 0xFFFFFF))
+        at = self.info[name]
+        self.map[at + 4:at + 96] = value.encode().ljust(92, b"\0")
+        serial = struct.unpack("I", self.map[at:at + 4])[0]
+        self.map[at:at + 4] = struct.pack("I", len(value) << 24 | (serial + 2 & 0xFFFFFF))
         self.map[4:8] = struct.pack("I", struct.unpack("I", self.map[4:8])[0] + 1)
         word = ctypes.c_uint.from_buffer(self.map, 4)
         libc.syscall({"x86_64": 202, "aarch64": 98}[os.uname().machine], ctypes.byref(word), 1, 0x7FFFFFFF, None, None, 0)
@@ -1056,8 +1075,8 @@ def begin():
     rules()
     write("/etc/resolv.conf", f"nameserver {PUBLIC}\n", 0o644)
     global phone
-    phone = Property(UNLOCKED)
-    phone.set("true")
+    phone = Properties(UNLOCKED)
+    phone.set(UNLOCKED, "true")
     daemon(network)
     daemon(netd)
     tags()
