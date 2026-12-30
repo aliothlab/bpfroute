@@ -662,26 +662,9 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `routes set by earlier versions are removed once`() {
-		module.server("sg.example.net")
-		app.sample("off")
-		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).commit()
-		val store = { Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog(), app::kind) }
-		fun sync(): Store = runBlocking { store().also { it.sync() } }
-		module.errors["app routes set"] = "syntax"
-		sync()
-		module.errors.clear()
-		assertEquals(R.string.status_off, sync().home.title)
-		assertEquals(setOf("com.example.a10101@0", "com.example.a10107@0", "com.example.a10108@0"), module.routes.keys.filter { it in setOf("com.qti.phone@0", "com.qualcomm.qti.cne@0", "com.android.captiveportallogin@0", "com.example.a10101@0", "com.example.a10107@0", "com.example.a10108@0") }.toSet())
-		module.routes["com.qti.phone@0"] = "direct"
-		sync()
-		assertEquals("direct", module.routes["com.qti.phone@0"])
-	}
-
-	@Test
 	fun `the first page waits for its data`() {
 		app.sample("off")
-		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).putBoolean("used", true).commit()
+		app.getSharedPreferences("app", 0).edit().putString("mode", "BPF").commit()
 		val store = Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog(), app::kind)
 		assertFalse(store.ready)
 		runBlocking { store.sync() }

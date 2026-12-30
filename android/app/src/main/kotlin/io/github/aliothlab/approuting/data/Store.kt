@@ -71,8 +71,8 @@ class Store(
 	/** Whether it is an IP address that can be used as a resolver. */
 	fun plain(address: String) = "://" !in address && kind(address) == Kind.ADDRESS
 
-	/** Null until the user has selected a mode. The first versions only supported [Mode.BPF]. */
-	var mode by mutableStateOf(Mode.entries.find { it.name == prefs.getString(MODE, null) } ?: Mode.BPF.takeIf { prefs.getBoolean(BPF, false) })
+	/** Null until the user has selected a mode. */
+	var mode by mutableStateOf(Mode.entries.find { it.name == prefs.getString(MODE, null) })
 		private set
 	val chosen get() = mode != null
 	private val backend get() = backends.getValue(mode!!)
@@ -88,14 +88,12 @@ class Store(
 	var order by mutableStateOf(Order(Sort.entries.find { it.name == prefs.getString(SORT, null) } ?: Sort.ROUTE, prefs.getBoolean(REVERSED, false)))
 		private set
 	/** True until routing is turned on for the first time. */
-	private var fresh by mutableStateOf(!prefs.getBoolean(USED, chosen))
+	private var fresh by mutableStateOf(!prefs.getBoolean(USED, false))
 
 	/** Groups of apps that the user has collapsed. */
 	var folded by mutableStateOf(prefs.getStringSet(FOLDED, null).orEmpty().toSet())
 		private set
 
-	/** True until routes that were set by an old version of this app have been removed. */
-	private var preset = chosen && !prefs.contains(USED)
 	var status by mutableStateOf<Status?>(null)
 		private set
 	var problem by mutableStateOf<Problem?>(null)
@@ -181,7 +179,6 @@ class Store(
 			options = backend.options()
 			configured = backend.server()
 			known = true
-			if (preset) unset()
 		}
 		asks = false
 		return problem == null
@@ -318,17 +315,7 @@ class Store(
 		status = new
 		if (!fresh || new.run == Run.OFF || new.run == Run.DOWN) return
 		fresh = false
-		if (!preset) prefs.edit { putBoolean(USED, true) }
-	}
-
-	/** Up to 0.1.0-173, this app set direct routes for calls and Wi-Fi sign-in by default. */
-	private suspend fun unset() {
-		val all = apps ?: load()
-		val new = routes.with(all.filter { it.role != null && routes.own(it) == Route.DIRECT }, null)
-		if (new != routes) backend.setRoutes(new)
-		routes = new
-		preset = false
-		prefs.edit { putBoolean(USED, !fresh) }
+		prefs.edit { putBoolean(USED, true) }
 	}
 
 	fun switch(on: Boolean) {
@@ -421,10 +408,9 @@ class Store(
 	 */
 	fun removed(uid: Int) = missing(uid) && (seesAll || status?.removed?.contains(uid) == true)
 
-	private suspend fun load(): List<App> {
+	private suspend fun load() {
 		val all = installed.orEmpty()
-		return withContext(Dispatchers.Default) { catalog.load(all) }
-			.filter { !chosen || seesAll || !it.clone }.also { apps = it }
+		apps = withContext(Dispatchers.Default) { catalog.load(all) }.filter { !chosen || seesAll || !it.clone }
 	}
 
 	fun app(uid: Int): App? = apps?.let { all ->
@@ -491,7 +477,6 @@ class Store(
 		const val MODE = "mode"
 		/** The mode that was started, but is not in use yet. */
 		const val NEXT = "next"
-		const val BPF = "bpf"
 		const val ROUTES = "routes"
 		const val TILE = "tile"
 		const val USED = "used"
