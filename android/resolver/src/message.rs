@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! As much of a DNS message as has to be understood: RFC 1035 4, RFC 2308 5.
+//! Encodes and decodes the required parts of DNS messages: RFC 1035 4, RFC 2308 5.
 
 use std::net::IpAddr;
 
@@ -11,10 +11,10 @@ const OPT: u16 = 41;
 const REFUSED: u8 = 5;
 
 pub struct Answer {
-	/// Seconds for which it may be used again.
+	/// In seconds.
 	pub ttl: u32,
 	pub addresses: Vec<IpAddr>,
-	/// Where the TTLs are, as the system gets them as 0: see `dns.rs`.
+	/// Positions of the TTLs, which are set to 0 for the system, see `dns.rs`.
 	ttls: Vec<usize>,
 }
 
@@ -26,7 +26,7 @@ fn u32_at(m: &[u8], at: usize) -> Option<u32> {
 	Some(u32::from_be_bytes(m.get(at..at + 4)?.try_into().ok()?))
 }
 
-/// The end of the name at `at`.
+/// Returns the end of the name at `at`.
 fn skip(m: &[u8], mut at: usize) -> Option<usize> {
 	loop {
 		match *m.get(at)? {
@@ -38,7 +38,7 @@ fn skip(m: &[u8], mut at: usize) -> Option<usize> {
 	}
 }
 
-/// None if it cannot be a name.
+/// Returns None if the name is invalid.
 pub fn query(id: u16, name: &str, kind: u16) -> Option<Vec<u8>> {
 	let mut m = id.to_be_bytes().to_vec();
 	// recursion desired, one question
@@ -56,16 +56,17 @@ pub fn query(id: u16, name: &str, kind: u16) -> Option<Vec<u8>> {
 	(m.len() <= HEADER + 255 + 4).then_some(m)
 }
 
-/// RFC 8467 4.1: how long an encrypted query is says nothing of the name in it.
+/// Padding hides the length of the name in an encrypted query, RFC 8467 4.1.
 const BLOCK: usize = 128;
 /// RFC 7830
 const PADDING: u16 = 12;
-/// What is taken over UDP. It is of no meaning elsewhere, but has to be there: RFC 6891 6.2.3.
+/// Maximum size of a UDP response. Has no effect with other protocols, but is required, RFC 6891
+/// 6.2.3.
 const PAYLOAD: u16 = 1232;
 
-/// Adds an OPT record to a query that has none, so that its length is a multiple of `BLOCK`.
+/// Adds an OPT record to a query without one, so that its length is a multiple of `BLOCK`.
 pub fn pad(q: &mut Vec<u8>) {
-	// the root, type, class, TTL, length, and the head of the option
+	// the root, type, class, TTL, length, and the header of the option
 	let with = q.len() + 1 + 2 + 2 + 4 + 2 + 4;
 	let padding = with.next_multiple_of(BLOCK) - with;
 	q[11] = 1;
@@ -76,14 +77,14 @@ pub fn pad(q: &mut Vec<u8>) {
 	q.resize(q.len() + padding, 0);
 }
 
-/// As it goes over TCP: RFC 1035 4.2.2.
+/// Adds the length for TCP, RFC 1035 4.2.2.
 pub fn framed(m: &[u8]) -> Vec<u8> {
 	[&(m.len() as u16).to_be_bytes(), m].concat()
 }
 
-/// The name that a query asks for, if it is one query that can be answered. It has no aliases.
+/// Returns the name of a valid query with one question. Compressed names are not supported.
 pub fn question(m: &[u8]) -> Option<String> {
-	// a response, or not a query
+	// a response, or not a standard query
 	if m.get(2)? & 0xf8 != 0 || u16_at(m, 4)? != 1 {
 		return None;
 	}
@@ -106,20 +107,20 @@ fn asked(m: &[u8]) -> Option<(String, usize)> {
 		if !name.is_empty() {
 			name.push('.');
 		}
-		// what is no host name is not shown as one
+		// characters that are not valid in host names are replaced
 		name.extend(label.iter().map(|c| if c.is_ascii_graphic() { c.to_ascii_lowercase() as char } else { '?' }));
 		at += n;
 	}
 	(m.len() >= at + 4).then_some((name, at + 4))
 }
 
-/// Whether `m` answers the query `q`, but for the number that they share.
+/// Whether `m` is a response to the query `q`. The ID is not compared.
 pub fn answers(m: &[u8], q: &[u8]) -> bool {
 	let Some((_, end)) = asked(q) else { return false };
 	m.len() >= end && m[2] & 0x80 != 0 && m[4..6] == q[4..6] && m[HEADER..end].eq_ignore_ascii_case(&q[HEADER..end])
 }
 
-/// Reads a response. None if it is broken.
+/// Decodes a response. Returns None if it is invalid.
 pub fn read(m: &[u8]) -> Option<Answer> {
 	let count = |i| u16_at(m, i).map(usize::from);
 	let (answers, authority, more) = (count(6)?, count(8)?, count(10)?);
@@ -144,7 +145,7 @@ pub fn read(m: &[u8]) -> Option<Answer> {
 		}
 		at += 10 + len;
 	}
-	// RFC 2181 8: a TTL with the first bit set is 0
+	// RFC 2181 8: a TTL with the most significant bit set is treated as 0
 	if a.ttls.is_empty() || a.ttl > i32::MAX as u32 {
 		a.ttl = 0;
 	}
@@ -159,7 +160,7 @@ impl Answer {
 	}
 }
 
-/// NOERROR or NXDOMAIN, and all of it.
+/// Whether the response can be cached: NOERROR or NXDOMAIN, and not truncated.
 pub fn lasting(m: &[u8]) -> bool {
 	m[2] & 2 == 0 && matches!(m[3] & 15, 0 | 3)
 }
@@ -168,11 +169,11 @@ pub fn truncated(m: &[u8]) -> bool {
 	m[2] & 2 != 0
 }
 
-/// The answer to an app that may not connect.
+/// Response for an app that is blocked.
 pub fn refusal(q: &[u8]) -> Vec<u8> {
 	let end = asked(q).map_or(HEADER, |(_, end)| end);
 	let mut m = q[..end].to_vec();
-	// a response that keeps opcode and RD, with recursion available
+	// set QR and RA, keep the opcode and RD
 	m[2] = m[2] & 0x79 | 0x80;
 	m[3] = 0x80 | REFUSED;
 	m[6..HEADER].fill(0);
@@ -190,7 +191,7 @@ mod tests {
 		super::query(0x1234, name, kind).unwrap()
 	}
 
-	/// `records`: type, TTL, data, and the section: 0 for the answer, 1 for the authority.
+	/// `records`: type, TTL, data, and section, 0 for answer and 1 for authority.
 	fn response(q: &[u8], rcode: u8, records: &[(u16, u32, &[u8], usize)]) -> Vec<u8> {
 		let mut m = q.to_vec();
 		m[2] |= 0x80;
@@ -232,7 +233,7 @@ mod tests {
 			pad(&mut p);
 			assert_eq!((p.len() % BLOCK, p[11]), (0, 1));
 			assert_eq!((question(&p), &p[HEADER..q.len()]), (question(&q), &q[HEADER..]));
-			// one option, which fills the record to its end
+			// a single option that extends to the end of the record
 			let opt = &p[q.len()..];
 			assert_eq!(opt[..3], [0, 0, 41]);
 			assert_eq!(u16_at(opt, 9).unwrap() as usize, opt.len() - 11);
@@ -262,7 +263,7 @@ mod tests {
 		let m = response(&q, 3, &[(SOA, 900, &soa, 1)]);
 		assert_eq!(read(&m).unwrap().ttl, 30);
 		assert!(lasting(&m));
-		// without a word on how long, or one that failed
+		// no SOA record, or an error
 		assert_eq!(read(&response(&q, 3, &[])).unwrap().ttl, 0);
 		assert!(!lasting(&response(&q, 2, &[])));
 	}

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Finds the addresses of the proxy server, for the VPN and for the module alike.
+//! Resolves the address of the proxy server. Used by the VPN mode and by the module.
 //!
-//! `endpoint` is what the user writes, `lookup` decides who is asked and in which order,
-//! `transport` has a file for each protocol, `dial` connects, `message` reads and writes DNS,
-//! and `fault` says where it has failed. Nothing is kept here: that is up to the caller.
+//! `endpoint` parses the resolvers entered by the user, `lookup` selects them, `transport`
+//! implements the protocols, `dial` connects, `message` encodes and decodes DNS messages, and
+//! `fault` defines the errors. Results are not cached here.
 
 mod dial;
 pub mod endpoint;

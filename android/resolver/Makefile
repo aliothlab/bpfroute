@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The program of the module: make -C android/resolver ARCH=aarch64 NDK=...
-# It is in target/$(ARCH)-linux-android/release/resolve then.
+# Builds the program resolve of the module: make -C android/resolver ARCH=aarch64 NDK=...
+# Output: target/$(ARCH)-linux-android/release/resolve
 ARCH ?= aarch64
 API ?= 37
-NDK ?= $(error NDK is where the Android NDK is)
+NDK ?= $(error NDK must be set to the directory of the Android NDK)
 
 TARGET = $(ARCH)-linux-android
 UPPER = $(shell echo $(TARGET) | tr a-z- A-Z_)

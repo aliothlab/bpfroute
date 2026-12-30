@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! DNS over TLS: RFC 7858, and only with a certificate that proves who it is, the Strict Privacy
-//! of RFC 8310 5. There is no way around that, and nothing else is tried instead.
+//! DNS over TLS, RFC 7858. The certificate is always verified, as in the Strict Privacy profile of
+//! RFC 8310 5. There is no fallback to unencrypted DNS.
 
 use super::{stream, until};
 use crate::dial;
@@ -29,7 +29,7 @@ pub async fn exchange(host: &Host, at: &[SocketAddr], roots: &Path, end: Instant
 	until(end, Cause::Silent, stream::ask(stream, queries)).await
 }
 
-/// `protocols` are for ALPN: RFC 7301.
+/// `protocols` are offered with ALPN, RFC 7301.
 pub async fn connect(host: &Host, at: &[SocketAddr], roots: &Path, protocols: &[&[u8]], end: Instant) -> Result<TlsStream<TcpStream>, Fault> {
 	let roots = trusted(roots.into()).await?;
 	let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
@@ -47,7 +47,7 @@ pub async fn connect(host: &Host, at: &[SocketAddr], roots: &Path, protocols: &[
 	until(end, Cause::Tls, handshake).await
 }
 
-/// Read each time: the system updates them, and it takes a few milliseconds every few minutes.
+/// Read each time, as the system may update the certificates. This takes a few milliseconds.
 async fn trusted(dir: PathBuf) -> Result<RootCertStore, Fault> {
 	let read = move || -> io::Result<RootCertStore> {
 		let mut roots = RootCertStore::empty();
@@ -74,12 +74,12 @@ fn fault(e: io::Error) -> Fault {
 			CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => Cause::CertificateName,
 			_ => Cause::Certificate,
 		},
-		// RFC 7301 3.2: the server has none of the protocols
+		// RFC 7301 3.2: the server supports none of the protocols
 		Some(Error::AlertReceived(AlertDescription::NoApplicationProtocol)) => Cause::Http,
 		_ => Cause::Tls,
 	};
 	match cause {
-		// it would say what the address is
+		// the original message contains the address
 		Cause::CertificateName => Fault::new(cause, "certificate for another name"),
 		_ => Fault::new(cause, e),
 	}

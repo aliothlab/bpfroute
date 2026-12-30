@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! A resolver as the user writes it: `223.5.5.5`, `tcp://…`, `tls://…` or `https://…/dns-query`.
+//! Resolver addresses entered by the user: `223.5.5.5`, `tcp://…`, `tls://…` or
+//! `https://…/dns-query`.
 
 use rustls::pki_types::DnsName;
 use std::fmt;
@@ -14,7 +15,7 @@ pub enum Host {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Protocol {
-	/// And TCP where UDP does not do: RFC 7766 5.
+	/// With fallback to TCP, RFC 7766 5.
 	Udp,
 	Tcp,
 	/// RFC 7858
@@ -30,15 +31,15 @@ pub struct Endpoint {
 	pub port: u16,
 }
 
-/// Whether the name of the resolver has to be resolved first.
+/// Whether the resolver is specified by address or by host name, which must be resolved first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
 	Address,
 	Name,
 }
 
-/// What the user may choose. None if it is not written as it should be, or can only be this phone,
-/// a group, or a neighbour on a link that is not named.
+/// Validates user input. Returns None if it is invalid or an address that cannot be a resolver:
+/// loopback, multicast, or link-local without an interface.
 pub fn kind(text: &str) -> Option<Kind> {
 	match text.parse::<Endpoint>().ok()?.host {
 		Host::Name(_) => Some(Kind::Name),
@@ -54,11 +55,11 @@ fn one_host(ip: IpAddr) -> bool {
 }
 
 fn port(text: &str) -> Option<u16> {
-	// parse() takes a sign as well
+	// parse() would also accept a sign
 	text.bytes().all(|c| c.is_ascii_digit()).then(|| text.parse().ok()).flatten().filter(|&port| port > 0)
 }
 
-/// RFC 3986 3.2, without user information: that has no place here.
+/// RFC 3986 3.2, without user information.
 fn authority(text: &str) -> Option<(Host, Option<u16>)> {
 	if let Some(rest) = text.strip_prefix('[') {
 		let (ip, rest) = rest.split_once(']')?;
@@ -74,7 +75,7 @@ fn authority(text: &str) -> Option<(Host, Option<u16>)> {
 	};
 	let host = match host.parse::<IpAddr>() {
 		Ok(ip) => Host::Address(ip),
-		// what looks like a broken address is no name either
+		// an invalid address is not a host name either
 		Err(_) => Host::Name(DnsName::try_from(host).ok()?.as_ref().trim_end_matches('.').to_ascii_lowercase()),
 	};
 	Some((host, port))
@@ -86,11 +87,11 @@ fn read(text: &str) -> Option<Endpoint> {
 			Ok(ip) => (Host::Address(ip), None),
 			Err(_) => authority(text)?,
 		};
-		// a name alone does not say how to ask it
+		// a host name requires a protocol
 		return matches!(host, Host::Address(_)).then_some(Endpoint { protocol: Protocol::Udp, host, port: port.unwrap_or(53) });
 	};
 	let (place, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-	// RFC 3986 3.1: whichever case. A keyboard of a phone may begin with a capital.
+	// The scheme is case-insensitive, RFC 3986 3.1. Keyboards may capitalize the first letter.
 	let (protocol, usual) = match (scheme.to_ascii_lowercase().as_str(), path) {
 		("tcp", "") => (Protocol::Tcp, 53),
 		("tls", "") => (Protocol::Tls, 853),
@@ -101,7 +102,7 @@ fn read(text: &str) -> Option<Endpoint> {
 	Some(Endpoint { protocol, host, port: port.unwrap_or(usual) })
 }
 
-/// RFC 3986 3.3 and 3.4. Where the server takes queries is up to it, so there is no usual one.
+/// RFC 3986 3.3 and 3.4. The path is defined by the server, so there is no default.
 fn is_path(text: &str) -> bool {
 	text.len() > 1 && text.starts_with('/') && text.bytes().all(|c| c.is_ascii_alphanumeric() || b"/?-._~!$&'()*+,;=:@%".contains(&c))
 }
@@ -128,7 +129,7 @@ impl fmt::Display for Host {
 }
 
 impl Endpoint {
-	/// Where it is, if it is written as nothing but an address: what a bootstrap has to be.
+	/// The address, if there is no protocol. Required for a bootstrap resolver.
 	pub fn plain(&self) -> Option<SocketAddr> {
 		match (&self.protocol, &self.host) {
 			(Protocol::Udp, Host::Address(ip)) => Some((*ip, self.port).into()),
@@ -187,7 +188,7 @@ mod tests {
 		assert_eq!(kind("223.5.5.5"), Some(Kind::Address));
 		assert_eq!(kind("https://223.5.5.5/dns-query"), Some(Kind::Address));
 		assert_eq!(kind("https://dns.alidns.com/dns-query"), Some(Kind::Name));
-		// of a private network, which a router may have
+		// private address, such as that of a router
 		assert_eq!(kind("tls://192.168.1.1"), Some(Kind::Address));
 		assert_eq!(kind("fd00::1"), Some(Kind::Address));
 	}

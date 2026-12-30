@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Every transport against resolvers that behave, and against those that do not. The numbers are
-//! those of test-plan.md.
+//! Tests all transports with resolvers that work and with ones that fail. For the numbers see
+//! test-plan.md.
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Response, Version};
@@ -26,7 +26,7 @@ const NAME: &str = "vps.example";
 const RESOLVER: &str = "dns.example";
 const FOUR: [u8; 4] = [192, 0, 2, 1];
 const SIX: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-/// What a user may be left waiting for, with some time for a busy machine.
+/// Maximum acceptable delay for the user, with a margin for slow machines.
 const LIMIT: Duration = Duration::from_millis(7500);
 
 // ---- DNS ----
@@ -55,7 +55,7 @@ fn respond(q: &[u8], rcode: u8, address: Option<IpAddr>) -> Vec<u8> {
 	m
 }
 
-/// NAME has both addresses. The others are for what a resolver may say of a name.
+/// NAME has an IPv4 and an IPv6 address. The other names select errors.
 fn answer(q: &[u8]) -> Vec<u8> {
 	let kind = kind_of(q);
 	let address = match kind {
@@ -84,7 +84,7 @@ static PKI: LazyLock<Pki> = LazyLock::new(|| {
 	let ca = issuer("test CA");
 	let roots = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("roots-{}", std::process::id()));
 	std::fs::create_dir_all(&roots).unwrap();
-	// as those of Android are, with text after it
+	// the same format as on Android, with text after the certificate
 	std::fs::write(roots.join("0a1b2c3d.0"), format!("{}Certificate:\n    Data:\n", ca.pem())).unwrap();
 	Pki { roots, ca }
 });
@@ -96,7 +96,7 @@ fn issuer(name: &str) -> CertifiedIssuer<'static, KeyPair> {
 	CertifiedIssuer::self_signed(p, KeyPair::generate().unwrap()).unwrap()
 }
 
-/// What is wrong with the certificate.
+/// Error of the certificate.
 #[derive(Clone, Copy, PartialEq)]
 enum Flaw {
 	None,
@@ -129,18 +129,18 @@ fn certificate(flaw: Flaw) -> (Vec<CertificateDer<'static>>, PrivatePkcs8KeyDer<
 
 // ---- resolvers ----
 
-/// What a server has seen.
+/// Requests received by a server.
 #[derive(Default)]
 struct Seen {
 	connections: AtomicUsize,
 	queries: Mutex<Vec<Vec<u8>>>,
-	/// The name in the handshake, for each connection.
+	/// The name in the TLS handshake of each connection.
 	names: Mutex<Vec<Option<String>>>,
 	requests: Mutex<Vec<(Method, String, HeaderMap)>>,
 }
 
 impl Seen {
-	/// The names that were asked for, each once.
+	/// The names that were queried, without duplicates.
 	fn asked(&self) -> Vec<String> {
 		let mut all: Vec<_> = self.queries.lock().unwrap().iter().map(|q| message::question(q).unwrap()).collect();
 		all.sort();
@@ -149,18 +149,18 @@ impl Seen {
 	}
 }
 
-/// How a server with a stream behaves once it has the queries.
+/// Behavior of a stream server after it has received the queries.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
-	/// Both answers, the last first, in pieces.
+	/// Sends both responses in reverse order and in parts.
 	Right,
 	Mute,
 	Hangs,
-	/// Answers another question.
+	/// Responds to a different question.
 	Other,
-	/// Records that go beyond the end.
+	/// Sends records that exceed the message.
 	Cut,
-	/// Only that for A.
+	/// Only responds to the A query.
 	Half,
 }
 
@@ -233,7 +233,7 @@ fn tls_config(flaw: Flaw, protocols: &[&str], versions: &[&'static rustls::Suppo
 	TlsAcceptor::from(Arc::new(c))
 }
 
-/// Serves each connection that gets through the handshake.
+/// Handles each connection after the TLS handshake.
 async fn over_tls<F: Future<Output = ()> + Send + 'static>(accept: TlsAcceptor, serve: impl Fn(TlsStream<TcpStream>, Arc<Seen>) -> F + Send + Sync + 'static) -> (u16, Arc<Seen>) {
 	let (l, port) = tcp_at(local(0)).await;
 	let seen = Arc::new(Seen::default());
@@ -257,7 +257,7 @@ async fn dot(flaw: Flaw, way: Way) -> (u16, Arc<Seen>) {
 	over_tls(tls_config(flaw, &[], rustls::ALL_VERSIONS), move |s, seen| serve_stream(s, way, seen)).await
 }
 
-/// What a server for DNS over HTTPS answers each request with.
+/// Response of a DNS over HTTPS server.
 type Reply = fn(&[u8]) -> (u16, &'static str, Vec<u8>);
 
 const DNS: &str = "application/dns-message";
@@ -283,7 +283,7 @@ async fn serve_http(s: TlsStream<TcpStream>, reply: Reply, seen: Arc<Seen>) {
 			}
 			let head = Response::builder().status(status).header("content-type", kind).body(()).unwrap();
 			let Ok(mut out) = respond.send_response(head, m.is_empty()) else { return };
-			// in two parts, of which the second is as long as there is room for
+			// in two parts, the second one filling the buffer
 			let half = m.len().min(20);
 			if !m.is_empty() {
 				_ = out.send_data(Bytes::copy_from_slice(&m[..half]), false);
@@ -301,7 +301,8 @@ fn right(q: &[u8]) -> (u16, &'static str, Vec<u8>) {
 	(200, DNS, answer(q))
 }
 
-/// Over UDP, with what `reply` says to the nth query, and over TCP at the same port.
+/// A UDP server that sends the result of `reply` for the nth query, and a TCP server on the same
+/// port.
 async fn udp(way: Way, reply: impl Fn(usize, &[u8]) -> Vec<Vec<u8>> + Send + 'static) -> (u16, Arc<Seen>, Arc<Seen>) {
 	let (port, by_tcp) = tcp(way).await;
 	let s = UdpSocket::bind(local(port)).await.unwrap();
@@ -320,14 +321,14 @@ async fn udp(way: Way, reply: impl Fn(usize, &[u8]) -> Vec<Vec<u8>> + Send + 'st
 	(port, seen, by_tcp)
 }
 
-/// Where nothing listens, by UDP or TCP. It is not given to another test, as this one keeps it.
+/// An unused UDP and TCP port. It remains reserved, so that no other test can use it.
 async fn closed() -> (u16, TcpSocket) {
 	let s = TcpSocket::new_v4().unwrap();
 	s.bind(local(0)).unwrap();
 	(s.local_addr().unwrap().port(), s)
 }
 
-/// Where no connection is made or refused: the queue for them is full.
+/// An address that neither accepts nor rejects connections, because the backlog is full.
 async fn black_hole(at: SocketAddr) -> (u16, Vec<TcpStream>, TcpListener) {
 	let s = TcpSocket::new_v4().unwrap();
 	s.bind(at).unwrap();
@@ -448,7 +449,7 @@ async fn p8_tcp_only() {
 	assert_eq!((seen.queries.lock().unwrap().len(), tcp.connections.load(SeqCst)), (0, 1));
 }
 
-// ---- A: what the answer says ----
+// ---- A: content of the response ----
 
 #[tokio::test]
 async fn a1_errors_for_a_name() {
@@ -488,7 +489,7 @@ async fn t1_both_queries_share_a_connection() {
 	let (port, seen) = dot(Flaw::None, Way::Right).await;
 	assert_eq!(ask(&format!("tls://127.0.0.1:{port}")).await, both());
 	assert_eq!(seen.connections.load(SeqCst), 1);
-	// RFC 6066 3: an address is no name to send
+	// RFC 6066 3: addresses are not sent in SNI
 	assert_eq!(*seen.names.lock().unwrap(), [None]);
 	for q in &*seen.queries.lock().unwrap() {
 		assert_eq!(q.len(), 128, "the length reveals that of the name");
@@ -522,7 +523,7 @@ async fn t3_the_certificate_is_verified() {
 				assert!(took < Duration::from_millis(500), "{r}: {took:?}");
 			}
 		}
-		// nobody has learned the name of the server, by whichever way
+		// the name of the server was not sent through any transport
 		assert_eq!((seen_dot.asked(), seen_doh.asked()), (vec![], vec![]));
 		assert_eq!((at_bootstrap.asked(), by_tcp.connections.load(SeqCst)), (vec![RESOLVER.to_string()], 0));
 	}
@@ -645,7 +646,7 @@ async fn h5_the_connection_is_closed_early() {
 	assert_eq!(reason(&format!("https://127.0.0.1:{port}/dns-query")).await, "silent");
 }
 
-// ---- B: a resolver with a name ----
+// ---- B: resolver with a host name ----
 
 #[tokio::test]
 async fn b1_the_bootstrap_resolver_only_receives_the_host_name() {
@@ -683,7 +684,7 @@ async fn b2_the_bootstrap_fails() {
 #[tokio::test]
 async fn b3_the_system_is_the_default_bootstrap() {
 	let (dot, _) = dot(Flaw::OtherName, Way::Right).await;
-	// it knows this name, so the next step is the one that fails
+	// the name is resolved, and the next step fails
 	assert_eq!(reason(&format!("tls://localhost:{dot}")).await, "certificate-name");
 	assert_eq!(reason("tls://none.invalid").await, "bootstrap.unresolved");
 }
@@ -695,7 +696,7 @@ async fn b4_an_unreachable_address_does_not_delay_the_others() {
 	let (bootstrap, ..) = udp(Way::Right, |_, q| {
 		let mut m = respond(q, 0, (kind_of(q) == A).then_some([127, 0, 0, 2].into()));
 		if kind_of(q) == A {
-			// the same record once more, with the address that works
+			// add another record with the address that works
 			let mut record = m[m.len() - 16..].to_vec();
 			record[15] = 1;
 			m.extend(record);
@@ -709,7 +710,7 @@ async fn b4_an_unreachable_address_does_not_delay_the_others() {
 	assert!((Duration::from_millis(250)..Duration::from_millis(1000)).contains(&took), "{took:?}");
 }
 
-// ---- L: who is asked ----
+// ---- L: selection of the resolver ----
 
 #[tokio::test]
 async fn l1_the_next_resolver_is_used_after_a_failure() {
@@ -718,7 +719,7 @@ async fn l1_the_next_resolver_is_used_after_a_failure() {
 	let (none, _held) = closed().await;
 	let [one, two, none] = [one, two, none].map(|p| format!("127.0.0.1:{p}"));
 	assert_eq!(ask_for(NAME, &[&one, &two], None).await.0, both());
-	// it knows that there is no such name
+	// a valid response that the name does not exist
 	assert_eq!(ask_for("none.example", &[&one, &two], None).await.0.unwrap_err().reason.cause, Cause::NoName);
 	assert_eq!(at_two.queries.lock().unwrap().len(), 0);
 	assert_eq!(ask_for(NAME, &[&none, &two], None).await.0, both());
@@ -744,7 +745,7 @@ fn resolve(args: &[&str]) -> (Option<i32>, String, String) {
 async fn c1_output() {
 	let (port, ..) = udp(Way::Right, |_, q| vec![answer(q)]).await;
 	let at = format!("127.0.0.1:{port}");
-	// the address of the phone itself is the only one that surely has a route
+	// only the loopback address always has a route
 	assert_eq!(resolve(&[RESOLVER, "", &at, ""]), (Some(0), format!("127.0.0.1 {RESOLVER}\n"), String::new()));
 	let (code, out, err) = resolve(&[RESOLVER, "", &at, "", "none.example", "192.0.2.1", &at, ""]);
 	assert_eq!((code, out), (Some(1), format!("127.0.0.1 {RESOLVER}\nno-name none.example\n")));
@@ -770,7 +771,7 @@ fn c2_arguments() {
 	assert_eq!(resolve(&[]), (Some(0), String::new(), String::new()));
 }
 
-// ---- U: a resolver that others have written ----
+// ---- U: interoperability with unbound ----
 
 #[tokio::test]
 async fn u1_unbound() {

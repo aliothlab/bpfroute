@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! DNS over HTTPS: RFC 8484, over HTTP/2, which is the least that its section 5.2 recommends and
-//! all that some resolvers take.
+//! DNS over HTTPS, RFC 8484, over HTTP/2: this is the minimum version recommended in section 5.2,
+//! and some resolvers only support this version.
 
 use super::{tls, until};
 use crate::endpoint::Endpoint;
@@ -17,7 +17,7 @@ use std::path::Path;
 use tokio::time::Instant;
 
 const MESSAGE: &str = "application/dns-message";
-/// RFC 1035 4.2.2: nothing in DNS is longer.
+/// Maximum length of a DNS message, RFC 1035 4.2.2.
 const LONGEST: usize = 65535;
 
 pub async fn exchange(resolver: &Endpoint, path: &str, at: &[SocketAddr], roots: &Path, end: Instant, queries: &mut Queries) -> Result<(), Fault> {
@@ -33,20 +33,20 @@ pub async fn exchange(resolver: &Endpoint, path: &str, at: &[SocketAddr], roots:
 		let both = async { tokio::join!(ask(requests.clone(), &to, six), ask(requests.clone(), &to, four)) };
 		tokio::select! {
 			(six, four) = both => six.and(four),
-			// moves the data of the two, which learn themselves when it ends
+			// drives the connection, the requests are notified when it ends
 			() = async { _ = connection.await; pending().await } => unreachable!(),
 		}
 	};
 	until(end, Cause::Silent, ask).await
 }
 
-/// The connection has ended before the answer did, or what came is not HTTP/2.
+/// The connection was closed before the response was complete, or the server does not use HTTP/2.
 fn broken(e: h2::Error) -> Fault {
 	Fault::new(if e.is_io() || e.is_go_away() { Cause::Silent } else { Cause::Http }, e)
 }
 
 async fn ask(requests: SendRequest<Bytes>, to: &str, q: &mut Query) -> Result<(), Fault> {
-	// RFC 8484 4.1: the same question is then the same request
+	// RFC 8484 4.1: an ID of 0 makes responses cacheable
 	q.message[..2].fill(0);
 	message::pad(&mut q.message);
 	let request = Request::builder()
@@ -63,7 +63,7 @@ async fn ask(requests: SendRequest<Bytes>, to: &str, q: &mut Query) -> Result<()
 	if head.status != StatusCode::OK {
 		return Err(Fault::new(Cause::Http, format!("status {}", head.status.as_u16())));
 	}
-	// RFC 9110 8.3.1: in either case, and there may be parameters
+	// RFC 9110 8.3.1: case-insensitive, and may have parameters
 	let kind = head.headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).unwrap_or("").trim();
 	if !kind.eq_ignore_ascii_case(MESSAGE) {
 		return Err(Fault::new(Cause::Http, "unexpected content type"));

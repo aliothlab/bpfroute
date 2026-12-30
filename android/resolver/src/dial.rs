@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Connects to the resolver, directly: neither the app nor the user of the module's client is
-//! routed by this program.
+//! Connects to a resolver. The connection is direct, as traffic of the app and of the client's user
+//! is not routed by bpfroute.
 
 use crate::fault::{Cause, Fault};
 use std::net::SocketAddr;
@@ -9,10 +9,10 @@ use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 
-/// RFC 8305 5: the next address does not wait for the one before, which may lead nowhere.
+/// Delay before the next address is tried, RFC 8305 5.
 const NEXT: Duration = Duration::from_millis(250);
 
-/// The first connection that is made.
+/// Returns the first connection that is established.
 pub async fn connect(addresses: &[SocketAddr], end: Instant) -> Result<TcpStream, Fault> {
 	let unreachable = |why: String| Fault::new(Cause::Unreachable, why);
 	match timeout_at(end, race(addresses)).await {

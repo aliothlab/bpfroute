@@ -23,7 +23,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
-# It runs for a moment every few minutes: small is better than fast.
+# It is only run briefly every few minutes, so optimize for size.
 [profile.release]
 opt-level = "s"
 lto = "fat"

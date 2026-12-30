@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! resolve [NAME ADDRESS RESOLVERS BOOTSTRAP]...: the addresses of each name, a line each as
-//! hosts(5) has it, and first the one to go to: ADDRESS if it is still among them, but only one
-//! that this network has a way to. RESOLVERS: whom to ask, with spaces between them, or empty for
-//! those of the network. BOOTSTRAP: whom to ask where those are that have a name, likewise. For a
-//! name that was not found there is a line "REASON NAME" instead, and it ends with 1.
+//! resolve [NAME ADDRESS RESOLVERS BOOTSTRAP]...: prints the addresses of each name in the format
+//! of hosts(5). ADDRESS is printed first if it is still valid, but only if this network has a route
+//! to it. RESOLVERS: separated by spaces, or empty for those of the network. BOOTSTRAP: resolver
+//! for the host names of RESOLVERS, or empty. If a name cannot be resolved, the line "REASON NAME"
+//! is printed instead, and the exit status is 1.
 //!
-//! resolve check RESOLVER: "address" or "name", for how RESOLVER says where it is, or it ends
-//! with 1 if that cannot be one.
+//! resolve check RESOLVER: prints "address" or "name", depending on how RESOLVER is specified. The
+//! exit status is 1 if it is invalid.
 //!
-//! Which resolvers a network has is known to netd alone. The C library of the phone asks it, one
-//! that is linked in does not. So this is a program of its own, for the module. What comes from
-//! outside is read here, by a process that may do nothing and is gone when it has the answer.
+//! The resolvers of a network are only known to netd, which is queried by the C library of the
+//! phone, but not by a statically linked one. Therefore the module uses a separate program. It also
+//! ensures that data from the network is parsed by an unprivileged process.
 
 use resolver::lookup::ROOTS;
 use resolver::{Endpoint, Found, Kind, Via, kind, look_up};
@@ -19,13 +19,14 @@ use std::path::Path;
 use std::process::exit;
 use tokio::runtime::Builder;
 
-/// As src/lib/log.c has it. Nothing that came from outside can begin a line or steer a terminal.
+/// Same format as src/lib/log.c. Control characters are escaped, so that external data cannot start
+/// a new line or control a terminal.
 fn warn(text: &str) {
 	let text: String = text.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
 	eprintln!("bpfroute: names: {text}");
 }
 
-/// Nothing is sent. A server may have an address of IPv6 and the network not.
+/// Does not send packets. The server may have an IPv6 address although the network has no IPv6.
 fn has_route(to: IpAddr) -> bool {
 	let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
 	UdpSocket::bind((any, 0)).and_then(|s| s.connect((to, 53))).is_ok()
@@ -83,8 +84,7 @@ fn main() {
 			}
 		}
 	}
-	// A thread may still wait in getaddrinfo(), and hold the lock of a stream that exit() of the C
-	// library wants to flush. Nothing is left to be written here: each line went out at its end.
-	// SAFETY: it does not return
+	// A thread may still be blocked in getaddrinfo() and hold the lock of a stream that exit()
+	// would flush. All output has already been written. SAFETY: does not return
 	unsafe { libc::_exit(!all as i32) }
 }

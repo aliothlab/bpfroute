@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Who is asked for the address of a name. Those whom the user has chosen, or the resolver of
-//! the network, but never the one in place of the other.
+//! Selects the resolvers for a name: those configured by the user, or that of the network. There is
+//! no fallback from one to the other.
 
 use crate::endpoint::{Endpoint, Host};
 use crate::fault::{Cause, Fault};
@@ -11,35 +11,36 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-/// What apps trust on Android: `TrustedCertificateStore.java`, `defaultCaCertsSystemDir`.
+/// CA certificates trusted by apps on Android, see `defaultCaCertsSystemDir` in
+/// `TrustedCertificateStore.java`.
 #[cfg(target_os = "android")]
 pub const ROOTS: &str = "/apex/com.android.conscrypt/cacerts";
 #[cfg(not(target_os = "android"))]
 pub const ROOTS: &str = "/etc/ssl/certs";
 
-/// For each resolver, with all that it takes to ask it. The system asks the second resolver of the
-/// network after 5 s, and that answer is still to be had.
+/// Timeout for each resolver. The system queries the second resolver of the network after 5 s, so
+/// it must be longer.
 const LIMIT: Duration = Duration::from_secs(7);
 
-/// Who is asked. Without anybody, it is the resolver of the network.
+/// The resolvers to use. The default is the resolver of the network.
 #[derive(Clone, Debug, Default)]
 pub struct Via {
-	/// The next one is asked only if the one before cannot answer.
+	/// The next one is only used if the previous one has failed.
 	pub resolvers: Vec<Endpoint>,
-	/// Asked for the addresses of a resolver that has a name. An address itself, so that this ends.
+	/// Resolves the host names of `resolvers`. Always an address, so that there is no recursion.
 	pub bootstrap: Option<SocketAddr>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Found {
-	/// At least one. IPv6 first.
+	/// Not empty. IPv6 first.
 	pub addresses: Vec<IpAddr>,
-	/// Seconds. 0 from the system, which does not tell and has a cache.
+	/// In seconds. 0 if resolved by the system, which has its own cache and does not provide the
+	/// TTL.
 	pub ttl: u32,
 }
 
-/// The addresses of `name`. `roots` is the directory of the certificates to trust, `ROOTS` but
-/// in tests.
+/// Resolves `name`. `roots` is the directory of trusted certificates, `ROOTS` except in tests.
 pub async fn look_up(name: &str, via: &Via, roots: &Path) -> Result<Found, Fault> {
 	let mut last = None;
 	for resolver in &via.resolvers {

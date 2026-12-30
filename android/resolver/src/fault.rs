@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Why a name has no address: the step that failed, as a word that the app has a text for.
+//! Reasons why a name could not be resolved. Each has a word for which the app has a text.
 
 use std::fmt;
 
@@ -25,36 +25,36 @@ macro_rules! causes {
 causes! {
 	/// No connection to the resolver.
 	Unreachable = "unreachable",
-	/// Connected, but the TLS handshake failed for another reason than the certificate.
+	/// The TLS handshake failed for a reason other than the certificate.
 	Tls = "tls",
-	/// Signed by nobody that the system trusts, or not valid in another way.
+	/// Not signed by a trusted CA, or invalid for another reason.
 	Certificate = "certificate",
 	/// Valid, but for another name or address.
 	CertificateName = "certificate-name",
-	/// By the clock of the phone it has expired.
+	/// Expired according to the clock of the phone.
 	CertificateExpired = "certificate-expired",
-	/// By the clock of the phone it is not valid yet.
+	/// Not yet valid according to the clock of the phone.
 	CertificateEarly = "certificate-early",
-	/// The answer is not one of DNS over HTTPS: RFC 8484.
+	/// Not a valid response for DNS over HTTPS, RFC 8484.
 	Http = "http",
-	/// Connected, and no answer came.
+	/// Connected, but no response.
 	Silent = "silent",
-	/// The resolver reports an error, such as SERVFAIL or REFUSED.
+	/// The resolver returned an error, such as SERVFAIL or REFUSED.
 	Refused = "refused",
-	/// The answer cannot be read.
+	/// The response is invalid.
 	Malformed = "malformed",
 	/// NXDOMAIN
 	NoName = "no-name",
 	/// The name exists, but has no address.
 	NoAddress = "no-address",
-	/// The system could not resolve it, and does not say why.
+	/// The system could not resolve the name. It does not provide a reason.
 	Unresolved = "unresolved",
 }
 
-/// What the app is told: `silent`, or `bootstrap.silent`.
+/// Reported to the app as `silent`, or `bootstrap.silent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reason {
-	/// It was the name of the resolver itself that could not be resolved.
+	/// The host name of the resolver could not be resolved.
 	pub bootstrap: bool,
 	pub cause: Cause,
 }
@@ -68,7 +68,7 @@ impl fmt::Display for Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
 	pub reason: Reason,
-	/// For the log. It has neither the name nor an address in it.
+	/// For the log. Does not contain names or addresses.
 	pub detail: String,
 }
 

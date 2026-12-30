@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The two queries for the addresses of a name, and what has come back. A transport may be
-//! interrupted at any time: what it has taken in by then counts.
+//! The A and AAAA queries for a name, and their responses. A transport may be interrupted at any
+//! time. Responses received until then are used.
 
 use crate::fault::{Cause, Fault};
 use crate::lookup::Found;
@@ -20,7 +20,7 @@ impl Query {
 		self.answer.is_none()
 	}
 
-	/// Whether `m` answers this query, over a transport that carries answers to other queries too.
+	/// Whether `m` is a response to this query. The transport may carry responses to other queries.
 	pub fn is_answered_by(&self, m: &[u8]) -> bool {
 		m.get(..2) == Some(&self.message[..2]) && message::answers(m, &self.message)
 	}
@@ -32,11 +32,11 @@ impl Query {
 	}
 }
 
-/// IPv6 first, as RFC 6724 has it.
+/// IPv6 first, RFC 6724.
 pub struct Queries(pub [Query; 2]);
 
 impl Queries {
-	/// None if it cannot be a name.
+	/// Returns None if the name is invalid.
 	pub fn new(name: &str) -> Option<Queries> {
 		let query = |kind| Some(Query { message: message::query(random_id(), name, kind)?, answer: None });
 		Some(Queries([query(AAAA)?, query(A)?]))
@@ -54,7 +54,7 @@ impl Queries {
 		self.answers().any(|(_, a)| a.addresses.iter().any(usable))
 	}
 
-	/// `ended` is how the transport did.
+	/// `ended` is the result of the transport.
 	pub fn outcome(&self, ended: Result<(), Fault>) -> Result<Found, Fault> {
 		if self.has_address() {
 			let with = || self.answers().filter(|(_, a)| !a.addresses.is_empty());
@@ -75,15 +75,15 @@ impl Queries {
 	}
 }
 
-/// Resolvers that block a name say that it is at 0.0.0.0, which would be this phone.
+/// Resolvers block names by returning 0.0.0.0, which would be this phone.
 fn usable(ip: &IpAddr) -> bool {
 	!ip.is_unspecified()
 }
 
-/// RFC 5452 9.2: one that nobody can guess.
+/// Must be unpredictable, RFC 5452 9.2.
 fn random_id() -> u16 {
 	let mut id = [0; 2];
-	// SAFETY: it writes the two bytes that it is given
+	// SAFETY: writes to the two bytes of `id`
 	let got = unsafe { libc::getrandom(id.as_mut_ptr().cast(), id.len(), 0) };
 	assert_eq!(got, 2, "getrandom");
 	u16::from_ne_bytes(id)
@@ -93,7 +93,7 @@ fn random_id() -> u16 {
 mod tests {
 	use super::*;
 
-	/// The response to a query with this RCODE and these records.
+	/// A response with this RCODE and these records.
 	fn respond(q: &Query, rcode: u8, records: &[(u16, &[u8])]) -> Vec<u8> {
 		let mut m = q.message.clone();
 		m[2] |= 0x80;
@@ -132,7 +132,7 @@ mod tests {
 		let lost = || Err(Fault::new(Cause::Silent, ""));
 		assert_eq!(outcome([Some((0, six)), Some((0, four))], Ok(())), Ok(vec![a6, a4]));
 		assert_eq!(outcome([Some((0, &[])), Some((0, four))], Ok(())), Ok(vec![a4]));
-		// one is enough, whatever became of the other
+		// one response is sufficient, regardless of the other
 		assert_eq!(outcome([None, Some((0, four))], lost()), Ok(vec![a4]));
 		assert_eq!(outcome([Some((2, &[])), Some((0, four))], Ok(())), Ok(vec![a4]));
 		assert_eq!(outcome([Some((0, &[])), Some((0, &[]))], Ok(())), Err(Cause::NoAddress));
@@ -141,7 +141,7 @@ mod tests {
 		assert_eq!(outcome([Some((3, &[])), None], lost()), Err(Cause::NoName));
 		assert_eq!(outcome([Some((2, &[])), Some((5, &[]))], Ok(())), Err(Cause::Refused));
 		assert_eq!(outcome([Some((0, &[])), Some((5, &[]))], Ok(())), Err(Cause::Refused));
-		// half an answer does not say that there is no address
+		// with one response missing, the name may still have an address
 		assert_eq!(outcome([Some((0, &[])), None], lost()), Err(Cause::Silent));
 		assert_eq!(outcome([None, None], Err(Fault::new(Cause::Unreachable, ""))), Err(Cause::Unreachable));
 	}
