@@ -19,6 +19,7 @@
 #include <sys/uio.h>
 #include "conf.h"
 #include "dns.h"
+#include "expect.h"
 #include "history.h"
 #include "lib/compiler.h"
 #include "lib/container_of.h"
@@ -56,6 +57,7 @@ enum stage {
 	SECOND, /* server: receiving the variable-length header */
 	RESOLVE,
 	CONNECT,
+	READY, /* client: connected before the connection has arrived */
 	RELAY,
 };
 
@@ -77,6 +79,8 @@ struct conn {
 	struct in6_addr addrs[DNS_ADDRS];
 	int naddrs, tried;
 	int err; /* error of the last attempt */
+	bool expected; /* announced, has not arrived yet */
+	struct conn *chain; /* next one in the list */
 };
 
 struct listener {
@@ -90,6 +94,11 @@ static void conn_expired(struct timer *t);
 static void conn_quiet(struct timer *t);
 static void accept_again(struct timer *t);
 
+/* Announced connections by source port. Most ports have the same parity, see
+ * __inet_hash_connect().
+ */
+static struct conn *expected[256];
+
 /* until the client has authenticated */
 static struct timers strangers = { .ms = 10000, .fire = conn_expired };
 /* connection timeout per address, and for the last address */
@@ -97,6 +106,8 @@ static struct timers next_try = { .ms = 2000, .fire = conn_expired };
 static struct timers last_try = { .ms = 30000, .fire = conn_expired };
 /* until a request is sent without payload */
 static struct timers silent = { .ms = 100, .fire = conn_quiet };
+/* until an announced connection arrives after the reply */
+static struct timers unclaimed = { .ms = 10000, .fire = conn_expired };
 /* until accept() is retried after running out of descriptors */
 static struct timers full = { .ms = 1000, .fire = accept_again };
 
@@ -124,8 +135,67 @@ static void flow_free(struct flow *f)
 	free(f->out.p);
 }
 
+static struct conn **expected_list(in_port_t port)
+{
+	return &expected[ntohs(port) / 2 % ARRAY_SIZE(expected)];
+}
+
+static void expected_add(struct conn *c)
+{
+	struct conn **list = expected_list(c->peer.sin6_port);
+
+	c->expected = true;
+	c->chain = *list;
+	*list = c;
+}
+
+static void expected_del(struct conn *c)
+{
+	struct conn **at = expected_list(c->peer.sin6_port);
+
+	while (*at != c)
+		at = &(*at)->chain;
+	*at = c->chain;
+	c->expected = false;
+}
+
+static bool same_addr(const struct sockaddr_in6 *a,
+		      const struct sockaddr_in6 *b)
+{
+	return a->sin6_port == b->sin6_port &&
+	       IN6_ARE_ADDR_EQUAL(&a->sin6_addr, &b->sin6_addr);
+}
+
+static struct conn *expected_find(const struct client *client,
+				  const struct sockaddr_in6 *peer,
+				  const struct sockaddr_in6 *target)
+{
+	struct conn *c;
+
+	for (c = *expected_list(peer->sin6_port); c; c = c->chain)
+		if (c->client == client && same_addr(&c->peer, peer) &&
+		    same_addr(&c->target.addr, target))
+			return c;
+	return NULL;
+}
+
+/* Report to the daemon whether the connection can be accepted. */
+static void expected_reply(const struct conn *c, bool refused)
+{
+	const struct expected e = { .from = c->peer.sin6_addr,
+				    .to = c->target.addr.sin6_addr,
+				    .sport = c->peer.sin6_port,
+				    .dport = c->target.addr.sin6_port,
+				    .port = c->client->port,
+				    .refused = refused };
+
+	expect_reply(&e);
+}
+
 static void conn_free(struct conn *c)
 {
+	if (c->expected)
+		expected_del(c);
 	wait_for(c, NULL);
 	if (c->lookup)
 		dns_cancel(c->lookup);
@@ -191,6 +261,7 @@ static bool conn_wait(struct conn *c)
 		ss = EPOLLIN;
 		break;
 	case RESOLVE:
+	case READY:
 		break;
 	case CONNECT:
 		if (c->server)
@@ -494,15 +565,29 @@ static void conn_settle(struct conn *c, bool ok)
 		conn_reset(c);
 }
 
+/* A client cannot connect to the server. Without a response from the server, an
+ * announced connection is not refused: the app keeps trying, as with any host
+ * that does not respond.
+ */
 static void no_server(struct conn *c, int err)
 {
 	client_log_ratelimited(&c->client->limits->connect, LOG_WARNING,
 			       c->client, "failed to connect to %s: %s",
 			       net_addr_str(&c->client->server), strerror(err));
+	if (c->expected && err != ETIMEDOUT)
+		expected_reply(c, true);
 	conn_reset(c);
 }
 
 static void try_next(struct conn *c);
+
+static void start_relay(struct conn *c)
+{
+	c->stage = RELAY;
+	/* a client waits for data to send together with the header */
+	wait_for(c, c->client ? &silent : NULL);
+	conn_settle(c, flow_flush(&c->open, c->plain.fd) && open_held(c));
+}
 
 static void conn_connected(struct conn *c)
 {
@@ -521,10 +606,14 @@ static void conn_connected(struct conn *c)
 		try_next(c);
 		return;
 	}
-	c->stage = RELAY;
-	/* a client waits for data to send together with the header */
-	wait_for(c, c->client ? &silent : NULL);
-	conn_settle(c, flow_flush(&c->open, c->plain.fd) && open_held(c));
+	if (!c->expected) {
+		start_relay(c);
+		return;
+	}
+	c->stage = READY;
+	wait_for(c, &unclaimed);
+	expected_reply(c, false);
+	conn_settle(c, true);
 }
 
 static bool conn_connect(struct conn *c, const struct sockaddr_in6 *to)
@@ -786,6 +875,7 @@ static void ss_ready(struct watch *w, uint32_t events)
 		conn_connected(c);
 		return;
 	case RESOLVE:
+	case READY:
 	case RELAY:
 	default:
 		break;
@@ -865,42 +955,12 @@ static void server_found(struct waiter *w)
 	if (where_known(c->client))
 		to_server(c);
 	else
-		conn_reset(c);
+		no_server(c, EDESTADDRREQ);
 }
 
-static void conn_accept(struct listener *l, int fd,
-			const struct sockaddr_in6 *peer)
+/* target has been set */
+static void start_client(struct conn *c)
 {
-	struct conn *c = calloc(1, sizeof(*c));
-	socklen_t len = sizeof(c->target.addr);
-
-	if (!c) {
-		close(fd);
-		return;
-	}
-	c->ss = (struct watch){ .fd = -1, .ready = ss_ready };
-	c->plain = (struct watch){ .fd = -1, .ready = plain_ready };
-	c->server = l->server;
-	c->client = l->client;
-	c->peer = *peer;
-	set_socket_options(fd);
-	if (c->server) {
-		c->ss.fd = fd;
-		/* close the oldest unauthenticated connection */
-		if (nstrangers >= STRANGERS_MAX)
-			conn_reset(container_of(strangers.first, struct conn,
-						timer));
-		wait_for(c, &strangers);
-		conn_settle(c, true);
-		return;
-	}
-	c->plain.fd = fd;
-	/* original destination before the redirection */
-	if (getsockname(fd, (void *)&c->target.addr, &len) ||
-	    net_itself(c->client, &c->target.addr)) {
-		conn_reset(c);
-		return;
-	}
 	if (where_known(c->client)) {
 		to_server(c);
 		return;
@@ -912,10 +972,105 @@ static void conn_accept(struct listener *l, int fd,
 	conn_settle(c, true);
 }
 
+static struct conn *conn_new(const struct server *server,
+			     const struct client *client,
+			     const struct sockaddr_in6 *peer)
+{
+	struct conn *c = calloc(1, sizeof(*c));
+
+	if (!c)
+		return NULL;
+	c->ss = (struct watch){ .fd = -1, .ready = ss_ready };
+	c->plain = (struct watch){ .fd = -1, .ready = plain_ready };
+	c->server = server;
+	c->client = client;
+	c->peer = *peer;
+	return c;
+}
+
+void tcp_expect(const struct client *client, const struct expected *e)
+{
+	const struct sockaddr_in6 peer = { .sin6_family = AF_INET6,
+					   .sin6_port = e->sport,
+					   .sin6_addr = e->from };
+	const struct sockaddr_in6 target = { .sin6_family = AF_INET6,
+					     .sin6_port = e->dport,
+					     .sin6_addr = e->to };
+	struct conn *c = expected_find(client, &peer, &target);
+
+	if (c) {
+		/* the SYN was retransmitted */
+		if (c->stage == READY)
+			expected_reply(c, false);
+		return;
+	}
+	c = conn_new(NULL, client, &peer);
+	if (!c)
+		return;
+	c->target.addr = target;
+	expected_add(c);
+	if (!net_itself(client, &target)) {
+		start_client(c);
+		return;
+	}
+	expected_reply(c, true);
+	conn_reset(c);
+}
+
+static void client_accept(const struct client *client, int fd,
+			  const struct sockaddr_in6 *peer)
+{
+	struct sockaddr_in6 target = {};
+	socklen_t len = sizeof(target);
+	struct conn *c;
+
+	/* original destination before the redirection */
+	if (getsockname(fd, (void *)&target, &len)) {
+		close(fd);
+		return;
+	}
+	c = expected_find(client, peer, &target);
+	if (c) {
+		expected_del(c);
+		c->plain.fd = fd;
+		if (c->stage == READY)
+			start_relay(c);
+		return;
+	}
+	c = conn_new(NULL, client, peer);
+	if (!c) {
+		close(fd);
+		return;
+	}
+	c->plain.fd = fd;
+	c->target.addr = target;
+	if (net_itself(client, &target))
+		conn_reset(c);
+	else
+		start_client(c);
+}
+
+static void server_accept(const struct server *server, int fd,
+			  const struct sockaddr_in6 *peer)
+{
+	struct conn *c = conn_new(server, NULL, peer);
+
+	if (!c) {
+		close(fd);
+		return;
+	}
+	c->ss.fd = fd;
+	/* close the oldest unauthenticated connection */
+	if (nstrangers >= STRANGERS_MAX)
+		conn_reset(container_of(strangers.first, struct conn, timer));
+	wait_for(c, &strangers);
+	conn_settle(c, true);
+}
+
 static void accept_ready(struct watch *w, uint32_t events)
 {
 	struct listener *l = container_of(w, struct listener, w);
-	struct sockaddr_in6 peer;
+	struct sockaddr_in6 peer = {};
 	socklen_t len;
 	int fd, i;
 
@@ -925,7 +1080,11 @@ static void accept_ready(struct watch *w, uint32_t events)
 		fd = accept4(w->fd, (void *)&peer, &len,
 			     SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (fd >= 0) {
-			conn_accept(l, fd, &peer);
+			set_socket_options(fd);
+			if (l->server)
+				server_accept(l->server, fd, &peer);
+			else
+				client_accept(l->client, fd, &peer);
 			continue;
 		}
 		if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS ||
@@ -966,6 +1125,7 @@ void tcp_init(void)
 	timers_add(&next_try);
 	timers_add(&last_try);
 	timers_add(&silent);
+	timers_add(&unclaimed);
 	timers_add(&full);
 	timers_add(&salts);
 	history_init();
