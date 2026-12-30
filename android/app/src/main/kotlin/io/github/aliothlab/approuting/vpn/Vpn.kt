@@ -220,10 +220,18 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.setPolicy(plan.policy)) { "policy" }
 		val new = plan.shape(context.packageName to Process.myUid())
 		if (new == shape) return
-		val online = shape?.let { now.value.net } ?: (connectivity.activeNetwork != null)
-		if (shape == null) connectivity.activeNetwork.let { tell(it, connectivity.getLinkProperties(it)) }
-		// The previous interface remains in use until the new one is established.
-		val tun = service.establish(new) ?: return end(Run.REVOKED)
+		if (shape == null) {
+			val active = connectivity.activeNetwork
+			tell(active, connectivity.getLinkProperties(active))
+			now.update { it.copy(net = active != null) }
+		}
+		// The previous interface remains in use until the new one is established. This blocks.
+		val tun = withContext(Dispatchers.IO) { service.establish(new) }
+		if (this.service != service) {
+			tun?.close()
+			return
+		}
+		if (tun == null) return end(Run.REVOKED)
 		check(engine.start(tun.detachFd())) { "interface" }
 		if (shape == null) {
 			connectivity.registerBestMatchingNetworkCallback(NetworkDns.BELOW, network, Handler(Looper.getMainLooper()))
@@ -233,7 +241,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 		shape = new
 		wanted = true
-		now.update { it.copy(run = Run.ON, net = online) }
+		now.update { it.copy(run = Run.ON) }
 	}
 
 	/**
