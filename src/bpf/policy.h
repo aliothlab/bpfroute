@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Conditions are bits of one word: a rule holds when every bit it needs is
- * set, and the first rule that holds decides.
+/* Rule matching. Each condition is one bit. A rule matches when all of its bits
+ * are set, and the first matching rule decides.
  */
 #ifndef BPF_POLICY_H
 #define BPF_POLICY_H
@@ -17,7 +17,7 @@ static __always_inline bool link_local(const struct ip *ip)
 	return bpf_ntohl(ip->a[0]) >> 22 == 0x3fa;
 }
 
-/* loopback, multicast, broadcast, link-local, unspecified or this host's own */
+/* loopback, multicast, broadcast, link-local, unspecified or local address */
 static __always_inline bool addr_is_local(const struct ip *ip)
 {
 	__u32 top;
@@ -36,7 +36,7 @@ static __always_inline bool addr_is_local(const struct ip *ip)
 	return bpf_map_lookup_elem(&local_addrs, ip);
 }
 
-/* the conditions on an address that hold for this one */
+/* matching conditions on the address */
 static __noinline __maybe_unused __u64 addr_bits(const struct ip *ip)
 {
 	struct lpm6 k6 = { 128, { ip->a[0], ip->a[1], ip->a[2], ip->a[3] } };
@@ -74,10 +74,10 @@ static __always_inline bool known_bits(const struct domain_key *key,
 	return true;
 }
 
-/* The conditions on the domains that count for this address to who connects now.
- * A process that has not asked itself may be one of several that a program
- * consists of, so what was answered to any of its own counts, and no other
- * program's. Without a program who is a LAN host.
+/* Matching domain conditions for an address and client. A program may consist
+ * of several processes that resolve names for each other, so if the process has
+ * not resolved the address itself, the records of its program are used. program
+ * is NULL for LAN hosts.
  */
 static __noinline __maybe_unused __u64
 domain_bits(const struct ip *ip, __u64 who, const struct program *program)
@@ -103,7 +103,7 @@ domain_bits(const struct ip *ip, __u64 who, const struct program *program)
 	return known_bits(&key, &bits) ? bits : 0;
 }
 
-/* the conditions on where something goes that hold, but for those on its domains */
+/* matching conditions on the destination, except domains */
 static __always_inline __u64 to_bits(const struct ip *ip, __be16 dport,
 				     __u8 proto)
 {
@@ -123,8 +123,8 @@ static __always_inline __u64 dst_bits(const struct ip *ip, __be16 dport,
 	return to_bits(ip, dport, proto) | domain_bits(ip, who, program);
 }
 
-/* The first rule of route whose conditions all hold. As any function that is not
- * static the verifier looks at it once, and not again for every call.
+/* First matching rule of route. A global function, so that the verifier checks
+ * it only once.
  */
 __weak __noinline __u32 rule_of(__u64 matched)
 {
@@ -149,7 +149,7 @@ static __always_inline __u8 route_of(__u64 matched)
 	return out_of(rule_of(matched));
 }
 
-/* an outbound of type tproxy */
+/* outbound of type tproxy */
 static __always_inline struct outbound *proxy(__u8 out)
 {
 	__u32 i = out;
@@ -161,7 +161,7 @@ static __always_inline struct outbound *proxy(__u8 out)
 	return o && o->port ? o : NULL;
 }
 
-/* What was noted while its outbound was another one means nothing now. */
+/* Entries recorded for a previous outbound in the same slot are invalid. */
 static __always_inline bool flow_valid(__u8 out, __u32 gen)
 {
 	__u32 i = out;
@@ -187,7 +187,7 @@ static __always_inline bool is_proxy(__u32 uid)
 	return bpf_map_lookup_elem(&proxy_uids, &uid);
 }
 
-/* the conditions on a device that came through an inbound that hold */
+/* matching conditions on a device connected through an inbound */
 static __always_inline __u64 device_bits(const struct origin *origin)
 {
 	struct mac mac = {};

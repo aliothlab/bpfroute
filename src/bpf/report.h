@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Tells the monitor, in the words of event.h. */
+/* Events for the monitor, see event.h. */
 #ifndef REPORT_H
 #define REPORT_H
 
@@ -12,7 +12,7 @@
 
 extern __u64 event_woken;
 
-/* Nothing is told while nobody watches. */
+/* No events are generated while no page is open. */
 static __always_inline struct flow_event *event_reserve(__u8 what)
 {
 	struct flow_event *event;
@@ -29,11 +29,9 @@ static __always_inline struct flow_event *event_reserve(__u8 what)
 	return event;
 }
 
-/*
- * The monitor comes for these on its own clock; a wakeup per connection costs
- * more than everything else done for that connection. It is called early when
- * a quarter of the ring is waiting, and then once in SEEN_WAKE_NS, not once
- * per event.
+/* The monitor polls the ring buffer, since a wakeup for each connection would
+ * cost more than all other processing. It is only woken early when a quarter of
+ * the buffer is used, at most once every EVENT_WAKE_NS.
  */
 static __always_inline void event_submit(struct flow_event *event)
 {

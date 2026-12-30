@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* answers-check: which addresses are worth a record, and what the monitor hears
- * of an answer.
+/* answers-check: which addresses are recorded, and what is reported to the
+ * monitor.
  */
 #include "../../src/answers.c"
 #include "../../src/conf.h"
@@ -57,7 +57,8 @@ static void test_worth(void)
 	}
 }
 
-/* what the monitor hears of n addresses that begin with the one at from */
+/* the note sent to the monitor for n consecutive addresses starting with from
+ */
 static struct dns_note note_told(int n, int from)
 {
 	struct answer a = { .n = n, .name = "www.example.com" };
@@ -74,7 +75,7 @@ static struct dns_note note_told(int n, int from)
 		abort();
 	notes_fd = fds[1];
 	tell_monitor(&client, &query, &a);
-	check("the monitor is told",
+	check("the monitor is notified",
 	      read(fds[0], &note, sizeof(note)) == sizeof(note));
 	close(fds[0]);
 	close(fds[1]);
@@ -93,11 +94,11 @@ static void test_turned_round(void)
 	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
 		n = sizes[i];
 		first = note_told(n, 0);
-		check("as many addresses as there are, up to six",
+		check("all addresses, at most six",
 		      first.nips == (n < DNS_NOTE_IPS ? n : DNS_NOTE_IPS));
 		for (from = 1; from < n; from++) {
 			note = note_told(n, from);
-			check("turned round, the monitor hears of the same",
+			check("reordered: the monitor gets the same addresses",
 			      !memcmp(&note, &first, sizeof(note)));
 		}
 	}
@@ -117,8 +118,8 @@ int main(void)
 	bool ok = true;
 
 	test_worth();
-	ok &= report("[DNS-30] which addresses are worth an outbound");
+	ok &= report("[DNS-30] addresses that are recorded with an outbound");
 	test_turned_round();
-	ok &= report("[MON-14] what the monitor hears of an answer");
+	ok &= report("[MON-14] responses reported to the monitor");
 	return !ok;
 }

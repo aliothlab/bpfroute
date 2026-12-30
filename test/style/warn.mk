@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Prints the warnings that the kernel in $(KERNEL) is built with by $(CC), those of
-# W=1 and W=2 included, and those that its tools/scripts/Makefile.include has.
+# Print the warning flags of the kernel in $(KERNEL) for $(CC), including W=1, W=2
+# and those of tools/scripts/Makefile.include.
 KBUILD_CFLAGS :=
 KBUILD_CPPFLAGS :=
 srctree := $(KERNEL)
 export KBUILD_EXTRA_WARN := 12
-# 2048 is for a stack of 16 KiB; tools/ has no limit for programs
+# the limit of 2048 is for kernel stacks, tools/ has none
 CONFIG_FRAME_WARN := 65536
 ifneq ($(findstring clang,$(CC)),)
 CONFIG_CC_IS_CLANG := y
@@ -19,7 +19,7 @@ endif
 include $(srctree)/scripts/Kbuild.include
 include $(srctree)/scripts/Makefile.compiler
 include $(srctree)/scripts/Makefile.warn
-# not in the package linux-headers
+# tools/scripts/Makefile.include is not part of linux-headers
 TOOLS := -Wbad-function-cast -Wdeclaration-after-statement -Wformat-security \
 	 -Wformat-y2k -Winit-self -Wmissing-declarations -Wmissing-prototypes \
 	 -Wnested-externs -Wold-style-definition -Wpacked -Wredundant-decls \

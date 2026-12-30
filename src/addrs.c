@@ -73,7 +73,7 @@ bool addrs_note(struct nlmsghdr *h, struct ip *ip)
 	struct rtattr *a;
 
 	*ip = (struct ip){};
-	/* not this host's as long as another one may have it */
+	/* another host may be using it */
 	if ((m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
 	    IFA_F_TENTATIVE)
 		return false;

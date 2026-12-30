@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What this program keeps in the kernel: loading it, exchanging it for that of
- * another configuration under running traffic, and taking it away.
+/* Loading the programs, replacing those of the previous configuration while
+ * traffic continues, and removing them.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "load: " __VA_ARGS__
@@ -47,7 +47,7 @@
 static struct outbound outs[OUT_MAX];
 static struct state state;
 
-/* Pinned maps of another version of this program start empty. */
+/* Discard pinned maps with a different ABI number. */
 static void drop_stale_pins(void)
 {
 	if (state_holds(&state))
@@ -58,9 +58,9 @@ static void drop_stale_pins(void)
 			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
 }
 
-/* What belongs to this configuration alone takes the place of what belonged
- * to the one before in one step: whoever opens it finds all of the one or all
- * of the other. The programs that are still attached keep theirs.
+/* Replace the maps of the previous configuration atomically: anyone who opens
+ * the directory sees either all of the old or all of the new ones. The programs
+ * that are still attached keep using theirs.
  */
 static void exchange_maps(void)
 {
@@ -104,8 +104,9 @@ static bool same_routing(const struct routing *a, const struct routing *b)
 	       a->table == b->table;
 }
 
-/* The rule that the attached programs need goes when they are gone. If the
- * run before got no further than this, they are of the run before that.
+/* The policy routing rule of the attached programs is removed after they are
+ * detached. If the previous start did not get this far, they belong to the
+ * start before.
  */
 static void note_routing(void)
 {
@@ -124,7 +125,7 @@ static void note_routing(void)
 	state.now = now;
 }
 
-/* the same for those of the outbounds */
+/* the same for the outbounds with an interface */
 static void note_exits(void)
 {
 	struct exit_routing was[OUT_MAX];
@@ -167,8 +168,8 @@ static void write_accept_local(char value)
 		close(fd);
 }
 
-/* 1 on lo lets the proxies' answers in: they come from lo with the addresses
- * of this host's own interfaces as their source.
+/* Set accept_local on lo, because the replies of a proxy arrive there with a
+ * local source address.
  */
 static __u8 accept_local(void)
 {
@@ -185,8 +186,8 @@ static __u8 accept_local(void)
 	return value == '1' ? LOCAL_WAS_ON : LOCAL_WAS_OFF;
 }
 
-/* Nothing is attached yet: until everything is, or for as long as that fails,
- * one small program keeps this host from starting connections.
+/* Until all programs are attached, or if that fails, a small program prevents
+ * this host from initiating connections.
  */
 static void block_host(void)
 {
@@ -204,9 +205,8 @@ static void block_host(void)
 	not_ready_bpf__destroy(not_ready);
 }
 
-/* What a run before left goes on from here. What was noted and has served its
- * time goes at once: if this configuration turns out to be bad, no daemon stays
- * to see to it.
+/* Take over the state of the previous run. Expired entries are deleted now,
+ * because the daemon may exit if the configuration is invalid.
  */
 void prog_recover(void)
 {
@@ -294,7 +294,7 @@ static void fill_outbounds(struct config *cfg)
 	}
 }
 
-/* What the next start goes by. */
+/* Save the state for the next start. */
 static void note_state(const char *config, __u16 relay_port)
 {
 	if (conf->mark_tproxy)
@@ -361,11 +361,10 @@ void prog_attach_all(void)
 	if (cgroup < 0 || ns < 0)
 		die(CGROUP ": %s", strerror(errno));
 	net_addrs();
-	/* unit() has to be known when a socket gets its identity. From
-	 * sock_create on every new one does, so what is found next is all that
-	 * is older. The other programs need that, and the proxies' sockets;
-	 * once more afterwards for what was bound, and what was being made,
-	 * meanwhile
+	/* The cgroups have to be known before sockets are identified. New
+	 * sockets are identified once sock_create is attached, so the iterators
+	 * find the remaining ones. They run again after all programs are
+	 * attached, for sockets that were created or bound in the meantime.
 	 */
 	if (conf->nunits)
 		units_find(cgroup);
@@ -407,7 +406,7 @@ void prog_unload(void)
 	char path[300];
 	unsigned int i, n = 0;
 
-	/* while the programs still hold back what has no other way */
+	/* while the programs still block traffic without a route */
 	exits_remove();
 	while (dir && (e = readdir(dir))) {
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);

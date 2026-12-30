@@ -8,7 +8,7 @@
 
 #define SPACE " \t\r\n"
 
-/* A line whose address is none, as one with an interface, does not count. */
+/* Lines without a valid address, such as those with a scope ID, are ignored. */
 static bool line_has(char *line, const char *name, struct ip *ip)
 {
 	char *word, *rest;

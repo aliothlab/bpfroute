@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What is noted of sockets that the programs do not see being made: see
- * sockets.h.
- */
+/* Iterators over existing sockets, see sockets.h. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
@@ -33,7 +31,7 @@ static bool run_iter(struct bpf_link *iter)
 	return true;
 }
 
-/* Once. map: whose sockets it goes through, if it does not go through all. */
+/* Run an iterator over all sockets, or over those in map. */
 static bool run_once(struct bpf_program *prog, struct bpf_map *map)
 {
 	LIBBPF_OPTS(bpf_iter_attach_opts, opts);
@@ -67,7 +65,7 @@ static void on_wakeups(struct watch *w, uint32_t events)
 	(void)w;
 	(void)events;
 	ring_buffer__consume(wakeups);
-	/* after the ring is empty: see wake() */
+	/* after the ring buffer has been drained, see wake() */
 	wanted = __atomic_exchange_n(&skel->bss->wanted, 0, __ATOMIC_SEQ_CST);
 	if (wanted & WAKE_BIND)
 		run_iter(udp_iter);

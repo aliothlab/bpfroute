@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What stands on the wire, SIP022. Nothing here touches a socket. */
+/* Encoding and decoding of the protocol, SIP022. Does no I/O. */
 #ifndef PROTO_H
 #define PROTO_H
 
@@ -18,92 +18,98 @@
 #define PAD_MAX 900
 #define TS_MAX 30
 
-/* salt, and the header whose length is known */
+/* salt and fixed-length header */
 #define REQUEST_FIXED (1 + 8 + 2)
 #define REQUEST_FIRST (SALT + REQUEST_FIXED + TAG)
 #define RESPONSE_FIXED (1 + 8 + SALT + 2)
 #define RESPONSE_FIRST (SALT + RESPONSE_FIXED + TAG)
-/* a request without its payload */
+/* request without payload */
 #define REQUEST_MAX (REQUEST_FIRST + ADDR_MAX + 2 + PAD_MAX + TAG)
 
-/* the most that stands before and behind the payload of a packet */
+/* maximum overhead before and after the payload of a packet */
 #define PACKET_HEAD_MAX (BLOCK + 1 + 8 + 8 + 2 + PAD_MAX + ADDR_MAX)
 
-/* IPv4 is kept as ::ffff:0:0/96. The port is in addr even if there is a name.
+/* IPv4 addresses are mapped to ::ffff:0:0/96. The port is in addr even if name
+ * is used.
  */
 struct target {
-	char name[NAME_MAX_LEN + 1]; /* empty: there is only the address */
+	char name[NAME_MAX_LEN + 1]; /* empty if the target is an address */
 	struct sockaddr_in6 addr;
 };
 
 struct request {
 	struct aead aead;
 	uint8_t salt[SALT];
-	size_t rest; /* length of what comes next, without its tag */
+	size_t rest; /* length of the next part, without its tag */
 };
 
 struct packet {
-	uint8_t head[BLOCK]; /* session and packet */
+	uint8_t head[BLOCK]; /* session ID and packet ID */
 	uint64_t session, id;
-	uint64_t client; /* in an answer: whose it is */
+	uint64_t client; /* client session ID in a response */
 	struct target target;
 	uint8_t *payload;
 	size_t len;
 };
 
-/* How long to know a salt. Two seconds more than it can be in time: that is
- * counted in whole ones, and a clock set back by less than one goes unnoticed.
+/* Time to remember a salt. Two seconds longer than a timestamp is valid,
+ * because timestamps are in whole seconds and the clock may be set back by less
+ * than one second without being noticed.
  */
 #define REMEMBER_MS ((2 * TS_MAX + 2) * 1000)
 
-/* record: a file that outlives a server and is not of another one, or -1 */
+/* record: file with the latest timestamp, which survives restarts, or -1 */
 void fresh_init(int record);
 
-/* Whether it can be asked for: without a dot at its end. */
+/* Whether this is a valid domain name, without trailing dot. */
 bool name_good(const char *s);
 
 size_t addr_put(uint8_t *p, const struct target *t);
-/* How long the address is; 0 if it is none. */
+/* Parse an address. Returns its length, or 0 if it is invalid. */
 size_t addr_get(const uint8_t *p, size_t n, struct target *t);
 
-/* p holds REQUEST_FIRST bytes. */
+/* p must contain REQUEST_FIRST bytes. */
 struct refusal request_first(const struct key *key, uint8_t *p,
 			     struct request *r);
-/* p holds r->rest bytes and their tag. */
+/* p must contain r->rest bytes and a tag. */
 struct refusal request_second(struct request *r, uint8_t *p, struct target *t,
 			      uint8_t **payload, size_t *len);
-/* The payload is copied; it has to be at most REQUEST_PAYLOAD_MAX. out begins with
- * the salt then. Returns the length, 0 if there is no memory.
+/* Create a request. The payload is copied and must not exceed
+ * REQUEST_PAYLOAD_MAX. The salt is stored at the start of out. Returns the
+ * length, or 0 if out of memory.
  */
 #define REQUEST_PAYLOAD_MAX (CHUNK_MAX - ADDR_MAX - 2 - PAD_MAX)
 size_t request_make(const struct key *key, struct aead *a,
 		    const struct target *t, struct iovec payload, uint8_t *out);
 
-/* p holds RESPONSE_FIRST bytes. */
+/* p must contain RESPONSE_FIRST bytes. */
 struct refusal response_first(const struct key *key,
 			      const uint8_t request[SALT], struct aead *a,
 			      uint8_t *p, size_t *next);
-/* The header for a chunk of len bytes, RESPONSE_FIRST bytes long. */
+/* Create the header for a first chunk of len bytes. Writes RESPONSE_FIRST
+ * bytes.
+ */
 bool response_make(const struct key *key, const uint8_t request[SALT],
 		   struct aead *a, size_t len, uint8_t *out);
 
-/* A packet is opened in three steps, so that a session that is known already
- * does not need new keys: head, then the body with an aead, then its fields.
+/* A packet is decrypted in three steps, so that known sessions can reuse their
+ * keys: the separate header, the body, and the fields of the body.
  */
 struct refusal packet_head(const struct key *key, const uint8_t *p, size_t n,
 			   struct packet *k);
 struct refusal packet_body(struct aead *a, bool answer, uint8_t *p, size_t n,
 			   struct packet *k);
-/* Writes what stands before the payload of k, which has PACKET_HEAD_MAX bytes of
- * room before it and TAG behind, and encrypts. All of k but its head is given.
+/* Write the headers before the payload of k and encrypt the packet. The payload
+ * needs PACKET_HEAD_MAX bytes of space before it and TAG bytes after it. All
+ * fields of k except head must be set.
  */
 struct iovec packet_make(const struct key *key, struct aead *a, bool answer,
 			 const struct packet *k);
 
-/* Which packets of a session have been there, RFC 6479. */
+/* Sliding window for packet IDs, RFC 6479. */
 #define WINDOW 2048
 struct window {
-	uint64_t next; /* one more than the highest */
+	uint64_t next; /* highest packet ID plus one */
 	uint64_t seen[WINDOW / 64 + 1];
 };
 

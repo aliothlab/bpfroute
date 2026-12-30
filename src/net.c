@@ -31,7 +31,7 @@
 
 #define MAX_IFACES 256
 
-/* A line about an interface, like netdev_info() in the kernel. */
+/* Log a message about an interface, like netdev_info() in the kernel. */
 #define iface_log(level, name, ...) \
 	log_object(level, pr_fmt(""), name, __VA_ARGS__)
 
@@ -51,7 +51,7 @@ struct iface {
 	struct dev_addrs addrs;
 };
 
-/* what has been said about an interface that is not in use */
+/* warnings already logged about an interface that is not used */
 struct told {
 	__u32 index;
 	unsigned int what;
@@ -74,8 +74,8 @@ static struct iface *find_iface(__u32 index)
 	return NULL;
 }
 
-/* Whether this is the first time to say so since the interface appeared, or
- * since it was last in use.
+/* Whether this has not been logged since the interface appeared or was last
+ * used.
  */
 static bool warn_once(__u32 index, unsigned int what)
 {
@@ -120,8 +120,8 @@ static void leave_lan(__u32 index)
 	drop_lan_links(index);
 }
 
-/* Without its entries an interface carries nothing that needs the programs on
- * it, whether they are still attached or not.
+/* Remove the map entries of an interface. The programs then ignore its packets,
+ * even if they are still attached.
  */
 static void forget_iface(struct iface *ifc)
 {
@@ -138,7 +138,7 @@ static void drop_iface(struct iface *ifc)
 	forget_iface(ifc);
 }
 
-/* The name that a message about a link has, or NULL. */
+/* Interface name in a link message, or NULL. */
 static const char *link_name(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);
@@ -158,8 +158,8 @@ static void remove_iface(struct iface *ifc)
 	drop_iface(ifc);
 }
 
-/* Its links go even if it was not in use: what is there is of another one that had
- * the number.
+/* Remove the links even if the interface was not used, as they belong to a
+ * previous one with the same index.
  */
 static void on_link_gone(const struct ifinfomsg *m, struct iface *ifc)
 {
@@ -170,7 +170,7 @@ static void on_link_gone(const struct ifinfomsg *m, struct iface *ifc)
 	clear_warned(m->ifi_index);
 }
 
-/* Whether the programs know packets as this interface has them. */
+/* Whether the programs support the packet format of the interface. */
 static bool usable(const struct ifinfomsg *m, const char *name, __u32 how)
 {
 	if (how != UPLINK_ETHER && conf_in_lan(conf, name) &&
@@ -214,7 +214,7 @@ static bool attach_iface(struct iface *ifc, __u32 how)
 	       map_set(skel->maps.uplinks, &ifc->index, &how);
 }
 
-/* An interface that is new, or has another name now. */
+/* Handle a new or renamed interface. */
 static void use_iface(struct iface *ifc, const struct ifinfomsg *m,
 		      const char *name)
 {
@@ -263,8 +263,8 @@ static void on_link(struct nlmsghdr *h)
 			remove_iface(ifc);
 		return;
 	}
-	/* It stays as it is until it is changed below: without its entries the
-	 * packets of a LAN host would pass undecided.
+	/* Keep the entries until they are updated below, otherwise packets of
+	 * LAN hosts would pass unchecked.
 	 */
 	if (ifc) {
 		ifc->seen = true;
@@ -303,7 +303,7 @@ static void on_addr_gone(struct iface *ifc)
 		map_publish(skel->maps.dev_addrs, &ifc->index, &ifc->addrs);
 }
 
-/* Which of the addresses of an interface it is, NULL for one of 169.254.0.0/16. */
+/* The field for an address, NULL for 169.254.0.0/16. */
 static struct ip *kind_of(struct dev_addrs *addrs, const struct ip *ip)
 {
 	if (!is_v4(ip))
@@ -396,7 +396,7 @@ void net_links(void)
 	nl_dump(RTM_GETLINK, on_netlink);
 	links = if_nameindex();
 	if (!links)
-		return; /* nothing depends on what is said here */
+		return; /* not needed */
 	for (i = 0; i < conf->nlans; i++)
 		await_link(links, conf->lans[i]);
 	for (i = 0; i < OUT_MAX; i++)

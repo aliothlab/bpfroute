@@ -1,4 +1,4 @@
-"""unit(): a process by the systemd unit it is in."""
+"""unit(): match processes by systemd unit."""
 from lib import *
 
 
@@ -32,7 +32,7 @@ else:
 
 
 def tests_unit():
-    section("19  unit(): a systemd unit, by the name of its cgroup")
+    section("19  unit(): matching a systemd unit by the name of its cgroup")
     case("UNIT-01")
     probe = f"{RUN}/unit-probe.py"
     open(probe, "w").write(PROBE)
@@ -48,29 +48,29 @@ def tests_unit():
              "\tunit(probe.slice) && dport(443) -> proton\n")
     kept = reconfigured(lambda t: t.replace("\tproc(probe-proc)", rules + "\tproc(probe-proc)"))
     got = sh("bpftool prog show name cgroup_mkdir; ls /run/bpfroute/bpf/links")
-    check("the program is told of new cgroups", "cgroup_mkdir" in got and "cgroup_rmdir" in got, got)
+    check("the program for new cgroups is attached", "cgroup_mkdir" in got and "cgroup_rmdir" in got, got)
     got = cgroups_known()
-    check("the two units that were running are known",
+    check("the two running units are known",
           got == ["/sys/fs/cgroup/system.slice/probe-early.service", "/sys/fs/cgroup/system.slice/probe-socket.service"], got)
 
     open(f"{RUN}/go1", "w").close()
     got = awaited(f"{RUN}/out1")
-    check("a unit that ran before the program was loaded -> hk", via(got, "hk", FOREIGN[4], 80), got)
+    check("a unit started before the program was loaded -> hk", via(got, "hk", FOREIGN[4], 80), got)
     for v in (4, 6):
         got = started(f"{run} --wait --pipe --unit=probe-unit {here} {FOREIGN[v]} 80")
-        check(f"a unit started now, tcp {FOREIGN[v]}:80 -> hk", via(got, "hk", FOREIGN[v], 80), got)
+        check(f"a new unit, tcp {FOREIGN[v]}:80 -> hk", via(got, "hk", FOREIGN[v], 80), got)
     got = [started(f"{run} --wait --pipe --unit=probe-unit {here} {FOREIGN[4]} 80") for _ in range(10)]
-    check("started ten times more, its first connection each time -> hk",
+    check("restarted ten times, first connection of each -> hk",
           all(via(g, "hk", FOREIGN[4], 80) for g in got), got)
     got = started(f"{run} --wait --pipe --unit=probe-unit sh -c 'sh -c \"{here} {FOREIGN[4]} 80\"'")
-    check("a process started by a process of the unit -> hk", via(got, "hk", FOREIGN[4], 80), got)
+    check("a child process of the unit -> hk", via(got, "hk", FOREIGN[4], 80), got)
     case("UNIT-02")
     got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80)
-    check("a process of no such unit -> main", via(got, "main", FOREIGN[4], 80), got)
+    check("a process outside the unit -> main", via(got, "main", FOREIGN[4], 80), got)
     got = started(f"{run} --wait --pipe --unit=probe-other {here} {FOREIGN[4]} 80")
     check("another unit -> main", via(got, "main", FOREIGN[4], 80), got)
     got = started(f"{run} --wait --pipe --unit=probe-unit -p NetworkNamespacePath=/run/netns/c1 {here} {FOREIGN[4]} 80")
-    check("a unit of that name in a container's network namespace is the container -> main",
+    check("a unit of that name in the network namespace of a container: treated as the container -> main",
           via(got, "main", FOREIGN[4], 80), got)
 
     case("UNIT-03")
@@ -87,10 +87,10 @@ def tests_unit():
     got = sh(f"cp {probe} /tmp/unit-probe.py; chmod 644 /tmp/unit-probe.py;"
              f" systemd-run --quiet --collect --user --machine=b@.host --wait --pipe --unit=probe-unit"
              f" python3 /tmp/unit-probe.py tcp {FOREIGN[4]} 80 2>&1")
-    check("a unit of that name in a user's session -> hk", via(got, "hk", FOREIGN[4], 80), got)
+    check("a unit of that name in a user session -> hk", via(got, "hk", FOREIGN[4], 80), got)
     got = sh(f"runuser -u b -- env XDG_RUNTIME_DIR=/run/user/$(id -u b) systemd-run --user --scope --quiet --collect"
              f" --slice=probe.slice python3 /tmp/unit-probe.py tcp {FOREIGN[4]} 443 2>&1")
-    check("a scope in a slice of that name in a user's session -> proton", via(got, "proton", FOREIGN[4], 443), got)
+    check("a scope in a slice of that name in a user session -> proton", via(got, "proton", FOREIGN[4], 443), got)
     sh("loginctl disable-linger b; systemctl stop user@$(id -u b)")
 
     case("UNIT-05")
@@ -102,10 +102,10 @@ def tests_unit():
         return tcp(*args)
 
     got = at(HOST_DEFAULT, moved, FOREIGN[4], 80)
-    check("a cgroup of that name made by hand -> hk", via(got, "hk", FOREIGN[4], 80), got)
+    check("a cgroup of that name created manually -> hk", via(got, "hk", FOREIGN[4], 80), got)
     check("it is known", hand in cgroups_known(), cgroups_known())
     os.rmdir(hand); os.rmdir(os.path.dirname(hand))
-    check("and forgotten when it is removed", hand not in cgroups_known(), cgroups_known())
+    check("and removed from the map with the cgroup", hand not in cgroups_known(), cgroups_known())
 
     case("UNIT-06")
     open(f"{RUN}/go2", "w").close()
@@ -117,14 +117,14 @@ def tests_unit():
     check("the same socket, another destination, after the rule was changed to proton -> proton",
           via(got, "proton", FOREIGN[4], 443), got)
     got = cgroups_known()
-    check("the slices are still there, and known",
+    check("the slices still exist and are known",
           got == ["/sys/fs/cgroup/probe.slice", "/sys/fs/cgroup/probe.slice/probe-inner.slice"], got)
     sh("systemctl stop probe.slice")
-    check("no cgroup is remembered once the units are gone", cgroups_known() == [], cgroups_known())
+    check("no entries left after the units are removed", cgroups_known() == [], cgroups_known())
 
     case("UNIT-07")
     reconfigured(kept)
     got = sh("bpftool prog show name cgroup_mkdir; ls /run/bpfroute/bpf/links")
-    check("without unit() the program is not told of cgroups", "cgroup_mkdir" not in got, got)
+    check("without unit(): the program for new cgroups is not attached", "cgroup_mkdir" not in got, got)
     got = started(f"{run} --wait --pipe --unit=probe-unit {here} {FOREIGN[4]} 80")
     check("without the rule: the unit -> main", via(got, "main", FOREIGN[4], 80), got)

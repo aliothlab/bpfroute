@@ -97,7 +97,7 @@ size_t relay_receive(int fd, struct asker *asker, __u8 *msg, size_t size)
 	return asked_by(&key, &asker->query) ? n : 0;
 }
 
-/* the connection's two ends and what its first packet began with */
+/* addresses and initial sequence number of a connection */
 bool relay_accepted(int fd, struct asker *asker)
 {
 	struct sockaddr_in6 *peer = &asker->client, local;
@@ -137,7 +137,7 @@ void relay_answer(int fd, const struct asker *asker, __u8 *msg, size_t n)
 	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
 	struct in6_pktinfo info = { .ipi6_addr = local->sin6_addr };
 
-	/* the same address may be on every link */
+	/* link-local addresses are only unique per link */
 	if (IN6_IS_ADDR_LINKLOCAL(&info.ipi6_addr))
 		info.ipi6_ifindex = local->sin6_scope_id;
 	cm->cmsg_level = IPPROTO_IPV6;

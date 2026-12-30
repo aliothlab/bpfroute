@@ -153,7 +153,7 @@ static void attach_uplink(struct iface *i, __u32 how)
 	timer_set(&retries, &again);
 }
 
-/* The name that a message about a link has, or NULL. */
+/* Interface name in a link message, or NULL. */
 static const char *link_name(struct nlmsghdr *h)
 {
 	struct ifinfomsg *m = NLMSG_DATA(h);

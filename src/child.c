@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The processes that the daemon starts, see child.h. */
+/* Child processes, see child.h. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>

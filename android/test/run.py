@@ -2533,7 +2533,7 @@ def locked():
     ok("G6", "what is direct has gone on", stays.alive() and not pids("unlocked"))
     os.chmod(APP_KEY, 0o644)
     r = bpfroute("check")
-    ok("G6", "a key that others can read is refused", r[0] and "others can read" in r[1], r)
+    ok("G6", "a key that others can read is refused", r[0] and "readable or writable by others" in r[1], r)
     os.unlink(APP_KEY)
     r = bpfroute("reload")
     ok("G6", "a key that the app has lost is missing", wait_for("missing", lambda: (state()["run"], state()["key"]) == ("on", "missing"), 15) and wait_for("held", lambda: app(PROXIED, tcp, WEB[4], 443, 5, 2) == "error ECONNREFUSED", 5), (r, state()))

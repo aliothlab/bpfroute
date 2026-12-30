@@ -1,14 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Queries over TCP: see worker.c. */
+/* DNS queries over TCP, see worker.c. */
 #ifndef WORKER_H
 #define WORKER_H
 
 #include "relay.h"
 
-/* what a child gives back before it reads anything */
+/* release() drops the resources of the parent in the child processes */
 void workers_init(void (*release)(void));
-/* Serves this connection in a child of its own. The descriptor is the caller's
- * still.
+/* Serve a connection in a child process. The caller still owns the descriptor.
  */
 void worker_start(int client, const struct asker *asker);
 

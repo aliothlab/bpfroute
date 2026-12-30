@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""clangd.py: opens every source file in clangd, as an editor does, and fails if
-it has anything to say of one.
+"""clangd.py: open every source file in clangd and fail on any diagnostic.
 
-clangd --check is no replacement: it leaves out what is only a warning. The
-commands come from compile_commands.json, which make writes.
+Unlike an editor session, clangd --check omits warnings, so this speaks the
+Language Server Protocol. The compile commands come from compile_commands.json,
+see the Makefile.
 """
 import concurrent.futures, json, os, pathlib, subprocess, sys
 
@@ -12,7 +12,8 @@ LEVELS = {1: "error", 2: "warning", 3: "note", 4: "hint"}
 
 
 class Server:
-    """The Language Server Protocol over the standard input and output of clangd."""
+    """Language Server Protocol client on the standard input and output of
+    clangd."""
 
     def __init__(self):
         self.process = subprocess.Popen(["clangd", "--log=error", "--background-index=false", "-j=1"], cwd=root,
@@ -34,7 +35,7 @@ class Server:
             if name.lower() == b"content-length":
                 size = int(value)
         if size is None:
-            sys.exit("clangd ended")
+            sys.exit("clangd exited")
         return json.loads(self.process.stdout.read(size))
 
     def diagnostics(self, path):

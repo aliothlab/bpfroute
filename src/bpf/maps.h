@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the programs share. Every file that is linked into the object defines
- * the maps; the linker keeps one of each and refuses two that differ.
+/* Maps shared by the programs. Each object file defines all of them; the linker
+ * merges the definitions and rejects mismatches.
  *
- * What is pinned by name is shared with the programs of the configuration
- * before, which go on running until each is exchanged: what stands in it means
- * the same to both. Everything else belongs to one configuration.
+ * Maps pinned by name are also used by the programs of the previous
+ * configuration, which keep running until they are replaced. Their contents
+ * must have the same meaning for both. All other maps belong to one
+ * configuration.
  */
 #ifndef BPF_MAPS_H
 #define BPF_MAPS_H
@@ -30,7 +31,7 @@ struct {
 	__type(value, struct sock_info);
 } sock_info __weak SEC(".maps");
 
-/* the number of the last query over UDP, see struct dns_query_key */
+/* number of the last UDP query, see struct dns_query_key */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -57,10 +58,10 @@ struct {
 	__type(value, struct flow);
 } lan_flows __weak SEC(".maps");
 
-/* What was answered to whom. The daemon alone writes these, and it decides what
- * makes room when they are full, so that nobody pushes out what others rely on.
- * The records are what it works the domains out from: they stay when the
- * configuration changes, and the programs do not read them.
+/* Resolved addresses, written only by the daemon. It also chooses the entries
+ * to evict, so that one client cannot displace the records of others. domains
+ * is derived from records, which are kept when the configuration changes and
+ * are not read by the programs.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -79,7 +80,7 @@ struct {
 	__type(value, PUBLISHED(struct record));
 } records __weak SEC(".maps");
 
-/* the names and the programs in the records, by string_key() */
+/* names and programs of the records, keyed by string_key() */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -89,7 +90,7 @@ struct {
 	__type(value, struct string_part);
 } strings __weak SEC(".maps");
 
-/* the numbers of the programs in the records */
+/* numbers of the programs in the records */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -99,7 +100,7 @@ struct {
 	__type(value, __u64);
 } programs __weak SEC(".maps");
 
-/* where the next daemon goes on numbering */
+/* next number to assign, for the next daemon */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -116,9 +117,7 @@ struct {
 	__type(value, struct dns_query_src);
 } dns_query_src __weak SEC(".maps");
 
-/* Counted up by `bpfroute flush`. What was recorded or kept at another count is
- * from before.
- */
+/* Incremented by `bpfroute flush`. Entries with a different value are stale. */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -127,7 +126,7 @@ struct {
 	__type(value, __u32);
 } flushes __weak SEC(".maps");
 
-/* the daemon's own counters, which it maps into its memory */
+/* counters of the daemon, mapped into its memory */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(map_flags, BPF_F_MMAPABLE);
@@ -168,8 +167,8 @@ struct {
 	__type(value, struct verdict);
 } frag_verdicts __weak SEC(".maps");
 
-/* a LAN host's hijacked query as it looks after the redirection: where its
- * answers must seem to come from
+/* For a hijacked query of a LAN host, keyed by the redirected addresses: the
+ * original destination, used as the source of the response.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -212,7 +211,7 @@ struct {
 	__type(value, __u64);
 } by_unit __weak SEC(".maps");
 
-/* every cgroup with a unit that unit() names on its path */
+/* cgroups inside a unit named by unit() */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -237,7 +236,7 @@ struct {
 	__type(value, __u64);
 } by_mac __weak SEC(".maps");
 
-/* every inbound, with conditions or without */
+/* all inbounds, including those without conditions */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -277,7 +276,7 @@ struct {
 	__type(value, struct outbound);
 } outbounds __weak SEC(".maps");
 
-/* the interfaces that outbounds leave by, by their places; none if none does */
+/* interfaces of the outbounds, by index */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -285,7 +284,7 @@ struct {
 	__type(value, PUBLISHED(struct exit));
 } exits __weak SEC(".maps");
 
-/* the outbound that a mark stands for */
+/* outbound of each mark */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -294,7 +293,7 @@ struct {
 	__type(value, __u8);
 } exit_marks __weak SEC(".maps");
 
-/* the first outbound that leaves by an interface */
+/* first outbound that uses an interface */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -303,8 +302,8 @@ struct {
 	__type(value, __u8);
 } exit_links __weak SEC(".maps");
 
-/* the outbound that leaves by the interface with an address, if no other
- * interface of one has it as well
+/* Outbound whose interface has an address, unless another outbound's interface
+ * has the same address.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -322,7 +321,7 @@ struct {
 	__type(value, __u8);
 } proxy_ports __weak SEC(".maps");
 
-/* what the inbounds listen on */
+/* ports of the inbounds */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
@@ -339,9 +338,9 @@ struct {
 	__type(value, __u8);
 } local_addrs __weak SEC(".maps");
 
-/* The address of this host a LAN host sent a datagram to. The kernel answers a
- * TCP connection from there by itself; for a datagram it takes the address of
- * the interface the answer leaves by, unless the sender names one.
+/* Local address that a LAN host sent a datagram to. The kernel would otherwise
+ * reply from the address of the outgoing interface, unless the program
+ * specifies one. TCP does not need this.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -368,7 +367,7 @@ struct {
 	__type(value, PUBLISHED(struct dev_addrs));
 } dev_addrs __weak SEC(".maps");
 
-/* the class of every /24 of a /16; lpm4_top says which page a /16 has */
+/* class of each /24 within a /16; lpm4_top holds the page of each /16 */
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);

@@ -18,14 +18,14 @@ static struct routing routing;
 static __u32 routing_mask;
 static void restore(struct timer *t);
 static struct timers retries = { .ms = NET_RETRY * 1000, .fire = restore };
-/* once, when all has been read that there is to read */
+/* runs once after all pending notifications have been read */
 static struct timers settled = { .ms = 0, .fire = restore };
 static struct timer again, lost;
 static bool failed;
 
-/* The rule and the routes that hand a marked packet to this host, where
- * sk_lookup gives it to a proxy. Their protocol is kernel: systemd-networkd
- * removes the rules and routes of others, but not those.
+/* Rule and routes that deliver marked packets locally, where sk_lookup assigns
+ * them to a proxy. They use protocol kernel because systemd-networkd removes
+ * rules and routes of other protocols.
  */
 static int change_rule(int type, int family, const struct routing *a)
 {
@@ -66,7 +66,7 @@ static int change_route(int type, int family, const struct routing *a)
 	return nl_request(NETLINK_ROUTE, &req.h);
 }
 
-/* Asks for one thing and says what became of it, in the words of ip(8). */
+/* Send one request and log the result, in the format of ip(8). */
 static bool change_routing(int type, int family, const struct routing *a)
 {
 	bool is_rule = type == RTM_NEWRULE || type == RTM_DELRULE;
@@ -133,7 +133,7 @@ static void ensure_routing(void)
 	failed = !ok;
 }
 
-/* The routes stay if what is to be has them in the same table. */
+/* Routes that are also used by the new configuration are kept. */
 void routing_remove(const struct routing *a)
 {
 	static const int families[] = { AF_INET, AF_INET6 };

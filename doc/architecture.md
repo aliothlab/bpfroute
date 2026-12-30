@@ -1,103 +1,156 @@
 # 架构
 
-程序由哪些部分组成，谁可以用谁，要加东西时加在哪里。每个部分为什么这样做见[设计](design.md)，怎样写代码见[规范](conventions.md)。
+本文说明 bpfroute 的组成部分、模块之间的依赖，以及增加功能时需要修改的位置。设计的原因见[设计](design.md)，代码风格见[开发规范](conventions.md)。
 
-## 四个部分
+## 组成部分
 
-| 部分 | 源码 | 身份 | 能做什么 |
+| 部分 | 源代码 | 运行身份 | 职责 |
 | --- | --- | --- | --- |
-| 内核里的程序 | `src/bpf/` | 内核 | 判定每条连接。守护进程不在时照常工作 |
-| 守护进程 | `src/*.c` | root | 读配置，装入和更换内核里的程序，维护它们要查的表，回答接管的 DNS 查询 |
-| 监测 `bpfroute-monitor` | `src/monitor.c` | 守护进程的子进程，没有特权 | 把内核报来的事实写成 [monitor.md](monitor.md) 的格式。停了不影响分流 |
-| 服务端 `bpfroute-server`、客户端 `bpfroute-client` | `src/ss/` | 两个独立的进程，各有自己的用户 | 处理来自网络的加密数据。不和守护进程共用地址空间，也不链接 libbpf 和 libsystemd |
+| eBPF 程序 | `src/bpf/` | 内核 | 为每条连接匹配规则。守护进程未运行时继续工作 |
+| 守护进程 | `src/*.c` | root | 读取配置，加载 eBPF 程序，维护 BPF map，转发 DNS 查询 |
+| 监控 `bpfroute-monitor` | `src/monitor.c` | 单独的用户，没有特权 | 将内核事件转换为[监控接口](monitor.md)的格式。停止后不影响分流 |
+| `bpfroute-server`、`bpfroute-client` | `src/ss/` | 各有单独的用户，没有特权 | 内置的 Shadowsocks 服务端和客户端，不链接 libbpf 和 libsystemd |
 
-四个部分之间只有写定的接口：
+各部分只通过以下接口通信：
 
-| 从 | 到 | 接口 | 在哪里写定 |
+| 发送方 | 接收方 | 接口 | 定义 |
 | --- | --- | --- | --- |
-| 守护进程 | 内核里的程序 | 表，`struct config` | `src/bpf/abi.h`、`config.h`、`maps.h` |
-| 内核里的程序 | 守护进程 | 计数；新的监听套接字、表满了、新的 cgroup | `src/bpf/stats.h`、`maps.h` |
-| 内核里的程序 | 监测 | `struct flow_event` | `src/bpf/event.h` |
-| 守护进程 | 服务端、客户端 | 一份配置（memfd）；服务器地址改变时经管道 | `src/shadowsocks.c`、`src/ss/conf.c` |
-| 服务端、客户端 | 内核里的程序 | 套接字属于哪台设备的声明 | `src/bpf/origin.h` |
-| 监测 | 网页 | 事件流 | [monitor.md](monitor.md) |
+| 守护进程 | eBPF 程序 | BPF map、`struct config` | `src/bpf/abi.h`、`config.h`、`maps.h` |
+| eBPF 程序 | 守护进程 | 错误统计；新的监听套接字、表已满、新的 cgroup | `src/bpf/stats.h`、`maps.h` |
+| eBPF 程序 | 监控 | `struct flow_event` | `src/bpf/event.h` |
+| 守护进程 | 服务端、客户端 | 配置（memfd），服务器地址（管道） | `src/shadowsocks.c`、`src/ss/conf.c` |
+| 服务端、客户端 | eBPF 程序 | 套接字的来源和出站 | `src/bpf/origin.h` |
+| 监控 | 网页 | 事件流 | [监控接口](monitor.md) |
 
-## 守护进程的分层
+## 守护进程
 
-一个文件只能包含更低的层的头文件。同一层之间默认不能包含，例外都写在表里，多写的也算错，绕成一圈的也算错：任何一个文件都能连同它下面的单独拿出来编译和测试。`make check-plan` 按这张表检查 `src/` 里的每一条 `#include`，也检查每个文件都在表里。
+源文件分为七层，只能包含更低层的头文件。同一层之间的依赖必须列在表中，且不能形成循环。`make check-plan` 根据此表检查 `src/` 中的所有 `#include`。
 
-| 层 | 文件 | 负责 | 同一层里可以用 |
+| 层 | 文件 | 职责 | 同层依赖 |
 | --- | --- | --- | --- |
-| 7 | `main` | 命令、信号，按什么次序启动 | |
-| 6 | `load` `show` | 把下面几层装配起来；`stat`、`route`、`flush` 的输出 | |
-| 5 | `units` `state` `exits` `place` `dest` `fill` `net` `routing` `addrs` `sockets` `sweep` `records` `relay` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各管一件事 | `state` → `routing` `units`；`exits` → `state`；`place` → `exits` `state`；`fill` → `dest`；`net` → `addrs` `exits` `routing`；`sockets` → `sweep`；`answers` → `records`；`upstream` → `relay`；`worker` → `answers` `records` `relay` `upstream`；`dns` → `answers` `records` `relay` `upstream` `worker`；`monitor` → `answers` `records` `units` |
-| 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 表的读写、钉住的名字、挂载点、内核的钩子、netlink、计数、一个出站现在为什么不通、子进程 | `link` → `map` `pin` |
-| 3 | `table` | 把配置里的地址排成内核查的表 | |
-| 3 | `parse` `rule` `domain` `value` `lex` `platform` | 读配置文件 | `parse` → `lex` `platform` `rule` `value`；`rule` → `domain` `lex` `platform` `value`；`domain` → `lex`；`value` → `lex`；`lex` → `platform` |
-| 2 | `conf` | 配置读好之后的样子，谁都从这里问 | |
-| 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 只算，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
-| 1 | `lib/` | 两个程序都要的：日志，事件循环和定时器 | 互相 |
+| 7 | `main` | 命令行、信号、启动顺序 | |
+| 6 | `load` `show` | 加载过程；`stat`、`route` 和 `flush` 的输出 | |
+| 5 | `units` `state` `exits` `place` `dest` `fill` `net` `routing` `addrs` `sockets` `sweep` `records` `relay` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各项功能，见下表 | `state` → `routing` `units`；`exits` → `state`；`place` → `exits` `state`；`fill` → `dest`；`net` → `addrs` `exits` `routing`；`sockets` → `sweep`；`answers` → `records`；`upstream` → `relay`；`worker` → `answers` `records` `relay` `upstream`；`dns` → `answers` `records` `relay` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、错误统计、出站状态和子进程 | `link` → `map` `pin` |
+| 3 | `table` | 将 IP 集合转换为内核中的表 | |
+| 3 | `parse` `rule` `domain` `value` `lex` `platform` | 解析配置文件 | `parse` → `lex` `platform` `rule` `value`；`rule` → `domain` `lex` `platform` `value`；`domain` → `lex`；`value` → `lex`；`lex` → `platform` |
+| 2 | `conf` | 解析后的配置 | |
+| 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 数据处理，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
+| 1 | `lib/` | 日志、事件循环、定时器，由守护进程和 Shadowsocks 共用 | 互相 |
 
-`src/ss/` 是另一个程序，只能用自己目录里的、`src/lib/` 和 `src/bpf/origin.h`。`src/lib/` 不用别的目录里的任何东西，`src/bpf/` 也是。守护进程能用 `src/bpf/` 里写定接口的那几个头文件：`abi.h`、`config.h`、`event.h`、`stats.h` 和它的 `stats_list.h`。`src/bpf/` 里面的次序见[设计](design.md#模块)。
+其他目录的依赖：
+
+- `src/ss/` 只能使用自身、`src/lib/` 和 `src/bpf/origin.h`。
+- `src/lib/` 和 `src/bpf/` 不使用其他目录的头文件。
+- 守护进程只能使用 `src/bpf/` 中的 `abi.h`、`config.h`、`event.h`、`stats.h` 和 `stats_list.h`。
+
+第 5 层的文件：
+
+| 文件 | 内容 |
+| --- | --- |
+| `place.c`、`fill.c`、`dest.c` | 出站的编号；将配置写入 BPF map，其中目的地条件由 `dest.c` 写入 |
+| `net.c`、`addrs.c`、`routing.c` | 接口；本机地址；代理流量的策略路由 |
+| `exits.c` | 指定网卡的出站 |
+| `sockets.c`、`units.c` | 启动前已有的套接字；`unit()` 对应的 cgroup |
+| `state.c` | 跨重启保存的状态：固定的表、修改过的系统设置 |
+| `sweep.c` | 清理过期记录，表满时淘汰记录 |
+| `dns.c`、`relay.c` | DNS 转发；接收查询和识别来源 |
+| `upstream.c`、`worker.c` | 向 DNS 服务器查询；处理 TCP 查询的子进程 |
+| `answers.c`、`records.c` | 处理 DNS 响应；域名映射 |
+| `shadowsocks.c` | 启动内置服务端和客户端 |
+| `monitor.c`、`monitor.html` | 监控进程和页面 |
 
 各层的约定：
 
-- 第 2 层只返回结果和原因，由知道对象是谁的上层去写日志。配置的错误由第 3 层自己写，因为只有它知道行号。
-- 配置读完就不再变：别的文件看到的是 `const struct conf *conf`。装入时还要改的两步（出站的位置、放掉地址表的原料）由 `load.c` 把可以改的那一份作为参数交给它们。运行中会变的（服务器现在的地址、接口的编号）归管它的那个文件。
-- 全局变量只有一个写者，写在声明旁边。别的文件要它改变，调用管它的那个文件的函数。
-- 没有收纳杂物的头文件。`foo.h` 只声明 `foo.c` 提供的东西。
+- 第 2 层返回错误原因，由了解上下文的上层写日志。配置错误由第 3 层报告，因为只有它知道行号。
+- 配置在读取后不再改变，其他文件通过 `const struct conf *conf` 访问。加载时仍需修改的内容（出站编号、释放 IP 集合的原始数据）由 `load.c` 通过参数传递。
+- 全局变量只由一个文件写入，并在声明处注明。其他文件通过函数修改。
+- `foo.h` 只声明 `foo.c` 提供的内容，不设置通用的头文件。
 
-## 扩展点
+## eBPF 程序
 
-下面是全部允许“加一行”的地方。每一处都是写出来的表；漏了一步由编译器、测试或 `make check-plan` 指出，不靠记性。
+| 文件 | 内容 |
+| --- | --- |
+| `socket.bpf.c` | 本机套接字：进程信息、`connect()`、`sendmsg()` |
+| `host.bpf.c` | 本机发出和收到的包 |
+| `lan.bpf.c` | 局域网设备的包 |
+| `proxy.bpf.c` | 登记和选择代理的套接字 |
+| `older.bpf.c` | 启动前已有的套接字 |
+| `unix.bpf.c`、`unit.bpf.c` | `unix()` 和 `unit()` 条件 |
+| `query.bpf.c` | `bpfroute route` 使用的查询，以及过期记录的清理 |
+| `not_ready.bpf.c` | `not-ready = reject`，单独的目标文件 |
+| `data.bpf.c` | 保存配置的全局变量 |
 
-| 要加什么 | 加在哪里 | 还要做什么 | 漏了会怎样 |
-| --- | --- | --- | --- |
-| 一个配置项 | `parse.c` 里所在小节的 `struct key` 表：名字，解析它的函数 | README 里写明 | 没写进 README，`check-plan` 报错。“expected …”的提示由表生成 |
-| 一种条件（`skuid`、`dport` 这一类） | `rule.c` 的 `enum` 和 `kinds[]`：名字，说的是程序、设备、包还是名字，怎样记下一个值 | `maps.h` 的一张表，`fill.c` 填它（目的地的在 `dest.c`），`policy.h` 里查它 | 有编号没有那一行，读第一份配置的测试就不过；没有查它，这个条件的网络测试不过 |
-| 一个失败计数 | `src/bpf/stats_list.h` 的一行 `KERNEL_STAT()` 或 `RELAY_STAT()`，只能加在各自的末尾 | [stat.md](stat.md) 一行 | `check-plan` 报错。表的大小固定为 64，加计数不改变钉住的布局 |
-| 一种拒绝的原因 | `src/ss/refusal_list.h` 的一行 `REFUSAL()`：名字，级别，文字 | [log.md](log.md) 一行 | `check-plan` 报错 |
-| 一个域名解析失败的原因 | `src/ss/dns_error_list.h` 的一行 `DNS_ERROR()` | 同上 | 同上 |
-| 一行日志 | 用 `pr_*()`、`outbound_log()`、`server_log()` 这一类写 | 同上 | 同上 |
-| 一个一直要有的子进程 | 一个 `struct supervised`：名字，怎样启动，隔多久再启动 | 无 | 启动、结束、重试、日志都由 `child.c` 做 |
-| 一种向上游询问 DNS 的方式 | `upstream.c`，接口只有 `upstream_ask()` 和给 TCP 子进程的 `upstream_connect()` | 无 | 谁问的、按哪条规则、缓存、记录、监测都在它外面，不用动 |
-| 等一个描述符，或者过一会儿再做的事 | 模块自己的 `struct watch`、`struct timer` | 无 | `main.c` 不用知道有它 |
-| 监测的一种事实 | `event.h` 的字段，`monitor.c` 写出它 | [monitor.md](monitor.md) 一行，`test/events.py` 一行 | `check-plan` 报错 |
-| 一个源文件 | `src/` | 上面的分层表里写上它 | `check-plan` 报错 |
-| 一个测试 | [test-plan.md](test-plan.md) 一行，写明预期和依据 | 同一个编号的测试 | `check-plan` 报错 |
+| 头文件 | 内容 |
+| --- | --- |
+| `abi.h` | 固定的表的结构，跨重启使用 |
+| `config.h` | 配置和查询的结构，每次启动重新生成 |
+| `event.h`、`origin.h` | 监控事件；套接字的来源 |
+| `maps.h` | 共用的表 |
+| `kernel.h` | 通过 CO-RE 访问的内核字段 |
+| `policy.h` | 条件、规则和出站 |
+| `packet.h`、`address.h` | 解析包；地址运算 |
+| `flow.h`、`entry.h`、`publish.h` | 流；访问 eBPF 程序写入的表；访问守护进程写入的表 |
+| `identity.h` | 套接字的进程信息 |
+| `exit.h` | 指定网卡的出站 |
+| `takeover.h`、`reject.h`、`report.h` | 接管 DNS 查询；拒绝响应；监控事件 |
+| `stats.h`、`stats_list.h`、`count.h` | 错误统计 |
 
-监测压缩存放时用的 `words[]` 以一个小于空格的字节代表一段文字，所以最多 31 项，编译时检查。加一种事实不需要动它，只影响占用。
+依赖方向：`count`、`maps` ← `entry`、`publish`；`address`、`entry`、`publish` ← `policy`、`packet` ← `flow` ← `exit` ← 各程序。
 
-## 不预留的
+每个 `.bpf.c` 单独编译，再由 `bpftool gen object` 链接。`maps.h` 中的表声明为 `__weak`，声明不一致时链接失败。
 
-下面这些想过，现在都不做。预先写好的灵活性没有人用，等到要用时多半不合用，而且每次改动都要照顾它（内核 `Documentation/process/4.Coding.rst` 的“Abstraction layers”说的是同一件事）。
+## 增加功能
 
-| 不做 | 理由 | 什么时候再考虑 |
+以下功能已有固定的扩展方式，通常只需在表中增加一行。遗漏的步骤由编译器、测试或 `make check-plan` 报告。
+
+| 功能 | 修改位置 | 还需要 |
 | --- | --- | --- |
-| 插件、运行时装入的模块 | 权限最高的进程里不能有别处来的代码 | 不考虑 |
-| 代理协议的统一接口 | 只有一种协议。别的代理按 `type = tproxy` 接进来，已经是接口 | 需求里出现第二种内置协议 |
-| `struct outbound`、`struct flow_event` 里的保留字段 | 两端总是一起编译、一起安装，改布局只要换 ABI 号 | 不考虑 |
-| 每张表各自的 ABI 号 | 换布局时清空流和地址，影响只有升级时的一次 | 升级时清空造成了实际的麻烦 |
-| 兼容旧的配置写法 | 需求 E3 | 不考虑 |
-| 日志的其他去处、格式、轮转 | journald 已经有了 | 见[日志](log.md)的“为什么是标准错误” |
-| 可以选的加密方式 | 需求 R10 只要一种 | 需求改变 |
+| 配置选项 | `parse.c` 中对应段的 `struct key` 表 | [配置参考](configuration.md) |
+| 规则条件 | `rule.c` 的 `enum` 和 `kinds[]` | 在 `maps.h` 中增加表，在 `fill.c`（目的地条件在 `dest.c`）中写入，在 `policy.h` 中查询 |
+| 错误统计 | `src/bpf/stats_list.h` 的 `KERNEL_STAT()` 或 `RELAY_STAT()`，只能加在末尾 | [错误统计](stat.md) |
+| 拒绝请求的原因 | `src/ss/refusal_list.h` 的 `REFUSAL()` | [日志参考](log.md) |
+| 域名解析失败的原因 | `src/ss/dns_error_list.h` 的 `DNS_ERROR()` | [日志参考](log.md) |
+| 日志 | `pr_*()`、`outbound_log()`、`server_log()` 等 | [日志参考](log.md) |
+| 常驻子进程 | `struct supervised`：名称、启动函数和重启间隔 | |
+| 向 DNS 服务器查询的方式 | `upstream.c` 的 `upstream_ask()` 和 `upstream_connect()` | |
+| 监听描述符或定时执行 | 模块自己的 `struct watch` 或 `struct timer` | |
+| 监控字段 | `event.h` 和 `monitor.c` | [监控接口](monitor.md)和 `test/events.py` |
+| 源文件 | `src/` | 上文的分层表 |
+| 测试 | [测试矩阵](test-plan.md) | 相同编号的测试 |
 
-## 一个事实只写一处
+`monitor.c` 压缩历史事件时，用小于空格的字节表示 `words[]` 中的字符串，因此最多 31 项，在编译时检查。增加监控字段时不必修改该表。
 
-一次小改动要动很多文件，多半是因为同一个事实写了好几遍。每个事实有一处是源头，别处要么由它生成，要么由检查比对：
+## 单一来源
 
-| 事实 | 源头 | 由它生成 | 由 `check-plan` 比对 |
+每项信息只在一处定义，其他位置由它生成，或由 `make check-plan` 检查是否一致：
+
+| 信息 | 定义 | 生成 | 检查 |
 | --- | --- | --- | --- |
-| 配置项的名字 | `struct key` 表 | 解析、重复和未知时的提示 | README |
-| 计数的名字和说明 | `src/bpf/stats_list.h` | 枚举，`bpfroute stat` 的输出 | [stat.md](stat.md) |
-| 拒绝的原因、级别、文字 | `src/ss/refusal_list.h` | 枚举，日志 | [log.md](log.md) |
-| 日志的级别名 | `log_levels[]` | 两个程序的配置解析 | |
-| 谁可以用谁 | 本文的分层表 | | 每一条 `#include` |
-| 事件的字段 | [monitor.md](monitor.md) | | `monitor.c`，`test/events.py` |
-| 需求、情况、预期 | [requirements.md](requirements.md)、[test-plan.md](test-plan.md) | | 每个编号都有测试 |
+| 配置选项 | `struct key` 表 | 解析和错误提示 | [配置参考](configuration.md) |
+| 错误统计 | `src/bpf/stats_list.h` | 枚举、`bpfroute stat` 的输出 | [错误统计](stat.md) |
+| 拒绝请求的原因 | `src/ss/refusal_list.h` | 枚举、日志 | [日志参考](log.md) |
+| 日志级别 | `log_levels[]` | 两个程序的配置解析 | |
+| 模块依赖 | 本文的分层表 | | `#include` |
+| 监控字段 | [监控接口](monitor.md) | | `monitor.c`、`test/events.py` |
+| 测试用例 | [测试矩阵](test-plan.md) | | 每个编号都有测试 |
 
 ## ABI
 
-`src/bpf/abi.h` 只放按名字钉住、因而会跨越重启的表的键和值。改动它就要把 `ABI` 加一；升级后第一次启动时，记住的流和地址清空一次，日志里有一行 `notice`。
+`src/bpf/abi.h` 定义跨重启使用的表。修改其中的结构时，必须增加 `ABI` 的值，升级后首次启动会清空连接记录和域名映射。
 
-其余的不在这个文件里，改动它们不用换号：`event.h` 是报给监测的事件，两端属于同一次启动；`config.h` 和条件的表随每次启动重建；`stats.h` 的表大小固定，只在末尾加。
+以下内容不影响 ABI：`event.h` 只在一次启动内使用；`config.h` 和规则的表每次启动重新生成；`stats.h` 的表大小固定，只在末尾增加。
+
+## 暂不支持的扩展
+
+以下功能目前没有需求。预先实现会增加维护成本，且往往不符合实际需要，参见内核文档 `Documentation/process/4.Coding.rst` 的“Abstraction layers”。
+
+| 功能 | 原因 |
+| --- | --- |
+| 插件和运行时加载的模块 | 不在高权限进程中执行外部代码 |
+| 代理协议的统一接口 | 只内置一种协议，其他代理可以通过 `type = tproxy` 使用 |
+| `struct outbound`、`struct flow_event` 的保留字段 | 两端一起编译和安装，修改结构时增加 `ABI` 即可 |
+| 每张表单独的 ABI 版本 | 修改结构只影响升级后的首次启动 |
+| 兼容旧的配置格式 | 需求 E3 |
+| 其他日志输出和格式 | 见[为什么是标准错误](design.md#为什么是标准错误) |
+| 其他加密方法 | 需求 R10 |

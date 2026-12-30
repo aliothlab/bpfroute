@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What this program keeps in the kernel, from start to stop: see load.c. In the
- * order in which the daemon calls them.
+/* Management of the programs in the kernel, see load.c. The functions are
+ * listed in the order in which the daemon calls them.
  */
 #ifndef LOAD_H
 #define LOAD_H
@@ -40,9 +40,9 @@ void prog_count_again(void);
  */
 void prog_load(struct conf *c, bool held);
 void prog_attach(void (*changed)(void));
-/* what a child has of the programs is given back */
+/* close the descriptors in a child process */
 void prog_release(void);
-/* Everything is as it was before the first start. */
+/* Restore the state before the first start. */
 void prog_unload(void);
 
 #endif

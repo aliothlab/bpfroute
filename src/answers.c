@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the relay remembers of the answers that it gives: their addresses, for
- * domain(), and what it tells the monitor.
+/* Processing of DNS responses: records the addresses for domain() and notifies
+ * the monitor.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
@@ -21,7 +21,7 @@
 
 static int notes_fd = -1;
 
-/* Only addresses of the public internet are worth an outbound of their own. */
+/* Only public addresses are recorded. */
 static bool global_unicast(const struct ip *ip)
 {
 	__u32 a = ntohl(ip->a[3]);
@@ -55,8 +55,8 @@ static int by_address(const void *a, const void *b)
 	return memcmp(a, b, sizeof(struct ip));
 }
 
-/* Servers turn the addresses of an answer round. The monitor hears of them in
- * one order, so that of many it hears of the same few each time.
+/* Servers rotate the addresses of a response. They are sorted, so that the
+ * monitor always receives the same ones when there are too many.
  */
 static void tell_monitor(const struct ip *client,
 			 const struct dns_query_src *query,
@@ -87,8 +87,8 @@ static void tell_monitor(const struct ip *client,
 	}
 }
 
-/* `bpfroute route` asks for a name to say what would become of it for others. It
- * goes nowhere with the answer, so to it the addresses stand for nothing.
+/* `bpfroute route` resolves names to show the result for other programs. It
+ * does not connect, so its queries are not recorded.
  */
 static const char *own_proc(void)
 {
@@ -105,8 +105,8 @@ static bool asked_by_us(const struct dns_query_src *query)
 	       !strncmp(query->program.proc, own_proc(), PROC_NAME - 1);
 }
 
-/* A name may hold any byte, and one that ends a line would begin another in the
- * journal.
+/* Names may contain any byte, including newlines, which would allow forged log
+ * lines.
  */
 static const char *printable(char *s)
 {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The programs in the kernel and their tables: see map.h. */
+/* Access to the programs and their maps, see map.h. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>

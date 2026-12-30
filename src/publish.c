@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The tables that the daemon alone writes. A lookup finds a key that is there
- * whatever happens beside it, and an entry that was deleted goes to another key
- * only when no program can still be reading it: BPF_MAP_TYPE_RHASH in
- * kernel/bpf/hashtab.c. A value is changed where it stands, under the lock that
- * its readers take; one without a lock is never changed.
+/* Maps written only by the daemon. In a BPF_MAP_TYPE_RHASH, a lookup always
+ * finds an existing key, and a deleted element is not reused while a program
+ * may be reading it, see kernel/bpf/hashtab.c. Values are updated in place
+ * under the lock that the readers take. Values without a lock are never
+ * modified.
  */
 #include <errno.h>
 #include <string.h>
@@ -15,10 +15,9 @@
 #define DATA_MAX 256
 #define TRIES 5
 
-/* A new entry comes from a small reserve of this CPU. The kernel refills it when
- * it runs out, but only after it has turned somebody away. It does so as well
- * while a table is on its way to another size: rhashtable_insert_rehash() in
- * lib/rhashtable.c.
+/* New elements are taken from a per-CPU cache. When it is empty, the kernel
+ * refills it asynchronously and returns an error first. The same happens while
+ * a map is being resized, see rhashtable_insert_rehash() in lib/rhashtable.c.
  */
 bool publish_update(int fd, const void *key, const void *value, __u64 flags)
 {
@@ -66,7 +65,7 @@ bool publish_once(int fd, const void *key, const void *value)
 	return publish_update(fd, key, value, BPF_NOEXIST);
 }
 
-/* Often what follows a failure: errno stays what it was. */
+/* Often called for cleanup after an error, so errno is preserved. */
 void unpublish(int fd, const void *key)
 {
 	int err = errno;

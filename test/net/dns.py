@@ -1,10 +1,16 @@
-"""The resolvers of the outside world. Every query is logged with the resolver
-that received it, the address it came from and its ID; answers come from ZONE by suffix.
-A name that begins with ttl2. is answered for two seconds; one under soa.invalid
-does not exist, by an SOA record whose minimum is two seconds. One that begins
-with silent. gets no answer; one with forged. gets two answers that are not its
-own first: another ID, then another question. Names that a test wants to have and to
-change are in the file zone beside the log: {NAME: [TTL, A or null, AAAA or null]}."""
+"""The resolvers on the internet.
+
+Logs every query with the resolver, source address and ID. Responses come from
+ZONE by suffix.
+
+  ttl2.*        TTL of two seconds
+  soa.invalid   NXDOMAIN, with a minimum TTL of two seconds in the SOA record
+  silent.*      no response
+  forged.*      two forged responses first, with a wrong ID and a wrong question
+
+Tests can change names in the file zone next to the log: {NAME: [TTL, A or
+null, AAAA or null]}.
+"""
 import json, os, selectors, socket, struct, sys, threading, time
 
 ZONE = {

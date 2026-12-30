@@ -1,9 +1,9 @@
 #!/bin/bash
-# Runs inside the test VM, as root. Builds a host with a hotspot and containers
-# from the files in host/, and the world around it.
+# Set up a host with a hotspot and containers from the files in host/, and a
+# simulated internet. Run as root in a virtual machine.
 #   env.sh up | down | world | bpfroute [OUTBOUND OF THE HOTSPOT | like-host]
-# With OWN=1 bpfroute has inbounds and outbounds of type shadowsocks, in place of
-# the servers and of all but one client of shadowsocks-rust.
+# With OWN=1, the servers and all but one client are built-in ones instead of
+# shadowsocks-rust.
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 U=$T/host
 RUN=/run/bpfroute-test
@@ -19,7 +19,7 @@ ss_json() { # port
 }
 
 down() {
-	# each by itself: with one among them that does not exist none is stopped
+	# one at a time, as systemctl stops none if one of them does not exist
 	for u in $UNITS bpfroute-kept bpfroute; do systemctl stop $u 2>/dev/null; done
 	pkill -f "$T/world.py" || true; pkill -f "$T/dns.py" || true; pkill -f "$T/phone.py" || true; pkill -f "$RUN/" || true
 	nft destroy table inet KILLSWITCH
@@ -29,7 +29,7 @@ down() {
 	true
 }
 
-# the users, groups and units that the packages of the real machines bring
+# users, groups and units normally created by packages
 accounts() {
 	local k
 
@@ -168,7 +168,7 @@ world() {
 	sleep 2
 }
 
-# What the configuration has for the servers and for the clients.
+# configuration of the clients and servers
 proxy() { # name number dns
 	if [ "$OWN" ]; then
 		printf '%s {\n\t\ttype = shadowsocks\n\t\tserver = %s\n\t\tserver_port = 8388\n\t\tkey = test.key\n\t\tport = %s\n\t\tdns = %s\n\t}\n' \
@@ -269,7 +269,7 @@ ${UNIX-	proc(resolvectl)                              -> pass
 	dport(53)                                     -> hijack
 }
 
-# a line longer than any buffer somebody might read it into: $(printf 'x%.0s' $(seq 600))
+# a line longer than any read buffer: $(printf 'x%.0s' $(seq 600))
 route {
 	skuid(systemd-resolve) -> direct
 	iifname(vz-nspawn) {

@@ -1,8 +1,8 @@
 #!/bin/bash
-# run.sh IMAGE KERNEL OUT COMMAND [seconds]: boots a throwaway machine from
-# IMAGE (see mkimage.sh) with this tree in /root/repo, runs COMMAND there with
-# the network environment up, or bare when COMMAND begins with "bare ". What it
-# prints is in OUT/log.
+# run.sh IMAGE KERNEL OUT COMMAND [seconds]: boot a disposable virtual machine from
+# IMAGE (see mkimage.sh) with this tree in /root/repo and run COMMAND. Sets up the
+# network environment first, unless COMMAND starts with "bare ". The output is
+# written to OUT/log.
 set -e
 image=$(realpath "$1") kernel=$(realpath "$2") command=$4 seconds=${5:-1800}
 mkdir -p "$3"

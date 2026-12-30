@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* How the relay asks the resolvers of an outbound: which one is next, the way to
- * it, and which message is its answer.
+/* Queries to the resolvers of an outbound: selection of the resolver,
+ * connection, and validation of the responses.
  */
 #define pr_fmt(...) "dns: " __VA_ARGS__
 #include <arpa/inet.h>
@@ -22,8 +22,8 @@
 #include "lib/log.h"
 #include "lib/loop.h"
 
-/* Queries of one question that wait for an answer at once: a forged answer that
- * fits one of them is enough, RFC 5452 5.
+/* Maximum number of outstanding queries for the same question. More of them
+ * would make it easier to forge a response, RFC 5452 section 5.
  */
 #define SAME_QUESTION 4
 
@@ -31,11 +31,9 @@ static void expire(struct timer *t);
 
 static struct timers unanswered = { .ms = UPSTREAM_TIMEOUT * 1000,
 				    .fire = expire };
-/* of each outbound, the resolver that is asked next */
+/* current resolver of each outbound */
 static __u8 next[OUT_MAX];
-/* of each resolver, when it answered last, and whether it is known that it does
- * not
- */
+/* time of the last response of each resolver, and whether it has failed */
 static struct health {
 	int64_t answered;
 	bool lost;
@@ -129,7 +127,7 @@ static void take_note(const struct outcome *o)
 	}
 	if (next[o->out] == o->at)
 		next[o->out] = (o->at + 1) % c->ndns;
-	/* one that has answered others meanwhile is there */
+	/* it is working if it has answered other queries in the meantime */
 	if (h->lost || (o->error == ETIMEDOUT && h->answered &&
 			loop_now() - h->answered < unanswered.ms))
 		return;
@@ -167,7 +165,7 @@ static void original_failed(const struct outcome *o, const struct asker *asker)
 		       asker->mark, strerror(o->error));
 }
 
-/* to the first that there is a way to */
+/* connect to the first reachable resolver */
 static int connect_any(struct outcome *o, const struct asker *asker, int type,
 		       void (*tell)(const struct outcome *o))
 {
@@ -178,7 +176,7 @@ static int connect_any(struct outcome *o, const struct asker *asker, int type,
 				type);
 		if (fd >= 0)
 			return fd;
-		/* what connect(2) says when SO_SNDTIMEO is over */
+		/* connect(2) returns EINPROGRESS when SO_SNDTIMEO expires */
 		o->error = errno == EINPROGRESS ? ETIMEDOUT : errno;
 		if (conf->outs[o->out].original)
 			original_failed(o, asker);
@@ -213,8 +211,8 @@ static void expire(struct timer *t)
 	finish(q, ETIMEDOUT, NULL, 0);
 }
 
-/* RFC 5452 9.1: an answer has the ID and the question of the query. One that a
- * server cannot read may come back without its question.
+/* A response must match the ID and question of the query, RFC 5452 section 9.1.
+ * Error responses may omit the question.
  */
 static bool answers_to(const struct question *q, const __u8 *m, size_t n)
 {

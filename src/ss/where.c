@@ -12,31 +12,33 @@
 #include "net.h"
 #include "where.h"
 
-/* An address is asked for again when its time is over, RFC 1035 3.2.1, but not
- * more often than an old one may be given instead, RFC 8767 5, and so often that
- * a forged one does not stay for long.
+/* Limits for the TTL, RFC 1035 3.2.1. The minimum is the time a stale record
+ * may be used, RFC 8767 section 5. The maximum limits how long a forged record
+ * can be used.
  */
 #define FRESH_MIN 30
 #define FRESH_MAX 300
-/* After a failure: twice as long each time, RFC 9520 3.2 and RFC 8767 5. */
+/* Delay after a failure, doubled each time, RFC 9520 3.2 and RFC 8767 section
+ * 5.
+ */
 #define AGAIN_MIN 1000
 #define AGAIN_MAX 30000
-/* The network may just not be there yet. */
+/* The network may not be ready yet, so only log a warning after this time. */
 #define QUIET_MS 30000
 
 enum { V6, V4, KINDS };
 
 struct place {
 	struct client *client;
-	struct in6_addr known[KINDS]; /* zeros: none */
+	struct in6_addr known[KINDS]; /* zero if unknown */
 	bool asks;
 	struct lookup *lookup;
-	struct timers clock; /* for this one alone, as no other waits as long */
+	struct timers clock; /* separate queue, because the timeouts differ */
 	struct timer timer;
-	int64_t due; /* by the clock that goes on while the machine sleeps */
-	int64_t failing, failed; /* since when, and when the last time */
+	int64_t due; /* according to CLOCK_BOOTTIME */
+	int64_t failing, failed; /* time of the first and the last failure */
 	int64_t next,
-		pause; /* when it asks again by itself, and how long after that */
+		pause; /* time of the next retry, and the delay after it */
 	bool warned;
 	struct waiter *waiting;
 };
@@ -80,8 +82,8 @@ static void wake(struct place *p)
 	}
 }
 
-/* What is connected stays as it is; the sockets of UDP go on to where the server
- * is now.
+/* Set new addresses. TCP connections are not affected, UDP sessions switch to
+ * the new address.
  */
 static bool now_at(struct place *p, const struct in6_addr now[KINDS])
 {
@@ -107,7 +109,8 @@ static void lookup_failed(struct place *p, enum dns_error why)
 			   where_known(c) ? ", keeping " : "",
 			   where_known(c) ? text(&c->server.sin6_addr, s) : "");
 	}
-	/* one that was hurried does not put off the next one */
+	/* a lookup triggered by a connection does not postpone the next retry
+	 */
 	if (p->next <= p->failed) {
 		p->next = p->failed + p->pause;
 		p->pause *= 2;
@@ -120,8 +123,8 @@ static void lookup_failed(struct place *p, enum dns_error why)
 	wake(p);
 }
 
-/* The one of now stays if it is still there: a server may have several, in
- * another order each time.
+/* Keep the current address if it is still in the response, because servers with
+ * several addresses may return them in any order.
  */
 static bool choose(const struct found *f, int kind, struct in6_addr *a)
 {
@@ -194,7 +197,7 @@ static void ask(struct timer *t)
 		lookup_failed(p, DNS_ERROR_UNREACHABLE);
 }
 
-/* Now, but at least a moment after the last time that it was in vain. */
+/* Look up the name now, but not within AGAIN_MIN after the last failure. */
 static void ask_soon(struct place *p)
 {
 	int64_t wait = p->failed ? p->failed + AGAIN_MIN - loop_now() : 0;
@@ -231,7 +234,7 @@ bool where_connect(const struct client *c, int fd, struct in6_addr *to)
 	struct sockaddr_in6 *at = &p->client->server;
 	int i;
 
-	/* the timer stood still while the machine slept */
+	/* the timer does not advance during suspend */
 	if (p->timer.at && since_boot() > p->due)
 		ask_soon(p);
 	errno = EDESTADDRREQ;
@@ -285,7 +288,7 @@ void where_init(void)
 	int i;
 
 	for (i = 0; i < conf.nclients; i++) {
-		/* it stays */
+		/* never freed */
 		p = calloc(1, sizeof(*p));
 		if (!p)
 			die("out of memory");

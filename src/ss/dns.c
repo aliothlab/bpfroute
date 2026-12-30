@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A stub, RFC 1035, that only wants addresses. The resolver it asks does all
- * the rest: it follows aliases, keeps answers and speaks TCP. Of an answer that
- * was cut short what is there is used.
+/* Stub resolver for A and AAAA records, RFC 1035. It relies on the server for
+ * recursion and CNAME resolution. TCP is not supported; a truncated response is
+ * used as far as it goes.
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -18,7 +18,7 @@
 #include "net.h"
 #include "origin.h"
 
-/* as resolv.conf(5) has it */
+/* limits of resolv.conf(5) */
 #define SYSTEM_MAX 3
 #define TRIES 3
 #define TRY_MS 2000
@@ -69,9 +69,7 @@ static bool resolver_add(const char *s)
 	return true;
 }
 
-/* As it is now: this starts before the network does, and later there may be
- * another network.
- */
+/* Read again for each lookup, because the network may start later or change. */
 static void resolvers_read(void)
 {
 	char line[256], addr[64];
@@ -96,7 +94,7 @@ static void resolvers_read(void)
 				resolv_conf, addr);
 	fclose(f);
 out:
-	/* what resolv.conf(5) says of a file without any */
+	/* default according to resolv.conf(5) */
 	if (!of_system.n)
 		resolver_add("127.0.0.1");
 }
@@ -109,7 +107,9 @@ void dns_init(const char *path)
 
 size_t dns_question(uint8_t *p, uint16_t id, const char *name, uint16_t type)
 {
-	/* one question, recursion desired, one record: EDNS, RFC 6891 */
+	/* one question, recursion desired, one additional record: EDNS, RFC
+	 * 6891
+	 */
 	static const uint8_t head[10] = { 1, 0, 0, 1, 0, 0, 0, 0, 0, 1 };
 	static const uint8_t edns[11] = { 0, 0, 41, 1232 >> 8, 1232 & 0xff };
 	uint8_t *q = p;
@@ -135,7 +135,7 @@ size_t dns_question(uint8_t *p, uint16_t id, const char *name, uint16_t type)
 	return q + sizeof(edns) - p;
 }
 
-/* Behind the name at p, NULL if it does not end before end. */
+/* Position after the name at p, or NULL if it exceeds end. */
 static const uint8_t *skip_name(const uint8_t *p, const uint8_t *end)
 {
 	while (p < end) {
@@ -152,7 +152,7 @@ static bool same_question(const uint8_t *p, const uint8_t *q, size_t n)
 {
 	size_t i;
 
-	/* lengths are below 64, so only letters change */
+	/* length bytes are below 64, so only letters are affected */
 	for (i = 0; i < n; i++)
 		if (p[i] != q[i] &&
 		    ((p[i] ^ q[i]) != 0x20 || (p[i] | 0x20) < 'a' ||
@@ -161,7 +161,9 @@ static bool same_question(const uint8_t *p, const uint8_t *q, size_t n)
 	return true;
 }
 
-/* In seconds. With the highest bit it is none, RFC 2181 8. */
+/* TTL in seconds. Values with the highest bit set are treated as 0, RFC 2181
+ * section 8.
+ */
 static uint32_t ttl_of(const uint8_t *p)
 {
 	uint32_t ttl;
@@ -217,7 +219,7 @@ int dns_answer(const uint8_t *p, size_t n, const uint8_t *q, size_t qlen,
 	return found;
 }
 
-/* As getaddrinfo(3) does: is there a way to it at all? */
+/* Whether there is a route, like the check in getaddrinfo(3). */
 static bool reachable(const struct in6_addr *a)
 {
 	struct sockaddr_in6 to = { .sin6_family = AF_INET6,
@@ -236,8 +238,8 @@ static bool resolver_failed(const struct lookup *l, int i)
 	return l->got[i] && l->rcode[i] && l->rcode[i] != NXDOMAIN;
 }
 
-/* The next lookup begins with the one that has answered, or behind one that has
- * not. What resolv.conf has is asked in its order each time.
+/* Start the next lookup with a resolver that responded, or after one that did
+ * not. Servers in resolv.conf are always used in order.
  */
 static void remember_resolver(const struct lookup *l, bool answered)
 {
@@ -266,7 +268,7 @@ static void lookup_finish(struct lookup *l)
 		f.why = DNS_ERROR_NO_ADDRESS;
 	remember_resolver(l, f.got[0] || f.got[1]);
 
-	/* IPv6 first if there is any, then in turn */
+	/* IPv6 first if reachable, then alternating */
 	if (!l->n[0] || (l->n[1] && !reachable(&l->addrs[0][0])))
 		first = 1;
 	for (i = 0; i < DNS_ADDRS / 2; i++) {
@@ -288,7 +290,7 @@ static void answer_ready(struct watch *w, uint32_t events)
 	int i, found;
 
 	(void)events;
-	/* an ICMP error is not an answer; the timer goes on */
+	/* ignore ICMP errors and wait for the timeout */
 	n = recv(w->fd, p, sizeof(p), MSG_DONTWAIT);
 	if (n < 0)
 		return;
@@ -308,7 +310,7 @@ static void answer_ready(struct watch *w, uint32_t events)
 		lookup_finish(l);
 }
 
-/* A socket of its own for each try, so that its port is a new one too. */
+/* Each attempt uses a new socket and therefore a new source port. */
 static bool ask(struct lookup *l)
 {
 	const struct resolvers *r = l->from;
@@ -334,7 +336,7 @@ static bool ask(struct lookup *l)
 	return true;
 }
 
-/* Each at least once. There may be no way to one. */
+/* Try each resolver at least once, as some may be unreachable. */
 static bool ask_next(struct lookup *l)
 {
 	int tries = l->from->n > TRIES ? l->from->n : TRIES;
@@ -349,7 +351,7 @@ static void lookup_again(struct timer *t)
 {
 	struct lookup *l = container_of(t, struct lookup, timer);
 
-	/* one family without an answer does not hold up the other for long */
+	/* continue with one family if the other times out */
 	if (l->n[0] || l->n[1]) {
 		lookup_finish(l);
 		return;

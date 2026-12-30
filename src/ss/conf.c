@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* origin = yes
+/* Format of the configuration:
+ *
+ * origin = yes
  * log-level = info
  * server NAME {
- *	listen = PORT | ADDRESS:PORT	there can be more than one
- *	key    = BASE64
+ *     listen = PORT | ADDRESS:PORT    (repeatable)
+ *     key = BASE64
  * }
  * client NAME {
- *	port   = PORT
- *	server = ADDRESS:PORT
- *	name   = NAME
- *	resolver = ADDRESS:PORT
- *	outbound = NAME
- *	key    = BASE64
+ *     port = PORT
+ *     server = ADDRESS:PORT
+ *     name = NAME
+ *     resolver = ADDRESS:PORT         (one to four, requires name)
+ *     outbound = NAME
+ *     key = BASE64
  * }
  * With a name there are up to four resolvers, and an address of zeros is one that
  * is to be asked for, or, without any, that the daemon will tell. outbound: what
@@ -34,7 +36,7 @@ struct conf conf;
 static const char *path;
 static int line;
 
-/* Ends the program, with the file and the line at hand before what is wrong. */
+/* Exit with an error message, prefixed with the file and line. */
 static void __noreturn __printf(1, 2) bad(const char *fmt, ...)
 {
 	char text[512];
@@ -55,16 +57,16 @@ static void *grow(void *p, int n, size_t size)
 	return p;
 }
 
-/* As the configuration of bpfroute has it, in which any word is a name. */
+/* Names may contain any characters, as in the configuration of bpfroute. */
 static void name_set(char out[NAME], const char *s)
 {
 	size_t i, n = strlen(s);
 
 	if (!n || n >= NAME)
-		bad("a name has 1 to %d characters", NAME - 1);
+		bad("names must have 1 to %d characters", NAME - 1);
 	for (i = 0; i < n; i++)
 		if ((unsigned char)s[i] <= ' ' || s[i] == 0x7f)
-			bad("a name is one word");
+			bad("names must not contain spaces");
 	strscpy(out, s, NAME);
 }
 
@@ -99,14 +101,14 @@ static void address_get(char *s, struct sockaddr_in6 *a)
 		memcpy(a->sin6_addr.s6_addr + 12, &v4, 4);
 		return;
 	}
-	bad("not an address, write 192.0.2.1:8443 or [2001:db8::1]:8443");
+	bad("not an address, expected 192.0.2.1:8443 or [2001:db8::1]:8443");
 }
 
-/* Never says what stands there. */
+/* The key is never included in error messages. */
 static void key_get(struct key *k, const char *s)
 {
 	if (!key_set(k, s, strlen(s)))
-		bad("a key is the base64 of 32 bytes: openssl rand -base64 32");
+		bad("not a key, create one with: openssl rand -base64 32");
 }
 
 static void server_line(struct server *s, const char *key, char *value)
@@ -125,7 +127,7 @@ static void server_line(struct server *s, const char *key, char *value)
 		}
 	} else if (!strcmp(key, "key")) {
 		if (s->has_key)
-			bad("'key' is there twice");
+			bad("duplicate 'key'");
 		key_get(&s->key, value);
 		s->has_key = true;
 	} else {
@@ -137,23 +139,23 @@ static void client_line(struct client *c, const char *key, char *value)
 {
 	if (!strcmp(key, "port")) {
 		if (c->port)
-			bad("'port' is there twice");
+			bad("duplicate 'port'");
 		c->port = port_get(value);
 	} else if (!strcmp(key, "server")) {
 		if (c->server.sin6_port)
-			bad("'server' is there twice");
+			bad("duplicate 'server'");
 		address_get(value, &c->server);
 	} else if (!strcmp(key, "name")) {
 		if (*c->host)
-			bad("'name' is there twice");
+			bad("duplicate 'name'");
 		if (!name_good(value))
-			bad("not a name");
+			bad("not a domain name");
 		strscpy(c->host, value, sizeof(c->host));
 	} else if (!strcmp(key, "outbound")) {
 		if (*c->resolvers.outbound)
-			bad("'outbound' is there twice");
+			bad("duplicate 'outbound'");
 		if (strlen(value) >= OUT_NAME)
-			bad("the name is too long");
+			bad("name too long");
 		strscpy(c->resolvers.outbound, value,
 			sizeof(c->resolvers.outbound));
 	} else if (!strcmp(key, "resolver")) {
@@ -162,7 +164,7 @@ static void client_line(struct client *c, const char *key, char *value)
 		address_get(value, &c->resolvers.at[c->resolvers.n++]);
 	} else if (!strcmp(key, "key")) {
 		if (c->has_key)
-			bad("'key' is there twice");
+			bad("duplicate 'key'");
 		key_get(&c->key, value);
 		c->has_key = true;
 	} else {
@@ -176,10 +178,10 @@ static void server_end(const struct server *s)
 	int i;
 
 	if (!s->nlisten || !s->has_key)
-		bad("server '%s' needs listen and key", s->name);
+		bad("server '%s' requires listen and key", s->name);
 	for (i = 0; i < conf.nservers - 1; i++)
 		if (!strcmp(conf.servers[i].name, s->name))
-			bad("there is a server '%s' already", s->name);
+			bad("duplicate server '%s'", s->name);
 }
 
 static void client_end(const struct client *c)
@@ -187,15 +189,15 @@ static void client_end(const struct client *c)
 	int i;
 
 	if (!c->port || !c->server.sin6_port || !c->has_key)
-		bad("client '%s' needs port, server and key", c->name);
+		bad("client '%s' requires port, server and key", c->name);
 	if (!*c->host && c->resolvers.n)
 		bad("client '%s' has resolvers but no name", c->name);
 	if (!*c->host && IN6_IS_ADDR_UNSPECIFIED(&c->server.sin6_addr))
-		bad("client '%s' needs the address of its server, or its name",
+		bad("client '%s' requires the address or the name of its server",
 		    c->name);
 	for (i = 0; i < conf.nclients - 1; i++)
 		if (!strcmp(conf.clients[i].name, c->name))
-			bad("there is a client '%s' already", c->name);
+			bad("duplicate client '%s'", c->name);
 }
 
 static char *trim(char *s)
@@ -216,14 +218,14 @@ static void level_set(const char *s)
 	for (i = 0; log_levels[i] && strcmp(log_levels[i], s); i++)
 		;
 	if (!log_levels[i])
-		bad("log-level is err, warning, notice, info or debug");
+		bad("log-level must be err, warning, notice, info or debug");
 	log_set_level(LOG_ERR + i);
 }
 
-/* Where the lines of the file belong. */
+/* block that the current line belongs to */
 enum block { TOP, SERVER, CLIENT };
 
-/* The part of a line behind the first word, which ends there then. */
+/* Terminate the first word of a line and return the rest. */
 static char *split_word(char *s)
 {
 	s += strcspn(s, " \t");
@@ -268,7 +270,7 @@ static void top_line(const char *key, const char *value)
 {
 	if (!strcmp(key, "origin")) {
 		if (strcmp(value, "yes") && strcmp(value, "no"))
-			bad("origin is yes or no");
+			bad("origin must be yes or no");
 		conf.origin = !strcmp(value, "yes");
 	} else if (!strcmp(key, "log-level")) {
 		level_set(value);
@@ -288,7 +290,7 @@ static void setting(enum block in, char *s)
 	s = trim(s);
 	value = trim(value);
 	if (!*value)
-		bad("'%s' has no value", s);
+		bad("missing value for '%s'", s);
 	switch (in) {
 	case SERVER:
 		server_line(&conf.servers[conf.nservers - 1], s, value);
@@ -340,5 +342,5 @@ void conf_read(const char *file)
 		die("config: %s: %s", file, strerror(errno));
 	fclose(f);
 	if (in != TOP)
-		bad("the last block has no '}'");
+		bad("missing '}' at the end of the file");
 }

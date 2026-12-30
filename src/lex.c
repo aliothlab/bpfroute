@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The text of the configuration file: see lex.h. */
+/* Tokenizer of the configuration file, see lex.h. */
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <errno.h>
 #include <stdarg.h>
@@ -13,7 +13,7 @@
 #include "lib/strscpy.h"
 
 struct lex lex;
-/* what follows the token at hand, and its line */
+/* position and line number after the current token */
 static const char *at;
 static int next_line;
 
@@ -62,7 +62,7 @@ static enum token read_sign(void)
 		return T_EQUALS;
 	case '&':
 		if (*at++ != '&')
-			lex_fail("unexpected &, conditions are joined with &&");
+			lex_fail("unexpected &, expected &&");
 		return T_AND;
 	case '|':
 		if (*at == '|') {
@@ -198,7 +198,8 @@ unsigned int lex_read_keys(const char *what, const struct key *keys, size_t n,
 		if (i == n || !lex_exists(what, keys[i].name))
 			unknown_key(what, keys, n);
 		if (keys[i].now)
-			lex_fail("%s is now %s", keys[i].name, keys[i].now);
+			lex_fail("%s has been replaced by %s", keys[i].name,
+				 keys[i].now);
 		if (seen & 1u << i)
 			lex_fail("duplicate %s", keys[i].name);
 		seen |= 1u << i;

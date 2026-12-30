@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which domains an address was answered for, and to whom. Every name is kept
- * with who asked for it, in tables that outlive the configuration and the
- * daemon. What the programs look up is worked out from them: the conditions of
- * the name asked for last, and those of the rules with must that any of the
- * names meets.
+/* DNS records: which names resolved to an address, and for whom. All names are
+ * stored with their client in maps that outlive the configuration and the
+ * daemon. The map used by the programs is derived from them: the conditions of
+ * the most recent name, and those of rules with must that match any of the
+ * names.
  *
- * The daemon is the only one that writes any of it, a record before what follows
- * from it and after the strings that it names; what goes, goes the other way
- * round. So whenever it is killed, the next one finds all that anybody was told,
- * and works out the same.
+ * Only the daemon writes these maps. A record is written after the strings it
+ * refers to and before the derived entry, and they are deleted in the reverse
+ * order. If the daemon is killed at any point, the next one finds all records
+ * and derives the same result.
  *
- * When there is no room, it is the one with the most records that loses its
- * oldest: whoever has asked for less than that keeps everything, however much
- * the others ask. This host and its LAN hosts are each sure of half, since a LAN
- * host can be any number of them.
+ * When the maps are full, the oldest record of the client with the most records
+ * is evicted, so one client cannot displace the records of others. Local
+ * programs and LAN hosts are each guaranteed half of the space, because a LAN
+ * host can use any number of MAC addresses.
  */
 #define pr_fmt(...) "dns: " __VA_ARGS__
 #include <errno.h>
@@ -35,13 +35,17 @@ struct link {
 	struct link *prev, *next;
 };
 
-/* what every object begins with; chain: the next in its bucket or free one */
+/* Common header of all objects. chain: next object in the hash bucket or free
+ * list.
+ */
 struct object {
 	struct object *chain;
 	__u64 hash;
 };
 
-/* used: how many have ever been needed, the memory of the others is not touched */
+/* used: number of objects ever allocated; the memory of the others is not
+ * touched.
+ */
 struct pool {
 	char *objects;
 	size_t object_size;
@@ -50,8 +54,8 @@ struct pool {
 	struct object **buckets;
 };
 
-/* A string in the kernel, a name or a struct program, and how many records have
- * it. It stands in two pools: by what it says and by its number.
+/* A reference-counted string in the kernel, a name or a struct program. Indexed
+ * by content and by number.
  */
 struct text {
 	struct object by_text, by_number;
@@ -62,7 +66,9 @@ struct text {
 	char s[];
 };
 
-/* a program or a LAN host, id as in record; link: of those with as many entries */
+/* A program or LAN host. id: see struct record. link: list of owners with the
+ * same number of records.
+ */
 struct owner {
 	struct object object;
 	struct link link, entries;
@@ -71,8 +77,8 @@ struct owner {
 	__u32 n;
 };
 
-/* What the programs look up as one: an address and who asked. names: all that
- * it was answered for, by age. must: those of them that stay.
+/* Key used by the programs: an address and a client. names: all names, ordered
+ * by age. must: those that match a rule with must.
  */
 struct domain {
 	struct object object;
@@ -82,7 +88,9 @@ struct domain {
 	struct domain_key key;
 };
 
-/* a record, at the same place as in the kernel; link: of its owner, by age */
+/* A record, with the same index as in the kernel. link: records of its owner,
+ * ordered by age.
+ */
 struct entry {
 	struct object object;
 	struct link link, in_names, in_must;
@@ -94,7 +102,9 @@ struct entry {
 	__u32 next;
 };
 
-/* this host or the LAN: n entries, by_count: the owners of each number of them */
+/* This host or the LAN. n: number of records. by_count: owners by number of
+ * records.
+ */
 struct side {
 	__u32 n, most;
 	struct link *by_count;
@@ -105,9 +115,9 @@ static struct side host, lan;
 static struct record_maps maps;
 static __u32 flushed;
 static __u64 seed;
-/* counts the records, for their order */
+/* order of the most recent record */
 static __u64 last;
-/* the last number that was given, of a block that no other daemon gives */
+/* last assigned number; each daemon uses its own range */
 static __u64 number;
 
 static void link_init(struct link *l)
@@ -116,7 +126,7 @@ static void link_init(struct link *l)
 	l->next = l;
 }
 
-/* a head of all zeros is that of an empty list */
+/* a zero-initialised head is also an empty list */
 static bool link_empty(const struct link *head)
 {
 	return !head->next || head->next == head;
@@ -157,7 +167,7 @@ static __u64 hash_of(const void *data, size_t size, __u64 h)
 	return h;
 }
 
-/* object_size: 0 if the objects are not of the pool's own memory */
+/* object_size is 0 if the objects are allocated elsewhere */
 static void pool_init(struct pool *p, size_t object_size)
 {
 	*p = (struct pool){ .object_size = object_size };
@@ -228,7 +238,7 @@ static struct object *next_match(const struct object *o)
 	return with_hash(o->chain, o->hash);
 }
 
-/* like hlist_entry_safe() in the kernel */
+/* same as hlist_entry_safe() in the kernel */
 #define entry_safe(ptr, type, member)                             \
 	({                                                        \
 		struct object *__ptr = (ptr);                     \
@@ -239,8 +249,8 @@ static struct object *next_match(const struct object *o)
 	for (o = entry_safe(first_match(p, h), typeof(*(o)), member); o; \
 	     o = entry_safe(next_match(&(o)->member), typeof(*(o)), member))
 
-/* A daemon that is killed has not said how far it came, so each begins a block
- * of numbers of its own.
+/* Reserve a new range of numbers. A killed daemon does not save its position,
+ * so its range is not reused.
  */
 static void take_numbers(void)
 {
@@ -326,7 +336,7 @@ static bool text_publish(const struct text *t)
 	return !t->program || publish_once(maps.programs, t->s, &t->number);
 }
 
-/* The string, which is there until it is put as often as it was got. */
+/* Get a reference to a string, creating it if necessary. */
 static struct text *text_get(const void *s, __u32 size, bool program)
 {
 	__u64 hash = hash_text(s, size, program);
@@ -383,7 +393,7 @@ static bool read_program(int strings, __u64 n, struct program *program)
 	return true;
 }
 
-/* A string that the daemon before has left. */
+/* Load a string left by the previous daemon. */
 static struct text *text_load(__u64 n, bool program)
 {
 	struct program who;
@@ -430,8 +440,8 @@ static void count_owner(struct owner *o, int by)
 		side->most--;
 }
 
-/* The entry is the latest of this owner from now on. There are never more owners
- * than entries.
+/* Move the record to the end of its owner's list. There are never more owners
+ * than records.
  */
 static void set_latest(struct entry *e)
 {
@@ -491,7 +501,7 @@ static struct entry *find_entry(const struct domain *d, const struct text *name)
 	return NULL;
 }
 
-/* where the first with must is after this link, as known_domain has it */
+/* index of the next record with must after a link, as stored in known_domain */
 static __u32 must_after(const struct link *l, const struct domain *d)
 {
 	if (l->next == &d->must)
@@ -515,7 +525,7 @@ static bool write_record(const struct entry *e)
 	return publish(maps.records, &at, &r);
 }
 
-/* The programs are told what follows from the names there are. */
+/* Update the entry used by the programs. */
 static bool tell(struct domain *d)
 {
 	const struct entry *latest =
@@ -531,8 +541,8 @@ static bool tell(struct domain *d)
 	return true;
 }
 
-/* The entry is of this name from now on, but nobody's yet; nothing of it is
- * written. It has the caller's hold on the name.
+/* Set the name of an unused record, without writing it to the kernel. Takes
+ * over the caller's reference to the name.
  */
 static void set_name(struct entry *e, const struct domain_key *key,
 		     struct text *name, __u64 bits)
@@ -619,8 +629,8 @@ static void lose_one(struct side *side)
 	drop(container_of(o->entries.next, struct entry, link));
 }
 
-/* The name that gives the address conditions besides these: one with must, which
- * stays, or else the last. There is one if the known bits are not these.
+/* Name that contributes conditions other than bits: one with must, otherwise
+ * the most recent. Must only be called if the conditions differ.
  */
 static struct text *other_name(const struct domain *d, __u64 bits)
 {
@@ -635,8 +645,9 @@ static struct text *other_name(const struct domain *d, __u64 bits)
 	return container_of(d->names.prev, struct entry, in_names)->name;
 }
 
-/* Returns whether to who asked the address stood for other conditions; other: by
- * which name. program: NULL for a LAN host.
+/* Record a name for a client. Returns whether the address previously had other
+ * conditions for it; other is set to the name responsible. program is NULL for
+ * LAN hosts.
  */
 static bool record_put(const struct domain_key *key, struct text *name,
 		       struct text *program, __u64 bits, char other[DNS_NAME])
@@ -647,7 +658,7 @@ static bool record_put(const struct domain_key *key, struct text *name,
 	struct entry *e = d ? find_entry(d, name) : NULL;
 	bool conflict = d && d->known.bits != bits;
 
-	/* now: it may be what makes room */
+	/* before the record is evicted below */
 	if (conflict)
 		strscpy(other, other_name(d, bits)->s, DNS_NAME);
 	if (e) {
@@ -707,9 +718,8 @@ static bool put_host(const struct dns_query_src *query, struct domain_key *key,
 	return conflict;
 }
 
-/* To who asked, the address stands for the name asked last, besides those with
- * must. Whether it stood for other conditions, to the process or to the program,
- * is what is returned.
+/* Record a name for both the process and its program. Returns whether the
+ * address previously had other conditions for either of them.
  */
 bool records_put(const struct dns_query_src *query, const struct ip *ip,
 		 const char *asked, char other[DNS_NAME])
@@ -755,7 +765,7 @@ static int by_age(const void *a, const void *b)
 	return (x->order > y->order) - (x->order < y->order);
 }
 
-/* Which places are in use, by the age of what stands there. */
+/* Existing records, ordered by age. */
 static struct aged *find_used(__u32 *n)
 {
 	struct aged *all = calloc(DOMAINS_MAX, sizeof(*all));
@@ -809,8 +819,8 @@ static void load_record(__u32 place)
 		die("map records: %s", strerror(errno));
 }
 
-/* the keys of the strings that no record has: the daemon was killed before it
- * could write the one or delete the other
+/* Keys of strings that are not used by any record, left if the daemon was
+ * killed between writing a string and its record.
  */
 struct left {
 	void *keys;
@@ -871,9 +881,9 @@ static void side_init(struct side *side)
 		die("out of memory");
 }
 
-/* What was answered holds under this configuration as well, by the conditions
- * that name the domains now. The configuration before keeps what its programs
- * look up. Nobody writes the records any more: the daemon that did has gone.
+/* Load the records and derive the conditions for the current configuration. The
+ * previous programs keep using their own map. No other daemon is writing the
+ * records at this point.
  */
 void records_init(const struct record_maps *m)
 {

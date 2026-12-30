@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""check.py: what the kernel's own checks say of the source: checkpatch.pl
---strict, sparse, the compilers with the warnings of W=1 and W=2, the clang-tidy
-checks for the kernel and those of `make clang-analyzer`, the length of functions
-and the format. Fails on anything that the file exceptions does not have, and on an
-exception that nothing needs any more.
+"""check.py [KERNEL]: run the static checks of the kernel on the source.
 
-check.py [KERNEL]: the kernel's build directory, else the installed one's. It has
-scripts/checkpatch.pl and scripts/Makefile.warn; on Arch Linux linux-headers does.
-With git, the commits that are not in the branch's upstream are checked as well.
+This covers checkpatch.pl --strict, sparse, compiler warnings of W=1 and W=2,
+the clang-tidy checks for the kernel and `make clang-analyzer`, function size
+and formatting. Fails on every finding that is not in the file exceptions, and
+on every unused exception.
 
-../../android/test/style.py has the same checks for the files there, with options() of
-its own.
+KERNEL is a kernel build directory with scripts/checkpatch.pl and
+scripts/Makefile.warn, by default that of the running kernel (linux-headers on
+Arch Linux). In a git repository, commits that are not in the upstream branch
+are checked as well.
+
+../../android/test/style.py runs the same checks on the files there, with its own
+options().
 """
 import concurrent.futures, fnmatch, os, pathlib, re, subprocess, sys
 
@@ -35,7 +37,7 @@ def installed():
     for build in sorted(pathlib.Path("/usr/lib/modules").glob("*/build"), reverse=True):
         if (build / "scripts/checkpatch.pl").exists():
             return build
-    sys.exit("no scripts/checkpatch.pl: install linux-headers or name the kernel's build directory")
+    sys.exit("scripts/checkpatch.pl not found: install linux-headers or specify the kernel build directory")
 
 
 def warnings(cc):
@@ -56,9 +58,9 @@ def is_bpf(path):
 
 
 def messages(tool, output, name=None):
-    """The messages of a compiler: (tool, path, line, check, text). The notes of
-    clang-tidy on the size of a function belong to the message before them; the
-    do { } while (0) of a macro is no level of the function that uses it."""
+    """Parse compiler output into (tool, path, line, check, text). Notes of
+    clang-tidy about function size are joined with the preceding message. The
+    nesting level added by do { } while (0) in macros is not counted."""
     found, last = [], None
     for line in output.splitlines():
         if m := FORMAT.match(line):
@@ -88,12 +90,12 @@ def check_patch(path):
 
 
 def check_format(path):
-    return [f[:3] + ("format", "not as .clang-format has it")
+    return [f[:3] + ("format", "not formatted according to .clang-format")
             for f in messages("clang-format", run("clang-format", "--dry-run", path))]
 
 
 def check_sparse(path):
-    # it has no #embed and names what it reads from a pipe -
+    # sparse does not support #embed, and reports standard input as -
     text = re.sub(r"^#embed .*", "0", (root / path).read_text(), flags=re.M)
     output = run("sparse", "-std=gnu17", "-I", here / "sparse", "-include", here / "sparse/prelude.h",
                  *options("sparse", path), *SPARSE, *(["-Wno-decl"] if is_bpf(path) else []), "-", stdin=text)
@@ -116,8 +118,8 @@ def check_tidy(path):
 
 
 def check_commit(commit):
-    """submitting-patches.rst, as doc/conventions.md has it, and what checkpatch.pl
-    says of the message."""
+    """Check the commit message against submitting-patches.rst, as described in
+    doc/conventions.md, and with checkpatch.pl."""
     name, _, message = run("git", "show", "-s", "--format=%h%n%B", commit).partition("\n")
     lines = message.rstrip().splitlines()
     found = []
@@ -128,7 +130,7 @@ def check_commit(commit):
     if len(lines[0]) > 72 or ": " not in lines[0] or lines[0].endswith("."):
         report(1, "title", lines[0])
     if len(lines) < 3 or lines[1]:
-        report(2, "body", "no description behind the title and an empty line")
+        report(2, "body", "no description after the subject and an empty line")
     for number, line in enumerate(lines[1:], 2):
         if line.startswith("Fixes: "):
             m = re.fullmatch(r'Fixes: ([0-9a-f]{12}) \("(.*)"\)', line)
@@ -161,7 +163,8 @@ class Exception_:
 
 
 def read_exceptions(path):
-    """TOOL PATH CHECK [REGEXP of the source line], after a comment with the reason"""
+    """TOOL PATH CHECK [REGEXP of the source line], preceded by a comment with
+    the reason"""
     found, reason = [], False
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
@@ -169,17 +172,17 @@ def read_exceptions(path):
         elif line.startswith("#"):
             reason = True
         elif not reason:
-            sys.exit(f"exceptions:{number}: no reason above it")
+            sys.exit(f"exceptions:{number}: no reason given above")
         else:
             found.append(Exception_(number, line.split(None, 3)))
     return found
 
 
 def main(build, subdirectories, known, commits=()):
-    """build: the kernel's build directory; known: the file with the exceptions."""
+    """build: kernel build directory; known: file with the exceptions"""
     global kernel, checkpatch, gcc_dir, gcc_flags, clang_flags
     if not (root / "compile_commands.json").exists():
-        sys.exit("no compile_commands.json: run make compile_commands.json")
+        sys.exit("compile_commands.json not found: run make compile_commands.json")
     kernel = pathlib.Path(build).resolve() if build else installed()
     checkpatch = [kernel / "scripts/checkpatch.pl", "--no-tree", "--strict", "--terse", "--show-types", "--no-summary"]
     exceptions = read_exceptions(known)
@@ -200,7 +203,7 @@ def main(build, subdirectories, known, commits=()):
     for tool, path, line, check, text in left:
         print(f"{path}:{line}: {tool}: {text} [{check}]")
     for e in unused:
-        print(f"{known.relative_to(root)}:{e.number}: nothing needs it any more")
+        print(f"{known.relative_to(root)}:{e.number}: unused exception")
     print(f"{len(files)} files and {len(commits)} commits, {len(left)} findings, {len(found) - len(left)} known")
     sys.exit(bool(left or unused))
 

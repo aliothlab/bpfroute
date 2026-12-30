@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* How a program writes what it has to say; what that is, the callers know. It
- * goes to the stream that systemd opened, each line with its level,
- * sd-daemon(3), and not by the journal's own protocol: the journal looks up the
- * unit of a sender there by its process, and of one that says why it ends, and
- * ends, the last line may come too late for that.
+/* Lines are written to stderr with a level prefix, see sd-daemon(3), instead of
+ * using the native protocol of the journal. With the native protocol, journald
+ * looks up the unit by PID, which fails for the last message of a process that
+ * has already exited.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -26,7 +25,8 @@ static const char *prefix = "";
 static bool journal;
 static int most = LOG_WARNING;
 
-/* sd-daemon(3): $JOURNAL_STREAM names the stream that journald reads. */
+/* Whether stderr is connected to journald, see $JOURNAL_STREAM in sd-daemon(3).
+ */
 static bool to_journal(void)
 {
 	const char *stream = getenv("JOURNAL_STREAM");
@@ -50,7 +50,7 @@ void log_set_level(int level)
 	most = level;
 }
 
-/* What comes from outside can neither begin a line nor steer a terminal. */
+/* Replace control characters, since the text may contain untrusted data. */
 static void put(int level, char *line, unsigned int missed)
 {
 	const char *colon = *prefix ? ": " : "";
@@ -101,7 +101,8 @@ void log_die(const char *fmt, ...)
 	exit(EXIT_FAILURE);
 }
 
-/* Returns whether to print; missed: how many were left out before this one. */
+/* Returns whether to print. missed is the number of messages suppressed before.
+ */
 static bool allowed(struct ratelimit *limit, time_t now, unsigned int *missed)
 {
 	*missed = 0;

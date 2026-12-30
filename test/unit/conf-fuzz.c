@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* conf-fuzz DIR ROUNDS: the texts of DIR, changed at random: each is taken, or
- * refused with the line that is wrong.
+/* conf-fuzz DIR ROUNDS: mutate the files in DIR at random. Each result has to
+ * be accepted, or rejected with a line number.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -160,7 +160,7 @@ int main(int argc, char **argv)
 	}
 	unlink(path);
 	unlink(key);
-	printf("%s [CONF-03] %d texts, %d of them taken\n",
+	printf("%s [CONF-03] %d random files, %d of them valid\n",
 	       bad ? "not ok" : "ok", i, taken);
 	return bad != 0;
 }

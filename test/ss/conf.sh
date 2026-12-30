@@ -1,12 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# CF: each mistake is refused, with the line and the reason. conf.sh PROGRAM
+# conf.sh PROGRAM: CF, errors in the configuration are reported with line and reason
 key='AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8='
 dir=$(mktemp -d); trap 'rm -r "$dir"' EXIT
 n=0; failed=0
 echo "KTAP version 1"
 
-# try WHAT EXPECTED < CONFIG; nothing expected: it is good
+# try DESCRIPTION ERROR < CONFIG, with an empty ERROR for a valid configuration
 try() {
 	n=$((n + 1))
 	cat > "$dir/c"
@@ -33,8 +33,8 @@ server="server a {
 listen = 10000
 key = $key
 }"
-try "a server" "" <<< "$server"
-try "all there is, comments, blank lines, tabs" "" << END
+try "one server" "" <<< "$server"
+try "all settings, comments, blank lines, tabs" "" << END
 # comment
 	origin = yes # another
 	log-level = debug
@@ -53,7 +53,7 @@ client a {
 	key    = $key
 }
 END
-try "a client that asks where its server is" "" << END
+try "client that resolves the name of its server" "" << END
 client a {
 	port     = 34684
 	server   = [::]:8443
@@ -66,7 +66,7 @@ client a {
 	key      = $key
 }
 END
-# client WHAT EXPECTED LINES: a client, with these besides
+# client DESCRIPTION ERROR LINES: a client section with additional lines
 client() {
 	try "$1" "$2" <<< "client a {
 port = 34684
@@ -74,60 +74,60 @@ key = $key
 $3
 }"
 }
-client "a name, resolvers, and an address" "" "server = 192.0.2.1:8443
+client "name, resolver and address" "" "server = 192.0.2.1:8443
 name = a
 resolver = 192.0.2.2:53"
-client "a name and nobody to ask" "" "server = [::]:8443
+client "name without a resolver" "" "server = [::]:8443
 name = a.example"
-client "resolvers for nothing" "c:6: client 'a' has resolvers but no name" "server = 192.0.2.1:8443
+client "resolver without a name" "c:6: client 'a' has resolvers but no name" "server = 192.0.2.1:8443
 resolver = 192.0.2.2:53"
-client "no address and no name" "c:5: client 'a' needs the address" "server = [::]:8443"
-client "a fifth resolver" "c:8: more than 4 resolvers" "$(printf 'resolver = 192.0.2.2:53\n%.0s' 1 2 3 4 5)
+client "neither address nor name" "c:5: client 'a' requires the address" "server = [::]:8443"
+client "five resolvers" "c:8: more than 4 resolvers" "$(printf 'resolver = 192.0.2.2:53\n%.0s' 1 2 3 4 5)
 server = [::]:8443"
-client "a resolver by name" "c:4: not an address" "resolver = dns.example:53"
-client "two names" "c:5: 'name' is there twice" "name = a.example
+client "resolver given by name" "c:4: not an address" "resolver = dns.example:53"
+client "two names" "c:5: duplicate 'name'" "name = a.example
 name = a.example"
-client "a name that cannot be asked for" "c:4: not a name" "name = a..example"
-client "a label of 64" "c:4: not a name" "name = $(printf '%064d' 0).example"
-client "a name of 254" "c:4: not a name" "name = $(printf 'a.%.0s' $(seq 126))bb"
-client "a name of 253" "" "server = [::]:8443
+client "invalid name" "c:4: not a domain name" "name = a..example"
+client "label of 64" "c:4: not a domain name" "name = $(printf '%064d' 0).example"
+client "name of 254" "c:4: not a domain name" "name = $(printf 'a.%.0s' $(seq 126))bb"
+client "name of 253" "" "server = [::]:8443
 resolver = 192.0.2.2:53
 name = $(printf 'a.%.0s' $(seq 126))b"
-client "two outbounds" "c:5: 'outbound' is there twice" "outbound = a
+client "two outbounds" "c:5: duplicate 'outbound'" "outbound = a
 outbound = b"
-client "an outbound too long" "c:4: the name is too long" "outbound = $(printf '%032d' 0)"
-try "nothing" "neither server nor client" <<< ""
-try "unknown at the top" "c:1: unknown 'x'" <<< "x = 1"
-try "no value" "c:1: 'origin' has no value" <<< "origin ="
-try "no =" "c:1: expected KEY = VALUE" <<< "origin yes"
-try "origin maybe" "c:1: origin is yes or no" <<< "origin = maybe"
+client "outbound name too long" "c:4: name too long" "outbound = $(printf '%032d' 0)"
+try "empty file" "neither server nor client" <<< ""
+try "unknown global key" "c:1: unknown 'x'" <<< "x = 1"
+try "missing value" "c:1: missing value for 'origin'" <<< "origin ="
+try "missing =" "c:1: expected KEY = VALUE" <<< "origin yes"
+try "origin maybe" "c:1: origin must be yes or no" <<< "origin = maybe"
 for v in err warning notice info debug; do
 	try "log-level $v" "" <<< "log-level = $v
 $server"
 done
-try "log-level 7" "c:1: log-level is err, warning" <<< "log-level = 7"
+try "log-level 7" "c:1: log-level must be err, warning" <<< "log-level = 7"
 try "unknown block" "c:1: expected server NAME" <<< "relay a {"
-try "no name" "c:1: a name has 1 to 31" <<< "server {"
-try "name of 32" "c:1: a name has 1 to 31" <<< "server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {"
-try "name with a space" "c:1: a name is one word" <<< "server a b {"
-try "not closed" "c:3: the last block" <<< "$(echo "$server" | head -3)"
-try "closed twice" "c:5: expected KEY" <<< "$server
+try "missing name" "c:1: names must have 1 to 31" <<< "server {"
+try "name of 32" "c:1: names must have 1 to 31" <<< "server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa {"
+try "name with a space" "c:1: names must not contain spaces" <<< "server a b {"
+try "block not closed" "c:3: missing '}'" <<< "$(echo "$server" | head -3)"
+try "extra closing brace" "c:5: expected KEY" <<< "$server
 }"
-try "block in a block" "c:2: expected KEY" <<< "server a {
+try "nested block" "c:2: expected KEY" <<< "server a {
 server b {"
-try "no key" "c:3: server 'a' needs" <<< "server a {
+try "missing key" "c:3: server 'a' requires" <<< "server a {
 listen = 1
 }"
-try "no listen" "c:3: server 'a' needs" <<< "server a {
+try "missing listen" "c:3: server 'a' requires" <<< "server a {
 key = $key
 }"
-try "client without server" "c:4: client 'a' needs" <<< "client a {
+try "client without server" "c:4: client 'a' requires" <<< "client a {
 port = 1
 key = $key
 }"
-try "same name" "c:8: there is a server 'a' already" <<< "$server
+try "duplicate name" "c:8: duplicate server 'a'" <<< "$server
 $server"
-try "server and client may have the same" "" <<< "$server
+try "server and client with the same name" "" <<< "$server
 client a {
 port = 1
 server = 192.0.2.1:1
@@ -141,37 +141,37 @@ for v in x:1 192.0.2:1 [192.0.2.1]:1 2001:db8::1:1 []:1 [::1:1 :1; do
 	try "address $v" "c:2: not an address" <<< "server a {
 listen = $v"
 done
-try "server by name" "c:2: not an address" <<< "client a {
+try "server given by name" "c:2: not an address" <<< "client a {
 server = example.com:8443"
 try "server without port" "c:2: expected ADDRESS:PORT" <<< "client a {
 server = 192.0.2.1"
-try "listens in more than one place" "" <<< "server a {
+try "several listening addresses" "" <<< "server a {
 listen = 0.0.0.0:1
 listen = [::]:1
 listen = 192.0.2.1:2
 key = $key
 }"
-try "the key twice" "c:3: 'key' is there twice" <<< "server a {
+try "duplicate key setting" "c:3: duplicate 'key'" <<< "server a {
 key = $key
 key = $key"
-try "key too short" "c:2: a key is" <<< "server a {
+try "key too short" "c:2: not a key" <<< "server a {
 key = AAECAwQFBgcICQoLDA0ODw=="
-try "two keys, SIP023" "c:2: a key is" <<< "server a {
+try "two keys, SIP023" "c:2: not a key" <<< "server a {
 key = $key:$key"
-try "unknown in server" "c:2: unknown 'port'" <<< "server a {
+try "unknown key in server" "c:2: unknown 'port'" <<< "server a {
 port = 1"
-try "unknown in client" "c:2: unknown 'listen'" <<< "client a {
+try "unknown key in client" "c:2: unknown 'listen'" <<< "client a {
 listen = 1"
 try "line too long" "c:1: line too long" <<< "# $(printf '%01100d' 0)"
-try "last line without its end" "" << END
+try "no newline at the end of the file" "" << END
 $server
 $(printf '# x')
 END
 n=$((n + 1))
 if "$program" -t -c "$dir/none" 2>&1 | grep -q "No such file"; then
-	echo "ok $n [CF] no file"
+	echo "ok $n [CF] missing file"
 else
-	echo "not ok $n [CF] no file"; failed=$((failed + 1))
+	echo "not ok $n [CF] missing file"; failed=$((failed + 1))
 fi
 echo "1..$n
 # Totals: pass:$((n - failed)) fail:$failed"

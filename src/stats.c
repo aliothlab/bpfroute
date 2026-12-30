@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The counters of what went wrong. The programs keep theirs per CPU; the
- * daemon and the children it forks for the relay share a page of memory that
- * is a table in the kernel, so that both outlive a restart.
+/* Error counters. Those of the programs are per CPU. The daemon and the child
+ * processes of the relay share an mmapable array map, so that their counters
+ * also survive a restart.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -42,7 +42,7 @@ __u64 stats_read(int fd, int relay_fd, __u32 which)
 		ncpus = libbpf_num_possible_cpus();
 		values = ncpus > 0 ? calloc(ncpus, sizeof(*values)) : NULL;
 		if (!values)
-			die("map stats: no memory for its values");
+			die("out of memory");
 	}
 	if (which >= STAT_RELAY) {
 		i -= STAT_RELAY;

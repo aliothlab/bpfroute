@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The tables that the daemon alone writes. */
+/* Maps written only by the daemon. */
 #ifndef PUBLISH_H
 #define PUBLISH_H
 
@@ -7,14 +7,14 @@
 #include <stddef.h>
 #include <linux/types.h>
 
-/* bpf_map_update_elem(), again when the kernel could not just now */
+/* bpf_map_update_elem() with retries for temporary failures */
 bool publish_update(int fd, const void *key, const void *value, __u64 flags);
 
-/* PUBLISHED() values, which may be changed in place */
+/* for PUBLISHED() values, which can be updated in place */
 bool publish_data(int fd, const void *key, const void *data, size_t size);
 bool published_data(int fd, const void *key, void *data, size_t size);
 
-/* any other value, which stays as it is until its key is deleted */
+/* for all other values, which are not modified until the key is deleted */
 bool publish_once(int fd, const void *key, const void *value);
 
 void unpublish(int fd, const void *key);

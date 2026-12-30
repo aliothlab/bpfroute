@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* DNS_ERROR(name, text): why there is no address.
+/* DNS_ERROR(name, text): reasons for a failed lookup.
  *
- * No include guard: whoever includes this file defines what a line becomes, as
- * with include/linux/cgroup_subsys.h of the kernel, and it is undefined again at
- * the end.
+ * There is no include guard: like include/linux/cgroup_subsys.h in the kernel,
+ * the including file defines the macro, and it is undefined at the end.
  */
 #ifndef DNS_ERROR
 #define DNS_ERROR(name, text)

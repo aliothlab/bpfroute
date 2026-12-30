@@ -13,12 +13,11 @@
 
 enum { TO_SERVER, TO_CLIENT };
 
-/* The newest time that a server has taken a request with, and what it was when
- * the memory of salts and packets was last of no use: that begins with the process,
- * while the first is kept for the next one.
+/* Latest timestamp of all accepted requests, stored in a file that survives
+ * restarts, and its value when the in-memory record of salts was last empty.
  */
 static uint64_t none, *newest = &none, before;
-/* when the machine started, by the wall clock */
+/* boot time according to the system clock */
 static int64_t booted;
 
 static uint64_t get16(const uint8_t *p)
@@ -85,11 +84,12 @@ static struct refusal check_clock(uint64_t ts)
 	return ACCEPTED;
 }
 
-/* What was seen is known for as long as it could be in time, REMEMBER_MS, unless
- * this process did not run yet or the clock has been set back since. Then the time
- * itself has to tell: nothing is taken that is not newer than all before it, RFC
- * 8446 8.2. If nothing was taken since the machine started, it is what may have
- * been taken before that, with a time of at most TS_MAX later.
+/* Check a timestamp. Salts are remembered for REMEMBER_MS, which covers every
+ * valid request, except those received before this process started or before
+ * the clock was set back. For these, only requests newer than all previous ones
+ * are accepted, RFC 8446 section 8.2. If nothing has been accepted since boot,
+ * requests may have been accepted before it, with a timestamp of at most TS_MAX
+ * after the boot time.
  */
 static struct refusal check_request_time(uint64_t ts)
 {
@@ -161,7 +161,7 @@ bool name_good(const char *s)
 	return label;
 }
 
-/* One that is an address is an address. */
+/* An IP address given as a name is treated as an address. */
 static bool name_get(const uint8_t *p, size_t n, struct target *t)
 {
 	struct in_addr v4;
@@ -213,7 +213,7 @@ size_t addr_get(const uint8_t *p, size_t n, struct target *t)
 	return t->addr.sin6_port ? len + 2 : 0;
 }
 
-/* For what is short, so that its length does not tell what it is. */
+/* Padding for short payloads, to hide their length. */
 static uint16_t padding(size_t len)
 {
 	uint16_t n;
@@ -418,7 +418,7 @@ bool window_fits(const struct window *w, uint64_t id)
 	const int words = WINDOW / 64 + 1;
 
 	if (id == UINT64_MAX)
-		return false; /* there is no next one */
+		return false; /* the packet ID is exhausted */
 	if (id >= w->next)
 		return true;
 	if (w->next - id > WINDOW)
@@ -426,8 +426,8 @@ bool window_fits(const struct window *w, uint64_t id)
 	return !(w->seen[id / 64 % words] >> id % 64 & 1);
 }
 
-/* One word more than the window has, so that the word being cleared is never
- * one that still counts.
+/* The bitmap has one more word than the window, so that the word being cleared
+ * is always outside the window.
  */
 void window_add(struct window *w, uint64_t id)
 {

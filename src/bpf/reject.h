@@ -17,7 +17,7 @@
 #define ICMP_PORT_UNREACH 3
 #define ICMPV6_DEST_UNREACH 1
 #define ICMPV6_PORT_UNREACH 4
-/* RFC 1812 4.3.2.3 and RFC 4443 3.1: how much of a packet an error quotes */
+/* Maximum length of the quoted packet: RFC 1812 4.3.2.3, RFC 4443 3.1. */
 #define QUOTE4 (576 - sizeof(struct iphdr) - sizeof(struct icmp))
 #define QUOTE6 (1280 - sizeof(struct ipv6hdr) - sizeof(struct icmp))
 
@@ -28,7 +28,7 @@ struct icmp {
 	__be32 unused;
 };
 
-/* taken: whether an answer is being written here */
+/* taken: in use by another packet on this CPU */
 struct answer {
 	__u32 taken;
 	__u8 b[sizeof(struct ipv6hdr) + sizeof(struct icmp) + QUOTE6 + 4];
@@ -54,7 +54,9 @@ static __always_inline __u16 fold(__u64 sum)
 	return (sum & 0xffff) + (sum >> 16);
 }
 
-/* An IPv4 address is kept behind ::ffff, which adds nothing to a sum. */
+/* IPv4 addresses are stored with the prefix ::ffff, which does not change a
+ * ones' complement sum.
+ */
 static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 					const struct ip *daddr, __u8 proto,
 					__u32 len)
@@ -69,7 +71,9 @@ static __always_inline __s64 pseudo_sum(const struct ip *saddr,
 	return bpf_csum_diff(NULL, 0, (void *)&ph, sizeof(ph), 0);
 }
 
-/* Writes the IP header of an answer to p with len bytes behind it; its length. */
+/* Write the IP header of a response to p with a payload of len bytes. Returns
+ * the length of the header.
+ */
 static __always_inline int ip_header(void *h, const struct pkt *p,
 				     const struct ip *saddr, __u8 proto,
 				     __u16 len)
@@ -105,7 +109,7 @@ static __always_inline int ip_header(void *h, const struct pkt *p,
 	return sizeof(*ip);
 }
 
-/* The header that answers a segment with so many bytes of data. */
+/* Write the RST for a segment with data bytes of payload. */
 static __always_inline void reset_header(struct tcphdr *rst,
 					 const struct tcphdr *th, __u32 data)
 {
@@ -122,8 +126,7 @@ static __always_inline void reset_header(struct tcphdr *rst,
 	}
 }
 
-/* RFC 9293 3.10.7.1: the reset a segment gets that belongs to no connection.
- * The segment itself becomes the answer.
+/* Turn a segment that belongs to no connection into an RST, RFC 9293 3.10.7.1.
  */
 static __always_inline bool reset(struct __sk_buff *skb, const struct pkt *p)
 {
@@ -155,10 +158,10 @@ static __always_inline bool reset(struct __sk_buff *skb, const struct pkt *p)
 		return false;
 	rst.check = (__force __sum16)fold(ph);
 
-	/* A sum the device made of the bytes that came goes when the length
-	 * changes. A checksum the sender left to the device stays left to it:
-	 * the field then holds the sum of the pseudo-header, and the last
-	 * call, which turns that into the whole checksum, changes nothing.
+	/* Changing the length discards CHECKSUM_COMPLETE. CHECKSUM_PARTIAL is
+	 * kept: the field then holds the sum of the pseudo header, and the
+	 * final bpf_l4_csum_replace(), which computes the full checksum, does
+	 * not modify it.
 	 */
 	if (bpf_skb_change_tail(skb, p->l4 + sizeof(rst) + 4, 0) ||
 	    bpf_skb_change_tail(skb, p->l4 + sizeof(rst), 0) ||
@@ -169,7 +172,7 @@ static __always_inline bool reset(struct __sk_buff *skb, const struct pkt *p)
 	return true;
 }
 
-/* The ICMP header in front of a quote of so many bytes, and its checksum. */
+/* Write the ICMP header for a quote of the given length, with checksum. */
 static __always_inline bool unreachable_header(struct icmp *icmp,
 					       const struct pkt *p,
 					       const struct ip *own,
@@ -233,9 +236,9 @@ static __always_inline bool write_unreachable(struct __sk_buff *skb,
 	return !bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0);
 }
 
-/* With PREEMPT_RT the packet of another host may come in between on the same
- * CPU. It must not get into this answer; it goes unanswered, like those that
- * come faster than they are answered.
+/* With PREEMPT_RT, a packet of another host may preempt this one on the same
+ * CPU. It must not use the same buffer, and is dropped without a response, as
+ * if rate limited.
  */
 static __always_inline bool port_unreachable(struct __sk_buff *skb,
 					     const struct pkt *p,

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The monitor: tells, on a loopback port, what the kernel programs decide, as
- * they decide it, in the form that doc/monitor.md lays down, and hands out the
- * page that shows it. It runs as a child of the daemon, keeps nothing of its
- * parent's but the stream of events, and gives up every privilege and the file
- * system before it listens to anyone.
+/* Monitor: serves a web page and a stream of events on a loopback port, as
+ * described in doc/monitor.md. Runs as a child of the daemon. It only keeps the
+ * ring buffer and the pipes from its parent, and drops all privileges and
+ * access to the file system before accepting connections.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "monitor: " __VA_ARGS__
@@ -105,7 +104,7 @@ static const char *addr_str(const struct addr *a, char *buf)
 	return buf;
 }
 
-/* head and next count from 1, 0 is the end */
+/* head and next are offset by one, 0 marks the end */
 struct tab {
 	unsigned int nb, cap, clock;
 	size_t ks, vs;
@@ -197,7 +196,7 @@ static void *tab_put(struct tab *t, const void *k)
 	return tab_val(t, (unsigned int)i);
 }
 
-/* the entry that tab_put() would overwrite for a new key, if any */
+/* entry that tab_put() would replace for a new key, or -1 */
 static int tab_victim(const struct tab *t)
 {
 	unsigned int h;
@@ -304,7 +303,7 @@ out:
 	sd_bus_flush_close_unref(bus);
 }
 
-/* A container that is not known may have been started a moment ago. */
+/* If a container is unknown, query again later, as it may just have started. */
 static const char *machine_of(const struct addr *a)
 {
 	double age = now_s() - last_machines;
@@ -323,8 +322,8 @@ static const char *machine_of(const struct addr *a)
 }
 
 /* ---- services ---- */
-/* No more than this is looked at for one cgroup: whoever is given a cgroup may
- * make any number in it, one inside the other.
+/* Limits for a search. A service with a delegated cgroup may create any number
+ * of cgroups at any depth.
  */
 #define CGROUP_DEPTH 24
 #define CGROUPS_SEEN 8192
@@ -336,8 +335,8 @@ struct service {
 
 static struct tab services;
 
-/* Whether the cgroup is below this directory, which is closed. Its number is
- * that of its directory. The innermost service on the way there is what it is of.
+/* Search for a cgroup below a directory, by inode number, which is the cgroup
+ * ID. The innermost service on the path is used. Closes fd.
  */
 static bool find_cgroup(int fd, uint64_t cgroup, struct service *s, int depth,
 			int *left)
@@ -368,8 +367,8 @@ static bool find_cgroup(int fd, uint64_t cgroup, struct service *s, int depth,
 	return found;
 }
 
-/* A number is never given again and a cgroup keeps its place, so what was found
- * once stays true, also when the cgroup is gone.
+/* Cgroup IDs are not reused and cgroups cannot be moved, so results are cached
+ * and remain valid after the cgroup is gone.
  */
 static const char *service_of(uint64_t cgroup)
 {
@@ -642,13 +641,13 @@ struct row {
 	uint64_t cookie;
 	uint32_t id;
 	uint8_t dir, proto;
-	/* told as over, and may go on */
+	/* reported as ended, but may become active again */
 	bool silent;
 	char *line;
 };
 
-/* What has been told lately. The beginning of what is still open goes to its
- * row when it is too old for this, and is told to a new page all the same.
+/* Recent events. When a line is evicted while its flow is still open, it is
+ * moved to the row of the flow, so that new pages still receive it.
  */
 struct past {
 	char *line;
@@ -675,7 +674,9 @@ struct client {
 
 static struct client clients[NCLIENTS];
 
-/* How often the ring is read while a page is open; nothing wakes us for it. */
+/* Interval for reading the ring buffer while a page is open, as the programs do
+ * not wake the monitor for each event.
+ */
 #define WATCHED_MS 100
 
 static bool has_watchers(void)
@@ -772,10 +773,9 @@ static void forget_oldest(void)
 	npast--;
 }
 
-/* What the lines have in common. In a line that is kept, the byte n stands for
- * the nth of these, as kernel/kallsyms.c does it with the names of the kernel:
- * JSON has no byte below a space. A longer one stands before one that it begins
- * with.
+/* Common substrings. In stored lines they are replaced by a single byte,
+ * similar to kernel/kallsyms.c. JSON contains no bytes below 0x20. If one
+ * string is a prefix of another, the longer one comes first.
  */
 static const char *const words[] = {
 	"data: {\"t\":\"begin\",\"id\":",
@@ -857,7 +857,7 @@ static void client_send_packed(struct client *c, const char *line)
 	}
 }
 
-/* line: packed, and not the caller's any more */
+/* takes ownership of line, which is compressed */
 static void remember_event(char *line, struct row *row)
 {
 	struct past *p;
@@ -1040,9 +1040,9 @@ struct listener {
 	struct program program;
 };
 
-/* A process, or a device by its number: inbound is what that came through, empty
- * if it is on an interface. ifindex: what came in, from a device or for a process,
- * did so there; lan: that is one of the configuration's.
+/* A process, or a device identified by number. inbound: set if the device is
+ * connected through one. ifindex: ingress interface; lan: whether it belongs to
+ * lan.
  */
 struct who {
 	uint32_t pid, ifindex;
@@ -1063,8 +1063,8 @@ static int stats = -1, relay_stats = -1;
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
 static uint32_t next_id = 1;
 
-/* The name that the rule went by: one with must if the rule has it, otherwise
- * the one asked for last.
+/* Name used by the rule: the one with must if the rule has it, otherwise the
+ * most recent.
  */
 static bool find_name(const struct domain_key *key, uint32_t rule,
 		      struct asked *a)
@@ -1092,8 +1092,8 @@ static bool find_name(const struct domain_key *key, uint32_t rule,
 	return true;
 }
 
-/* What the address stands for to who connects: the programs in the kernel look
- * in the same places in the same order.
+/* Name associated with an address for a client, using the same lookup as the
+ * programs.
  */
 static const char *name_of(const struct flow_event *s)
 {
@@ -1126,7 +1126,7 @@ static bool has_ports(int proto)
 	       proto == IPPROTO_UDPLITE;
 }
 
-/* Who is at this host's end, or which device. */
+/* Write the fields of the local process or the device. */
 static void jwho(struct js *j, enum dir side, const struct who *w,
 		 const struct addr *src)
 {
@@ -1134,7 +1134,7 @@ static void jwho(struct js *j, enum dir side, const struct who *w,
 	char dev[IF_NAMESIZE] = "";
 	bool lan = side == DIR_LAN;
 
-	/* one that has gone since has no name */
+	/* empty if the interface no longer exists */
 	if (w->ifindex)
 		if_indextoname(w->ifindex, dev);
 	jtext(j, "proc", lan ? NULL : w->program.proc);
@@ -1189,7 +1189,9 @@ static void end_row(struct tab *t, const void *key)
 	tab_del(t, key);
 }
 
-/* A TCP connection of this host is its socket; anything else is the flow. */
+/* Outgoing TCP connections are identified by their socket, all others by their
+ * flow.
+ */
 static struct row *begin_row(const struct flow_event *s, enum dir dir)
 {
 	bool socket = s->key.proto == IPPROTO_TCP && dir != DIR_LAN;
@@ -1232,7 +1234,7 @@ static void end_socket(uint64_t cookie)
 	}
 }
 
-/* a rule of the dns section lets it pass as it is */
+/* not hijacked, due to a rule of the dns section */
 static bool resolver(const struct flow_event *s)
 {
 	for (int i = 0; i < conf->ndns; i++) {
@@ -1243,8 +1245,8 @@ static bool resolver(const struct flow_event *s)
 	return false;
 }
 
-/* What a device sends that came through an inbound goes out from a socket of this
- * host, which ends as those do: only here is it the device's.
+/* Connections of devices behind an inbound are sent from local sockets and end
+ * when the socket does. Only the event attributes them to the device.
  */
 static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
@@ -1282,7 +1284,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jgeo(&j, "src_geo", &src);
 	jgeo(&j, "dst_geo", &dst);
 	send_event(&j, row);
-	/* it is refused */
+	/* rejected */
 	if (!row)
 		tell_end(id);
 }
@@ -1303,8 +1305,8 @@ static struct who who_of(const struct flow_event *s)
 	return who;
 }
 
-/* The kernel gives a connection to the socket bound to its address before one
- * bound to any, and one for IPv4 before one for both.
+/* Find the listener for a connection, with the priorities of the kernel: a
+ * specific address before a wildcard, and IPv4 before dual-stack.
  */
 static const struct listener *listener_of(const struct flow_key *key)
 {
@@ -1360,7 +1362,7 @@ static void inbound(const struct flow_event *s)
 			who.program = l->program;
 		}
 	}
-	/* what comes to a socket that serves a device came for that device */
+	/* for a socket that belongs to a device, the client is unknown */
 	if (!(s->flags & EVENT_DEVICE)) {
 		who.ifindex = s->ifindex;
 		who.lan = s->flags & EVENT_FROM_LAN;
@@ -1407,7 +1409,7 @@ static int on_event(void *ctx, void *data, size_t size)
 	return 0;
 }
 
-/* An answer of the relay. */
+/* Handle a response of the relay. */
 static void on_note(struct dns_note *n)
 {
 	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
@@ -1452,7 +1454,7 @@ static void on_note(struct dns_note *n)
 	send_event(&j, NULL);
 }
 
-/* the line that began the row */
+/* the event that started the flow */
 static const char *line_of(const struct row *r)
 {
 	const struct past *p;
@@ -1473,7 +1475,7 @@ static void fall_silent(struct row *r)
 	r->silent = true;
 }
 
-/* It begins again, as it did then but for its number. */
+/* Report a flow that is active again, with a new id. */
 static void go_on(struct row *r)
 {
 	const char *was = line_of(r);
@@ -1481,7 +1483,7 @@ static void go_on(struct row *r)
 
 	if (!was)
 		return;
-	/* the first byte stands for all that is before the number */
+	/* the first byte replaces everything before the id */
 	if (asprintf(&line, "%c%u%s", *was, next_id,
 		     was + 1 + strspn(was + 1, "0123456789")) < 0)
 		exit(1);
@@ -1496,10 +1498,9 @@ static void go_on(struct row *r)
 	remember_event(line, r);
 }
 
-/* A flow without a socket of its own is over when the kernel says so: it is
- * gone from the table, both ends have finished, or it has been silent for as
- * long as the kernel takes to start it anew (UDP). One of a LAN host that the
- * daemon has marked as silent is told as over, and begins again if it goes on.
+/* End flows that have no socket: those removed from the map, closed by both
+ * sides, or idle for UDP_IDLE. TCP connections of LAN hosts marked with
+ * FLOW_SILENT are reported as ended, and reported again if they become active.
  */
 static void expire(void)
 {
@@ -1540,7 +1541,7 @@ static void expire(void)
 	}
 }
 
-/* what never got here since this process began */
+/* events lost since the monitor was started */
 static __u64 lost, lost_before;
 
 static __u64 lost_ever(void)
@@ -1593,7 +1594,7 @@ static void listen_address(char *buf, size_t n)
 		 ntohs(conf->monitor.port));
 }
 
-/* A page of another site cannot name this one as its host. */
+/* Protects against DNS rebinding. */
 static bool host_allowed(const char *request)
 {
 	const char *host = header(request, "\r\nHost:");
@@ -1814,27 +1815,28 @@ static void allow(int ruleset, const char *path, __u64 access)
 	close(rule.parent_fd);
 }
 
-/* The message bus does whatever root asks it to, starting services included, and
- * asks for no capability.
+/* The system bus grants root all requests, including starting services, without
+ * requiring any capability.
  */
 static void become_user(void)
 {
 	const struct passwd *pw = getpwuid(conf->monitor_uid);
 
 	if (!pw)
-		die("no user %u", conf->monitor_uid);
+		die("unknown user %u", conf->monitor_uid);
 	if (setgroups(0, NULL) ||
 	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
 	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid))
-		die("cannot become " MONITOR_USER ": %s", strerror(errno));
+		die("failed to change user to " MONITOR_USER ": %s",
+		    strerror(errno));
 	endpwent();
-	/* another user means that it is asked for anew */
+	/* cleared when the user changes */
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 }
 
-/* From here on: no capability, no new socket to the network, and of the file
- * system only the message bus, which names the containers, the names of the
- * cgroups, and the directory of the address database to read.
+/* Drop all capabilities, and restrict file system access to the system bus,
+ * used to get container names, the cgroup directories, and the directory of the
+ * GeoIP database. No new network sockets can be created.
  */
 static void confine(void)
 {
@@ -1873,11 +1875,11 @@ static void confine(void)
 	close(ruleset);
 }
 
-/* The descriptors of the monitor. */
+/* descriptors of the monitor */
 enum { RING_FD = 3, NOTES_FD, NEXT_FD };
 
-/* Keeps the ring, which is seen, and the way to the parent; what the parent had
- * mapped and open is gone before anything is read.
+/* Keep only the ring buffer and the socket to the parent, and release all other
+ * mappings and descriptors of the parent before processing any input.
  */
 static void leave_parent(int seen, int parent, void (*release)(void))
 {
@@ -1920,8 +1922,8 @@ static void init_tables(void)
 	tab_init(&services, 1024, sizeof(uint64_t), sizeof(struct service));
 }
 
-/* Everything that needs more than the process may do once it is confined. The
- * socket that listens.
+/* Set up everything that is not permitted after confine(). Returns the
+ * listening socket.
  */
 static int start_listening(void)
 {
@@ -1989,7 +1991,7 @@ static void serve(int seen, int parent, void (*release)(void))
 	}
 }
 
-/* The parent keeps one end of a socket that the relay writes its answers to. */
+/* The relay reports responses through a socket pair. */
 bool monitor_start(struct child *c, int seen, void (*release)(void))
 {
 	int pair[2];

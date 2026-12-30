@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The datagrams of this host's sockets, and what every packet of theirs has to
- * pass on its way out. Its connections are decided in socket.bpf.c.
+/* UDP decisions and egress checks for this host. TCP connections are decided in
+ * socket.bpf.c.
  */
 #include "kernel.h"
 #include "abi.h"
@@ -17,21 +17,18 @@
 #include "policy.h"
 #include "report.h"
 
-/* What the kernel takes from a program that decides over what is sent. The last
- * is a packet that is lost on the way, not one that may not go: who sent it is
- * not told.
+/* Return values of cgroup_skb/egress. LOST drops the packet as congestion,
+ * without reporting an error to the sender.
  */
 enum { REFUSED, SENT, LOST };
 
-/* The outbound of a datagram, decided once per flow; OUT_LOST if that cannot be
- * noted.
- */
+/* returned as outbound if a new flow cannot be recorded */
 #define OUT_LOST 0xfd
 
-/* What connect() or sendmsg() decided for this datagram, if that or what the rules
- * say now leaves by an interface of its own: it has the source for the one or the
- * other already. If it is its content that sends it elsewhere, which neither of
- * them could see, it cannot go there and may not go here.
+/* Use the decision of connect() or sendmsg() if either it or the current result
+ * has its own interface, because the source address has already been chosen for
+ * it. If the content of the datagram selects another outbound, which connect()
+ * and sendmsg() cannot see, the datagram is refused.
  */
 static __noinline void as_asked(const struct sock_info *info __arg_nonnull,
 				const struct pkt *p __arg_nonnull,
@@ -110,8 +107,8 @@ static __always_inline __u8 datagram_out(struct __sk_buff *skb,
 	return nf.out;
 }
 
-/* What a proxy answers in the name of a remote address is for this host and for
- * LAN hosts. When the one who asked has gone, the route may lead outside.
+/* Replies of a proxy are only meant for this host and LAN hosts. If the
+ * recipient no longer exists, the route may lead to an uplink.
  */
 static __always_inline bool answer_astray(struct __sk_buff *skb)
 {
@@ -121,7 +118,7 @@ static __always_inline bool answer_astray(struct __sk_buff *skb)
 	       !bpf_map_lookup_elem(&by_iif, &ifindex);
 }
 
-/* a packet's addresses and ports as the lookup of sockets takes them */
+/* bpf_sock_tuple for a flow key */
 static __always_inline __u32 tuple_of(struct bpf_sock_tuple *t,
 				      const struct flow_key *key, bool v6)
 {
@@ -139,8 +136,8 @@ static __always_inline __u32 tuple_of(struct bpf_sock_tuple *t,
 	return sizeof(t->ipv4);
 }
 
-/* Whether what a proxy answers finds somebody here: else the kernel would say so
- * to the remote address, from this host's own.
+/* Whether there is a recipient for a reply of a proxy. Otherwise the kernel
+ * would send an ICMP error to the remote address directly.
  */
 static __noinline bool awaited(struct __sk_buff *skb, const struct pkt *p,
 			       __u32 now)
@@ -164,8 +161,8 @@ static __noinline bool awaited(struct __sk_buff *skb, const struct pkt *p,
 	return sk;
 }
 
-/* An error of this host's about a packet from a proxy goes to the address that
- * the proxy spoke for, not by way of the proxy, and quotes what it said.
+/* ICMP errors for packets of a proxy would be sent directly to the remote
+ * address, revealing this host and part of the content.
  */
 static __noinline bool tells_of_proxy(struct __sk_buff *skb)
 {
@@ -198,8 +195,8 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb)
 	return ours;
 }
 
-/* connect() was judged by where it said it goes; a source route goes elsewhere
- * first.
+/* connect() was decided by the destination address, which a source route
+ * bypasses.
  */
 static __always_inline bool goes_to_peer(struct __sk_buff *skb,
 					 struct bpf_sock *sk)
@@ -222,7 +219,7 @@ static __always_inline bool goes_to_peer(struct __sk_buff *skb,
 	return same_ip(&to, &peer);
 }
 
-/* A query on its way to the relay is noted before the relay has it. */
+/* Record a query before the relay receives it. */
 static __always_inline int
 query_egress(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
 {
@@ -251,7 +248,7 @@ static __always_inline int datagram_egress(struct __sk_buff *skb,
 		noted_change(&entry->noted, now, 0);
 		return SENT;
 	}
-	/* a flow is noted only for what leaves this host */
+	/* only flows that leave this host are recorded */
 	if ((inside || !entry) && addr_is_local(&p->key.daddr))
 		return SENT;
 	out = datagram_out(skb, info, p, entry, now);
@@ -269,8 +266,8 @@ static __always_inline int datagram_egress(struct __sk_buff *skb,
 	return SENT;
 }
 
-/* Whether a connection was to leave by the interface of an outbound that it
- * does not leave by, or that is gone.
+/* Whether a connection leaves through the wrong interface, or its interface no
+ * longer exists.
  */
 static __always_inline bool off_its_exit(const struct sock_info *info,
 					 __u32 ifindex)
@@ -311,7 +308,7 @@ int host_egress(struct __sk_buff *skb)
 		return REFUSED;
 	if (tcp && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
-	/* a connection begun while nothing decided connections stays in */
+	/* established before any program was attached */
 	if (tcp && (!info || !info->connecting))
 		return REFUSED;
 	if (!info || info->kind == SOCK_NETNS_OTHER)
@@ -334,8 +331,9 @@ int host_egress(struct __sk_buff *skb)
 	return tcp ? SENT : datagram_egress(skb, &p, info);
 }
 
-/* sendmsg() does not know yet which address it answers from. If the peer came by
- * the interface of an outbound, that is not the one the table main would take.
+/* Record the local address for replies, because sendmsg() does not know it yet.
+ * If the peer arrived on the interface of an outbound, the main table would
+ * choose a different one.
  */
 static __noinline void note_peer(struct __sk_buff *skb,
 				 const struct flow_key *key __arg_nonnull,
@@ -382,9 +380,8 @@ tell_inbound(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
 	event_submit(event);
 }
 
-/* What somebody else started must be answered the way it came in. A flow this
- * host started stays as decided whatever comes in for it, until it has been
- * silent for long enough to count as over.
+/* Record flows started by the other side, so that replies take the same path.
+ * Flows started by this host keep their decision until they expire.
  */
 SEC("cgroup_skb/ingress")
 int host_ingress(struct __sk_buff *skb)
@@ -430,7 +427,7 @@ int host_ingress(struct __sk_buff *skb)
 	return 1;
 }
 
-/* The outbound whose interface has the source of a packet of this host. */
+/* outbound whose interface has the source address of the packet */
 static __always_inline __u8 *exit_of_source(struct __sk_buff *skb)
 {
 	struct ip from;
@@ -451,15 +448,14 @@ static __always_inline __u8 *exit_of_source(struct __sk_buff *skb)
 	return bpf_map_lookup_elem(&exit_addrs, &from);
 }
 
-/* Whether an interface that outbounds have for themselves lets the packet go
- * here. What a tunnel has put a LAN host's into comes from nowhere. This host's
- * own were held against it in host_egress, but what the kernel says by itself
- * belongs to no socket: that a connection is no more. To a LAN that may come
- * from any address.
+/* Check packets leaving through the interface of an outbound. Packets of this
+ * host were already checked in host_egress, except those sent by the kernel
+ * without a socket, such as RSTs. These may be sent to a LAN from any address.
+ * Tunnel packets do not carry an ingress interface.
  *
- * The first interface that a packet leaves by is that of its route. A bridge, a
- * bond or a VLAN passes it on to the one below, which is not asked again:
- * tc_index stays with the packet until a tunnel makes another one of it.
+ * Only the first interface, the one chosen by routing, is checked. Bridges,
+ * bonds and VLANs pass the packet on to a lower device; tc_index then marks it
+ * as checked. Tunnels clear tc_index when encapsulating.
  */
 static __noinline bool may_leave(struct __sk_buff *skb)
 {
@@ -480,8 +476,8 @@ static __noinline bool may_leave(struct __sk_buff *skb)
 	return true;
 }
 
-/* What is meant for a proxy turns back into this host, where the routing rule
- * takes it to the proxy's socket.
+/* Redirect packets for a proxy to lo, where policy routing delivers them to the
+ * socket of the proxy.
  */
 SEC("tcx/egress")
 int uplink_egress(struct __sk_buff *skb)
@@ -493,8 +489,8 @@ int uplink_egress(struct __sk_buff *skb)
 		return TCX_DROP;
 	if (!cfg.mark_tproxy || skb->mark != cfg.mark_tproxy)
 		return TCX_NEXT;
-	/* a LAN host's packet with this mark and on its way out: the routing
-	 * rule is gone
+	/* a packet of a LAN host with this mark should never get here: the
+	 * policy routing rule is missing
 	 */
 	framing = bpf_map_lookup_elem(&uplinks, &ifindex);
 	if (skb->ingress_ifindex || !framing) {

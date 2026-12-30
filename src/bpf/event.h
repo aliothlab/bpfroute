@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the monitor is told. Both ends are of the same start of the daemon: a
- * change here needs no other ABI.
+/* Events for the monitor. Both sides belong to the same instance of the daemon,
+ * so changes here do not affect the ABI.
  */
 #ifndef EVENT_H
 #define EVENT_H
@@ -20,10 +20,10 @@ enum {
 #define EVENT_DEVICE 4
 #define EVENT_FROM_LAN 8
 
-/* What the monitor is told: a flow and the rule that decided it, a flow or a
- * socket that is over, who listens on an address and port. An address the kernel
- * has not chosen yet is zero. ifindex: the interface that what came in for this
- * host did so on, one of lan if EVENT_FROM_LAN; 0 if there is none to tell of.
+/* Types: a flow and the rule that matched, the end of a flow or socket, and a
+ * listening socket. The source address is zero if the kernel has not chosen it
+ * yet. ifindex is the ingress interface of incoming connections, or 0 if
+ * unknown. EVENT_FROM_LAN is set if it belongs to lan.
  */
 #define EVENT_RING (256 * 1024)
 #define EVENT_WAKE_NS 20000000

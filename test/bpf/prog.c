@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* prog: every program goes through the verifier, then BPF_PROG_TEST_RUN gives
- * the ones that judge a packet by itself one packet after another. Output is
- * KTAP; the names in brackets are those of doc/test-plan.md.
+/* prog: load all programs through the verifier, then run the packet programs
+ * with BPF_PROG_TEST_RUN. The output is KTAP, the names in brackets refer to
+ * doc/test-plan.md.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -61,7 +61,7 @@
 #define CGROUP "/sys/fs/cgroup"
 #define REDIRECT TCX_REDIRECT
 
-/* the conditions of the rules below, one bit each */
+/* conditions of the rules below, one bit each */
 enum {
 	B_TCP = 1 << 0,
 	B_UDP = 1 << 1,
@@ -161,7 +161,7 @@ static void put(struct bpf_map *map, const void *key, const void *value)
 		die("map %s: %s", bpf_map__name(map), strerror(errno));
 }
 
-/* for the tables that are the daemon's */
+/* for maps written by the daemon */
 #define put_data(map, key, ...)                                   \
 	do {                                                      \
 		if (!publish(bpf_map__fd(map), key, __VA_ARGS__)) \
@@ -190,19 +190,19 @@ struct pkt {
 	__u16 size;
 	const __u8 *smac;
 	const __u8 *dmac;
-	/* IPv4: words of options; both: offset in 8 bytes, more to come, ID */
+	/* IPv4: words of options. Both: offset in units of 8 bytes, MF, ID */
 	__u8 options;
 	__u16 frag;
 	bool more;
 	bool fragment;
 	__u32 id;
-	/* the IPv6 headers before the fragment header and after it */
+	/* IPv6 headers before and after the fragment header */
 	const __u8 *before;
 	const __u8 *after;
 	__u16 tag;
 	int cut;
-	/* what it carries, instead of size letters; of the first fragment of a
-	 * datagram, how much the whole one carries
+	/* payload, instead of size letters. whole is the payload size of the
+	 * complete datagram, for its first fragment.
 	 */
 	const __u8 *data;
 	__u16 whole;
@@ -420,7 +420,7 @@ static struct result from_lan(const struct pkt *p)
 	return run(skel->progs.lan_ingress, p, lan);
 }
 
-/* the checksums of what came back */
+/* verify the checksums of the returned packet */
 static bool sums_hold(const struct result *r, struct ip *s, struct ip *d)
 {
 	const __u8 *l3 = r->f + ETH_HLEN;
@@ -501,7 +501,7 @@ static void forget_flows(void)
 	empty(skel->maps.frag_verdicts);
 }
 
-/* ---- the policy that all of this runs under */
+/* ---- policy used by all tests */
 
 static void rule(struct rule *r, __u64 match, __u8 out)
 {
@@ -580,7 +580,7 @@ static void lan_answered(const __u8 *mac, const char *dst, __u64 bits)
 	answered(&key, bits);
 }
 
-/* The number of a program is that of its place in this list. */
+/* The ID of a program is its position in this list. */
 static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 			     __u64 bits)
 {
@@ -600,8 +600,7 @@ static void program_answered(__u64 cgroup, const char *proc, const char *dst,
 	answered(&key, bits);
 }
 
-/* What /proc has is in hundredths of a second, so that several ids are possible
- * for one process.
+/* /proc has a resolution of 10 ms, so a process may have several possible IDs.
  */
 static void process_answered(const char *dst, __u64 bits)
 {
@@ -740,7 +739,7 @@ static int route_to(const char *dst, __u16 port, __u64 bits, bool stun)
 	return opts.retval;
 }
 
-/* What becomes of a connection of this process, by its cgroup's programs. */
+/* Connect from this process, through the programs of its cgroup. */
 static int connects_to(const char *dst)
 {
 	struct ip to = ip(dst);
@@ -757,7 +756,7 @@ static int connects_to(const char *dst)
 	memcpy(&a6.sin6_addr, &to, sizeof(to));
 	if (fd < 0)
 		die("socket: %s", strerror(errno));
-	/* The program decides before the kernel looks for a route. */
+	/* the program decides before the route lookup */
 	(void)connect(fd, v4 ? (void *)&a4 : (void *)&a6,
 		      v4 ? sizeof(a4) : sizeof(a6));
 	if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.sock_info), &fd, &info))
@@ -766,7 +765,9 @@ static int connects_to(const char *dst)
 	return info.out;
 }
 
-/* Two domains with the same address: each source by what it was told last. */
+/* Two domains with the same address: each client matches the name it resolved
+ * last.
+ */
 static void test_who_asked(void)
 {
 	static const __u8 mac3[6] = { 2, 0, 0, 0, 0, 3 }, none[6];
@@ -783,16 +784,16 @@ static void test_who_asked(void)
 			die("attach: %s", strerror(errno));
 	}
 
-	begin("[DOM-08] an address stands for the domain that was last answered to who connects, and to nobody else");
+	begin("[DOM-08] an address matches the domains last resolved by the source of the connection");
 	for_each_side(s) {
 		const struct {
 			const char *what;
 			const __u8 *mac;
 			int want;
 		} t[] = {
-			{ "asked for a domain", mac1, HK },
-			{ "asked for a name without a rule", mac3, MAIN },
-			{ "never asked, no MAC", none, MAIN },
+			{ "resolved a domain", mac1, HK },
+			{ "resolved a name without a rule", mac3, MAIN },
+			{ "no queries, no MAC address", none, MAIN },
 		};
 
 		forget_flows();
@@ -811,23 +812,27 @@ static void test_who_asked(void)
 			      t[i].what, f ? f->out : -1);
 		}
 		check(connects_to(s->foreign) == MAIN,
-		      "%s: LAN hosts asked, this host did not", s->name);
+		      "%s: resolved by LAN devices only", s->name);
 		program_answered(own, "grop", s->foreign, B_DOMAIN);
 		check(connects_to(s->foreign) == MAIN,
-		      "%s: another program of the unit asked", s->name);
+		      "%s: resolved by another program of the unit", s->name);
 		program_answered(own + 1, "prog", s->foreign, B_DOMAIN);
 		check(connects_to(s->foreign) == MAIN,
-		      "%s: the same file in another unit asked", s->name);
+		      "%s: resolved by the same program in another unit",
+		      s->name);
 		program_answered(own, "prog", s->foreign, B_DOMAIN);
 		check(connects_to(s->foreign) == HK,
-		      "%s: another process of the program asked", s->name);
+		      "%s: resolved by another process of the program",
+		      s->name);
 		process_answered(s->foreign, 0);
 		check(connects_to(s->foreign) == MAIN,
-		      "%s: it asked itself for a name without a rule", s->name);
+		      "%s: the process resolved a name without a rule",
+		      s->name);
 		process_answered(s->foreign, B_DOMAIN);
 		program_answered(own, "prog", s->foreign, 0);
 		check(connects_to(s->foreign) == HK,
-		      "%s: it asked itself, then another process", s->name);
+		      "%s: resolved by the process, then by another one",
+		      s->name);
 		put(skel->maps.flushes, &(__u32){ 0 }, &(__u32){ 1 });
 		check(connects_to(s->foreign) == MAIN, "%s: after a flush",
 		      s->name);
@@ -883,10 +888,10 @@ static void test_route_program(void)
 	size_t i;
 	int got;
 
-	begin("[POL-01] the outbound of an address and a port");
+	begin("[POL-01] outbound of an address and a port");
 	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		got = route_to(t[i].dst, t[i].port, t[i].bits, false);
-		check(got == t[i].want, "%s %u: %d, not %d", t[i].dst,
+		check(got == t[i].want, "%s %u: %d, expected %d", t[i].dst,
 		      t[i].port, got, t[i].want);
 	}
 }
@@ -938,7 +943,7 @@ static void test_judged(void)
 			  HK },
 		};
 
-		begin("[LI-01] %s: a LAN host's first packet is judged and noted",
+		begin("[LI-01] %s: the first packet of a LAN device is matched and recorded",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
@@ -954,10 +959,10 @@ static void test_judged(void)
 					      mac_id(t[i].p.smac ? t[i].p.smac :
 								   mac1) &&
 				      f->kind == FLOW_DECIDED,
-			      "%zu: noted as %d", i, f ? f->out : -1);
+			      "%zu: recorded as %d", i, f ? f->out : -1);
 		}
 	}
-	begin("[LI-02] the address a LAN host speaks from is a condition");
+	begin("[LI-02] matching the source address of a LAN device");
 	r = from_lan(&(struct pkt){ "192.168.50.77", "220.181.38.148", 6, 1, 80,
 				    TH_SYN });
 	check(r.verdict == -1 && r.mark == MARK_TPROXY, "%d %u", r.verdict,
@@ -983,7 +988,7 @@ static void test_constant(void)
 				     .out = DIRECT };
 		struct flow old = held;
 
-		begin("[LI-03] %s: a flow keeps its outbound whatever the rules say",
+		begin("[LI-03] %s: a flow keeps its outbound when the rules change",
 		      s->name);
 		forget_flows();
 		put_flow(skel->maps.lan_flows, &ack, lan, held);
@@ -996,9 +1001,9 @@ static void test_constant(void)
 		      r.verdict, r.mark);
 		r = from_lan(&syn);
 		check(r.verdict == -1 && r.mark == MARK_TPROXY,
-		      "a new SYN is judged afresh: %d %u", r.verdict, r.mark);
+		      "new SYN is matched again: %d %u", r.verdict, r.mark);
 
-		begin("[LI-04] %s: a UDP flow silent for 120 s is judged afresh, a TCP one is not",
+		begin("[LI-04] %s: a UDP flow is matched again after 120 s without packets, a TCP flow is not",
 		      s->name);
 		old.noted.state = NOTED_STATE(0, now - 121);
 		put_flow(skel->maps.lan_flows, &ack, lan, old);
@@ -1015,22 +1020,22 @@ static void test_constant(void)
 			      NOTED_SEEN(f->noted.state) - now < 5,
 		      "udp after 100 s: %u", r.mark);
 
-		begin("[LI-05] %s: another sender does not take over a flow",
+		begin("[LI-05] %s: a flow is not shared with another sender",
 		      s->name);
 		put_flow(skel->maps.lan_flows, &ack, lan, held);
 		put_flow(skel->maps.lan_flows, &udp, lan, held);
 		ack.smac = mac2;
 		udp.smac = mac2;
 		r = from_lan(&ack);
-		check(r.verdict == REDIRECT, "tcp of no connection: %d",
+		check(r.verdict == REDIRECT, "tcp without a connection: %d",
 		      r.verdict);
 		r = from_lan(&udp);
 		check(r.verdict == -1 && r.mark == MARK_TPROXY,
-		      "udp judged for its sender: %d %u", r.verdict, r.mark);
+		      "udp matched for its sender: %d %u", r.verdict, r.mark);
 		ack.smac = NULL;
 		udp.smac = NULL;
 
-		begin("[LI-06] %s: an outbound that gave its place to another ends its flows",
+		begin("[LI-06] %s: flows end when their outbound is replaced by another",
 		      s->name);
 		put_flow(skel->maps.lan_flows, &ack, lan, held);
 		put_flow(skel->maps.lan_flows, &udp, lan, held);
@@ -1048,7 +1053,7 @@ static void test_whose(void)
 	struct result r;
 	size_t i;
 
-	begin("[LI-07] an address that is not routed to the LAN host's interface goes nowhere");
+	begin("[LI-07] source address not routed to the ingress interface: dropped");
 	forget_flows();
 	{
 		const struct pkt t[] = {
@@ -1075,7 +1080,7 @@ static void test_whose(void)
 		}
 	}
 
-	begin("[LI-10] an interface that forwards nothing lets nothing in from its LAN hosts");
+	begin("[LI-10] interface with forwarding disabled: packets of LAN devices are dropped");
 	sh("sysctl -qw net.ipv4.conf.lan0.forwarding=0 net.ipv6.conf.lan0.forwarding=0");
 	for_each_side(s) {
 		r = from_lan(
@@ -1084,7 +1089,7 @@ static void test_whose(void)
 	}
 	sh("sysctl -qw net.ipv4.conf.lan0.forwarding=1 net.ipv6.conf.lan0.forwarding=1");
 
-	begin("[LI-08] what is not from a LAN host is left alone");
+	begin("[LI-08] packets not from a LAN device are not changed");
 	{
 		struct pkt p = {
 			"192.168.50.10", "8.8.8.8", 6, 1, 3478, TH_SYN
@@ -1095,7 +1100,7 @@ static void test_whose(void)
 		      r.mark);
 	}
 
-	begin("[LI-09] neither TCP nor UDP is left to the firewall, unmarked");
+	begin("[LI-09] protocols other than TCP and UDP are left to the firewall, unmarked");
 	for_each_side(s) {
 		struct pkt p = { s->src, s->foreign,
 				 s == sides ? IPPROTO_ICMP : IPPROTO_ICMPV6 };
@@ -1136,7 +1141,7 @@ static void test_no_connection(void)
 	for_each_side(s) {
 		int hl = s == sides ? 20 : 40;
 
-		begin("[REJ-01] %s: a TCP segment of no connection is answered as RFC 9293 3.10.7.1 has it",
+		begin("[REJ-01] %s: a TCP segment without a connection is reset as described in RFC 9293 3.10.7.1",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
@@ -1166,7 +1171,7 @@ static void test_no_connection(void)
 			      "%zu: hardware addresses", i);
 		}
 
-		begin("[REJ-02] %s: what gets no answer: a reset, a cut segment, a packet not sent to this host alone",
+		begin("[REJ-02] %s: no response to a RST, a truncated segment, or a broadcast or multicast frame",
 		      s->name);
 		{
 			__u8 f[4096],
@@ -1182,11 +1187,11 @@ static void test_no_connection(void)
 			p.flags = TH_ACK;
 			p.dmac = all;
 			r = from_lan(&p);
-			check(r.verdict == TCX_DROP, "to every station: %d",
+			check(r.verdict == TCX_DROP, "broadcast: %d",
 			      r.verdict);
 			p.dmac = other;
 			r = from_lan(&p);
-			check(r.verdict == TCX_DROP, "to another station: %d",
+			check(r.verdict == TCX_DROP, "another MAC address: %d",
 			      r.verdict);
 			p.dmac = NULL;
 			n = build(f, &p);
@@ -1220,7 +1225,7 @@ static void test_refused(void)
 	for_each_side(s) {
 		int hl = s == sides ? 20 : 40, cap = s == sides ? 548 : 1232;
 
-		begin("[REJ-03] %s: a refused datagram is answered port unreachable, quoting up to %d bytes",
+		begin("[REJ-03] %s: rejected datagram: port unreachable, quoting up to %d bytes",
 		      s->name, s == sides ? 548 : 1232);
 		for (size_t i = 0; i < ARRAY_SIZE(sizes); i++) {
 			struct pkt p = {
@@ -1254,7 +1259,7 @@ static void test_refused(void)
 			      icmp[1]);
 		}
 
-		begin("[REJ-04] %s: a refused flow is told once a second",
+		begin("[REJ-04] %s: rejected flow: at most one ICMP error per second",
 		      s->name);
 		{
 			struct pkt p = { s->src, s->foreign, 17,
@@ -1268,13 +1273,13 @@ static void test_refused(void)
 				for (i = n = 0; i < 20; i++)
 					n += from_lan(&p).verdict == REDIRECT;
 			} while (seconds() != at);
-			check(n == 1, "%d answers", n);
+			check(n == 1, "%d responses", n);
 			sleep(2);
 			r = from_lan(&p);
 			check(r.verdict == REDIRECT, "later: %d", r.verdict);
 		}
 	}
-	begin("[REJ-05] TCP with IP options or extension headers is answered port unreachable");
+	begin("[REJ-05] rejected TCP with IP options or extension headers: port unreachable");
 	{
 		static const __u8 dest[] = { IPPROTO_DSTOPTS, 0xff };
 
@@ -1309,7 +1314,7 @@ static void test_hijacked(void)
 			  { s->gate, 17 },
 			  { s->gate, 6 } };
 
-		begin("[DNSL-01] %s: a LAN host's query goes to the relay and its answer comes from where it was sent",
+		begin("[DNSL-01] %s: a query of a LAN device is redirected to the relay, the response has the original address",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
@@ -1336,26 +1341,26 @@ static void test_hijacked(void)
 			check(sums_hold(&r, &a, &b) && same(&a, s->src) &&
 				      same(&b, s->gate) &&
 				      (l4[2] << 8 | l4[3]) == RELAY,
-			      "%zu: rewritten wrong", i);
+			      "%zu: wrong address or port", i);
 			f = lan_flow(&p);
 			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
-			      "%zu: noted wrong", i);
+			      "%zu: wrong NAT entry", i);
 			check(noted_read(bpf_map__fd(skel->maps.dns_query_src),
 					 &who, &query) &&
 				      query.bits & B_LAN &&
 				      query.ifindex == lan &&
 				      query.noted.source == mac_id(mac1),
-			      "%zu: the relay does not know who asks", i);
+			      "%zu: client not known to the relay", i);
 			back = run(skel->progs.lan_egress, &ans, lan);
 			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
 			check(back.verdict == TCX_NEXT &&
 				      sums_hold(&back, &a, &b) &&
 				      same(&a, t[i].dst) && same(&b, s->src) &&
 				      (l4[0] << 8 | l4[1]) == 53,
-			      "%zu: the answer", i);
+			      "%zu: response", i);
 		}
 
-		begin("[DNSL-02] %s: a query in fragments, and one that finds no address to go to, go nowhere",
+		begin("[DNSL-02] %s: a fragmented query, or one without a local address to redirect to, is dropped",
 		      s->name);
 		{
 			struct pkt p = { s->src,       s->foreign,
@@ -1378,11 +1383,11 @@ static void test_hijacked(void)
 			r = from_lan(&(struct pkt){ s->src, s->foreign, 17,
 						    4601, 53, .size = 16 });
 			check(r.verdict != TCX_NEXT && !r.mark,
-			      "no address: %d", r.verdict);
+			      "no local address: %d", r.verdict);
 			put_data(skel->maps.dev_addrs, &lan, &had);
 		}
 
-		begin("[DNSL-06] %s: two LAN hosts that ask from the same address and port are told apart",
+		begin("[DNSL-06] %s: two LAN devices with the same source address and port are distinguished",
 		      s->name);
 		{
 			struct pkt p = { s->src, s->foreign, 17,
@@ -1400,13 +1405,13 @@ static void test_hijacked(void)
 			      "%u %u", first.number, second.number);
 			check(noted_read(fd, &first, &query) &&
 				      query.noted.source == mac_id(mac1),
-			      "the first: %llx", query.noted.source);
+			      "first: %llx", query.noted.source);
 			check(noted_read(fd, &second, &query) &&
 				      query.noted.source == mac_id(mac2),
-			      "the second: %llx", query.noted.source);
+			      "second: %llx", query.noted.source);
 		}
 
-		begin("[DNSL-03] %s: a flow that went to the relay's earlier port is judged afresh",
+		begin("[DNSL-03] %s: a flow to the previous port of the relay is matched again",
 		      s->name);
 		{
 			struct pkt p = { s->src, s->foreign, 17,
@@ -1427,7 +1432,7 @@ static void test_hijacked(void)
 			      "%d %u", r.verdict, r.mark);
 		}
 	}
-	begin("[DNSL-04] a datagram without a checksum keeps none");
+	begin("[DNSL-04] a datagram without a checksum is redirected without one");
 	{
 		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 4800, 53,
 				 .size = 20 };
@@ -1442,7 +1447,7 @@ static void test_hijacked(void)
 		      "%d %02x%02x", r.verdict, r.f[ETH_HLEN + 26],
 		      r.f[ETH_HLEN + 27]);
 	}
-	begin("[DNSL-05] a checksum the device took of the whole packet stays right");
+	begin("[DNSL-05] CHECKSUM_COMPLETE is updated correctly");
 	for_each_side(s) {
 		for (int proto = 6; proto <= 17; proto += 11) {
 			struct pkt p = { s->src, s->foreign, proto, 4900,
@@ -1477,7 +1482,7 @@ static void test_fragments(void)
 			{ s->gate, 9999, TCX_NEXT, TCX_NEXT, 0 },
 		};
 
-		begin("[FRAG-01] %s: the later fragments of a datagram share the fate of the first",
+		begin("[FRAG-01] %s: later fragments are treated as the first one",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
@@ -1501,7 +1506,7 @@ static void test_fragments(void)
 			      "%zu last: %d %u", i, r.verdict, r.mark);
 		}
 
-		begin("[FRAG-02] %s: a later fragment of a packet nobody has judged goes nowhere, unless this host takes it",
+		begin("[FRAG-02] %s: a later fragment without a first one is dropped, unless it is for this host",
 		      s->name);
 		{
 			struct pkt p = { s->src,    s->foreign,
@@ -1525,11 +1530,11 @@ static void test_fragments(void)
 			      "known: %d", r.verdict);
 			p.smac = mac2;
 			r = from_lan(&p);
-			check(r.verdict == TCX_DROP, "of another sender: %d",
+			check(r.verdict == TCX_DROP, "another sender: %d",
 			      r.verdict);
 		}
 	}
-	begin("[FRAG-03] v6: a header behind the fragment header does not hide the port from the first fragment");
+	begin("[FRAG-03] v6: the ports are found after further extension headers in a first fragment");
 	{
 		struct pkt p = { "fd50::10",   "2001:4860:4860::8888",
 				 17,	       5100,
@@ -1548,7 +1553,7 @@ static void test_fragments(void)
 		check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
 		      "last: %d %u", r.verdict, r.mark);
 	}
-	begin("[FRAG-04] a first fragment too short for the ports goes nowhere");
+	begin("[FRAG-04] a first fragment without the ports is dropped");
 	r = from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
 				    .size = 16, .more = true, .id = 1100,
 				    .cut = 22 });
@@ -1557,7 +1562,7 @@ static void test_fragments(void)
 				    443, .size = 16, .more = true,
 				    .fragment = true, .id = 1100, .cut = 50 });
 	check(r.verdict == TCX_DROP, "v6: %d", r.verdict);
-	begin("[FRAG-05] v6: a fragment header on a whole packet changes nothing");
+	begin("[FRAG-05] v6: an atomic fragment is treated as a whole packet");
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 6, 5200, 443,
 				    TH_SYN, .fragment = true, .id = 1200 });
 	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
@@ -1583,7 +1588,7 @@ static void test_headers(void)
 	struct result r;
 	size_t i;
 
-	begin("[HDR-01] v6: extension headers do not hide what a packet carries");
+	begin("[HDR-01] v6: the transport header is found after extension headers");
 	forget_flows();
 	for (i = 0; i < ARRAY_SIZE(chains); i++) {
 		struct pkt p = { "fd50::10",	     "240e::148", 17,
@@ -1596,24 +1601,24 @@ static void test_headers(void)
 		p.dst = "2001:4860:4860::8888";
 		p.dport = 3478;
 		r = from_lan(&p);
-		check(r.verdict == REDIRECT, "chain %zu refused: %d", i,
+		check(r.verdict == REDIRECT, "chain %zu rejected: %d", i,
 		      r.verdict);
 		p.dport = 53;
 		r = from_lan(&p);
 		check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
 		      "chain %zu query: %d %u", i, r.verdict, r.mark);
 	}
-	begin("[HDR-02] v6: more than eight extension headers, or one that is cut, go nowhere");
+	begin("[HDR-02] v6: a packet with more than eight extension headers, or a truncated one, is dropped");
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
 				    .size = 9, .before = over });
 	check(r.verdict == TCX_DROP, "nine: %d", r.verdict);
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
 				    .size = 9, .before = dest, .cut = 44 });
-	check(r.verdict == TCX_DROP, "cut: %d", r.verdict);
+	check(r.verdict == TCX_DROP, "truncated: %d", r.verdict);
 	r = from_lan(&(struct pkt){ "fd50::10", "240e::148", 17, 1, 443,
 				    .size = 9, .cut = 42 });
 	check(r.verdict == TCX_DROP, "no ports: %d", r.verdict);
-	begin("[HDR-03] v4: options are stepped over; a header length below five words goes nowhere");
+	begin("[HDR-03] v4: options are skipped; a packet with an IHL below 5 is dropped");
 	r = from_lan(&(struct pkt){ "192.168.50.10", "220.181.38.148", 17, 5400,
 				    443, .size = 9, .options = 10 });
 	check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT, "%d %u",
@@ -1630,7 +1635,7 @@ static void test_headers(void)
 		r = run_frame(skel->progs.lan_ingress, f, n, lan, 0, 0, 0);
 		check(r.verdict == TCX_DROP, "ihl 4: %d", r.verdict);
 	}
-	begin("[HDR-04] a tag left in the frame goes nowhere");
+	begin("[HDR-04] a frame with a VLAN tag in its data is dropped");
 	r = from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
 				    .size = 30, .tag = 0x8100 });
 	check(r.verdict == TCX_DROP, "802.1Q: %d", r.verdict);
@@ -1639,9 +1644,9 @@ static void test_headers(void)
 	check(r.verdict == TCX_DROP, "802.1ad: %d", r.verdict);
 }
 
-/* ---- the first datagram of a flow is STUN */
+/* ---- STUN in the first datagram of a flow */
 
-/* what follows the type and the length, two bytes each */
+/* follows the type and the length */
 #define COOKIE "\x21\x12\xa4\x42"
 #define ID "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c"
 
@@ -1674,8 +1679,8 @@ static struct result from_lan_gso(const struct pkt *p, __u16 gso_size,
 	return r;
 }
 
-/* Whether the flow to CN addresses that this packet begins is taken for one that
- * begins with STUN, which is refused, or for any other, which goes directly.
+/* Whether this packet to a CN address starts a flow that is classified as STUN,
+ * which is rejected, or any other flow, which is sent direct.
  */
 static void taken_for(bool stun, struct result r, const char *side,
 		      const char *what)
@@ -1694,7 +1699,7 @@ struct content {
 static void test_stun_shapes(void)
 {
 	static const struct content stun[] = {
-		{ "a Binding request, the header alone", 20,
+		{ "a Binding request without attributes", 20,
 		  "\x00\x01\x00\x00" COOKIE ID },
 		{ "a Binding request with attributes", 108,
 		  "\x00\x01\x00\x58" COOKIE ID },
@@ -1704,13 +1709,13 @@ static void test_stun_shapes(void)
 		{ "an Allocate request", 36, "\x00\x03\x00\x10" COOKIE ID },
 		{ "a Send indication with 1440 bytes", 1476,
 		  "\x00\x16\x05\xb0" COOKIE ID },
-		{ "the highest type there can be", 20,
+		{ "the highest message type", 20,
 		  "\x3f\xff\x00\x00" COOKIE ID },
 	};
 	static const __u8 hop[] = { IPPROTO_HOPOPTS, IPPROTO_DSTOPTS, 0xff };
 
 	for_each_side(s) {
-		begin("[STUN-01] %s: a flow that begins with STUN is one for the rules with proto(stun)",
+		begin("[STUN-01] %s: a flow that starts with STUN matches proto(stun)",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(stun); i++) {
@@ -1725,7 +1730,7 @@ static void test_stun_shapes(void)
 
 			taken_for(true, from_lan(&p), s->name, stun[i].what);
 			check(lan_flow(&p) && lan_flow(&p)->out == OUT_REJECT,
-			      "%s, %s: not noted as refused", s->name,
+			      "%s, %s: not recorded as rejected", s->name,
 			      stun[i].what);
 			p.dst = s->foreign;
 			r = from_lan(&p);
@@ -1737,7 +1742,7 @@ static void test_stun_shapes(void)
 			p.options = s == sides ? 3 : 0;
 			p.before = s == sides ? NULL : hop;
 			taken_for(true, from_lan(&p), s->name,
-				  "behind options or extension headers");
+				  "after options or extension headers");
 		}
 	}
 }
@@ -1753,24 +1758,24 @@ static void test_stun_not(void)
 		  "\x00\x01\x00\x00\xa1\x12\xa4\x42" ID },
 		{ "the last bit of the cookie", 20,
 		  "\x00\x01\x00\x00\x21\x12\xa4\x43" ID },
-		{ "the cookie the other way round", 20,
+		{ "the cookie in reverse byte order", 20,
 		  "\x00\x01\x00\x00\x42\xa4\x12\x21" ID },
-		{ "a length that is no multiple of 4", 22,
+		{ "a length that is not a multiple of 4", 22,
 		  "\x00\x01\x00\x02" COOKIE ID },
-		{ "another one", 21, "\x00\x01\x00\x01" COOKIE ID },
-		{ "a length below that of the datagram", 28,
+		{ "another such length", 21, "\x00\x01\x00\x01" COOKIE ID },
+		{ "a length less than that of the datagram", 28,
 		  "\x00\x01\x00\x04" COOKIE ID },
-		{ "a length above that of the datagram", 28,
+		{ "a length greater than that of the datagram", 28,
 		  "\x00\x01\x00\x0c" COOKIE ID },
-		{ "a length that counts the header", 28,
+		{ "a length that includes the header", 28,
 		  "\x00\x01\x00\x1c" COOKIE ID },
 		{ "19 bytes", 19, "\x00\x01\x00\x00" COOKIE ID },
 		{ "12 bytes", 12,
 		  "\x00\x01\x00\x00" COOKIE "\x01\x02\x03\x04" },
-		{ "8 bytes, a length below 0", 8, "\x00\x01\xff\xf4" COOKIE },
+		{ "8 bytes, a negative length", 8, "\x00\x01\xff\xf4" COOKIE },
 		{ "4 bytes", 4, "\x00\x01\x00\x00" },
 		{ "1 byte", 1, "" },
-		{ "nothing", 0, "" },
+		{ "empty datagram", 0, "" },
 		{ "a DNS query on another port", 29,
 		  "\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07" },
 		{ "TURN ChannelData", 24,
@@ -1788,7 +1793,7 @@ static void test_stun_not(void)
 	for (int i = 0; i < STAT_RELAY; i++)
 		dropped += stats_read(bpf_map__fd(skel->maps.stats), -1, i);
 	for_each_side(s) {
-		begin("[STUN-02] %s: what is not STUN is judged as anything else is",
+		begin("[STUN-02] %s: other datagrams do not match proto(stun)",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
@@ -1808,7 +1813,7 @@ static void test_stun_not(void)
 			struct pkt p = { s->src, s->cn,	 6,  5700,
 					 5000,	 TH_SYN, 20, .data = request };
 
-			taken_for(false, from_lan(&p), s->name, "in TCP");
+			taken_for(false, from_lan(&p), s->name, "over TCP");
 		}
 	}
 	for (int i = 0; i < STAT_RELAY; i++)
@@ -1831,19 +1836,19 @@ static void test_stun_in_pieces(void)
 				 .whole = 3000 };
 		struct result r;
 
-		begin("[STUN-03] %s: a first fragment is judged by the length of the whole, the others follow it",
+		begin("[STUN-03] %s: a first fragment is matched by the length in the UDP header, the others follow it",
 		      s->name);
 		forget_flows();
-		taken_for(true, from_lan(&p), s->name, "the first");
+		taken_for(true, from_lan(&p), s->name, "first fragment");
 		p.data = NULL;
 		p.frag = 182;
 		r = from_lan(&p);
-		check(r.verdict == TCX_DROP, "%s, the second: %d", s->name,
+		check(r.verdict == TCX_DROP, "%s, second fragment: %d", s->name,
 		      r.verdict);
 		p.frag = 364;
 		p.more = false;
 		r = from_lan(&p);
-		check(r.verdict == TCX_DROP, "%s, the last: %d", s->name,
+		check(r.verdict == TCX_DROP, "%s, last fragment: %d", s->name,
 		      r.verdict);
 		p = (struct pkt){ s->src,	s->cn,
 				  17,		5801,
@@ -1852,20 +1857,20 @@ static void test_stun_in_pieces(void)
 				  .id = 5801,	.data = small,
 				  .whole = 108 };
 		taken_for(false, from_lan(&p), s->name,
-			  "a first one without anything of the message");
+			  "first fragment without any data");
 
-		begin("[STUN-04] %s: of several datagrams in one packet the first one counts",
+		begin("[STUN-04] %s: GSO packet: matched by the first datagram",
 		      s->name);
 		p = (struct pkt){ s->src, s->cn,	17,	      5810,
 				  5000,	  .size = 1448, .data = small };
 		taken_for(true, from_lan_gso(&p, 108, 1456), s->name,
-			  "a request, then others");
+			  "request first");
 		p.sport++;
 		taken_for(true, from_lan_gso(&p, 108, 0), s->name,
-			  "a request, then others, more than 64 KiB");
+			  "request first, more than 64 KiB");
 		p.sport++;
 		taken_for(false, from_lan_gso(&p, 104, 1456), s->name,
-			  "datagrams shorter than the message says");
+			  "segments shorter than the message length");
 		p.sport++;
 		p.data = media;
 		taken_for(false, from_lan_gso(&p, 108, 1456), s->name,
@@ -1889,34 +1894,35 @@ static void test_stun_once(void)
 				    .out = DIRECT };
 		struct result r;
 
-		begin("[STUN-05] %s: a flow stays what it began as", s->name);
+		begin("[STUN-05] %s: a flow keeps the type of its first datagram",
+		      s->name);
 		forget_flows();
 		taken_for(true, from_lan(&stun), s->name, "STUN first");
 		r = from_lan(&other);
-		check(r.verdict != TCX_NEXT, "%s, then another: %d", s->name,
+		check(r.verdict != TCX_NEXT, "%s, then other data: %d", s->name,
 		      r.verdict);
 		stun.sport = 5901;
 		other.sport = 5901;
-		taken_for(false, from_lan(&other), s->name, "another first");
+		taken_for(false, from_lan(&other), s->name, "other data first");
 		taken_for(false, from_lan(&stun), s->name, "then STUN");
 		stun.smac = mac3;
 		taken_for(true, from_lan(&stun), s->name,
-			  "then STUN of another sender");
+			  "STUN from another sender");
 		stun.smac = NULL;
 		stun.sport = 5902;
 		other.sport = 5902;
 		put_flow(skel->maps.lan_flows, &stun, lan, old);
 		taken_for(true, from_lan(&stun), s->name,
-			  "STUN after 121 s of silence");
+			  "STUN after 121 s without packets");
 		old.out = OUT_REJECT;
 		old.gen = 0;
 		stun.sport = 5903;
 		other.sport = 5903;
 		put_flow(skel->maps.lan_flows, &other, lan, old);
 		taken_for(false, from_lan(&other), s->name,
-			  "another after 121 s of silence");
+			  "other data after 121 s without packets");
 
-		begin("[STUN-06] %s: without a rule with proto(stun) it is a flow like any other",
+		begin("[STUN-06] %s: without a proto(stun) rule, STUN is treated as other UDP",
 		      s->name);
 		skel->bss->cfg.stun_bits = 0;
 		stun.sport = 5904;
@@ -1927,19 +1933,19 @@ static void test_stun_once(void)
 
 static void test_stun_route(void)
 {
-	begin("[STUN-07] the outbound of an address for a flow that begins with STUN");
+	begin("[STUN-07] outbound of an address for STUN flows");
 	for_each_side(s) {
 		check(route_to(s->cn, 80, 0, true) == OUT_REJECT, "%s: CN",
 		      s->name);
 		check(route_to(s->foreign, 80, 0, true) == MAIN,
-		      "%s: elsewhere", s->name);
+		      "%s: other address", s->name);
 		check(route_to(s->foreign, 80, B_DOMAIN, true) == HK,
-		      "%s: a domain with a rule of its own", s->name);
+		      "%s: domain with its own rule", s->name);
 		check(route_to(s->local, 80, 0, true) == OUT_LOCAL,
 		      "%s: this host", s->name);
 		skel->bss->cfg.stun_bits = 0;
 		check(route_to(s->cn, 80, 0, true) == DIRECT,
-		      "%s: CN, no rule with proto(stun)", s->name);
+		      "%s: CN, no proto(stun) rule", s->name);
 		skel->bss->cfg.stun_bits = B_STUN;
 	}
 }
@@ -1951,7 +1957,7 @@ static void test_closing(void)
 			  5500,	     TH_FIN | TH_ACK };
 	struct flow *f;
 
-	begin("[LE-01] a LAN host's connection is over when both ends have finished, or one resets it");
+	begin("[LE-01] a connection of a LAN device ends after both FINs or a RST");
 	forget_flows();
 	from_lan(&out);
 	f = lan_flow(&out);
@@ -1959,22 +1965,22 @@ static void test_closing(void)
 	run(skel->progs.lan_egress, &in, lan);
 	f = lan_flow(&out);
 	check(f && NOTED_BITS(f->noted.state) == FLOW_FIN_REPLY,
-	      "after the peer's FIN");
+	      "after the FIN of the peer");
 	out.flags = TH_FIN | TH_ACK;
 	from_lan(&out);
 	f = lan_flow(&out);
 	check(f && NOTED_BITS(f->noted.state) == (FLOW_OVER | FLOW_ANSWERED),
-	      "after both");
+	      "after both FINs");
 	out.flags = TH_SYN;
 	from_lan(&out);
 	f = lan_flow(&out);
-	check(f && !NOTED_BITS(f->noted.state), "opened again");
+	check(f && !NOTED_BITS(f->noted.state), "after a new SYN");
 	in.flags = TH_RST;
 	run(skel->progs.lan_egress, &in, lan);
 	f = lan_flow(&out);
 	check(f && NOTED_BITS(f->noted.state) == FLOW_OVER,
-	      "after the peer's reset");
-	begin("[LE-02] what goes to a LAN host is not judged");
+	      "after the RST of the peer");
+	begin("[LE-02] packets to a LAN device are not matched");
 	{
 		struct pkt p = { "9.9.9.9", "192.168.50.10", 17, 53,
 				 5501,	    .size = 20 };
@@ -1994,31 +2000,31 @@ static void test_uplinks(void)
 	__u8 f[4096];
 	size_t n = build(f, &p);
 
-	begin("[UP-01] what is marked for a proxy turns back into this host");
+	begin("[UP-01] packets with the mark for a proxy are redirected to this host");
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
 	check(r.verdict == TCX_NEXT, "without the mark: %d", r.verdict);
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
 		      0);
-	check(r.verdict == TCX_DROP, "an interface nobody prepared: %d",
+	check(r.verdict == TCX_DROP, "interface without the setup: %d",
 	      r.verdict);
 	put(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, 0,
 		      0);
 	check(r.verdict == REDIRECT && r.n == n && r.f[12] == 8 &&
 		      !memcmp(r.f + ETH_HLEN, f + ETH_HLEN, n - ETH_HLEN),
-	      "prepared: %d", r.verdict);
-	begin("[UP-02] a LAN host's packet with the proxy's mark never leaves");
+	      "interface with the setup: %d", r.verdict);
+	begin("[UP-02] a packet of a LAN device with the mark of a proxy never leaves");
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan,
 		      0);
 	check(r.verdict == TCX_DROP, "%d", r.verdict);
-	begin("[UP-03] without a proxy no mark means anything");
+	begin("[UP-03] without proxies, marks have no effect");
 	skel->bss->cfg.mark_tproxy = 0;
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
 	check(r.verdict == TCX_NEXT, "%d", r.verdict);
 	skel->bss->cfg.mark_tproxy = MARK_TPROXY;
 }
 
-/* DIRECT has an interface for itself, as the daemon says it: this one, or none */
+/* Set the interface of the outbound direct as the daemon does, 0 for none. */
 static void leaves_by(__u32 ifindex)
 {
 	struct outbound o = { .gen = 1, .mark = MARK_EXIT };
@@ -2039,7 +2045,7 @@ static void leaves_by_any(void)
 	set_gen(DIRECT, 0, 1);
 }
 
-/* syn: from another address of this host */
+/* syn is sent from another address of this host */
 static void leaves_by_address(const struct side *s, const struct pkt *syn)
 {
 	const char *addr = s == sides ? "10.2.0.2" : "2a07:b944::2:2";
@@ -2049,7 +2055,7 @@ static void leaves_by_address(const struct side *s, const struct pkt *syn)
 	__u8 f[4096];
 	size_t n;
 
-	begin("[OIB-03] %s: what this host sends from the address of that interface leaves by it alone",
+	begin("[OIB-03] %s: packets of this host with the address of the interface leave only through it",
 	      s->name);
 	put(skel->maps.exit_addrs, &from, &(__u8){ DIRECT });
 	for (int i = 0; i < 3; i++) {
@@ -2060,7 +2066,7 @@ static void leaves_by_address(const struct side *s, const struct pkt *syn)
 		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
 		check(r.verdict == (i ? TCX_DROP : TCX_NEXT) && r.n == n &&
 			      !memcmp(r.f, f, n),
-		      "it leaves by %u: %d", by[i], r.verdict);
+		      "leaves through %u: %d", by[i], r.verdict);
 		r = run_frame(skel->progs.uplink_egress, f, n, lan, 0, 0, 0);
 		check(r.verdict == TCX_NEXT, "to a LAN: %d", r.verdict);
 		r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, lan,
@@ -2073,8 +2079,8 @@ static void leaves_by_address(const struct side *s, const struct pkt *syn)
 	leaves_by_any();
 	n = build(f, &rst);
 	r = run_frame(skel->progs.uplink_egress, f, n, uplink, 0, 0, 0);
-	check(r.verdict == TCX_NEXT, "the address means nothing any more: %d",
-	      r.verdict);
+	check(r.verdict == TCX_NEXT,
+	      "address after the outbound is removed: %d", r.verdict);
 	bpf_map__delete_elem(skel->maps.exit_addrs, &from, sizeof(from), 0);
 }
 
@@ -2092,7 +2098,7 @@ static void test_exits(void)
 				 .id = 7100 };
 		struct pkt syn = { s->src, s->cn, 6, 7101, 443, TH_SYN };
 
-		begin("[OIB-01] %s: what a LAN host sends to an outbound with an interface has the mark of that outbound",
+		begin("[OIB-01] %s: packets of a LAN device to an outbound with an interface have the mark of the outbound",
 		      s->name);
 		for (int up = 1; up >= 0; up--) {
 			forget_flows();
@@ -2125,7 +2131,7 @@ static void test_exits(void)
 		check(r.verdict == TCX_NEXT && r.mark == MARK_DIRECT,
 		      "without an interface: %d %u", r.verdict, r.mark);
 
-		begin("[OIB-02] %s: a LAN host's packet with that mark leaves by that interface alone",
+		begin("[OIB-02] %s: packets of a LAN device with that mark leave only through that interface",
 		      s->name);
 		put(skel->maps.uplinks, &uplink, &(__u32){ UPLINK_ETHER });
 		n = build(f, &syn);
@@ -2137,7 +2143,7 @@ static void test_exits(void)
 				      MARK_EXIT, lan, 0);
 			check(r.verdict == (i ? TCX_DROP : TCX_NEXT) &&
 				      r.n == n && !memcmp(r.f, f, n),
-			      "it leaves by %u: %d", by[i], r.verdict);
+			      "leaves through %u: %d", by[i], r.verdict);
 			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
 				      0, lan, 0);
 			check(r.verdict == TCX_NEXT, "without the mark: %d",
@@ -2145,13 +2151,14 @@ static void test_exits(void)
 			r = run_frame(skel->progs.uplink_egress, f, n, uplink,
 				      MARK_EXIT, 0, 0);
 			check(r.verdict == TCX_NEXT,
-			      "what a tunnel has put it into: %d", r.verdict);
+			      "packet encapsulated by the tunnel: %d",
+			      r.verdict);
 		}
 		leaves_by_any();
 		r = run_frame(skel->progs.uplink_egress, f, n, uplink,
 			      MARK_EXIT, lan, 0);
 		check(r.verdict == TCX_NEXT,
-		      "the number means nothing any more: %d", r.verdict);
+		      "mark after the outbound is removed: %d", r.verdict);
 		leaves_by_address(s, &syn);
 	}
 	forget_flows();
@@ -2196,15 +2203,15 @@ static void test_kept_blocked(void)
 		{ "v4 ICMP", { "10.99.0.2", "8.8.8.8", 1 }, 1 },
 		{ "v6 ICMP", { "fd99::2", "2001:4860:4860::8888", 58 }, 1 },
 		{ "GRE", { "10.99.0.2", "8.8.8.8", 47 }, 0 },
-		{ "v6 UDP behind a header",
+		{ "v6 UDP after an extension header",
 		  { "fd99::2", "2001:4860:4860::8888", 17, 1, 443, .size = 9,
 		    .before = hop },
 		  0 },
-		{ "v6 SYN behind a header",
+		{ "v6 SYN after an extension header",
 		  { "fd99::2", "2001:4860:4860::8888", 6, 1, 443, TH_SYN,
 		    .before = hop },
 		  0 },
-		{ "v6 MLD behind a header",
+		{ "v6 MLD after an extension header",
 		  { "fe80::1", "ff02::16", 58, .before = hop },
 		  1 },
 		{ "v4 first fragment",
@@ -2218,7 +2225,7 @@ static void test_kept_blocked(void)
 	struct result r;
 	size_t i;
 
-	begin("[READY-01] while nothing decides, this host starts nothing");
+	begin("[READY-01] before the programs are attached, outgoing connections are dropped");
 	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		r = run(not_ready->progs.not_ready, &t[i].p, uplink);
 		check(!r.err && r.verdict == t[i].want, "%s: %d", t[i].what,
@@ -2229,7 +2236,7 @@ static void test_kept_blocked(void)
 	check(r.verdict == 1, "within this host: %d", r.verdict);
 }
 
-/* ---- the lookup of the proxies' sockets */
+/* ---- socket lookup for proxies */
 
 static int listener(int type, __u16 port, __u64 *cookie)
 {
@@ -2248,8 +2255,8 @@ static int listener(int type, __u16 port, __u64 *cookie)
 	return fd;
 }
 
-/* BPF_PROG_TEST_RUN takes no interface for a lookup: this is what comes in from
- * the internet.
+/* BPF_PROG_TEST_RUN does not support setting the ingress interface of a lookup,
+ * so this only covers packets from the uplink.
  */
 static int look(__u8 proto, const char *src, __u16 sport, const char *dst,
 		__u16 dport, __u64 *cookie)
@@ -2294,8 +2301,8 @@ static struct sockaddr_in6 name_of(const char *addr, __u16 port, socklen_t *len)
 	return a;
 }
 
-/* Sends what p says from this host with the proxy's mark, or as a LAN host, and
- * tells which of the sockets got it; -1 when none did.
+/* Send p from this host with the mark of the proxy, or as a LAN device. Returns
+ * the index of the socket that received it, or -1.
  */
 static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 {
@@ -2324,7 +2331,7 @@ static int arrives(const struct pkt *p, bool as_lan, const int *fds, int nfds)
 		if (setsockopt(fd, SOL_SOCKET, SO_MARK, &on, sizeof(on)) ||
 		    bind(fd, (struct sockaddr *)&from, len))
 			die("%s:%u: %s", p->src, p->sport, strerror(errno));
-		/* Nobody has to answer. */
+		/* a response is not required */
 		(void)connect(fd, (struct sockaddr *)&to, len);
 		if (p->proto == 17)
 			send(fd, "q", 1, 0);
@@ -2367,7 +2374,7 @@ static void test_delivered(void)
 		put(skel->maps.proxy_socks, &(__u32){ i }, &(__u64){ fds[i] });
 	}
 	for_each_side(s) {
-		begin("[SKL-01] %s: a flow for a proxy finds the socket registered for it",
+		begin("[SKL-01] %s: a flow for a proxy is delivered to its registered socket",
 		      s->name);
 		forget_flows();
 		for (i = 0; i < 4; i++) {
@@ -2385,26 +2392,23 @@ static void test_delivered(void)
 			p.dport = RELAY;
 			put_flow(skel->maps.host_flows, &p, 0, f);
 			r = arrives(&p, false, fds, 4);
-			check(r == i,
-			      "to a port numbered as the relay's, %d: %d", i,
-			      r);
+			check(r == i, "port number of the relay, %d: %d", i, r);
 			p.sport += 10;
 			p.dport = 3000;
 			put_flow(skel->maps.host_flows, &p, 0, f);
 			r = arrives(&p, false, fds, 4);
-			check(r == i, "to a port numbered as a proxy's, %d: %d",
-			      i, r);
+			check(r == i, "port number of a proxy, %d: %d", i, r);
 		}
 		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6100, 443,
 					   .size = 1 },
 			    true, fds, 4);
-		check(r == 1, "LAN host: %d", r);
+		check(r == 1, "LAN device: %d", r);
 		r = arrives(&(struct pkt){ s->src, s->foreign, 17, 6101, 443,
 					   .size = 1, .smac = mac2 },
 			    true, fds, 4);
-		check(r == 3, "the other LAN host: %d", r);
+		check(r == 3, "other LAN device: %d", r);
 
-		begin("[SKL-02] %s: what no flow accounts for is dropped, or left alone when it is not ours",
+		begin("[SKL-02] %s: packets without a flow are dropped, those that are not ours are passed",
 		      s->name);
 		for (i = 6; i <= 17; i += 11) {
 			struct pkt p = { s->local, s->foreign, i,
@@ -2419,21 +2423,20 @@ static void test_delivered(void)
 			p.sport++;
 			put_flow(skel->maps.host_flows, &p, 0, f);
 			r = arrives(&p, false, fds, 4);
-			check(r < 0,
-			      "proto %d for an outbound that is gone: %d", i,
+			check(r < 0, "proto %d for a removed outbound: %d", i,
 			      r);
 			f.gen = 0;
 			f.out = OUT_REJECT;
 			p.sport++;
 			put_flow(skel->maps.host_flows, &p, 0, f);
 			r = arrives(&p, false, fds, 4);
-			check(r < 0, "proto %d, refused: %d", i, r);
+			check(r < 0, "proto %d, rejected: %d", i, r);
 			r = look(i, s->src, 7000, s->foreign, 443, &got);
 			check(r == SK_PASS && !got,
 			      "proto %d on another interface: %d", i, r);
 		}
 
-		begin("[SKL-03] %s: the relay hears only who was sent to it",
+		begin("[SKL-03] %s: the relay receives only redirected packets",
 		      s->name);
 		for (i = 6; i <= 17; i += 11) {
 			struct pkt p = { s->src, s->gate, i,
@@ -2447,19 +2450,20 @@ static void test_delivered(void)
 			fd[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, RELAY,
 					 &cookie);
 			r = look(i, s->src, 7100, s->gate, RELAY, &got);
-			check(r == SK_DROP, "proto %d, from outside: %d", i, r);
+			check(r == SK_DROP, "proto %d, from the internet: %d",
+			      i, r);
 			if (i == 17) {
 				r = arrives(&p, true, fd, 2);
-				check(r < 0, "not sent: %d", r);
+				check(r < 0, "not redirected: %d", r);
 				put_flow(skel->maps.dns_nat, &p, lan, nat);
 				r = arrives(&p, true, fd, 2);
-				check(r == 1, "sent: %d", r);
+				check(r == 1, "redirected: %d", r);
 			}
 			close(fd[0]);
 			close(fd[1]);
 		}
 
-		begin("[SKL-04] %s: a proxy's port is open to this host's TCP alone",
+		begin("[SKL-04] %s: the port of a proxy accepts only TCP from this host",
 		      s->name);
 		r = look(6, s->local, 7200, s->local, 3000, &got);
 		check(r == SK_PASS && got == want[0][0], "this host: %d", r);
@@ -2471,9 +2475,9 @@ static void test_delivered(void)
 		r = arrives(&(struct pkt){ s->src, s->gate, 17, 7201, 3000,
 					   .size = 1 },
 			    true, fds, 4);
-		check(r < 0, "LAN host: %d", r);
+		check(r < 0, "LAN device: %d", r);
 	}
-	begin("[SKL-05] without the proxy's socket nothing gets what was meant for it");
+	begin("[SKL-05] without the socket of the proxy, its packets are not delivered to another one");
 	{
 		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 7300, 443,
 				 .size = 1 };
@@ -2485,7 +2489,7 @@ static void test_delivered(void)
 		two[0] = listener(SOCK_STREAM | SOCK_NONBLOCK, 3000, &other);
 		two[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, 3000, &other);
 		r = arrives(&p, true, two, 2);
-		check(r < 0, "somebody else on the port, LAN host: %d", r);
+		check(r < 0, "another socket on the port, LAN device: %d", r);
 		r = look(6, "10.99.0.2", 7301, "10.99.0.2", 3000, &got);
 		check(r == SK_DROP && !got, "tcp to the port: %d", r);
 		close(two[0]);
@@ -2496,7 +2500,7 @@ static void test_delivered(void)
 	close(ns);
 }
 
-/* ---- packets nobody meant, and policy that changes under them */
+/* ---- malformed packets and concurrent policy changes */
 
 static __u32 seed = 1;
 
@@ -2515,7 +2519,7 @@ static void test_random_frames(void)
 	__u8 f[512];
 	size_t n;
 
-	begin("[FUZZ-01] a frame of random headers is passed marked, answered or dropped, never passed as judged without a mark");
+	begin("[FUZZ-01] frames with random headers are marked, answered or dropped, never passed as matched without a mark");
 	forget_flows();
 	for (i = 0; i < 60000 && bad < 5; i++) {
 		struct pkt p = { i & 1 ? "192.168.50.10" : "fd50::10",
@@ -2598,14 +2602,14 @@ static void test_races(void)
 	void *wrong;
 	long i;
 
-	begin("[RACE-01] while the outbounds and records change under it, every packet still gets one whole decision");
+	begin("[RACE-01] concurrent updates of outbounds and records: each packet gets a consistent decision");
 	forget_flows();
 	pthread_create(&changer, NULL, change, NULL);
 	for (i = 0; i < 4; i++)
 		pthread_create(&senders[i], NULL, send_packets, (void *)i);
 	for (i = 0; i < 4; i++) {
 		pthread_join(senders[i], &wrong);
-		check(!wrong, "sender %ld: %ld packets", i, (long)wrong);
+		check(!wrong, "sender %ld: %ld wrong packets", i, (long)wrong);
 	}
 	stop = true;
 	pthread_join(changer, NULL);
@@ -2614,9 +2618,9 @@ static void test_races(void)
 	forget_domains();
 }
 
-/* Two LAN hosts are refused on the same CPU, and the one's packet comes while
- * the other's is being answered. An answer that quotes somebody else's packet
- * would hand it to a stranger.
+/* Two LAN devices are rejected on the same CPU, and the packet of one arrives
+ * while the response to the other is being built. Quoting the wrong packet
+ * would disclose it to the other device.
  */
 #define INTRUDER_PRIO 10
 
@@ -2672,7 +2676,7 @@ static void test_interrupted(void)
 	pthread_t threads[2];
 	int i;
 
-	begin("[RACE-02] an answer that another interrupts on its CPU quotes its own packet or is not sent");
+	begin("[RACE-02] an ICMP error interrupted by another one on the same CPU quotes its own packet or is not sent");
 	forget_flows();
 	stop = false;
 	for (i = 0; i < 2; i++)
@@ -2681,19 +2685,19 @@ static void test_interrupted(void)
 	stop = true;
 	pthread_join(threads[1], NULL);
 	for (i = 0; i < 2; i++) {
-		check(senders[i].answers > 0, "%c: no answer",
+		check(senders[i].answers > 0, "%c: no response",
 		      senders[i].letter);
-		check(!senders[i].wrong, "%c: %d of %d answers",
+		check(!senders[i].wrong, "%c: %d of %d responses are wrong",
 		      senders[i].letter, senders[i].wrong, senders[i].answers);
 	}
 	forget_flows();
 }
 
-/* ---- what is counted */
+/* ---- counters */
 
 static __u64 before[STAT_MAX];
 
-/* Since the last call only this counter went up, by so many. */
+/* Check that since the last call only this counter increased, by n. */
 static void raised(const char *what, __u32 which, __u64 n)
 {
 	int fd = bpf_map__fd(skel->maps.stats);
@@ -2703,7 +2707,7 @@ static void raised(const char *what, __u32 which, __u64 n)
 	for (i = 0; i < STAT_RELAY; i++) {
 		value = stats_read(fd, -1, i);
 		check(value - before[i] == (i == which ? n : 0),
-		      "%s: counter %u went up by %llu", what, i,
+		      "%s: counter %u increased by %llu", what, i,
 		      value - before[i]);
 		before[i] = value;
 	}
@@ -2760,7 +2764,7 @@ static void test_counted(void)
 
 	if (!ring)
 		die("ring buffer: %s", strerror(errno));
-	begin("[STAT-01] each reason to drop something raises its own counter, and what goes well raises none");
+	begin("[STAT-01] each drop reason increments its own counter, accepted packets none");
 	forget_flows();
 	ring_buffer__consume(ring);
 	for (i = 0; i < STAT_RELAY; i++)
@@ -2776,47 +2780,48 @@ static void test_counted(void)
 		&(struct pkt){ "fd50::10", "240e::148", 6, 8100, 443, TH_SYN });
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 8100, 53,
 				.size = 20 });
-	raised("nothing is wrong", STAT_MAX, 0);
+	raised("accepted packets", STAT_MAX, 0);
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 6, 8102, 443,
 				TH_ACK });
-	raised("a segment of no connection", STAT_NO_FLOW, 1);
+	raised("segment without a connection", STAT_NO_FLOW, 1);
 	from_lan(&(struct pkt){ "10.99.0.9", "8.8.8.8", 17, 8100, 443,
 				.size = 1 });
-	raised("a sender on another interface", STAT_RP_FILTER, 1);
+	raised("sender on another interface", STAT_RP_FILTER, 1);
 	from_lan(&(struct pkt){ "192.168.50.10", "8.8.8.8", 17, 1, 443,
 				.size = 16, .cut = 22 });
-	raised("a packet cut short", STAT_MALFORMED, 1);
+	raised("truncated packet", STAT_MALFORMED, 1);
 	from_lan(&frag);
-	raised("a fragment on its own", STAT_FRAG_NO_FIRST, 1);
+	raised("fragment without a first one", STAT_FRAG_NO_FIRST, 1);
 	from_lan(&query);
-	raised("a query in fragments", STAT_QUERY_DROPPED, 1);
+	raised("fragmented query", STAT_QUERY_DROPPED, 1);
 	put_data(skel->maps.dev_addrs, &lan, &none);
 	query.more = false;
 	query.sport++;
 	from_lan(&query);
 	put_data(skel->maps.dev_addrs, &lan, &had);
-	raised("a query with no address to go to", STAT_QUERY_DROPPED, 1);
+	raised("query without a local address", STAT_QUERY_DROPPED, 1);
 	n = build(f, &udp);
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan, 0);
-	raised("a LAN host's packet with the proxy's mark", STAT_NO_RULE, 1);
+	raised("packet of a LAN device with the mark of a proxy", STAT_NO_RULE,
+	       1);
 	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
 	      "delivered without a proxy");
-	raised("no proxy is there", STAT_NO_PROXY, 1);
+	raised("no proxy", STAT_NO_PROXY, 1);
 	udp.dst = "220.181.38.148";
 	udp.dport = 443;
 	udp.sport = 8103;
 	leaves_by(0);
 	from_lan(&udp);
 	from_lan(&udp);
-	raised("a flow by an interface that is down", STAT_OIF_DOWN, 1);
+	raised("flow through an interface that is down", STAT_OIF_DOWN, 1);
 	leaves_by(uplink + 1);
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_EXIT, lan, 0);
-	raised("a packet on its way to another one", STAT_OIF_WRONG, 1);
+	raised("packet leaving through another interface", STAT_OIF_WRONG, 1);
 	leaves_by_any();
 	udp.dst = "8.8.8.8";
 	full_table();
 
-	begin("[STAT-02] what does not fit into the ring is counted: told and lost are what happened");
+	begin("[STAT-02] events that do not fit into the ring buffer are counted");
 	ring_buffer__consume(ring);
 	nseen = 0;
 	udp.dport = 443;
@@ -2825,18 +2830,18 @@ static void test_counted(void)
 		from_lan(&udp);
 	}
 	ring_buffer__consume(ring);
-	check(nseen < sent, "all of %d fit", sent);
-	raised("too many flows", STAT_EVENT_LOST, sent - nseen);
+	check(nseen < sent, "no event lost out of %d", sent);
+	raised("full ring buffer", STAT_EVENT_LOST, sent - nseen);
 	ring_buffer__free(ring);
 }
 
-/* ---- the tables */
+/* ---- maps */
 
 static struct race_bpf *race;
 
 static int nraces;
 
-/* The packet says which of the threads it is. */
+/* The packet contains the index of the thread. */
 static void *run_race(void *prog)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -2863,7 +2868,7 @@ static void load_race(void)
 		die("race: %s", strerror(errno));
 }
 
-/* n threads run these programs, one after the other, for so many seconds */
+/* run these programs in turn on n threads for secs seconds */
 static void run_races(struct bpf_program *const progs[], int nprogs, int n,
 		      int secs)
 {
@@ -2885,25 +2890,25 @@ static void run_races(struct bpf_program *const progs[], int nprogs, int n,
 
 static void test_replaced(void)
 {
-	begin("[HASH-01] what a program has found stays what it was for as long as it runs, whatever becomes of the key, and another flow is never marked in its place");
+	begin("[HASH-01] a map value found by a program stays valid while the program runs, even if the entry is replaced");
 	load_race();
 	run_races((struct bpf_program *const[]){ race->progs.writer,
 						 race->progs.reader },
 		  2, 4, 8);
-	printf("# read %llu times, %llu of them while the flow was away; %llu flows were written\n",
+	printf("# %llu reads, %llu of them without an entry; %llu flows written\n",
 	       race->bss->nread, race->bss->nmissed, race->bss->nwritten);
 	check(race->bss->nread && race->bss->nmarked && race->bss->nwritten,
-	      "nothing was read");
-	check(!race->bss->nmixed, "%llu entries changed while they were read",
+	      "no reads");
+	check(!race->bss->nmixed, "%llu entries changed during a read",
 	      race->bss->nmixed);
-	check(!race->bss->nstrayed, "%llu other flows were marked as over",
+	check(!race->bss->nstrayed, "%llu other flows were marked as ended",
 	      race->bss->nstrayed);
 	race_bpf__destroy(race);
 }
 
 #define KEYS 64
 
-/* One key is always there while others come and go around it. */
+/* One key always exists while others are added and removed around it. */
 static void *write_tables(void *unused)
 {
 	int fd = bpf_map__fd(race->maps.published_words);
@@ -2930,23 +2935,23 @@ static void test_published_reads(void)
 	pthread_t writer;
 	void *failed;
 
-	begin("[HASH-02] what the daemon writes is found every time and is whole, whatever else comes and goes");
+	begin("[HASH-02] an entry updated by the daemon is always found and consistent during concurrent changes");
 	load_race();
 	stop = false;
 	pthread_create(&writer, NULL, write_tables, NULL);
 	run_races(&race->progs.table_reader, 1, 3, 8);
 	pthread_join(writer, &failed);
 	check(!failed, "writer: %s", strerror(errno));
-	printf("# read %llu times\n", race->bss->nreads);
-	check(race->bss->nreads, "nothing was read");
-	check(!race->bss->missed, "%llu times nothing was found",
+	printf("# %llu reads\n", race->bss->nreads);
+	check(race->bss->nreads, "no reads");
+	check(!race->bss->missed, "%llu reads found no entry",
 	      race->bss->missed);
-	check(!race->bss->mixed, "%llu times something else was found",
+	check(!race->bss->mixed, "%llu reads found a wrong entry",
 	      race->bss->mixed);
 	race_bpf__destroy(race);
 }
 
-/* what the kernel says a table takes, but for its buckets */
+/* memory usage reported by the kernel, without the buckets */
 static long map_memlock(const struct bpf_map *map)
 {
 	char path[64], line[128];
@@ -2963,7 +2968,7 @@ static long map_memlock(const struct bpf_map *map)
 	return bytes;
 }
 
-/* some of the steps, by one, once */
+/* run some of the steps once, on a single thread */
 static void grow_once(__u32 first, __u32 last)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -2974,17 +2979,17 @@ static void grow_once(__u32 first, __u32 last)
 	race->bss->first = first;
 	race->data->last = last;
 	if (bpf_prog_test_run_opts(bpf_program__fd(race->progs.growing), &opts))
-		check(false, "growing: %s", strerror(errno));
+		check(false, "grow: %s", strerror(errno));
 }
 
-/* Every thread puts in and takes out its own share of the table, again and again,
- * while the kernel gives it more and fewer buckets.
+/* Every thread repeatedly adds and removes its own share of the entries, while
+ * the kernel grows and shrinks the table.
  */
 static void test_grown(void)
 {
 	long bare, full;
 
-	begin("[HASH-03] a table that grows to its limit and shrinks to nothing, by four at once, has every entry that was put there, and none after");
+	begin("[HASH-03] a map filled to its limit and emptied by four threads has all entries, then none");
 	load_race();
 	bare = map_memlock(race->maps.many);
 	grow_once(PUT, FIND);
@@ -2992,21 +2997,21 @@ static void test_grown(void)
 	grow_once(TAKE, TAKE);
 	race->bss->first = PUT;
 	run_races(&race->progs.growing, 1, 4, 12);
-	printf("# %llu entries came and went, %llu were refused; %ld bytes empty, %ld in use, %ld after\n",
+	printf("# %llu entries inserted and removed, %llu rejected; %ld bytes empty, %ld full, %ld after\n",
 	       race->bss->ngrown, race->bss->nrefused, bare, full,
 	       map_memlock(race->maps.many));
-	check(race->bss->ngrown > NOTED_MAX, "it never grew");
+	check(race->bss->ngrown > NOTED_MAX, "the map did not grow");
 	check(!race->bss->nlost, "%llu entries were not found",
 	      race->bss->nlost);
-	check(!race->bss->nforeign, "%llu entries were somebody else's",
+	check(!race->bss->nforeign, "%llu entries belong to another thread",
 	      race->bss->nforeign);
-	/* what a CPU has at hand is made up for by a thread there */
+	/* a kernel thread refills the per-CPU cache of the allocator */
 	check(race->bss->nrefused < race->bss->ngrown / 100 ||
 		      !access("/sys/kernel/realtime", F_OK),
-	      "%llu entries were refused", race->bss->nrefused);
+	      "%llu entries were rejected", race->bss->nrefused);
 	check(full > bare + 1000 * (long)sizeof(struct flow) &&
 		      map_memlock(race->maps.many) == bare,
-	      "%ld bytes empty, %ld in use, %ld after", bare, full,
+	      "%ld bytes empty, %ld full, %ld after", bare, full,
 	      map_memlock(race->maps.many));
 	race_bpf__destroy(race);
 }
@@ -3039,7 +3044,7 @@ static void test_filled(void)
 
 	if (!ring)
 		die("ring buffer: %s", strerror(errno));
-	begin("[HASH-04] a full table takes nothing more: a new flow goes nowhere, those that are there go on, and the daemon hears of it");
+	begin("[HASH-04] full map: new flows are dropped, existing ones continue, and the daemon is notified");
 	forget_flows();
 	r = from_lan(&udp);
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY, "%d %u",
@@ -3055,24 +3060,24 @@ static void test_filled(void)
 	nfull = 0;
 	other.sport++;
 	r = from_lan(&other);
-	check(r.verdict == TCX_DROP, "one too many: %d", r.verdict);
-	raised("one too many", STAT_INSERT_FAILED, 1);
+	check(r.verdict == TCX_DROP, "new flow: %d", r.verdict);
+	raised("new flow", STAT_INSERT_FAILED, 1);
 	ring_buffer__consume(ring);
-	check(nfull == 1, "the daemon heard of it %d times", nfull);
+	check(nfull == 1, "the daemon was notified %d times", nfull);
 	r = from_lan(&udp);
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
-	      "a flow that is there: %d %u", r.verdict, r.mark);
-	raised("a flow that is there", STAT_MAX, 0);
+	      "existing flow: %d %u", r.verdict, r.mark);
+	raised("existing flow", STAT_MAX, 0);
 	bpf_map_delete_elem(fd, &key);
 	r = from_lan(&other);
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
-	      "one place is free: %d %u", r.verdict, r.mark);
+	      "one free entry: %d %u", r.verdict, r.mark);
 	ring_buffer__free(ring);
 	forget_flows();
 }
 
-/* A program that is told of a full table every 10 ms, and a daemon that stands
- * still: one entry of the ring is 16 bytes.
+/* The program reports a full table every 10 ms while the daemon does not read.
+ * A ring buffer entry takes 16 bytes.
  */
 static void test_woken(void)
 {
@@ -3089,7 +3094,7 @@ static void test_woken(void)
 
 	if (!ring)
 		die("ring buffer: %s", strerror(errno));
-	begin("[WAKE-01] the ring that wakes the daemon is full: what is wanted of it is not lost");
+	begin("[WAKE-01] full ring buffer of the daemon: requests are not lost");
 	forget_flows();
 	for (i = 0; i < NOTED_MAX; i++) {
 		key.saddr.a[0] = htonl(i);
@@ -3105,8 +3110,8 @@ static void test_woken(void)
 	}
 	check(skel->bss->wanted == WAKE_FULL, "wanted: %x", skel->bss->wanted);
 	ring_buffer__consume(ring);
-	check(nfull > 0 && nfull <= room, "%d entries in a ring of %d", nfull,
-	      room);
+	check(nfull > 0 && nfull <= room, "%d entries in a ring buffer of %d",
+	      nfull, room);
 	ring_buffer__free(ring);
 	forget_flows();
 }
@@ -3124,7 +3129,8 @@ static bool take_out(__u32 table, const void *key, size_t size, __u64 state)
 	return opts.retval;
 }
 
-/* As many as may be asked for in one go, every other of use since. */
+/* The maximum number of entries in one call, half of them used in the meantime.
+ */
 static void expired_at_once(void)
 {
 	LIBBPF_OPTS(bpf_test_run_opts, opts);
@@ -3146,13 +3152,13 @@ static void expired_at_once(void)
 	}
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.expire), &opts))
 		die("expire: %s", strerror(errno));
-	check(opts.retval == EXPIRE_MAX / 2, "%d at once: %u went", EXPIRE_MAX,
-	      opts.retval);
+	check(opts.retval == EXPIRE_MAX / 2, "batch of %d: %u removed",
+	      EXPIRE_MAX, opts.retval);
 	for (i = 0; i < EXPIRE_MAX; i++) {
 		key.sport = htons(i);
 		wrong += (!bpf_map_lookup_elem(fd, &key, &f)) != (i & 1);
 	}
-	check(!wrong, "%d of them are not as they were to be", wrong);
+	check(!wrong, "%d entries are wrong", wrong);
 	forget_flows();
 }
 
@@ -3174,7 +3180,7 @@ static void test_expired(void)
 	size_t i;
 	int fd;
 
-	begin("[EXP-01] an entry is taken out as it was seen, and not if it has been of use since");
+	begin("[EXP-01] an entry is removed only if it has not been used since it was read");
 	for (i = 0; i < ARRAY_SIZE(t); i++) {
 		fd = bpf_map__fd(t[i].map);
 		size = bpf_map__key_size(t[i].map);
@@ -3186,28 +3192,27 @@ static void test_expired(void)
 		put(t[i].map, beside, value);
 		check(!take_out(t[i].table, key, size,
 				NOTED_STATE(0, now - 121)),
-		      "table %zu: it was of use since", i);
+		      "table %zu: removed although used since", i);
 		check(!take_out(t[i].table, key, size,
 				NOTED_STATE(FLOW_FIN_ORIG, now)),
-		      "table %zu: it was another state", i);
-		check(!bpf_map_lookup_elem(fd, key, value), "table %zu: gone",
-		      i);
+		      "table %zu: removed in another state", i);
+		check(!bpf_map_lookup_elem(fd, key, value),
+		      "table %zu: entry missing", i);
 		check(take_out(t[i].table, key, size, NOTED_STATE(0, now)),
-		      "table %zu: it stays", i);
+		      "table %zu: not removed", i);
 		check(bpf_map_lookup_elem(fd, key, value),
-		      "table %zu: it is still there", i);
+		      "table %zu: still present", i);
 		check(!take_out(t[i].table, key, size, NOTED_STATE(0, now)),
-		      "table %zu: taken out twice", i);
+		      "table %zu: removed twice", i);
 		check(!bpf_map_lookup_elem(fd, beside, value),
-		      "table %zu: another one went", i);
+		      "table %zu: other entry removed", i);
 		bpf_map_delete_elem(fd, beside);
 	}
-	check(!take_out(NOTED_TABLES, key, 0, 0), "a table there is not");
+	check(!take_out(NOTED_TABLES, key, 0, 0), "invalid table");
 	expired_at_once();
 }
 
-/* The kernel is asked about a LAN host's connection, seen in this state: the
- * neighbour that it says to ask.
+/* Query the state of a LAN device's connection. Returns the neighbour to probe.
  */
 static struct neighbour hushed(const struct pkt *p, __u64 state)
 {
@@ -3220,7 +3225,7 @@ static struct neighbour hushed(const struct pkt *p, __u64 state)
 	opts.data_size_out = sizeof(query);
 	if (bpf_prog_test_run_opts(bpf_program__fd(skel->progs.silence), &opts))
 		die("silence: %s", strerror(errno));
-	check(opts.retval == 1, "%u answers", opts.retval);
+	check(opts.retval == 1, "returned %u", opts.retval);
 	return query.via;
 }
 
@@ -3264,13 +3269,14 @@ static void hushed_at_once(void)
 		wrong += queries[i].via.ifindex != 0;
 	}
 	check(opts.retval == SILENCE_MAX && !wrong,
-	      "%u at once, every other of use since: %d wrong", opts.retval,
+	      "batch of %u, every other one used since: %d wrong", opts.retval,
 	      wrong);
 	forget_flows();
 }
 
-/* 10 is there, 11 may be, 12 is not, 13 is not known, the address of 14 is
- * another device's, 192.168.60.1 is behind 11 and 192.168.61.1 behind 12
+/* Neighbour states: 10 is reachable, 11 stale, 12 failed, 13 unknown, and the
+ * address of 14 belongs to another device. 192.168.60.1 is routed via 11,
+ * 192.168.61.1 via 12.
  */
 static void test_silenced(void)
 {
@@ -3331,7 +3337,7 @@ static void test_silenced(void)
 	struct result r;
 	size_t i;
 
-	begin("[EXP-07] a silent connection of a LAN host counts as over once the LAN host is gone, and goes on when it sends");
+	begin("[EXP-07] an idle connection of a LAN device is considered ended when the device is gone, and continues when it sends");
 	for (i = 0; i < ARRAY_SIZE(network); i++)
 		sh(network[i]);
 	forget_flows();
@@ -3357,9 +3363,9 @@ static void test_silenced(void)
 	flow.noted.state = NOTED_STATE(FLOW_ANSWERED, seconds() - 130);
 	put_flow(skel->maps.lan_flows, &p, lan, flow);
 	hushed(&p, NOTED_STATE(FLOW_ANSWERED, seconds() - 140));
-	check(!is_silent(&p), "it is, though it was of use since");
+	check(!is_silent(&p), "marked as idle although used since");
 	hushed(&p, flow.noted.state);
-	check(is_silent(&p), "it is not silent");
+	check(is_silent(&p), "not marked as idle");
 	in = (struct pkt){ "8.8.8.8", "192.168.50.12", 6, 443,
 			   5701,      TH_FIN | TH_ACK };
 	run(skel->progs.lan_egress, &in, lan);
@@ -3367,15 +3373,16 @@ static void test_silenced(void)
 	check(NOTED_BITS(f->noted.state) ==
 			      (FLOW_ANSWERED | FLOW_SILENT | FLOW_FIN_REPLY) &&
 		      seconds() - NOTED_SEEN(f->noted.state) >= 130,
-	      "what is sent to it changes that: %llx", f->noted.state);
+	      "changed by a packet to the device: %llx", f->noted.state);
 	p.flags = TH_ACK;
 	r = from_lan(&p);
 	check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
-	      "it does not go on: %d %u", r.verdict, r.mark);
+	      "does not continue: %d %u", r.verdict, r.mark);
 	f = lan_flow(&p);
 	check(NOTED_BITS(f->noted.state) == (FLOW_ANSWERED | FLOW_FIN_REPLY) &&
 		      seconds() - NOTED_SEEN(f->noted.state) <= 1,
-	      "it sends, and is still silent: %llx", f->noted.state);
+	      "still idle after a packet from the device: %llx",
+	      f->noted.state);
 	forget_flows();
 	hushed_at_once();
 	sh("ip route del 192.168.60.0/24; ip route del 192.168.61.0/24;"
@@ -3389,7 +3396,7 @@ static void place(void)
 	int fd;
 
 	if (unshare(CLONE_NEWNET))
-		die("a network namespace: %s", strerror(errno));
+		die("network namespace: %s", strerror(errno));
 	sh("ip link set lo up;"
 	   "ip link add lan0 type veth peer name lan1;"
 	   "ip link add up0 type veth peer name up1;"
@@ -3411,8 +3418,8 @@ static void place(void)
 	close(fd);
 }
 
-/* Every function of the kernel that an object calls by name, a kfunc, is in this
- * section of its BTF. They may change with any release.
+/* Kernel functions called by name (kfuncs) are listed in this section of the
+ * BTF of an object. They have no stable API.
  */
 static void test_only_helpers(void)
 {
@@ -3420,7 +3427,7 @@ static void test_only_helpers(void)
 						     not_ready->obj };
 	unsigned int i;
 
-	begin("[LOAD-02] no program calls a function that is no stable interface");
+	begin("[LOAD-02] programs call no kfuncs, which have no stable API");
 	for (i = 0; i < ARRAY_SIZE(objects); i++)
 		check(btf__find_by_name_kind(bpf_object__btf(objects[i]),
 					     ".ksyms",
@@ -3440,7 +3447,7 @@ int main(void)
 		die("open: %s", strerror(errno));
 	bpf_object__for_each_map(map, skel->obj)
 		bpf_map__set_pin_path(map, NULL);
-	begin("[LOAD-01] every program passes the verifier of this kernel");
+	begin("[LOAD-01] all programs pass the verifier of this kernel");
 	write_policy();
 	check(true, "loaded");
 	test_only_helpers();

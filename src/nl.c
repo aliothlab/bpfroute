@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Requests to the kernel by netlink: see nl.h. */
+/* Netlink requests, see nl.h. */
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
@@ -29,7 +29,7 @@ void nl_put(struct nl_req *req, int type, const void *data, size_t len)
 	struct rtattr *a = (void *)((char *)req + at);
 
 	if (at + RTA_SPACE(len) > sizeof(*req))
-		die("netlink: no room for attribute %d", type);
+		die("netlink: message too long for attribute %d", type);
 	a->rta_type = type;
 	a->rta_len = RTA_LENGTH(len);
 	memcpy(RTA_DATA(a), data, len);
@@ -55,12 +55,12 @@ int nl_request(int protocol, struct nlmsghdr *h)
 	return err;
 }
 
-/* As much as the kernel puts into one message at most, netlink_dump(). Not static:
- * what is read here may have to be asked about, which reads as well.
+/* Maximum message size of netlink_dump(). Not static, because the handlers may
+ * send requests that read messages themselves.
  */
 #define NL_BUFFER 32768
 
-/* false when the kernel has nothing more to say about a dump */
+/* returns false when a dump is complete */
 static bool nl_read(int fd, int flags, void (*each)(struct nlmsghdr *h),
 		    void (*lost)(void), bool *interrupted)
 {
@@ -166,7 +166,7 @@ __u8 nl_framing(unsigned short type)
 	}
 }
 
-/* That one has gone, or that there is no room for it, is nothing to tell. */
+/* Errors are ignored: the interface may be gone, or the table full. */
 void nl_ask_neighbour(const struct neighbour *who)
 {
 	struct nl_req req = {

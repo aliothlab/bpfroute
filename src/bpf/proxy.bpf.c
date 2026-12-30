@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The proxies' sockets: finding them, and handing them what the rules send to
- * a proxy.
- */
+/* Registration of the proxies' sockets, and delivery of flows to them. */
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
@@ -27,9 +25,9 @@ static __always_inline void register_proxy(struct sock_common *skc, __u32 uid,
 		count(STAT_INSERT_FAILED);
 }
 
-/* The proxy's UDP sockets are registered: nothing in the kernel may do that when
- * they bind. One older than these programs that socket_owners() has not found
- * is in no process now: only its user and group are known.
+/* Register the UDP sockets of a proxy. This cannot be done by a program at
+ * bind(), so the daemon runs the iterator. If socket_owners() did not find an
+ * owner, no process holds the socket, and only its user and group are known.
  */
 SEC("iter/udp")
 int udp_sockets(struct bpf_iter__udp *ctx)
@@ -64,7 +62,7 @@ int udp_sockets(struct bpf_iter__udp *ctx)
 	return 0;
 }
 
-/* The proxy's listeners that were there before these programs. */
+/* Register TCP listeners that were created before the programs were loaded. */
 SEC("iter/tcp")
 int tcp_sockets(struct bpf_iter__tcp *ctx)
 {
@@ -76,7 +74,7 @@ int tcp_sockets(struct bpf_iter__tcp *ctx)
 	return 0;
 }
 
-/* Only a socket the proxy user registered gets what is meant for a proxy. */
+/* Assign a flow only to a registered socket of the proxy user. */
 static __always_inline int to_registered(struct bpf_sk_lookup *ctx, __u8 out)
 {
 	__u32 idx = out * 2 + (ctx->protocol == IPPROTO_UDP);
@@ -111,13 +109,14 @@ static __always_inline void lookup_key(const struct bpf_sk_lookup *ctx,
 	key->proto = ctx->protocol;
 }
 
-/* host_egress lets nothing else of this host's get to the relay. */
+/* host_egress already blocks all other local packets to the relay. */
 static __always_inline int to_relay(const struct bpf_sk_lookup *ctx,
 				    const struct flow_key *key, bool lan)
 {
 	if (lan && bpf_map_lookup_elem(&dns_nat, key))
 		return SK_PASS;
-	/* there the kernel names the link, not lo */
+	/* for link-local addresses, ifindex is that of the link rather than lo
+	 */
 	if (link_local(&key->daddr))
 		return bpf_map_lookup_elem(&local_addrs, &key->saddr) ?
 			       SK_PASS :

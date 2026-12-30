@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""run.py [-v] [--hotspot direct|hk] [section ...]: what the network sees.
+"""run.py [-v] [--hotspot direct|hk] [section ...]: the network tests.
 
-Run as root on a machine that is there for this alone, after env.sh up and
-env.sh bpfroute. Output is KTAP: one result per case of doc/test-plan.md.
+Requires root and a dedicated virtual machine, after env.sh up and env.sh
+bpfroute. The output is KTAP with one result for each case in doc/test-plan.md.
 """
 import argparse, os, sys, time
 
@@ -97,7 +97,7 @@ def main():
         try:
             SECTIONS[key]()
         except Exception as e:
-            lib.check(f"the tests of {key} ran to their end", False, repr(e))
+            lib.check(f"tests of {key} completed", False, repr(e))
     return lib.report(time.time() - started)
 
 

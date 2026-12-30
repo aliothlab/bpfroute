@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The relay for DNS queries: see dns.c. */
+/* DNS relay, see dns.c. */
 #ifndef DNS_H
 #define DNS_H
 
@@ -10,7 +10,7 @@
  * child gives back before it reads anything.
  */
 __u16 dns_start(__u16 before, int flushes, void (*release)(void));
-/* The programs are attached, that keep others from using this. */
+/* Call after the programs are attached, see dns.c. */
 void dns_share_port(void);
 
 #endif

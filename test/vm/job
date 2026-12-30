@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs at boot in the machine of run.sh. The kernel's own complaints count as a
-# failure, as in tools/testing/selftests/kselftest/runner.sh.
+# Runs at boot in the virtual machine of run.sh. Kernel warnings are a failure, as in
+# tools/testing/selftests/kselftest/runner.sh.
 exec > /mnt/host/log 2>&1
 cp -a /mnt/host/repo /root/repo
 cd /root/repo || exit 1
@@ -19,7 +19,7 @@ eval "$command"
 leaks=/sys/kernel/debug/kmemleak
 [ -e $leaks ] && { echo scan; sleep 6; echo scan; } | tee $leaks > /dev/null
 if { dmesg; cat $leaks 2> /dev/null; } | grep -E 'BUG:|UBSAN:|unreferenced object|WARNING:|Oops|RCU stall|refcount_t|KASAN|general protection|INFO: task .* blocked|scheduling while atomic'; then
-	echo "not ok [KERNEL-01] the kernel complained"
+	echo "not ok [KERNEL-01] no kernel errors or memory leaks"
 else
-	echo "ok [KERNEL-01] the kernel had nothing to complain about"
+	echo "ok [KERNEL-01] no kernel errors or memory leaks"
 fi

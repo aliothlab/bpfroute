@@ -1,7 +1,8 @@
 #!/bin/bash
-# mkimage.sh DIR: DIR/guest.img, an Arch Linux as its mirrors have it today,
-# that runs /mnt/host/job at boot, and DIR/vmlinuz. As root, on Arch Linux whose
-# pacman trusts the key of the repository that shadowsocks-rust-git comes from.
+# mkimage.sh DIR: create DIR/guest.img, an up-to-date Arch Linux that runs
+# /mnt/host/job at boot, and DIR/vmlinuz.
+# Requires root on Arch Linux, with the key of the aliothlab repository trusted by
+# pacman.
 set -e
 dir=$(mkdir -p "$1" && realpath "$1")
 root=$dir/root
@@ -34,7 +35,7 @@ F
 systemctl --root="$root" enable job.service systemd-networkd.service systemd-resolved.service
 systemctl --root="$root" mask systemd-networkd-wait-online.service systemd-firstboot.service
 cp "$root"/usr/lib/modules/*/vmlinuz "$dir/vmlinuz"
-# made just now: ldconfig, the catalogue and the like need not run at every boot
+# skip ldconfig, catalog updates etc. at boot
 touch "$root/etc/.updated" "$root/var/.updated"
 truncate -s 6G "$dir/guest.img"
 mkfs.ext4 -q -F -d "$root" "$dir/guest.img"

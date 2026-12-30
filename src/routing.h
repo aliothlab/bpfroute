@@ -23,10 +23,10 @@ bool routing_wanted(void);
 
 /* From now on it is there, and what others remove is restored. */
 void routing_start(void);
-/* those of a configuration before */
+/* remove that of a previous configuration */
 void routing_remove(const struct routing *a);
 
-/* a change that rtnetlink tells of */
+/* handle an rtnetlink notification */
 void routing_noted(struct nlmsghdr *h);
 /* some of what rtnetlink told is lost, or lo has changed, which has the routes */
 void routing_lost(void);

@@ -3,9 +3,9 @@
 #ifndef NET_H
 #define NET_H
 
-/* From now on what changes is seen to, and what others remove is restored. */
+/* Handle future changes, and restore what is removed by others. */
 void net_watch(void);
-/* what is there now: the addresses, and the interfaces with the programs on them */
+/* read the current addresses, and attach the programs to existing interfaces */
 void net_addrs(void);
 void net_links(void);
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Why connections of an outbound fail, as far as this host knows: what stat
- * counts as no_proxy and oif_down, without waiting for one. The log and
- * `bpfroute route` say it in the same words.
+/* Reasons why connections of an outbound fail, corresponding to the no_proxy
+ * and oif_down counters. Used by the log and by `bpfroute route`.
  */
 #include <stdio.h>
 #include <bpf/bpf.h>

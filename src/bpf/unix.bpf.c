@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* unix(): connect() to a socket in the file system. */
+/* unix(): connections to sockets in the file system. */
 #include <linux/un.h>
 #include "kernel.h"
 #include "abi.h"
@@ -8,9 +8,7 @@
 #include "maps.h"
 #include "policy.h"
 
-/* What dns says of a process that connects to a socket in the file system:
- * its first rule that holds and does not hijack.
- */
+/* First matching rule of the dns section that is not hijack. */
 __noinline int unix_verdict(__u64 matched)
 {
 	__u32 i;
@@ -28,9 +26,8 @@ __noinline int unix_verdict(__u64 matched)
 static_assert(sizeof(((struct sockaddr_un *)0)->sun_path) == UNIX_PATH,
 	      "UNIX_PATH");
 
-/* The address is the one the process passed to connect(), in the layout the
- * kernel gives user space. Only the processes of this network namespace are
- * judged, as with the sockets of the other programs.
+/* The address has the layout passed to connect(). Only processes in this
+ * network namespace are checked.
  */
 SEC("lsm/socket_connect")
 int unix_connect(__u64 *ctx)

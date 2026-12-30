@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* ifname-check: random lists of names of interfaces, with and without a * at
- * the end, in lan and iifname(). Whether the file is taken, and what it says of
- * every short name there is, compared with fnmatch(3) on each entry in turn.
+/* ifname-check: random lists of interface names, with and without a trailing *,
+ * in lan and iifname(). Compares the result of parsing and the match for every
+ * short name with fnmatch(3) on each entry.
  */
 #include <fnmatch.h>
 #include <stdio.h>
@@ -20,7 +20,7 @@ static int nnames;
 static char lans[ENTRIES][IF_NAMESIZE], ifs[ENTRIES][IF_NAMESIZE];
 static int nlans, nifs;
 
-/* all names of up to five of these letters: longer than any entry */
+/* all names of up to five of these letters, longer than any entry */
 static void all_names(const char *begin)
 {
 	size_t n = strlen(begin);
@@ -68,7 +68,7 @@ static bool covers(const char *a, const char *b)
 	return true;
 }
 
-/* what is wrong with the lists, as the message has it, or NULL */
+/* the error message expected for the lists, or NULL */
 static const char *mistake(void)
 {
 	bool found;
@@ -124,7 +124,7 @@ static int compare(const char *path)
 		in = conf_in_lan(&c, names[i]);
 		bits = conf_ifname_bits(&c, names[i]);
 		if (in != want_in || bits != want) {
-			printf("# FAIL %s: in lan %d, not %d; %llx, not %llx\n",
+			printf("# FAIL %s: in lan %d, expected %d; %llx, expected %llx\n",
 			       names[i], in, want_in, bits, want);
 			return DIFFERS;
 		}
@@ -132,7 +132,7 @@ static int compare(const char *path)
 	return 0;
 }
 
-/* Whether the file is taken or refused as it should be. */
+/* Whether the file is accepted or rejected as expected. */
 static bool judged(const char *path, const char *said)
 {
 	const char *want = mistake();
@@ -189,7 +189,7 @@ int main(void)
 	unlink(path);
 	unlink(said);
 	ok = ok && taken > 300 && refused > 300;
-	printf("%s [CONF-17] %d lists taken, %d refused\n",
+	printf("%s [CONF-17] %d lists accepted, %d rejected\n",
 	       ok ? "ok" : "not ok", taken, refused);
 	return !ok;
 }

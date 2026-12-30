@@ -23,7 +23,7 @@
 #elif defined(__aarch64__)
 #define ARCH AUDIT_ARCH_AARCH64
 #else
-#error "which system calls are there?"
+#error "no system call filter for this architecture"
 #endif
 
 static const int calls[] = {
@@ -35,7 +35,7 @@ static const int calls[] = {
 #ifdef SYS_epoll_wait
 	SYS_epoll_wait,
 #endif
-	/* what glibc and libcrypto need for themselves */
+	/* required by glibc and libcrypto */
 	SYS_brk, SYS_mmap, SYS_munmap, SYS_mremap, SYS_madvise, SYS_futex,
 	SYS_getrandom, SYS_clock_gettime, SYS_restart_syscall, SYS_rt_sigreturn,
 	SYS_rt_sigprocmask, SYS_getpid, SYS_gettid, SYS_tgkill, SYS_exit_group,
@@ -43,7 +43,7 @@ static const int calls[] = {
 	/* exit() of Android's C library writes to a list that it keeps read-only */
 	SYS_mprotect,
 #endif
-/* the last ones are a server's: to read a file */
+/* the last four are only for servers, to read files */
 #define CALLS_SERVER 4
 	SYS_openat, SYS_newfstatat, SYS_fstat, SYS_lseek
 };
@@ -52,7 +52,9 @@ static const int helper_calls[] = { SYS_read,	   SYS_write,	   SYS_sendmsg,
 				    SYS_bind,	   SYS_setsockopt, SYS_close,
 				    SYS_exit_group };
 
-/* Sockets are those of IPv6, which take IPv4 too. */
+/* Only allow the listed system calls, and socket() only for AF_INET6, which
+ * also covers IPv4.
+ */
 static void filter_calls(const int *call, size_t n)
 {
 	struct sock_filter f[ARRAY_SIZE(calls) + 10] = {
@@ -126,7 +128,7 @@ static void no_files(bool server)
 }
 #endif
 
-/* The sanitizers need what is refused here. */
+/* The sanitizers need system calls that are not allowed. */
 #ifdef SANITIZED
 #define filter_calls(call, n) ((void)(filter_calls), (void)(call), (void)(n))
 #define no_files(server) ((void)(no_files), (void)(server))
@@ -149,7 +151,7 @@ void confine(bool server)
 	no_files(server);
 	if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) ||
 	    syscall(SYS_capset, &head, none))
-		die("cannot drop capabilities: %s", strerror(errno));
+		die("failed to drop capabilities: %s", strerror(errno));
 	filter_calls(calls, ARRAY_SIZE(calls) - (server ? 0 : CALLS_SERVER));
 }
 

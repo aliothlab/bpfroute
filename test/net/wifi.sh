@@ -1,11 +1,11 @@
 #!/bin/bash
-# Runs inside the test VM, after `env.sh up` and `env.sh bpfroute`. Replaces the
-# two cables that matter with 802.11 on simulated radios (mac80211_hwsim):
-#   the hotspot: hostapd on this host's wlan0, device g joins it with iwd;
-#   the uplink:  iwd on this host, with the laptop's main.conf, joins an access
-#                point the world runs; the interface is named eth0 here.
-# Both WPA2; `up open` leaves the uplink unencrypted. run.py then runs unchanged.
+# Replace the hotspot and the uplink by Wi-Fi on simulated radios (mac80211_hwsim).
+# Run in the virtual machine after `env.sh up` and `env.sh bpfroute`.
 #   wifi.sh up [open] | down
+# hotspot: hostapd on wlan0 of this host, device g connects with iwd
+# uplink:  iwd on this host, with the main.conf of the laptop, connects to an
+#          access point of the outside world. The interface is renamed to eth0.
+# Both use WPA2. With `up open`, the uplink is unencrypted.
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RUN=/run/bpfroute-wifi
 KEY=bpfroute-test-passphrase

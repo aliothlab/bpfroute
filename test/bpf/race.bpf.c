@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the kernel's tables do under programs that change them on every CPU at
- * once, by the functions that the programs under test have for it.
+/* Concurrent access to the flow tables on all CPUs, through the functions used
+ * by the programs under test.
  */
 #include "../../src/bpf/flow.h"
 #include "race.h"
@@ -13,8 +13,8 @@ __u32 wanted;
 #define ROUNDS 16384
 #define OTHERS 1024
 
-/* One flow is replaced again and again, others come and go beside it, and
- * meanwhile it is read and marked as over.
+/* One flow is replaced continuously while others are added and removed next to
+ * it and it is read and marked as closed.
  */
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -26,7 +26,7 @@ struct {
 
 __u64 nread, nwritten, nmixed, nmissed, nmarked, nstrayed;
 
-/* what a flow is says whose it is and which of its versions */
+/* The contents of a flow encode its key and its version. */
 static __always_inline void make(struct flow_key *key, struct flow *f, __u32 n,
 				 __u32 version)
 {
@@ -136,7 +136,7 @@ static __always_inline bool one_piece(const struct words *w, __u32 key)
 	return !differ;
 }
 
-/* one key is always there while others come and go around it */
+/* one key always exists while others are added and removed around it */
 static long read_tables(__u64 i, void *unused)
 {
 	__u32 key = i & 1 ? 0 : bpf_get_prandom_u32() % 64;
@@ -183,7 +183,7 @@ struct step {
 __u64 ngrown, nrefused, nlost, nforeign;
 __u32 first;
 __u32 last = TAKE;
-/* what each could put in of its share */
+/* whether the entry with this number was added */
 bool there[NOTED_MAX];
 
 static long grow_one(__u64 i, void *ctx)

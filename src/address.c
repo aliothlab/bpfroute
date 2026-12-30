@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Addresses, and how they are written: see address.h. */
+/* Address parsing and formatting, see address.h. */
 #include <stdio.h>
 #include <arpa/inet.h>
 #include "address.h"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* unit(): the cgroups made after the programs were loaded. */
+/* unit(): cgroups created after the programs were loaded. */
 #include "kernel.h"
 #include "config.h"
 #include "entry.h"
@@ -47,9 +47,9 @@ static long path_byte(__u64 i, void *unused)
 	return !c;
 }
 
-/* The kernel calls this before the new cgroup can be seen, so before
- * anything can be put in it. It hands over at most CGROUP_PATH - 1 bytes of
- * the path; one that fills them may be cut short and is not judged.
+/* Called before the cgroup becomes visible, so no process can be in it yet. The
+ * path is limited to CGROUP_PATH - 1 bytes. A path of that length may be
+ * truncated and is ignored.
  */
 SEC("tp_btf/cgroup_mkdir")
 int cgroup_mkdir(__u64 *ctx)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the configuration says, for whoever asks: see conf.h. */
+/* Queries on the parsed configuration, see conf.h. */
 #include <string.h>
 #include "conf.h"
 

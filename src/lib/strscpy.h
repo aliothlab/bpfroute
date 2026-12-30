@@ -6,9 +6,8 @@
 #include <linux/errno.h>
 #include <sys/types.h>
 
-/* Copies a string like strscpy() in the kernel: what does not fit is cut, and
- * to ends with a zero in any case. Returns how long the copy is, or -E2BIG if
- * it was cut.
+/* Same as strscpy() in the kernel: the result is always terminated. Returns its
+ * length, or -E2BIG if it was truncated.
  */
 static inline ssize_t strscpy(char *to, const char *from, size_t size)
 {

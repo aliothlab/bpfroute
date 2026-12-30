@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the words of the configuration file say: see value.h. */
+/* Parsing of values in the configuration file, see value.h. */
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <grp.h>
 #include <pwd.h>
@@ -139,8 +139,9 @@ __u32 group_id(const char *s)
 	return id;
 }
 
-/* What the kernel lets an interface be called, net/core/dev.c:dev_valid_name()
- * and __dev_alloc_name(): a % never stays, and \xa0 is a space to it.
+/* Restrictions on interface names in dev_valid_name() and __dev_alloc_name(),
+ * net/core/dev.c: % is replaced when an interface is created, and \xa0 is
+ * treated as a space.
  */
 static bool interface_name(const char *s)
 {
@@ -157,11 +158,9 @@ void check_ifname(const char *s, bool wildcard)
 	if (!s[n])
 		return;
 	if (!wildcard)
-		lex_fail(
-			"%s: expected the name of one interface, without wildcards",
-			s);
+		lex_fail("%s: expected an interface name without wildcards", s);
 	if (strcmp(s + n, "*"))
-		lex_fail("%s: the only wildcard is a * at the end", s);
+		lex_fail("%s: * is only allowed at the end", s);
 	if (!n)
-		lex_fail("*: expected the beginning of the names before it");
+		lex_fail("*: expected a prefix before *");
 }

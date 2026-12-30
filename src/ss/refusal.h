@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Why something that arrived was not accepted: the reasons of the protocol,
- * SIP022, and the words for them.
+/* Reasons for rejecting a request, response or packet, and their descriptions.
  */
 #ifndef REFUSAL_H
 #define REFUSAL_H
@@ -14,7 +13,7 @@ enum refusal_reason {
 	REFUSAL_MAX
 };
 
-/* by: how many seconds a timestamp is off, 0 if it is not about one */
+/* by: difference of the timestamp in seconds, 0 for other reasons */
 struct refusal {
 	enum refusal_reason reason;
 	uint64_t by;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* hosts-check: which address a file as hosts(5) has it gives to a name. */
+/* hosts-check: address lookup by name in files in hosts(5) format. */
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +21,7 @@ static void write_file(const char *text, size_t n)
 		abort();
 }
 
-/* want: NULL is not found */
+/* want is NULL if the name must not be found */
 static void check(const char *what, const char *text, const char *name,
 		  const char *want)
 {
@@ -49,42 +49,43 @@ int main(void)
 	if (fd < 0)
 		return 2;
 	close(fd);
-	check("a line", "192.0.2.1 vps\n", "vps", "192.0.2.1");
+	check("one line", "192.0.2.1 vps\n", "vps", "192.0.2.1");
 	check("IPv6", "2001:db8::1\tvps\n", "vps", "2001:db8::1");
-	check("the last line has no end", "192.0.2.1 vps", "vps", "192.0.2.1");
+	check("no newline at the end of the file", "192.0.2.1 vps", "vps",
+	      "192.0.2.1");
 	check("one name of several", "192.0.2.1  one two\tvps three\n", "vps",
 	      "192.0.2.1");
-	check("the first line of two", "2001:db8::1 vps\n192.0.2.1 vps\n",
-	      "vps", "2001:db8::1");
-	check("the other way round", "192.0.2.1 vps\n2001:db8::1 vps\n", "vps",
+	check("first of two lines", "2001:db8::1 vps\n192.0.2.1 vps\n", "vps",
+	      "2001:db8::1");
+	check("reverse order", "192.0.2.1 vps\n2001:db8::1 vps\n", "vps",
 	      "192.0.2.1");
-	check("a line that is a comment", "#192.0.2.1 vps\n2001:db8::1 vps\n",
-	      "vps", "2001:db8::1");
-	check("a name behind a #", "192.0.2.1 one # vps\n", "vps", NULL);
-	check("a # right behind the name", "192.0.2.1 vps# main\n", "vps",
+	check("comment line", "#192.0.2.1 vps\n2001:db8::1 vps\n", "vps",
+	      "2001:db8::1");
+	check("name in a comment", "192.0.2.1 one # vps\n", "vps", NULL);
+	check("comment without a space before it", "192.0.2.1 vps# main\n",
+	      "vps", "192.0.2.1");
+	check("leading space, CRLF line ending", "  192.0.2.1 vps\r\n", "vps",
 	      "192.0.2.1");
-	check("space before the address, a line of Windows",
-	      "  192.0.2.1 vps\r\n", "vps", "192.0.2.1");
 	check("upper case in the file", "192.0.2.1 VPS.Example\n",
 	      "vps.example", "192.0.2.1");
-	check("a longer name", "192.0.2.1 vps2 myvps vps.example\n", "vps",
+	check("names that contain the name",
+	      "192.0.2.1 vps2 myvps vps.example\n", "vps", NULL);
+	check("address without a name", "192.0.2.1\n", "vps", NULL);
+	check("address given as the name", "192.0.2.1 vps\n", "192.0.2.1",
 	      NULL);
-	check("an address without a name", "192.0.2.1\n", "vps", NULL);
-	check("the address is not the name", "192.0.2.1 vps\n", "192.0.2.1",
-	      NULL);
-	check("a line that is no address is passed over",
+	check("lines with an invalid address are ignored",
 	      "192.0.2 vps\nfe80::1%lo vps\nvps vps\n192.0.2.1 vps\n", "vps",
 	      "192.0.2.1");
-	check("an empty file", "", "vps", NULL);
+	check("empty file", "", "vps", NULL);
 
-	/* a line longer than any buffer, the name at its end */
+	/* a line longer than any buffer, with the name at the end */
 	line = malloc(1 << 20);
 	if (!line)
 		return 2;
 	memset(line, 'x', 1 << 20);
 	memcpy(line, "192.0.2.1 ", 10);
 	strscpy(line + (1 << 20) - 5, " vps", 5);
-	check("a line of a mebibyte", line, "vps", "192.0.2.1");
+	check("line of 1 MiB", line, "vps", "192.0.2.1");
 	free(line);
 
 	srandom(1);
@@ -94,7 +95,7 @@ int main(void)
 			"\n",	     "\r",  "#",   ".",	  "\377", "1", "",
 		};
 
-		/* an empty word stands for a byte of zero */
+		/* an empty word stands for a NUL byte */
 		for (n = 0; n < sizeof(noise) - 16 && random() % 40;) {
 			k = random() % ARRAY_SIZE(words);
 			strscpy(noise + n, words[k], sizeof(noise) - n);
@@ -103,12 +104,11 @@ int main(void)
 		write_file(noise, n);
 		rounds += hosts_find(path, "vps", &ip);
 	}
-	printf("ok [HOST-01] 20000 random files read, %d have the name\n",
-	       rounds);
+	printf("ok [HOST-01] 20000 random files, name found in %d\n", rounds);
 	unlink(path);
 	if (hosts_find(path, "vps", &ip))
 		failed++;
-	printf("%s [HOST-01] no file\n",
+	printf("%s [HOST-01] missing file\n",
 	       hosts_find(path, "vps", &ip) ? "not ok" : "ok");
 	return failed != 0;
 }

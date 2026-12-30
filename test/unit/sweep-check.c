@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* sweep-check: what is taken out of a table, how old it has to be, and who gives
- * way when there is no room, against a table of this program's own in place of
- * the kernel's. It runs without privileges.
+/* sweep-check: which entries are removed from a table, after what time, and
+ * which are evicted when it is full. Uses tables in memory in place of the BPF
+ * maps and runs without privileges.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ static struct {
 	bool gone;
 } rows[NOTED_MAX];
 static int nentries;
-/* the table that the entries stand in, all others are empty */
+/* the table that contains the entries, all others are empty */
 static __u32 filled;
 static int failed;
 
@@ -44,7 +44,7 @@ static int fake_close(int fd)
 	return 0;
 }
 
-/* this host's addresses: those that begin with LOCAL */
+/* addresses of this host start with LOCAL */
 static int fake_lookup(int fd, const void *key, void *value)
 {
 	(void)fd;
@@ -54,8 +54,8 @@ static int fake_lookup(int fd, const void *key, void *value)
 
 static __u32 asked;
 static bool reading;
-/* the entries that the kernel was asked to judge, and the neighbours it was made
- * to ask; those of an odd number are not worth it
+/* number of checks per entry and of probes per neighbour. Entries with an odd
+ * number do not need a probe.
  */
 static int judged[NOTED_MAX];
 static int neighbours[NOTED_MAX];
@@ -211,7 +211,7 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 	return i;
 }
 
-/* how many of these are left */
+/* number of remaining entries of this source */
 static int left_of(__u64 source)
 {
 	int i, n = 0;
@@ -231,20 +231,19 @@ static void test_lifetimes(void)
 		__u32 idle;
 	} t[] = {
 		{ "a datagram of this host", NOTED_HOST_FLOWS, 17, 0, 120 },
-		{ "a datagram of a LAN host", NOTED_LAN_FLOWS, 17, 0, 120 },
-		{ "a query's way back", NOTED_DNS_NAT, 6, 0, 120 },
-		{ "the address a LAN host spoke to", NOTED_UDP_LOCAL, 0, 0,
+		{ "a datagram of a LAN device", NOTED_LAN_FLOWS, 17, 0, 120 },
+		{ "return path of a query", NOTED_DNS_NAT, 6, 0, 120 },
+		{ "address queried by a LAN device", NOTED_UDP_LOCAL, 0, 0,
 		  120 },
-		{ "a query the relay never read", NOTED_QUERIES, 0, 0, 120 },
+		{ "a query not read by the relay", NOTED_QUERIES, 0, 0, 120 },
 		{ "the first fragment of a packet", NOTED_FRAGS, 0, 0, 60 },
-		{ "a connection with no more than its SYN", NOTED_LAN_FLOWS, 6,
-		  0, 120 },
-		{ "a connection that both ends have finished", NOTED_LAN_FLOWS,
-		  6, FLOW_ANSWERED | FLOW_OVER, 120 },
-		{ "a connection that one end has finished", NOTED_LAN_FLOWS, 6,
+		{ "a connection after its SYN", NOTED_LAN_FLOWS, 6, 0, 120 },
+		{ "a connection closed by both ends", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | FLOW_OVER, 120 },
+		{ "a connection closed by the originator", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED | FLOW_FIN_ORIG, 7440 },
-		{ "a connection that the other end has finished",
-		  NOTED_LAN_FLOWS, 6, FLOW_ANSWERED | FLOW_FIN_REPLY, 7440 },
+		{ "a connection closed by the responder", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED | FLOW_FIN_REPLY, 7440 },
 		{ "a connection", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED, 432000 },
 	};
 	int young, old, going, ahead;
@@ -264,7 +263,7 @@ static void test_lifetimes(void)
 	}
 	asked = 0;
 	sweep(false);
-	check("every table is looked at", asked == (1 << NOTED_TABLES) - 1);
+	check("all tables are checked", asked == (1 << NOTED_TABLES) - 1);
 }
 
 static void test_silent(void)
@@ -277,31 +276,30 @@ static void test_silent(void)
 		__u32 idle;
 		bool judged;
 	} t[] = {
-		{ "a connection, too early", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
-		  49, false },
-		{ "a connection, soon silent", NOTED_LAN_FLOWS, 6,
+		{ "connection, below the idle time", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED, 49, false },
+		{ "connection, just below the idle time", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED, 50, true },
-		{ "a connection, silent", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
-		  121, true },
-		{ "a connection, silent for days", NOTED_LAN_FLOWS, 6,
-		  FLOW_ANSWERED, 432000, true },
-		{ "one that is known to be", NOTED_LAN_FLOWS, 6,
+		{ "idle connection", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED, 121,
+		  true },
+		{ "connection idle for days", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
+		  432000, true },
+		{ "already marked as idle", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED | FLOW_SILENT, 121, false },
-		{ "one that one end has finished", NOTED_LAN_FLOWS, 6,
+		{ "closed by one end", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED | FLOW_FIN_REPLY, 121, true },
-		{ "one that both have", NOTED_LAN_FLOWS, 6,
+		{ "closed by both ends", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED | FLOW_OVER, 100, false },
-		{ "no more than a SYN", NOTED_LAN_FLOWS, 6, 0, 100, false },
-		{ "one that is being taken out", NOTED_LAN_FLOWS, 6,
+		{ "only a SYN", NOTED_LAN_FLOWS, 6, 0, 100, false },
+		{ "being removed", NOTED_LAN_FLOWS, 6,
 		  FLOW_ANSWERED | NOTED_GONE, 121, false },
-		{ "one that is too old to stay", NOTED_LAN_FLOWS, 6,
-		  FLOW_ANSWERED, 432001, false },
-		{ "seen a second from now", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED,
-		  -1, false },
-		{ "a datagram of a LAN host", NOTED_LAN_FLOWS, 17, 0, 100,
+		{ "expired", NOTED_LAN_FLOWS, 6, FLOW_ANSWERED, 432001, false },
+		{ "timestamp one second ahead", NOTED_LAN_FLOWS, 6,
+		  FLOW_ANSWERED, -1, false },
+		{ "a datagram of a LAN device", NOTED_LAN_FLOWS, 17, 0, 100,
 		  false },
-		{ "a query's way back", NOTED_DNS_NAT, 6, FLOW_ANSWERED, 100,
-		  false },
+		{ "return path of a query", NOTED_DNS_NAT, 6, FLOW_ANSWERED,
+		  100, false },
 	};
 	int once = 0, k;
 	size_t i;
@@ -314,8 +312,8 @@ static void test_silent(void)
 		      judged[0] == t[i].judged && neighbours[1] == t[i].judged);
 	}
 
-	/* 700 LAN hosts with three each; of every other one the kernel says
-	 * that it is not worth asking, two of three times
+	/* 700 LAN devices with three connections each. For every other
+	 * connection the kernel reports that no probe is needed.
 	 */
 	begin(NOTED_LAN_FLOWS);
 	for (k = 0; k < 2100; k++)
@@ -323,10 +321,10 @@ static void test_silent(void)
 	sweep(false);
 	for (k = 0; k < 700; k++)
 		once += neighbours[k] == 1;
-	check("each neighbour is asked once", once == 700);
+	check("each neighbor is probed once", once == 700);
 	for (k = 0, once = 0; k < 2100; k++)
 		once += judged[k] == 1;
-	check("for all that is silent", once == 2100);
+	check("for all idle connections", once == 2100);
 
 	begin(NOTED_LAN_FLOWS);
 	for (k = 0; k < 2 * 3000; k++)
@@ -334,10 +332,10 @@ static void test_silent(void)
 	sweep(false);
 	for (k = 0, once = 0; k < nentries; k++)
 		once += neighbours[k];
-	check("no more than the kernel can know of", once == 1024);
+	check("at most the number of neighbors in the kernel", once == 1024);
 }
 
-/* the newest of a source are the ones that stay */
+/* the most recent entries of a source are kept */
 static bool oldest_went(__u64 source)
 {
 	__u32 newest_gone = 0, oldest_left = -1, seen;
@@ -364,7 +362,7 @@ static void test_full(void)
 	for (i = 0; i < 40000; i++)
 		add(1, i % 100, 17, 0);
 	sweep(true);
-	check("a table that is not full keeps what is young",
+	check("a table that is not full keeps recent entries",
 	      left_of(1) == 40000);
 
 	begin(NOTED_LAN_FLOWS);
@@ -375,11 +373,11 @@ static void test_full(void)
 	while (nentries < NOTED_MAX)
 		add(1, random() % 10, 17, 0);
 	sweep(false);
-	check("full, and nobody said so", left_of(1) == NOTED_MAX - 9300);
+	check("full without a notification", left_of(1) == NOTED_MAX - 9300);
 	sweep(true);
-	check("whoever has less than the others keeps all of it, however old",
+	check("sources with fewer entries keep all, regardless of age",
 	      left_of(2) == 300 && left_of(3) == 9000);
-	check("the one with the most keeps what is left of a half",
+	check("the largest source keeps the rest of its half",
 	      left_of(1) == NOTED_MAX / 2 - 9300 && oldest_went(1));
 
 	begin(NOTED_LAN_FLOWS);
@@ -388,7 +386,7 @@ static void test_full(void)
 	for (i = 0; nentries < NOTED_MAX; i++)
 		add(1 + i % 2, i % 77, 17, 0);
 	sweep(true);
-	check("two that ask for as much get as much",
+	check("two equal sources get equal shares",
 	      left_of(1) == left_of(2) && left_of(3) == 100 &&
 		      left_of(1) == (NOTED_MAX / 2 - 100) / 2 &&
 		      oldest_went(1) && oldest_went(2));
@@ -397,7 +395,7 @@ static void test_full(void)
 	for (i = 0; i < NOTED_MAX; i++)
 		add(1, 0, 17, 0);
 	sweep(true);
-	check("all in the same second", left_of(1) == NOTED_MAX / 2);
+	check("all entries of the same second", left_of(1) == NOTED_MAX / 2);
 
 	begin(NOTED_LAN_FLOWS);
 	while (nentries < NOTED_MAX)
@@ -408,7 +406,7 @@ static void test_full(void)
 		foreign &= rows[i].gone == (i % 100 > 50) || i % 100 == 49 ||
 			   i % 100 == 50;
 	}
-	check("more sources than there is room for: the oldest of all go",
+	check("more sources than entries: the oldest entries are removed",
 	      asked == NOTED_MAX / 2 && foreign);
 
 	begin(NOTED_HOST_FLOWS);
@@ -419,21 +417,21 @@ static void test_full(void)
 		rows[i].key.saddr.a[0] = htonl(LOCAL + 1);
 	}
 	sweep(true);
-	check("what proxies send to LAN hosts is of one source, from however many sockets",
+	check("traffic of proxies to LAN devices counts as one source, regardless of the sockets",
 	      left_of(5) == NOTED_MAX / 4);
 	for (i = 0, asked = 0; i < nentries; i++)
 		asked += !rows[i].gone;
-	check("and it keeps its half", asked == NOTED_MAX / 2);
+	check("and keeps its half", asked == NOTED_MAX / 2);
 }
 
 int main(void)
 {
 	sweep_open(0);
 	test_lifetimes();
-	report("[EXP-02] how long what is noted stays, by what it is");
+	report("[EXP-02] lifetime of each type of entry");
 	test_silent();
-	report("[EXP-08] which connections may be silent, and which LAN hosts are asked whether they are there");
+	report("[EXP-08] detection of idle connections, and probes of LAN devices");
 	test_full();
-	report("[EXP-03] when a table is full, whoever has the most in it gives way");
+	report("[EXP-03] full table: entries of the largest source are removed first");
 	return failed != 0;
 }

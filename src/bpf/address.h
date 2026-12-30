@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* IPv4 and IPv6 addresses in one form: IPv4 as IPv4-mapped IPv6. */
+/* IPv4 and IPv6 addresses in one format: IPv4 is stored as IPv4-mapped IPv6. */
 #ifndef BPF_ADDRESS_H
 #define BPF_ADDRESS_H
 
@@ -8,8 +8,8 @@
 
 #define MAPPED bpf_htonl(0xffff)
 
-/* What the kernel gives to a program has addresses in network byte order, in
- * fields of type __u32; those of a context are read and written one by one.
+/* Address fields of BPF contexts are __u32 in network byte order and must be
+ * accessed one word at a time.
  */
 #define ctx_load_ip6(to, from)                       \
 	do {                                         \

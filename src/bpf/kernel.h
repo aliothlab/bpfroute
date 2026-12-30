@@ -2,7 +2,7 @@
 #ifndef BPF_KERNEL_H
 #define BPF_KERNEL_H
 
-/* What every program needs comes with this file. */
+/* Common definitions for all programs. */
 /* IWYU pragma: begin_exports */
 #include <stdbool.h>
 #include <stddef.h>
@@ -16,17 +16,17 @@
 
 #define __maybe_unused __attribute__((__unused__))
 
-/* for sparse, which tells __be32 from __u32: this change of type is meant */
+/* Tells sparse that a cast between __be32 and __u32 is intended. */
 #ifdef __CHECKER__
 #define __force __attribute__((__force__))
 #else
 #define __force
 #endif
 
-/* A word that another CPU may be writing is read once and whole. */
+/* Read a value once that another CPU may be writing. */
 #define READ_ONCE(x) (*(const volatile typeof(x) *)&(x))
 
-/* without knowing how both are aligned the compiler copies single bytes */
+/* Without the alignment, the compiler copies byte by byte. */
 #define copy_aligned(to, from, size, align)                   \
 	__builtin_memcpy(__builtin_assume_aligned(to, align), \
 			 __builtin_assume_aligned(from, align), size)
@@ -49,7 +49,7 @@
 
 struct sockaddr_unsized;
 
-/* The kernel fields read here, found by name when the program is loaded. */
+/* Kernel fields accessed by the programs, relocated at load time. */
 #pragma clang attribute push(__attribute__((preserve_access_index)), \
 			     apply_to = record)
 struct cred {
@@ -156,7 +156,9 @@ struct tcp_sock {
 	struct inet_connection_sock inet_conn;
 };
 
-/* what a program at connect() or sendmsg() is handed as struct bpf_sock_addr */
+/* kernel side of struct bpf_sock_addr, passed to connect() and sendmsg()
+ * programs
+ */
 struct bpf_sock_addr_kern {
 	struct sockaddr_unsized *uaddr;
 };

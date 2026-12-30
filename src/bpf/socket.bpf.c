@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sockets of this host: who made them, where connect() and sendmsg() go,
- * and what a process is told of the addresses that were changed.
+/* Sockets of this host: their owners, the decisions at connect() and sendmsg(),
+ * and the addresses reported to the programs.
  */
 #include "kernel.h"
 #include "abi.h"
@@ -36,7 +36,7 @@ int sock_create(struct bpf_sock *sk)
 	return 1;
 }
 
-/* A device by its number, see abi.h. */
+/* Device number, see DEVICE_IS_MAC() in abi.h. */
 static __always_inline __u64 device_number(const struct origin *origin)
 {
 	__u64 number = 0;
@@ -56,7 +56,7 @@ static __always_inline int fail_with(int err)
 	return 0;
 }
 
-/* One of this host whose first connection is not begun. */
+/* State of a local socket that has not been connected yet. */
 static __always_inline struct sock_info *unused_sock(struct bpf_sock *sk)
 {
 	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
@@ -67,8 +67,8 @@ static __always_inline struct sock_info *unused_sock(struct bpf_sock *sk)
 	return info;
 }
 
-/* A server says of which device the traffic of its socket is. From then on the
- * socket is judged as that device, and not as the server.
+/* BPFROUTE_ORIGIN: from now on the socket is matched as the device instead of
+ * the server.
  */
 static __always_inline int take_origin(struct bpf_sockopt *ctx)
 {
@@ -91,9 +91,7 @@ static __always_inline int take_origin(struct bpf_sockopt *ctx)
 	return 0;
 }
 
-/* The place of an outbound of type direct with this name, OUT_MAX if there is
- * none.
- */
+/* Index of a direct outbound by name, OUT_MAX if there is none. */
 static __always_inline __u32 direct_place(const char *name)
 {
 	__u64 want[OUT_NAME / sizeof(__u64)], *has;
@@ -110,8 +108,8 @@ static __always_inline __u32 direct_place(const char *name)
 	return OUT_MAX;
 }
 
-/* A client asks a resolver for where its server is, and that goes neither
- * through the client itself nor to the relay.
+/* BPFROUTE_OUTBOUND: used by the client to resolve the name of its server.
+ * These queries must not be proxied or hijacked.
  */
 static __always_inline int take_outbound(struct bpf_sockopt *ctx)
 {
@@ -130,8 +128,8 @@ static __always_inline int take_outbound(struct bpf_sockopt *ctx)
 	return 0;
 }
 
-/* The kernel holds the lock of the socket: kernel/bpf/cgroup.c,
- * __cgroup_bpf_run_filter_setsockopt().
+/* Called with the socket lock held, see __cgroup_bpf_run_filter_setsockopt() in
+ * kernel/bpf/cgroup.c.
  */
 SEC("cgroup/setsockopt")
 int take_option(struct bpf_sockopt *ctx)
@@ -150,7 +148,7 @@ int take_option(struct bpf_sockopt *ctx)
 						     -EPERM;
 	if (err)
 		return fail_with(err);
-	/* the kernel itself knows nothing of it */
+	/* do not pass the option to the kernel */
 	ctx->optlen = -1;
 	return 1;
 }
@@ -172,7 +170,7 @@ static __always_inline bool listening(__u8 out)
 	return true;
 }
 
-/* the link that the address passed to connect() or sendmsg() is on */
+/* scope ID of the address passed to connect() or sendmsg() */
 static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
 {
 	struct bpf_sock_addr_kern *kern = (void *)ctx;
@@ -187,9 +185,10 @@ static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
 	return id;
 }
 
-/* A socket bound to a device cannot reach loopback: it gets the device's own
- * address, where the proxy listens as well. So does one that speaks to an
- * address on a link: the kernel holds it to that link.
+/* Redirect to a proxy on loopback. A socket bound to a device cannot reach
+ * loopback, so the address of the device is used, on which the proxy listens as
+ * well. The same applies to link-local destinations, because the kernel binds
+ * the socket to that link.
  */
 static __noinline bool to_proxy(struct bpf_sock_addr *ctx, struct endpoint *dst,
 				__u16 port)
@@ -219,9 +218,9 @@ static __always_inline bool to_proxy_port(const struct endpoint *dst)
 	       bpf_map_lookup_elem(&proxy_ports, &port);
 }
 
-/* What connect() and sendmsg() ask for. The source of a datagram, or zero if
- * anything will do; alone: it may have no other. undecided: datagrams() has to be
- * asked, matched is what it needs.
+/* Result of a decision. The source address for a datagram, zero if any is
+ * allowed; alone: it is the only one allowed. undecided: call datagrams() with
+ * matched.
  */
 struct source {
 	__u64 matched;
@@ -236,8 +235,8 @@ static __always_inline int net_unreachable(void)
 	return fail_with(-ENETUNREACH);
 }
 
-/* The mark of an outbound takes the place of what the socket has of its own, which
- * it gets back with 0.
+/* Replace the mark of the socket with the mark of an outbound. 0 restores the
+ * original mark.
  */
 static __noinline bool set_mark(struct bpf_sock_addr *ctx,
 				struct sock_info *info __arg_nonnull,
@@ -258,7 +257,9 @@ static __noinline bool set_mark(struct bpf_sock_addr *ctx,
 	       !bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
 }
 
-/* The socket goes some other way than by the interface of an outbound. */
+/* Restore the mark when the destination does not use the interface of an
+ * outbound.
+ */
 static __always_inline bool give_back(struct bpf_sock_addr *ctx,
 				      struct sock_info *info)
 {
@@ -266,8 +267,9 @@ static __always_inline bool give_back(struct bpf_sock_addr *ctx,
 	return !info->marked || set_mark(ctx, info, 0);
 }
 
-/* sendmsg() took the mark from the socket before it asked: what does not go with
- * that is refused. If nothing else needs the mark, the next one will go.
+/* sendmsg() reads the mark of the socket before calling the program, so a
+ * datagram that needs a different mark is refused. If possible, the mark is
+ * changed so that the next one succeeds.
  */
 static __always_inline int other_mark(struct bpf_sock_addr *ctx,
 				      struct sock_info *info, bool connected)
@@ -310,7 +312,7 @@ static __noinline int by_exit(struct bpf_sock_addr *ctx,
 	return set_mark(ctx, info, o->mark) ? 1 : refuse();
 }
 
-/* What was decided for a connected socket, for host_egress to go by. */
+/* Save the decision for host_egress. */
 static __always_inline void hold_decision(struct sock_info *info,
 					  const struct endpoint *to,
 					  const struct flow *f)
@@ -322,9 +324,9 @@ static __always_inline void hold_decision(struct sock_info *info,
 	info->held.there = 1;
 }
 
-/* Datagrams are decided where they leave, once they have a source. If some
- * outbound leaves by an interface of its own, the source depends on what is
- * decided, so that is done here, and host_egress goes by it.
+/* UDP is normally decided on egress, when the source address is known. If any
+ * outbound has its own interface, the source depends on the outbound, so the
+ * decision is made here and saved for host_egress.
  */
 static __noinline int datagrams(struct bpf_sock_addr *ctx,
 				const struct endpoint *dst __arg_nonnull,
@@ -364,7 +366,7 @@ static __noinline int datagrams(struct bpf_sock_addr *ctx,
 			return refuse();
 	}
 	o = exit_of(nf.out);
-	/* the kernel would leave the socket the source that it has */
+	/* The kernel would keep the current source address of the socket. */
 	if (connecting && connected && info->marked != (o ? o->mark : 0))
 		return refuse();
 	if (connecting && nf.kind == FLOW_ASKED)
@@ -399,9 +401,9 @@ static __always_inline void tell_connection(struct bpf_sock_addr *ctx,
 	event_submit(event);
 }
 
-/* What a device has sent through an inbound to an address of this host stays
- * inside, where no firewall can tell it from what a program here has sent. It is
- * judged as if it left, and arrives if it would go out directly.
+/* Traffic of a device to a local address goes through lo, where the firewall
+ * cannot distinguish it from that of local programs. It is matched against the
+ * rules like any other destination, and allowed if the result is direct.
  */
 static __noinline int device_to_here(struct bpf_sock_addr *ctx,
 				     struct sock_info *info __arg_nonnull,
@@ -428,7 +430,7 @@ static __always_inline struct sock_info *info_create(struct bpf_sock *sk)
 	return info;
 }
 
-/* What is known of the socket, and whose it is; NULL when there is no room. */
+/* State and owner of the socket, or NULL if there is no memory. */
 static __always_inline struct sock_info *asking(struct bpf_sock_addr *ctx,
 						struct bpf_sock *sk, bool tcp)
 {
@@ -440,8 +442,8 @@ static __always_inline struct sock_info *asking(struct bpf_sock_addr *ctx,
 		set_identity(info, bpf_get_netns_cookie(ctx));
 		info->subflow = tcp;
 	} else if (info->kind == SOCK_NETNS_SELF && !info->process) {
-		/* older than these programs, and no process had it then: it
-		 * is of who uses it first
+		/* Created before the programs were loaded and not held by any
+		 * process at that time. Use the current process.
 		 */
 		set_program(info, bpf_get_current_task_btf());
 		info->bits = identity_bits(info);
@@ -450,8 +452,8 @@ static __always_inline struct sock_info *asking(struct bpf_sock_addr *ctx,
 	return info;
 }
 
-/* Connected from an address that is not this host's, a socket would be found
- * before the proxy's for packets on their way to the proxy.
+/* A socket connected from a non-local address would be found before the socket
+ * of the proxy, and receive its packets.
  */
 static __always_inline bool may_connect(struct sock_info *info,
 					struct bpf_sock *sk)
@@ -464,7 +466,7 @@ static __always_inline bool may_connect(struct sock_info *info,
 	return true;
 }
 
-/* The query goes to the relay instead. */
+/* Redirect the query to the relay. */
 static __always_inline int hijack(struct bpf_sock_addr *ctx,
 				  struct sock_info *info, struct endpoint *dst,
 				  bool connecting)
@@ -488,7 +490,7 @@ static __always_inline int hijack(struct bpf_sock_addr *ctx,
 	return 1;
 }
 
-/* A connection is decided here, and goes to the proxy if that is its way. */
+/* Decide a TCP connection, and redirect it if it is proxied. */
 static __always_inline int connection(struct bpf_sock_addr *ctx,
 				      struct sock_info *info,
 				      struct endpoint *dst, struct source *from)
@@ -532,7 +534,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 
 	if (!sk || (!tcp && ctx->protocol != IPPROTO_UDP))
 		return 1;
-	/* sendmsg() on a connected socket: connect() has been judged */
+	/* sendmsg() on a connected socket, already decided at connect() */
 	if (!connecting && !dst->port)
 		return 1;
 	info = asking(ctx, sk, tcp);
@@ -545,8 +547,8 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	if (connecting && !may_connect(info, sk))
 		return refuse();
 
-	/* an IPv6 socket that is connected to an IPv4 address is asked for with
-	 * every datagram again: net/ipv6/udp.c, udpv6_sendmsg()
+	/* For IPv6 sockets connected to an IPv4 address, udpv6_sendmsg() in
+	 * net/ipv6/udp.c calls the program for every datagram.
 	 */
 	if (!connecting && info->relayed && same_addr(dst, &info->relay)) {
 		info->asked = info->peer;
@@ -602,7 +604,7 @@ static __always_inline void put6(struct bpf_sock_addr *ctx,
 	ctx->user_port = (__force __u16)a->port;
 }
 
-/* The address of this host that the peer spoke to, if it is known. */
+/* Local address that the peer sent to, if known. */
 static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
 					 const struct endpoint *peer,
 					 struct ip *from)
@@ -668,8 +670,8 @@ int connect6(struct bpf_sock_addr *ctx)
 	return outgoing6(ctx, &from);
 }
 
-/* connect() took the loopback address as the source of a socket whose queries
- * go to the relay. Nothing leaves this host from there.
+/* connect() chose the loopback address as source because queries are redirected
+ * to the relay. Packets from it cannot leave this host.
  */
 static __always_inline bool stuck_on_loopback(struct bpf_sock_addr *ctx,
 					      const struct ip *from,
@@ -774,8 +776,8 @@ int recvmsg6(struct bpf_sock_addr *ctx)
 	return 1;
 }
 
-/* An MPTCP socket never comes to connect(): its first subflow does, a socket
- * of the kernel's with the same addresses.
+/* For MPTCP, connect() is only called for the first subflow, which is a kernel
+ * socket with the same addresses.
  */
 static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 					 const struct endpoint *peer,
@@ -831,9 +833,9 @@ int getpeername6(struct bpf_sock_addr *ctx)
 	return 1;
 }
 
-/* The proxy asks for the local address of a connection it accepted, to learn
- * where the client was going: that is kept on the client's socket. A client
- * bound to a device is not found by a socket lookup, only in the table.
+/* getsockname() on a connection accepted by the proxy returns the original
+ * destination, which is stored with the client's socket. If the client is bound
+ * to a device, the socket lookup fails and the map is used instead.
  */
 static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
 					     struct endpoint *to)
@@ -918,7 +920,7 @@ static __always_inline void local_of(struct ip *ip, struct bpf_sock_ops *ops)
 		map4(ip, v4);
 }
 
-/* no process closes a subflow of MPTCP */
+/* MPTCP subflows are not closed by a process */
 static __always_inline void end_with_state(struct bpf_sock_ops *ops,
 					   const struct sock_info *info)
 {
@@ -926,8 +928,8 @@ static __always_inline void end_with_state(struct bpf_sock_ops *ops,
 		bpf_sock_ops_cb_flags_set(ops, BPF_SOCK_OPS_STATE_CB_FLAG);
 }
 
-/* What listens for an MPTCP socket is one that the kernel made: of who calls
- * listen().
+/* The socket that listens for MPTCP is created by the kernel. Its owner is the
+ * process that calls listen().
  */
 static __always_inline struct sock_info *
 subflow_listens(struct bpf_sock_ops *ops, struct bpf_sock *sk)
@@ -955,7 +957,9 @@ static __always_inline void redirect_key(struct bpf_sock_ops *ops,
 	key->proxy_port = bpf_ntohl((__force __be32)ops->remote_port);
 }
 
-/* A connection that goes to a proxy or to the relay instead. */
+/* Record the original destination of a connection redirected to a proxy or to
+ * the relay.
+ */
 static __noinline int note_redirect(struct bpf_sock_ops *ops,
 				    const struct sock_info *info)
 {
@@ -971,10 +975,10 @@ static __noinline int note_redirect(struct bpf_sock_ops *ops,
 	return 0;
 }
 
-/* The interface that a connection came in on. The kernel has it with the route
- * back, from before the connection is established:
- * net/ipv4/tcp_ipv4.c, tcp_v4_syn_recv_sock(), inet_sk_rx_dst_set(). It is 0 if
- * that route was gone by then.
+/* Ingress interface of an accepted connection. The kernel saves it with the
+ * return route before the connection is established, see inet_sk_rx_dst_set(),
+ * called from tcp_v4_syn_recv_sock() in net/ipv4/tcp_ipv4.c. 0 if the route no
+ * longer existed.
  */
 static __always_inline __u32 came_in_on(struct bpf_sock *sk)
 {
@@ -1013,12 +1017,12 @@ static __always_inline void on_listen(struct bpf_sock_ops *ops,
 		count(STAT_INSERT_FAILED);
 }
 
-/* A connection from outside, which the monitor is told of. */
+/* Report an incoming connection to the monitor. */
 static __always_inline void tell_accepted(struct bpf_sock_ops *ops,
 					  struct bpf_sock *sk,
 					  struct flow_key *peer)
 {
-	/* what this host sends to itself is not told */
+	/* connections within this host are not reported */
 	__u32 ifindex = came_in_on(sk);
 	struct flow_event *event;
 	struct sock_info *info;
@@ -1092,10 +1096,10 @@ static __always_inline void on_closed(struct bpf_sock_ops *ops,
 	struct flow_event *event;
 	struct sock_info *info;
 
-	/* before anybody else can have the port */
+	/* before the port can be reused */
 	redirect_key(ops, &key);
 	bpf_map_delete_elem(&tcp_redirects, &key);
-	/* no process closes a subflow of MPTCP */
+	/* MPTCP subflows are not closed by a process */
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 	if (!info || !info->subflow || !info->watched)
 		return;
@@ -1133,15 +1137,15 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 	return 1;
 }
 
-/* Nobody but root takes the relay's port on an address of this host, and nobody
- * but the servers an inbound's, whether they are there or not: they share it with
- * the proxies' sockets that answer from a remote address with a port of that
- * number.
+/* Reserve the port of the relay for root on local addresses, and the ports of
+ * the inbounds for the servers, even while they are not running. Reply sockets
+ * of a proxy may still use these ports on remote addresses.
  *
- * A UDP socket that is being connected takes no address that is not this
- * host's: connect looks at the address before it takes the socket's lock for
- * good. A UDP socket bound to an outbound's port: user space has it
- * registered.
+ * A UDP socket that is being connected may not be bound to a remote address,
+ * because connect() reads the address before it takes the socket lock.
+ *
+ * A UDP socket bound to the port of an outbound is reported to the daemon,
+ * which registers it.
  */
 static __always_inline int check_bound(struct bpf_sock *sk, bool v6)
 {

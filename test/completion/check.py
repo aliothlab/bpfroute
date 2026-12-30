@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""check.py [SHELL...]: what the Tab key makes of a bpfroute command line.
+"""check.py [SHELL...]: test completion of the bpfroute command line.
 
-`make install` puts the files into an empty directory, each shell is told that
-its data is there, and keys are typed into it on a terminal. The bpfroute that
-it runs notes its arguments, so what is judged is what would have been run.
+Installs the files with `make install` into a temporary directory, points each
+shell to it, and types on a pseudo terminal. A stub bpfroute records its
+arguments, so the test compares the command that would have been run.
 """
 import fcntl, multiprocessing, os, pathlib, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -35,7 +35,8 @@ class Shell:
         self.screen(1.5)
 
     def screen(self, quiet):
-        """What it writes until it has been quiet for that long, without the escape sequences."""
+        """Return the output up to a pause of that length, without escape
+        sequences."""
         out = b""
         while select.select([self.fd], [], [], quiet)[0]:
             new = os.read(self.fd, 65536)
@@ -49,7 +50,8 @@ class Shell:
         return self.screen(quiet)
 
     def run(self, line):
-        """The arguments that bpfroute gets when LINE is typed, then Tab, then Enter."""
+        """Type LINE, Tab and Enter, and return the arguments passed to
+        bpfroute."""
         self.ran.unlink(missing_ok=True)
         self.type(line)
         self.type("\t")
@@ -98,11 +100,11 @@ def shell(name, top, data):
     shown = sh.type("bpfroute \t\t", 1)
     listed = [("bpfroute", [c for c in COMMANDS if not re.search(rf"\b{c}\b", shown)], []), ("bpfroute", "two" in shown, False)]
     sh.type("\x03")
-    cases = [case("COMP-02", f"{name}: every command", commands),
-             case("COMP-03", f"{name}: the commands and nothing else are listed", listed),
-             case("COMP-04", f"{name}: one configuration",
+    cases = [case("COMP-02", f"{name}: commands are completed", commands),
+             case("COMP-03", f"{name}: only the commands are listed", listed),
+             case("COMP-04", f"{name}: a single configuration file",
                   typed(*((f"bpfroute {c} tw", [c, CONFIG]) for c in ("run", "check")), ("bpfroute check x tw", ["check", "x", "tw"]))),
-             case("COMP-05", f"{name}: names of hosts",
+             case("COMP-05", f"{name}: host names",
                   typed(("bpfroute route so", ["route", HOST]), ("bpfroute route ::1 so", ["route", "::1", HOST]),
                         ("bpfroute route fe80::s", ["route", "fe80::s"]), ("bpfroute route tw", ["route", "tw"]))),
              case("COMP-06", f"{name}: nothing", typed(*((f"bpfroute {c} tw", [c, "tw"]) for c in COMMANDS if c not in ("run", "check", "route")))),
@@ -119,7 +121,7 @@ def main():
         make("install", dest)
         first = installed(dest)
         make("uninstall", dest)
-        cases = [case("COMP-01", "installed where each shell looks, and removed", [("install", set(FILES.values()) - first, set()),
+        cases = [case("COMP-01", "installed to the directory of each shell, and uninstalled", [("install", set(FILES.values()) - first, set()),
                                                                           ("uninstall", installed(dest), {"etc/bpfroute/bpfroute.conf"})])]
         make("install", dest)
         print("TAP version 14")

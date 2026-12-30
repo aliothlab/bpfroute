@@ -25,8 +25,8 @@ bool noted_take(int fd, const void *key, void *value)
 	       is_there(value);
 }
 
-/* The kernel goes on from the entry that it stopped at. If that has gone, it
- * cannot, and all begins anew.
+/* bpf_map_get_next_key() continues after the previous key. If that has been
+ * deleted, iteration starts from the beginning.
  */
 bool entries_each(int fd, size_t key_size, size_t value_size,
 		  void (*each)(void *ctx, const void *key, const void *value),

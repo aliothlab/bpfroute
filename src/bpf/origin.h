@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the servers and the clients say to the kernel of a socket, before it
- * connects or sends anything, by setsockopt(SOL_BPFROUTE), see socket.bpf.c.
- * BPFROUTE_ORIGIN: whose traffic it carries, a struct origin. From the user of
- * the servers only.
- * BPFROUTE_OUTBOUND: the outbound that it leaves through whatever the rules say,
- * its name in OUT_NAME bytes. From the user of the clients only, and only one of
- * type direct.
+/* Socket options set by the Shadowsocks servers and clients before they connect
+ * or send, using setsockopt(SOL_BPFROUTE). See socket.bpf.c.
+ *
+ * BPFROUTE_ORIGIN: the device whose traffic the socket carries, a struct
+ * origin. Only accepted from the user of the servers.
+ * BPFROUTE_OUTBOUND: the outbound to use regardless of the rules, a name of
+ * OUT_NAME bytes. Only accepted from the user of the clients, and only for
+ * outbounds of type direct.
  */
 #ifndef BPF_ORIGIN_H
 #define BPF_ORIGIN_H
@@ -19,10 +20,10 @@
 #define OUT_NAME 32
 
 struct origin {
-	__be32 addr[4]; /* where the device comes from, IPv4 mapped */
+	__be32 addr[4]; /* remote address of the device, IPv4-mapped */
 	__be16 port;
-	__u8 mac[6]; /* zeros: it is not on a link of this host */
-	char inbound[INBOUND_NAME]; /* filled up with zeros */
+	__u8 mac[6]; /* zero if not on a local link */
+	char inbound[INBOUND_NAME]; /* padded with zeros */
 };
 
 #endif

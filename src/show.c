@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The commands that ask what the kernel holds, beside the running daemon. */
+/* Commands that read the state from the kernel while the daemon is running. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -32,7 +32,7 @@
 #include "lib/compiler.h"
 #include "lib/log.h"
 
-/* From here on nothing counts that was recorded or that the relay kept. */
+/* Invalidate all recorded and cached responses. */
 void show_flush(void)
 {
 	int fd = pin_open("flushes");
@@ -91,8 +91,8 @@ static const char *out_name(int names, __u8 out)
 
 #define CELLS 5
 
-/* Lines of cells, to be printed with every column as wide as it has to be. The
- * tables come in no order, so it is by the text of the cells.
+/* Table output with aligned columns, sorted by content because maps are
+ * unordered.
  */
 struct lines {
 	char *(*cells)[CELLS];
@@ -149,7 +149,7 @@ static void lines_free(struct lines *l)
 	*l = (struct lines){};
 }
 
-/* A table may show the same entry twice while it changes. */
+/* An entry may be returned twice if the map changes while it is read. */
 static bool is_repeated(const struct lines *l, size_t i)
 {
 	int c;
@@ -249,9 +249,8 @@ read_all(const char *map, size_t key_size, size_t value_size,
 	close(fd);
 }
 
-/* Whether the connection from this address and port to a proxy on the
- * loopback address is still there. One that both ends have closed lingers
- * for a minute, and the kernel still finds it.
+/* Whether a client connection to a proxy on loopback still exists. The socket
+ * lookup also finds connections in TIME_WAIT.
  */
 static bool connected(int diag, const struct redirect_key *key)
 {
@@ -338,8 +337,8 @@ static void add_name(struct lines *l, const struct domain_key *key,
 					 a->program.proc);
 }
 
-/* A name takes one line, whoever asked for it. A program that did in several
- * units is one.
+/* Print one line per name with all clients. A program running in several units
+ * is listed once.
  */
 static void show_names(struct lines *found, int indent)
 {
@@ -353,7 +352,7 @@ static void show_names(struct lines *found, int indent)
 		if (!at || strcmp(at[0], found->cells[i][0])) {
 			at = lines_add(&l);
 			cell(&at[0], "%s", found->cells[i][0]);
-			cell(&at[1], "asked by %s", who);
+			cell(&at[1], "queried by %s", who);
 		} else if (strcmp(before, who)) {
 			others = at[1];
 			cell(&at[1], "%s, %s", others, who);
@@ -372,9 +371,9 @@ struct names {
 	__u32 flushed;
 };
 
-/* The names that the address stands for, to a program or a LAN host: those with
- * must, and the last one if it is not one of them. The value that came with the
- * key was not read under its lock.
+/* Print the names associated with an address for a client: those with must, and
+ * the most recent one. The value passed by the iterator was read without the
+ * lock, so it is read again.
  */
 static void each_domain(void *ctx, const void *k, const void *value)
 {
@@ -433,7 +432,7 @@ static __u32 ask_route(int prog, const struct ip *dst, __u64 bits, bool stun)
 	return run.retval;
 }
 
-/* why connections of this outbound fail now, if they do */
+/* reason why connections of this outbound currently fail */
 static void show_fault(__u32 out, bool v4, int indent)
 {
 	const struct state state = state_read();
@@ -444,9 +443,9 @@ static void show_fault(__u32 out, bool v4, int indent)
 		printf("%*sunreachable: %s\n", indent, "", text);
 }
 
-/* The outbound of a connection to the address from somebody that no condition
- * names and to whom it stands for a domain with these conditions, that of one that
- * begins with STUN if it is another, and what is known of the address now.
+/* Print the outbound for an address, for a client that no condition matches and
+ * with the given domain conditions. Prints the outbound for STUN if it differs,
+ * and the current flows and names of the address.
  */
 static void route_address(const struct ip *dst, __u64 bits, int indent)
 {
@@ -477,8 +476,8 @@ static void route_address(const struct ip *dst, __u64 bits, int indent)
 	lines_free(&connections);
 }
 
-/* The configuration that the daemon runs. Its conditions have numbers that only
- * the same text gives again.
+/* Read the configuration of the daemon. The condition numbers are only valid if
+ * the file has not changed.
  */
 static void read_conf(void)
 {
@@ -488,11 +487,11 @@ static void read_conf(void)
 	close(pin_open("config/route"));
 	state = state_read();
 	if (state.abi != ABI)
-		die("the bpfroute that runs is of another version, restart it");
+		die("version differs from the running bpfroute, restart bpfroute first");
 	conf_read(state.config, &c);
 	conf = &c;
 	if (conf->digest != state.digest)
-		die("%s or a list it names has changed, restart bpfroute first",
+		die("%s or one of its list files has changed, restart bpfroute first",
 		    state.config);
 }
 
@@ -510,7 +509,7 @@ static bool address_of(const struct addrinfo *ai, struct ip *ip)
 	return true;
 }
 
-/* Where the addresses that a name has now go, each once. */
+/* Print the result for each address, without duplicates. */
 static void route_found(const struct addrinfo *found, __u64 bits)
 {
 	const struct addrinfo *ai;
@@ -530,8 +529,8 @@ static void route_found(const struct addrinfo *found, __u64 bits)
 	}
 }
 
-/* Who answers a query for the name from a process that no condition names, and
- * the addresses the name has now.
+/* Print the outbound that resolves a name, for a process that no condition
+ * matches, and the result for its addresses.
  */
 static void route_name(const char *name)
 {
@@ -566,7 +565,7 @@ static void route_name(const char *name)
 	freeaddrinfo(found);
 }
 
-/* an address, a name, or a URL that holds one */
+/* accepts an address, a name or a URL */
 void show_route(char *arg)
 {
 	char *host = strstr(arg, "://"), *end, *c;

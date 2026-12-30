@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What went wrong, counted where it did. Nothing that happens to every packet
- * or connection is counted.
+/* Error counters. Nothing that happens for every packet or connection is
+ * counted.
  */
 #ifndef COUNT_H
 #define COUNT_H
@@ -16,9 +16,7 @@ struct {
 	__type(value, __u64);
 } stats __weak SEC(".maps");
 
-/* A softirq may count between any two instructions of a process's program on
- * the same CPU.
- */
+/* Atomic, because a softirq may interrupt a program on the same CPU. */
 static __always_inline void count(__u32 which)
 {
 	__u64 *n = bpf_map_lookup_elem(&stats, &which);

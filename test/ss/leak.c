@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Built into shadowsocks-san only: on SIGUSR1 it says whether memory was lost. */
+/* Only in shadowsocks-san: report memory leaks on SIGUSR1. */
 #include <signal.h>
 #include <unistd.h>
 #include <sanitizer/lsan_interface.h>

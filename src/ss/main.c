@@ -24,7 +24,7 @@ static void starter_gone(struct watch *w, uint32_t events)
 	exit(0);
 }
 
-/* The addresses of all servers, the last ones hold. */
+/* Read the server addresses from the pipe. Only the last set is used. */
 static void servers_moved(struct watch *w, uint32_t events)
 {
 	size_t n = conf.nclients * sizeof(struct in6_addr);
@@ -35,7 +35,7 @@ static void servers_moved(struct watch *w, uint32_t events)
 	(void)events;
 	at = malloc(n);
 	if (!at)
-		die("-s: no memory");
+		die("-s: out of memory");
 	while (read(w->fd, at, n) == (ssize_t)n)
 		news = true;
 	for (i = 0; news && i < conf.nclients; i++)
@@ -50,10 +50,10 @@ static void __noreturn show_usage(void)
 	      "  -c FILE  configuration file, - for standard input\n"
 	      "  -t       check the configuration and exit\n"
 	      "  -p FD    exit when the process of this pidfd exits\n"
-	      "  -r FD    remember in this file, of 8 bytes, how new the requests were that\n"
-	      "           were taken: what is older is not taken after a restart\n"
+	      "  -r FD    save the latest timestamp of accepted requests in this file of 8\n"
+	      "           bytes, and reject older requests after a restart\n"
 	      "  -s FD    read the addresses of the servers from this pipe: 16 bytes per\n"
-	      "           client, all zeros to have the client resolve its server's name\n"
+	      "           client, all zeros if the client has to resolve the name\n"
 	      "  -V       print the version\n",
 	      stderr);
 	exit(2);
@@ -125,8 +125,8 @@ static struct options read_options(int argc, char **argv)
 	return o;
 }
 
-/* Everything that needs the loop, or more than the program may do once it is
- * confined.
+/* Set up everything that requires the event loop or is not permitted after
+ * confine().
  */
 static void start_serving(int record)
 {
@@ -154,9 +154,9 @@ int main(int argc, char **argv)
 {
 	struct options o = read_options(argc, argv);
 
-	/* its lines are among those of the program that started it */
+	/* prefixed, because the messages appear among those of the daemon */
 	log_init("shadowsocks", false, LOG_INFO);
-	/* no trace and no dump of a process that has keys */
+	/* prevent ptrace and core dumps, since the memory contains keys */
 	prctl(PR_SET_DUMPABLE, 0);
 	crypto_init();
 	conf_read(o.path);

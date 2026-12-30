@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* domain-check: random lists of domains, read as a configuration has them, and
- * what they say of random names compared with trying each domain in turn.
+/* domain-check: match random names against random domain lists from a
+ * configuration, and compare with a linear search.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +17,7 @@
 static char (*lists[SETS])[256];
 static int sizes[SETS];
 
-/* few letters, so that names begin and end as others do */
+/* few letters, so that names often share a prefix or suffix */
 static void random_name(char *s)
 {
 	static const char letters[] = "ab-_0";
@@ -91,7 +91,8 @@ static int compare(const char *path)
 					break;
 				}
 		if (bits != want) {
-			printf("# FAIL %s: %llx, not %llx\n", name, bits, want);
+			printf("# FAIL %s: %llx, expected %llx\n", name, bits,
+			       want);
 			return 1;
 		}
 	}
@@ -128,7 +129,7 @@ int main(void)
 			free(lists[s]);
 	}
 	unlink(path);
-	printf("%s [CONF-05] what lists of domains say of a name\n",
+	printf("%s [CONF-05] lookup of names in domain lists\n",
 	       bad ? "not ok" : "ok");
 	return bad != 0;
 }

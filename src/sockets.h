@@ -1,21 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The sockets that iterators go through, and what the programs wake the daemon
- * for.
- */
+/* Iterators over existing sockets, and wakeups from the programs. */
 #ifndef SOCKETS_H
 #define SOCKETS_H
 
 #include <stdbool.h>
 
-/* The sockets that were there before these programs get their identity, the
- * proxies' are registered.
- */
+/* Identify all existing sockets and register those of the proxies. */
 void sockets_find(void);
-/* The monitor hears of every socket that listens. */
+/* Report all listening sockets to the monitor. */
 bool sockets_tell_listeners(void);
-/* The sockets that proxies bind from now on, and tables that are full. */
+/* Handle wakeups: sockets bound by a proxy, and full maps. */
 void sockets_watch(void);
-/* what a child has of this is given back */
+/* close the descriptors in a child process */
 void sockets_release(void);
 
 #endif

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* A connection has a side that speaks Shadowsocks and one that is plain. A
- * server is connected to on the first and connects the second, a client the
- * other way round. From then on they are the same: one flow opens chunks, one
- * makes them.
+/* TCP relay. Each connection has a Shadowsocks side and a plain side. Servers
+ * accept the former and connect the latter, clients do the opposite. Once
+ * established, both are handled in the same way: one flow decrypts chunks, the
+ * other encrypts them.
  *
- * What is read goes through one buffer that all share. A connection has memory
- * of its own only for a chunk that has not come whole, and for what the other
- * side does not take yet; then nothing more is read until it does.
+ * All connections share one receive buffer. A connection only allocates memory
+ * for incomplete chunks and for data that could not be sent yet. In the latter
+ * case, reading stops until it has been sent.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -43,17 +43,17 @@ struct held {
 
 struct flow {
 	struct aead aead;
-	bool started; /* the header is through */
-	bool eof; /* nothing more comes */
-	bool over; /* and that was passed on */
-	bool known; /* of the next chunk, the length */
+	bool started; /* header has been processed */
+	bool eof; /* end of stream received */
+	bool over; /* and forwarded */
+	bool known; /* length of the next chunk is known */
 	size_t need;
 	struct held in, out;
 };
 
 enum stage {
-	FIRST, /* server: up to the header of known length */
-	SECOND, /* server: the rest of the header */
+	FIRST, /* server: receiving the salt and fixed-length header */
+	SECOND, /* server: receiving the variable-length header */
 	RESOLVE,
 	CONNECT,
 	RELAY,
@@ -66,17 +66,17 @@ struct conn {
 	struct timers *queue;
 	struct timer timer;
 	struct garbage garbage;
-	const struct server *server; /* one of these */
+	const struct server *server; /* exactly one of these is set */
 	const struct client *client;
 	struct sockaddr_in6 peer;
 	struct request request;
 	struct target target;
 	struct origin origin;
-	struct lookup *lookup; /* server */
-	struct waiter waiter; /* client */
+	struct lookup *lookup; /* used by servers */
+	struct waiter waiter; /* used by clients */
 	struct in6_addr addrs[DNS_ADDRS];
 	int naddrs, tried;
-	int err; /* of the last one that was tried */
+	int err; /* error of the last attempt */
 };
 
 struct listener {
@@ -90,14 +90,14 @@ static void conn_expired(struct timer *t);
 static void conn_quiet(struct timer *t);
 static void accept_again(struct timer *t);
 
-/* until someone has shown that they know a key */
+/* until the client has authenticated */
 static struct timers strangers = { .ms = 10000, .fire = conn_expired };
-/* for an address when there is another one, and for the last */
+/* connection timeout per address, and for the last address */
 static struct timers next_try = { .ms = 2000, .fire = conn_expired };
 static struct timers last_try = { .ms = 30000, .fire = conn_expired };
-/* until a request goes out without anything to send */
+/* until a request is sent without payload */
 static struct timers silent = { .ms = 100, .fire = conn_quiet };
-/* until accept() is tried again when there was no descriptor left */
+/* until accept() is retried after running out of descriptors */
 static struct timers full = { .ms = 1000, .fire = accept_again };
 
 static int nstrangers;
@@ -137,8 +137,8 @@ static void conn_free(struct conn *c)
 	loop_free(&c->garbage, c);
 }
 
-/* RST to both, whatever has been read: how much that was is nobody's business,
- * SIP022 3.1.3.
+/* Send an RST to both sides, regardless of how much has been read, to prevent
+ * probing, SIP022 3.1.3.
  */
 static void conn_reset(struct conn *c)
 {
@@ -151,7 +151,7 @@ static void conn_reset(struct conn *c)
 	conn_free(c);
 }
 
-/* more: what else is known of it, or empty */
+/* more: additional information for the log, or empty */
 static void refuse_with(struct conn *c, struct refusal why, const char *more)
 {
 	const struct server *s = c->server;
@@ -173,14 +173,14 @@ static void conn_refuse(struct conn *c, struct refusal why)
 static void set_socket_options(int fd)
 {
 	net_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, 1);
-	/* finds out about phones that have left without a word */
+	/* detect peers that disappeared without FIN or RST */
 	net_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
 	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, 600);
 	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
 	net_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, 4);
 }
 
-/* What each side is waited for follows from the state alone. */
+/* Set the events to wait for, based on the current state. */
 static bool conn_wait(struct conn *c)
 {
 	uint32_t ss = 0, plain = 0;
@@ -237,7 +237,7 @@ static bool held_add(struct held *h, const struct iovec *v, int n)
 	return true;
 }
 
-/* Back to the beginning of the shared buffer. */
+/* Move the pending data to the start of the shared buffer. */
 static void held_take(struct held *h)
 {
 	if (h->n)
@@ -246,7 +246,7 @@ static void held_take(struct held *h)
 	*h = (struct held){};
 }
 
-/* Sends what it can and holds the rest. */
+/* Send as much as possible and store the rest. */
 static bool flow_push(struct flow *f, int to, struct iovec *v, int n)
 {
 	struct msghdr m = { .msg_iov = v, .msg_iovlen = n };
@@ -290,7 +290,7 @@ static bool flow_flush(struct flow *f, int to)
 	return true;
 }
 
-/* A chunk of what stands at p, into the room before it and behind it. */
+/* Encrypt a chunk in place, using the space before and after the payload. */
 static struct iovec seal_chunk(struct flow *f, uint8_t *p, size_t n)
 {
 	uint8_t *q = p - CHUNK_HEAD;
@@ -302,7 +302,7 @@ static struct iovec seal_chunk(struct flow *f, uint8_t *p, size_t n)
 	return (struct iovec){ q, CHUNK_HEAD + n + TAG };
 }
 
-/* The first that is sent has the header before it. */
+/* Encrypt a chunk, with the header if it is the first one. */
 static int start_seal(struct conn *c, uint8_t *p, size_t n, struct iovec *v)
 {
 	struct flow *f = &c->seal;
@@ -346,7 +346,7 @@ static bool pump_seal(struct conn *c)
 	if (!r) {
 		f->eof = true;
 		if (!f->started && c->client) {
-			/* the other end may still have something to say */
+			/* the other direction may still be active */
 			n = start_seal(c, NULL, 0, out);
 			return n > 0 && flow_push(f, c->ss.fd, out, n);
 		}
@@ -366,11 +366,11 @@ static bool pump_seal(struct conn *c)
 	return flow_push(f, c->ss.fd, out, n);
 }
 
-/* Opens the chunks that are whole, at p, and passes them on. */
+/* Decrypt all complete chunks at p and forward them. */
 static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
 {
 	struct flow *f = &c->open;
-	/* a chunk has at least one byte, or it is not passed on */
+	/* empty chunks are not forwarded */
 	static struct iovec v[256];
 	struct iovec rest;
 	size_t at = 0;
@@ -395,7 +395,7 @@ static bool open_chunks(struct conn *c, uint8_t *p, size_t have)
 			v[n++] = (struct iovec){ p + at, f->need };
 		at += f->need + TAG;
 		if (n == 256) {
-			/* very small ones: what cannot go now is held */
+			/* too many small chunks for one call */
 			if (f->out.n || !flow_push(f, c->plain.fd, v, n))
 				return false;
 			n = 0;
@@ -416,20 +416,20 @@ static bool pump_open(struct conn *c)
 	struct refusal why;
 	ssize_t r;
 
-	/* behind the room for what is held */
+	/* after the space for pending data */
 	r = recv(c->ss.fd, scratch + held, CAP - held, 0);
 	if (r < 0)
 		return errno == EAGAIN;
 	if (!r) {
 		f->eof = true;
-		/* it ended in the middle of a chunk */
+		/* false if the stream ended within a chunk */
 		return !held && !f->known;
 	}
 	r += held;
 	held_take(&f->in);
 	if (f->started)
 		return open_chunks(c, scratch, r);
-	/* client: everything up to here comes in one piece, SIP022 3.1.3 */
+	/* client: the header must arrive in a single read, SIP022 3.1.3 */
 	if (r < RESPONSE_FIRST)
 		why = REFUSED(TRUNCATED);
 	else if (!c->seal.started)
@@ -438,7 +438,7 @@ static bool pump_open(struct conn *c)
 		why = response_first(&cl->key, c->request.salt, &f->aead,
 				     scratch, &next);
 	if (why.reason) {
-		/* nothing works through this server */
+		/* the server cannot be used at all */
 		client_log_ratelimited(&cl->limits->refused[why.reason],
 				       LOG_WARNING, cl,
 				       "rejected response from %s: %s",
@@ -452,7 +452,8 @@ static bool pump_open(struct conn *c)
 	return open_chunks(c, scratch + RESPONSE_FIRST, r - RESPONSE_FIRST);
 }
 
-/* What was held can have whole chunks in it, and nothing more may come. */
+/* Decrypt complete chunks in the pending data, as no further data may arrive.
+ */
 static bool open_held(struct conn *c)
 {
 	size_t held = c->open.in.n;
@@ -472,7 +473,7 @@ static bool end_of(struct flow *f, int to)
 	return f->over;
 }
 
-/* After anything has happened. */
+/* Called after each event. Closes the connection on error or completion. */
 static void conn_settle(struct conn *c, bool ok)
 {
 	bool there, back;
@@ -521,7 +522,7 @@ static void conn_connected(struct conn *c)
 		return;
 	}
 	c->stage = RELAY;
-	/* a client waits for the first words, to send them with the header */
+	/* a client waits for data to send together with the header */
 	wait_for(c, c->client ? &silent : NULL);
 	conn_settle(c, flow_flush(&c->open, c->plain.fd) && open_held(c));
 }
@@ -605,7 +606,7 @@ static void find_target(struct conn *c)
 	conn_settle(c, c->lookup);
 }
 
-/* The rest of the header, once it is there; what follows it is held. */
+/* Read the variable-length header. Any data after it is stored. */
 static void read_second(struct conn *c, uint8_t *p, size_t n)
 {
 	size_t whole = c->request.rest + TAG;
@@ -652,7 +653,7 @@ static void salt_expired(struct timer *t);
 static struct timers salts = { .ms = REMEMBER_MS, .fire = salt_expired };
 static struct salt *seen[4096];
 
-/* They are random, so any part of them is a hash. */
+/* Salts are random, so any part of them can be used as a hash. */
 static struct salt **salt_slot(const uint8_t *salt)
 {
 	return &seen[(salt[0] << 8 | salt[1]) % 4096];
@@ -685,9 +686,9 @@ static struct refusal salt_add(const uint8_t salt[SALT])
 	return ACCEPTED;
 }
 
-/* How often the kernel sent the SYN-ACK of a connection again, which is all that
- * can have been sent before the request is answered,
- * net/ipv4/tcp_minisocks.c:tcp_create_openreq_child().
+/* Number of SYN-ACK retransmissions. These are the only ones possible before
+ * the response to the request, see tcp_create_openreq_child() in
+ * net/ipv4/tcp_minisocks.c.
  */
 static unsigned int synack_retransmits(int fd)
 {
@@ -698,10 +699,10 @@ static unsigned int synack_retransmits(int fd)
 	return info.tcpi_total_retrans;
 }
 
-/* A client never uses a salt twice, SIP022 3.1.4, and TCP hands over what it
- * sends again only once. So a salt that was received before is that of a copy,
- * however old the timestamp is; and without one, a timestamp that is off does
- * not tell why.
+/* Reject a request with details for the log. Clients never reuse a salt, SIP022
+ * 3.1.4, and TCP discards duplicate segments, so a known salt always indicates
+ * a replay, regardless of the timestamp. If the salt is not known, the reason
+ * for an invalid timestamp cannot be determined.
  */
 static void refuse_request(struct conn *c, struct refusal why, struct past past)
 {
@@ -726,7 +727,7 @@ static void read_first(struct conn *c)
 	struct refusal why = REFUSED(TRUNCATED);
 	ssize_t n;
 
-	/* one read, and it is all there or it is nothing, SIP022 3.1.3 */
+	/* the request must arrive in a single read, SIP022 3.1.3 */
 	n = recv(c->ss.fd, scratch, CHUNK_MAX, 0);
 	if (n < 0 && errno == EAGAIN)
 		return;
@@ -736,7 +737,9 @@ static void read_first(struct conn *c)
 	}
 	if (n >= REQUEST_FIRST)
 		why = request_first(&c->server->key, scratch, &c->request);
-	/* accepted, or refused only for its timestamp: the tag was right */
+	/* accepted, or rejected only because of the timestamp: the tag was
+	 * valid
+	 */
 	if (!why.reason || why.by)
 		past = history_add(c->request.salt);
 	if (!why.reason)
@@ -883,7 +886,7 @@ static void conn_accept(struct listener *l, int fd,
 	set_socket_options(fd);
 	if (c->server) {
 		c->ss.fd = fd;
-		/* whoever has waited longest makes room */
+		/* close the oldest unauthenticated connection */
 		if (nstrangers >= STRANGERS_MAX)
 			conn_reset(container_of(strangers.first, struct conn,
 						timer));
@@ -892,7 +895,7 @@ static void conn_accept(struct listener *l, int fd,
 		return;
 	}
 	c->plain.fd = fd;
-	/* where it wanted to go before it was redirected */
+	/* original destination before the redirection */
 	if (getsockname(fd, (void *)&c->target.addr, &len) ||
 	    net_itself(c->client, &c->target.addr)) {
 		conn_reset(c);
@@ -902,7 +905,7 @@ static void conn_accept(struct listener *l, int fd,
 		to_server(c);
 		return;
 	}
-	/* nothing is read, and nothing ends it, until there is an answer */
+	/* no data is read and no timeout is set until the name is resolved */
 	c->stage = RESOLVE;
 	c->waiter.ready = server_found;
 	where_ask(c->client, &c->waiter);
@@ -953,8 +956,8 @@ static void listen_to(struct listener *l, const struct server *s,
 void tcp_init(void)
 {
 	int i, j, n = conf.nclients;
-	/* they stay, and only the kernel has the way to them: this is for the
-	 * leak sanitizer, and the compiler sees no use of it
+	/* Listeners are never freed and only referenced by epoll. This pointer
+	 * is for LeakSanitizer; the compiler considers it unused.
 	 */
 	static struct listener *all __used;
 	struct listener *l;

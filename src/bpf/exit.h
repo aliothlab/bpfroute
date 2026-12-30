@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The outbounds that leave by one interface, whatever the table main says. What
- * goes there has the mark of the outbound, by which the kernel finds the table
- * that has no other way; a datagram of a socket that is not connected has the
- * address of the interface instead, for which there is a rule as well. On its
- * way out every packet is held against the interface once more: rules and routes
- * are anybody's to change.
+/* Outbounds bound to an interface, independent of the main routing table. Their
+ * packets carry the mark of the outbound, which selects a table with routes
+ * through that interface only. Datagrams of unconnected sockets are selected by
+ * their source address instead. Since anyone with privileges can change rules
+ * and routes, every packet is checked again on egress.
  */
 #ifndef BPF_EXIT_H
 #define BPF_EXIT_H
@@ -15,7 +14,7 @@
 #include "count.h"
 #include "maps.h"
 
-/* in tc_index: a packet that has left by the interface it has to */
+/* tc_index of packets that have left through the right interface */
 #define LEAVES_RIGHT 0xb2f1
 
 static __always_inline struct outbound *exit_of(__u8 out)
@@ -29,7 +28,8 @@ static __always_inline struct outbound *exit_of(__u8 out)
 	return o && o->mark ? o : NULL;
 }
 
-/* 0 if the interface is not there or down. That is one word, which needs no lock. */
+/* 0 if the interface is missing or down. A single word, read without the lock.
+ */
 static __always_inline __u32 exit_ifindex(__u8 out)
 {
 	__u32 i = out;
@@ -46,7 +46,7 @@ static __noinline __maybe_unused bool leaves_by_exit(__u8 out, __u32 ifindex)
 	return false;
 }
 
-/* what is known of a socket's datagrams to somewhere before they have a source */
+/* key for a decision made before the source address is known */
 static __always_inline void from_any(struct flow_key *any,
 				     const struct flow_key *key)
 {

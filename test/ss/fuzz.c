@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What comes from the network and is read before or after it was decrypted. The
- * fuzzer cannot make a valid tag, so what it says is encrypted here first. The
- * first byte tells which part it is for.
+/* Fuzz the parsers of data received from the network, before and after
+ * decryption. The fuzzer cannot produce a valid tag, so its input is encrypted
+ * here first. The first byte selects the parser.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +22,7 @@ static void check(bool good)
 		abort();
 }
 
-/* Whether what was read can be used by those who get it. */
+/* Check that a parsed target is valid for its users. */
 static void check_target(const struct target *t)
 {
 	uint8_t p[ADDR_MAX];
@@ -41,7 +41,7 @@ static void check_target(const struct target *t)
 	}
 }
 
-/* On the heap, as long as it is and no longer. */
+/* Exact size on the heap, to detect reads out of bounds. */
 static uint8_t *copy(const uint8_t *data, size_t size, size_t before,
 		     size_t behind)
 {
@@ -141,7 +141,7 @@ static void fuzz_dns(const uint8_t *data, size_t size)
 	struct dns_addrs addrs = { a, DNS_ADDRS, 0 };
 	int n;
 
-	/* most of the time it is an answer to the question */
+	/* usually a response to the query */
 	if (size > qlen && data[0] == 0x31) {
 		memcpy(p, q, 2);
 		p[2] = 0x81;

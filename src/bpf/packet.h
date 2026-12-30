@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Reading the headers of a packet. */
+/* Packet header parsing. */
 #ifndef BPF_PACKET_H
 #define BPF_PACKET_H
 
@@ -35,7 +35,7 @@
 #define STUN_COOKIE 0x2112a442
 #define STUN_NOT_TYPE 0xc000
 
-/* PKT_OTHER: not TCP or UDP. PKT_BAD: what it carries cannot be told. */
+/* PKT_OTHER: neither TCP nor UDP. PKT_BAD: malformed or truncated. */
 enum { PKT_OTHER, PKT_BAD, PKT_WHOLE, PKT_FIRST, PKT_REST };
 
 struct pkt {
@@ -52,7 +52,7 @@ static __always_inline __be16 skb_protocol(const struct __sk_buff *skb)
 	return (__force __be16)skb->protocol;
 }
 
-/* RFC 8200 4: the headers between the IPv6 header and what it carries. */
+/* Skip IPv6 extension headers, RFC 8200 section 4. */
 static __always_inline int skip_exthdrs(struct __sk_buff *skb, struct pkt *p)
 {
 	struct {
@@ -95,7 +95,7 @@ static __always_inline int skip_exthdrs(struct __sk_buff *skb, struct pkt *p)
 	return PKT_BAD;
 }
 
-/* Addresses and ports of a TCP or UDP packet whose IP header starts at l3. */
+/* Parse the addresses and ports of a packet whose IP header starts at l3. */
 __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 			    struct pkt *p __arg_nonnull)
 {
@@ -133,7 +133,7 @@ __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 	} else {
 		return PKT_OTHER;
 	}
-	/* behind the fragment header another extension header may come */
+	/* The fragment header may be followed by another extension header. */
 	if (p->v6 && kind == PKT_REST)
 		return kind;
 	if (p->key.proto != IPPROTO_TCP && p->key.proto != IPPROTO_UDP)
@@ -147,9 +147,9 @@ __weak __noinline int parse(struct __sk_buff *skb, __u32 l3,
 	return kind;
 }
 
-/* Whether a STUN message is all that the datagram holds: RFC 8489 5 and 6.3. Of
- * several datagrams in one packet the first counts, of one in fragments the
- * length in the first is that of the whole.
+/* Whether the datagram consists of one STUN message, RFC 8489 sections 5 and
+ * 6.3. For GSO packets only the first datagram is checked. For fragments, the
+ * UDP length covers the whole datagram.
  */
 static __always_inline bool is_stun(struct __sk_buff *skb, const struct pkt *p)
 {
@@ -171,8 +171,8 @@ static __always_inline bool is_stun(struct __sk_buff *skb, const struct pkt *p)
 	       size == STUN_HEADER + bpf_ntohs(h.len);
 }
 
-/* Whether this is an ICMP error; quoted: the packet it is about, as far as that
- * can be told.
+/* Whether this is an ICMP error. quoted is set to the packet it refers to, as
+ * far as it can be parsed.
  */
 static __always_inline bool icmp_error(struct __sk_buff *skb,
 				       const struct pkt *p, struct pkt *quoted)

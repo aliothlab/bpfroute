@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the words of the configuration file say. Those that say whether end in
- * false, the others in fail().
+/* Parsing of values in the configuration file. Functions returning bool return
+ * false on error, all others exit.
  */
 #ifndef VALUE_H
 #define VALUE_H
@@ -9,22 +9,22 @@
 #include <linux/types.h>
 #include "conf.h"
 
-/* a prefix whose bits after its length are 0, or an address */
+/* a prefix without host bits, or an address */
 bool parse_net(const char *s, struct net *net);
-/* an address, or an address and a port: 1.2.3.4:53, [2001:db8::1]:53 */
+/* an address with optional port, such as 1.2.3.4:53 or [2001:db8::1]:53 */
 bool parse_endpoint(const char *s, struct endpoint *e);
-/* in lower case, without the final dot; name has room for a word */
+/* converts to lower case without trailing dot; name must hold a whole word */
 bool parse_domain(const char *s, char *name);
 
 /* com.example.app, or com.example.app@10 for that user alone; the name is a copy */
 bool parse_app(const char *s, struct app_bits *app);
 
-/* by its name, or a number */
+/* name or number */
 __u32 user_id(const char *s);
 __u32 group_id(const char *s);
 
-/* A name of the file: of one interface, or with a * at its end, and there only,
- * of all whose names begin so.
+/* Check an interface name. If wildcard is true, it may end with * to match a
+ * prefix.
  */
 void check_ifname(const char *s, bool wildcard);
 

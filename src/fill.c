@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* What the configuration is in the tables of the programs. */
+/* Conversion of the configuration into the maps of the programs. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
@@ -17,9 +17,7 @@ static void set_size(struct bpf_map *map, size_t n)
 	bpf_map__set_max_entries(map, n ? n : 1);
 }
 
-/* A table without an entry is not possible, one with a single place costs next
- * to nothing.
- */
+/* Maps cannot have zero entries, so unused ones get a size of one. */
 static void size_tables(void)
 {
 	__u32 i, nexits = 0;
@@ -44,8 +42,8 @@ static void size_tables(void)
 	set_size(skel->maps.exit_addrs, nexits * ADDRS_OF_EXIT);
 }
 
-/* What this configuration does not use is not loaded, and costs no packet
- * anything.
+/* Programs that the configuration does not need are not loaded, to avoid
+ * overhead for each packet.
  */
 static void choose_programs(void)
 {

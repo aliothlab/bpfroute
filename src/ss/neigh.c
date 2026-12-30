@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Two questions to the kernel, rtnetlink(7): over which link is it answered,
- * and who has that address there. Neither needs a privilege.
+/* Lookup of the route and the neighbour entry of an address through
+ * rtnetlink(7), which requires no privileges.
  */
 #include <errno.h>
 #include <string.h>
@@ -34,8 +34,8 @@ void neigh_init(void)
 		die("failed to open netlink socket: %s", strerror(errno));
 }
 
-/* Asks about address type is, and leaves the answer in m. The kernel answers
- * before send() returns.
+/* Send a request for an address and store the response in m. The kernel
+ * processes the request before send() returns.
  */
 static bool ask(struct message *m, size_t body, unsigned short type,
 		const void *addr, size_t len)
@@ -75,7 +75,7 @@ static const struct rtattr *find_attr(const struct message *m, size_t body,
 	return NULL;
 }
 
-/* 0 if it is not on any link. */
+/* Interface of a directly connected address, or 0. */
 static int link_of(int family, const void *addr, size_t len)
 {
 	struct message m = { .h.nlmsg_type = RTM_GETROUTE,

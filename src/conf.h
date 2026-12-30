@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The configuration as parse.c read it. */
+/* Parsed configuration, see parse.c. */
 #ifndef CONF_H
 #define CONF_H
 
@@ -13,11 +13,11 @@
 #define CONF_DIR "/etc/bpfroute"
 #define CONF_PATH CONF_DIR "/bpfroute.conf"
 #define DATA_DIR "/var/lib/bpfroute"
-/* of the children: see systemd/bpfroute.sysusers */
+/* users of the child processes, created by systemd/bpfroute.sysusers */
 #define MONITOR_USER "bpfroute-monitor"
 #define SERVER_USER "bpfroute-server"
 #define CLIENT_USER "bpfroute-client"
-/* 32 bytes in base64 */
+/* length of a 32-byte key in Base64 */
 #define KEY_TEXT 44
 #define DNS_MAX 4
 #define SET_NAME 32
@@ -39,7 +39,7 @@ struct conf_out {
 	bool used;
 	__u16 port;
 	__u32 owner;
-	/* the interface it leaves by, and what makes the kernel choose that */
+	/* interface of the outbound, and the mark and table that select it */
 	char oifname[IF_NAMESIZE];
 	__u32 mark;
 	__u32 table;
@@ -54,8 +54,8 @@ struct conf_out {
 	bool original;
 };
 
-/* Listens on every address if it has none. 0.0.0.0 is every one of IPv4 and ::
- * every one of IPv6.
+/* An inbound. Without addresses it listens on all of them. 0.0.0.0 covers all
+ * IPv4 addresses and :: all IPv6 addresses.
  */
 struct conf_in {
 	struct inbound_name name;
@@ -136,8 +136,8 @@ struct unix_bits {
 	__u64 bits;
 };
 
-/* What a rule asks of a name, when that is more than one domain() or when the
- * rule has must: bit holds for a name that meets all of need.
+/* Combined domain conditions of a rule that has several domain() or must. bit
+ * is set for a name that matches all conditions in need.
  */
 struct joined {
 	__u64 need;
@@ -157,7 +157,7 @@ struct conf {
 	struct endpoint monitor;
 	__u32 monitor_uid;
 	char geoip[256];
-	/* these, and the names of ifs, may end in a * */
+	/* these and the names in ifs may end with * */
 	char (*lans)[IF_NAMESIZE];
 	size_t nlans;
 	char (*uplinks)[IF_NAMESIZE];
@@ -168,10 +168,10 @@ struct conf {
 	int nouts;
 	struct conf_in *ins;
 	size_t nins;
-	/* who runs the servers and the clients, if there are any */
+	/* users of the servers and clients, 0 if there are none */
 	__u32 server_uid;
 	__u32 client_uid;
-	/* whether a client asks for the address of its server */
+	/* whether a client has to resolve the name of its server */
 	bool resolves;
 
 	struct id_bits *uids;
@@ -201,10 +201,11 @@ struct conf {
 	__u64 essential; /* the bit of system(essential) */
 	__u64 private_dns; /* the bit of private-dns(automatic) */
 
-	/* The names from their last letter to their first, sorted, so that one
-	 * begins as the one before it does. Each is the number of its class, how
-	 * many letters it has in common with the one before, and the others.
-	 * domain_index has the place of every 16th, which stands whole.
+	/* Domain names, reversed and sorted, so that common suffixes become
+	 * common prefixes. Each entry consists of its class, the length of the
+	 * prefix shared with the previous entry, and the remaining characters.
+	 * domain_index holds the offset of every 16th entry, which is stored in
+	 * full.
 	 */
 	char *domains;
 	size_t ndomains;
@@ -213,9 +214,9 @@ struct conf {
 	int ndomain_classes;
 	struct joined joined[MATCH_MAX];
 	int njoined;
-	/* the conditions that stay with an address */
+	/* conditions that belong to rules with must */
 	__u64 must;
-	/* of every line that was read, here and in the lists */
+	/* hash of all configuration lines and list files */
 	__u64 digest;
 
 	__u64 tcp_bits;
@@ -225,38 +226,36 @@ struct conf {
 	__u64 daddr_mask;
 
 	struct rule routes[RULE_MAX];
-	/* as the file has them, for people */
+	/* original text of the rules, for display */
 	char *route_text[RULE_MAX];
 	int nroutes;
 	struct rule dns[RULE_MAX];
 	int ndns;
 };
 
-/* The one in use, which nobody changes: whoever reads it points here once it is
- * read. What is yet to be done to it until the kernel has it is done by those
- * who are given it as an argument, see load.h.
+/* Current configuration, set after parsing and read-only from then on. The
+ * functions that modify it before it is loaded take it as an argument, see
+ * load.h.
  */
 extern const struct conf *conf;
 
-/* A line about an outbound, like netdev_info() in the kernel. */
+/* Log a message about an outbound, like netdev_info() in the kernel. */
 #define outbound_log(level, name, ...) \
 	log_object(level, pr_fmt("outbound "), name, __VA_ARGS__)
 
-/* Whether a name that lan or iifname() has stands for this interface. Between
- * two such names: whether the first stands for all that the other one does.
+/* Whether an interface name matches a pattern of lan or iifname(). If ifname is
+ * itself a pattern, whether pattern covers it completely.
  */
 bool conf_ifname_matches(const char *pattern, const char *ifname);
 bool conf_in_lan(const struct conf *c, const char *ifname);
-/* the conditions iifname() that an interface of this name meets */
+/* iifname() conditions that match an interface name */
 __u64 conf_ifname_bits(const struct conf *c, const char *ifname);
-/* NULL, or a negative number, if there is none of this name */
+/* returns NULL or a negative number if not found */
 struct conf_in *conf_find_in(const struct conf *c, const char *name);
 int conf_find_out(const struct conf *c, const char *name);
-/* The outbound of the first rule of route that these conditions meet, as the
- * programs choose it.
- */
+/* Outbound of the first matching rule of route, as selected by the programs. */
 __u8 conf_route(const struct conf *c, __u64 bits);
-/* The digest goes over this text as well. */
+/* Add a text to the digest. */
 void conf_note_text(struct conf *c, const char *s, size_t n);
 
 #endif

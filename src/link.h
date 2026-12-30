@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Where the programs are attached. Each place is a link that is pinned under a
- * name of its own: the next configuration puts its program into the same link,
- * so that there is always one of the two.
+/* Attachment of the programs. Each attachment is a pinned link with a fixed
+ * name. A new configuration replaces the program of the existing link, so there
+ * is no moment without a program.
  */
 #ifndef LINK_H
 #define LINK_H
@@ -12,14 +12,14 @@
 
 enum { AT_CGROUP, AT_NETNS, AT_TCX, AT_LSM, AT_TRACE };
 
-/* false, with errno, only at AT_TCX: the interface may be gone */
+/* returns false with errno only for AT_TCX, where the interface may be gone */
 bool __printf(4, 5) link_attach(struct bpf_program *prog, int how, int target,
 				const char *fmt, ...);
 void __printf(1, 2) link_detach(const char *fmt, ...);
-/* by its path; the program is detached at once */
+/* detach the program of a link immediately */
 void link_unpin(const char *path);
-/* Every place has its program: those of the configuration before that this one
- * does not have are detached.
+/* All programs are attached. Detaches those of the previous configuration that
+ * are no longer used.
  */
 void link_finish(void);
 

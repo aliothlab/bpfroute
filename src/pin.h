@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Where the programs and tables are that outlive the daemon. */
+/* Location of the pinned programs and maps, which outlive the daemon. */
 #ifndef PIN_H
 #define PIN_H
 
 #define RUN_DIR "/run/bpfroute"
-/* leads to where the daemon that runs pins what it has in the kernel */
+/* symbolic link to the bpffs of the running daemon */
 #define PIN_DIR RUN_DIR "/bpf"
-/* what belongs to the configuration in use alone */
+/* maps that belong to the current configuration only */
 #define CONFIG_DIR PIN_DIR "/config"
 #define LINK_DIR PIN_DIR "/links"
 
-/* The descriptor of what is pinned under this name, for the commands: without a
- * daemon that ends the program.
+/* Open a pinned object, for the commands. Exits if the daemon is not running.
  */
 int pin_open(const char *name);
-/* Unpins what stands in the directory itself; how many there were. */
+/* Unpin the objects directly inside a directory. Returns how many there were.
+ */
 int pin_clear(const char *dir);
-/* the directory too, if there is one */
+/* and remove the directory, if it exists */
 void pin_remove_dir(const char *dir);
 
 #endif

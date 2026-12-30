@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The places of the outbounds: see place.h. */
+/* Slots of the outbounds, see place.h. */
 #define pr_fmt(...) "load: " __VA_ARGS__
 #include <string.h>
 #include <unistd.h>
@@ -24,7 +24,7 @@ struct exit_routing exit_routing(const struct conf_out *o)
 	return e;
 }
 
-/* The interface and the table of an outbound are nothing that its programs know. */
+/* The programs do not store the interface and table of an outbound. */
 static bool same_exit(const struct exit_routing *were, const struct conf_out *o)
 {
 	const struct exit_routing is = exit_routing(o);
@@ -36,7 +36,7 @@ static bool same_exit(const struct exit_routing *were, const struct conf_out *o)
 	return !o->mark;
 }
 
-/* The outbounds that the programs have now, by their places. */
+/* slots used by the attached programs */
 struct present {
 	char names[OUT_MAX][OUT_NAME];
 	struct outbound outs[OUT_MAX];
@@ -59,7 +59,7 @@ static void read_present(struct present *was)
 		close(outbounds);
 }
 
-/* The place of an outbound that is as it was, or OUT_MAX. */
+/* Slot of an unchanged outbound, or OUT_MAX. */
 static __u32 find_place(const struct present *was, const struct conf_out *o)
 {
 	const struct outbound *w;

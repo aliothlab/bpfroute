@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The names are those of the specification,
- * https://github.com/BLAKE3-team/BLAKE3-specs
+/* Names follow the specification, https://github.com/BLAKE3-team/BLAKE3-specs
  */
 #include <endian.h>
 #include <string.h>
@@ -27,7 +26,7 @@ static uint32_t rotr(uint32_t v, int n)
 	return v >> n | v << (32 - n);
 }
 
-/* The words that a quarter of a round mixes: the columns, then the diagonals. */
+/* Words mixed by each quarter round: columns, then diagonals. */
 static const uint8_t mixed[8][4] = {
 	{ 0, 4, 8, 12 },  { 1, 5, 9, 13 },  { 2, 6, 10, 14 }, { 3, 7, 11, 15 },
 	{ 0, 5, 10, 15 }, { 1, 6, 11, 12 }, { 2, 7, 8, 13 },  { 3, 4, 9, 14 },
@@ -47,7 +46,9 @@ static void mix(uint32_t s[16], const uint8_t at[4], uint32_t x, uint32_t y)
 	*b = rotr(*b ^ *c, 7);
 }
 
-/* The only block of the only chunk; words is replaced by what comes out. */
+/* Compress a single block in a single chunk. words holds the input and output
+ * chaining value.
+ */
 static void compress(uint32_t words[8], const uint8_t block[BLAKE3_BLOCK],
 		     size_t n, uint32_t flags)
 {
@@ -59,7 +60,7 @@ static void compress(uint32_t words[8], const uint8_t block[BLAKE3_BLOCK],
 		m[i] = le32toh(m[i]);
 	memcpy(s, words, 32);
 	memcpy(s + 8, iv, 16);
-	s[12] = 0; /* the number of the chunk */
+	s[12] = 0; /* chunk counter */
 	s[13] = 0;
 	s[14] = n;
 	s[15] = flags | CHUNK_START | CHUNK_END | ROOT;

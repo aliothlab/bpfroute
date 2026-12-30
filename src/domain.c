@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Which conditions a domain meets: see domain.h. */
+/* Domain lookup, see domain.h. */
 #define pr_fmt(...) "config: " __VA_ARGS__
 #include <stdlib.h>
 #include <string.h>
@@ -7,7 +7,7 @@
 #include "lex.h"
 #include "lib/strscpy.h"
 
-/* every so many of the names stand whole, for a search by halves */
+/* every 16th name is stored in full, for binary search */
 #define DOMAIN_STEP 16
 
 static __u8 domain_class(struct conf *c, __u64 bits)
@@ -51,7 +51,7 @@ static size_t in_common(const char *a, const char *b)
 	return n;
 }
 
-/* names: sorted, turned round; the same one may be there more than once */
+/* names: reversed and sorted, may contain duplicates */
 static void pack(struct conf *c, const struct domain_name *names, size_t count,
 		 size_t bytes)
 {
@@ -100,7 +100,7 @@ void domain_pack(struct conf *c, struct domain_name *names, size_t count)
 	pack(c, names, count, bytes);
 }
 
-/* the conditions that name this domain itself, which is turned round */
+/* conditions that contain this exact name, which is reversed */
 static __u64 bits_of_domain(const struct conf *c, const char *name)
 {
 	size_t low = 0, high = (c->ndomains - 1) / DOMAIN_STEP + 1, mid, i,

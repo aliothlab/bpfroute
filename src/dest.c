@@ -14,7 +14,7 @@
 static struct table *table;
 static __u64 *ports;
 
-/* the conditions that each port meets; returns how many ports meet any */
+/* conditions for each port; returns the number of ports with any */
 static __u32 build_ports(void)
 {
 	__u32 p, n = 0;

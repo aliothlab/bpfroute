@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What the daemon tells the programs of the configuration in use, and what it
- * asks them. It is made anew whenever the programs are loaded, both sides of it
- * from the same build: a change here needs no other ABI.
+/* Configuration passed to the programs, and queries the daemon runs in them.
+ * Created on every load by the same build, so changes here do not affect the
+ * ABI.
  */
 #ifndef CONFIG_H
 #define CONFIG_H
@@ -16,15 +16,15 @@
 #define UNIX_PATH 108
 #define ADDRS_OF_EXIT 16
 
-/* how a marked packet leaves an interface: behind an Ethernet header or not */
+/* link layer of an uplink: Ethernet or none */
 enum { UPLINK_ETHER = 1, UPLINK_IP };
 enum { DNS_PASS, DNS_HIJACK, DNS_REJECT };
 
-/* in lpm4_pages: look the address up among the longer prefixes */
+/* in lpm4_pages: use the longer prefixes instead */
 #define CLASS_SPLIT 255
 
-/* A rule holds when every condition in match is true; out is an outbound, or
- * for the rules of the dns section DNS_PASS, DNS_HIJACK or DNS_REJECT.
+/* A rule matches when all conditions in match are true. out is an outbound, or
+ * DNS_PASS, DNS_HIJACK or DNS_REJECT for the rules of the dns section.
  */
 struct rule {
 	__u64 match;
@@ -32,9 +32,9 @@ struct rule {
 	__u8 pad[7];
 };
 
-/* gen changes when the place in the list is given to another outbound: what
- * was noted with another gen means the one before. mark: of one that leaves by an
- * interface of its own, or 0.
+/* gen changes when the slot is reused for another outbound, which invalidates
+ * entries with the previous gen. mark is only set for outbounds with their own
+ * interface.
  */
 struct outbound {
 	__u16 port;
@@ -45,8 +45,8 @@ struct outbound {
 	__u32 mark;
 };
 
-/* That interface as it is now, all zeros if it is not there or down. An address
- * is zero if it has none.
+/* Current state of that interface. All zeros if it is missing or down; an
+ * address is zero if the interface has none of that family.
  */
 struct exit {
 	__u32 ifindex;
@@ -76,7 +76,7 @@ struct unit_name {
 	char s[UNIT_NAME];
 };
 
-/* the path of a socket, with zeros after it */
+/* socket path, padded with zeros */
 struct unix_path {
 	char s[UNIX_PATH];
 };
@@ -89,7 +89,8 @@ struct config {
 	__u64 netns;
 	__u64 tcp_bits;
 	__u64 udp_bits;
-	/* that need the first datagram to be STUN: UDP alone does not do */
+	/* conditions that require the first datagram to be STUN, not just UDP
+	 */
 	__u64 stun_bits;
 	__u64 saddr_mask;
 	__u64 daddr_mask;
@@ -107,10 +108,10 @@ struct config {
 	__u32 pad;
 };
 
-/* What `bpfroute route` asks the kernel: the outbound of a connection to there
- * from somebody that no condition names and to whom the address stands for a
- * domain with these conditions. stun: of a flow that begins with STUN instead,
- * if any rule tells them apart.
+/* Input of `bpfroute route`: a connection from a source that no condition
+ * matches, to an address associated with domains matching these conditions. If
+ * any rule uses proto(stun), the result for a flow starting with STUN is
+ * returned as well.
  */
 struct route_query {
 	__u64 bits;
@@ -118,9 +119,7 @@ struct route_query {
 	__u32 stun;
 };
 
-/* The tables whose entries the daemon takes out, once they have been idle for
- * long enough or to make room.
- */
+/* maps whose entries the daemon deletes when they expire or the map is full */
 enum {
 	NOTED_HOST_FLOWS,
 	NOTED_LAN_FLOWS,
@@ -133,8 +132,8 @@ enum {
 
 #define NOTED_KEY 48
 
-/* One entry that is to go, if it still has this state. As many as this are asked
- * for at once: softirqs wait for all of them.
+/* An entry to delete if its state has not changed. The batch size is limited
+ * because softirqs are disabled meanwhile.
  */
 #define EXPIRE_MAX 256
 
@@ -145,7 +144,7 @@ struct expire_query {
 	__u8 key[NOTED_KEY];
 };
 
-/* as many flows as are examined at once, for the same reason */
+/* batch size, limited for the same reason */
 #define SILENCE_MAX 256
 
 struct neighbour {
@@ -153,9 +152,9 @@ struct neighbour {
 	struct ip ip;
 };
 
-/* A TCP flow of a LAN host that was silent for a while. The answer is in its
- * place: the neighbour that packets for the LAN host go to, the LAN host itself
- * or a router, if it is worth asking whether it is there; ifindex is 0 if not.
+/* An idle TCP flow of a LAN host. On return, the query is replaced by the
+ * neighbour that packets to the LAN host are sent to, either the host itself or
+ * a router. ifindex is 0 if it does not need to be probed.
  */
 struct silence_query {
 	union {
@@ -166,7 +165,7 @@ struct silence_query {
 	__u64 state;
 };
 
-/* What the daemon is woken for: a proxy's new UDP socket, a table that is full. */
+/* Reasons to wake the daemon: a proxy bound a UDP socket, or a map is full. */
 #define WAKE_BIND 0x1
 #define WAKE_FULL 0x2
 

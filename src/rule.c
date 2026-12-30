@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The sets and the rules of the configuration file. Each condition of the rules,
- * whatever it asks for, becomes a bit; a rule is the bits that must be there.
+/* Sets and rules of the configuration file. Each distinct condition is assigned
+ * a bit. A rule consists of the bits that must be set.
  *
- * A condition is one line in the table below, the function that notes who has
- * its bit, and what sets the bit in the kernel.
+ * To add a condition, add an entry to the table below, a function that stores
+ * its values, and the code in the kernel that sets the bit.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "config: " __VA_ARGS__
@@ -33,7 +33,7 @@ struct set {
 	enum set_kind kind;
 	char *file;
 	bool used;
-	int line; /* where it is declared */
+	int line; /* line of the declaration */
 	__u64 bits;
 	struct net *nets;
 	size_t nnets;
@@ -45,27 +45,27 @@ static struct conf *into;
 
 static struct set *sets;
 static size_t nsets;
-/* the domains that rules name themselves */
+/* names used directly in rules */
 static struct domain_name *names;
 static size_t nnames;
 
-/* the conditions by their texts, each has the bit of its place */
+/* text of each condition, by bit */
 static char *matches[MATCH_MAX];
 static int nmatches;
 static __u64 domain_matches;
 
-/* What is in front of -> or {. Joined with || it is met in several ways, and
- * each of them makes a rule of its own.
+/* Conditions before -> or {, in disjunctive normal form. Each alternative
+ * becomes a separate rule.
  */
 struct ways {
 	int n;
 	struct way {
 		__u64 match;
-		unsigned int used; /* the kinds of its conditions */
+		unsigned int used; /* kinds of conditions, as a bit mask */
 	} of[RULE_MAX];
 };
 
-/* the lines of the rule at hand and of the first domain() without must */
+/* lines of the current rule and of the first domain() without must */
 static int rule_line, plain_line;
 
 /* set */
@@ -150,7 +150,7 @@ static void add_file(struct set *set, const char *name)
 	lex_at(was_path, was_line);
 }
 
-/* An element of a set, or the name of a file that has some. */
+/* Read an element of a set, or a file with elements. */
 static void read_element(struct set *set)
 {
 	char item[WORD_MAX];
@@ -191,7 +191,7 @@ void read_sets(void)
 					 " or as domain");
 		lex_next();
 		if (lex.tok != T_WORD)
-			lex_fail("expected the name of the set");
+			lex_fail("expected a set name");
 		if (strlen(lex.word) >= SET_NAME)
 			lex_fail("%s: name is longer than %d characters",
 				 lex.word, SET_NAME - 1);
@@ -217,7 +217,7 @@ void read_sets(void)
 	}
 }
 
-/* The conditions. */
+/* conditions */
 
 static struct set *use_set(const char *name, enum set_kind kind, __u64 bit)
 {
@@ -298,12 +298,9 @@ static void add_proc(const char *v, __u64 bit)
 	size_t i;
 
 	if (strlen(v) >= PROC_NAME)
-		lex_fail("%s: too long for proc(): %d bytes at most", v,
-			 PROC_NAME - 1);
+		lex_fail("%s: proc() is limited to %d bytes", v, PROC_NAME - 1);
 	if (strchr(v, '/'))
-		lex_fail(
-			"%s: proc() takes the name of the program's file, without its directory",
-			v);
+		lex_fail("%s: proc() takes a file name without a directory", v);
 	for (i = 0; i < into->nprocs; i++) {
 		if (!strcmp(into->procs[i].name.s, v)) {
 			into->procs[i].bits |= bit;
@@ -337,12 +334,10 @@ static void add_unit(const char *v, __u64 bit)
 	size_t i;
 
 	if (strchr(v, '/'))
-		lex_fail(
-			"%s: unit() takes the unit's name without the path to it",
-			v);
+		lex_fail("%s: unit() takes a unit name without a path", v);
 	if (!unit_name(v))
 		lex_fail(
-			"%s: unit() takes a unit's whole name, one that ends in .service, .scope or .slice",
+			"%s: unit() takes a full unit name ending in .service, .scope or .slice",
 			v);
 	for (i = 0; i < into->nunits; i++) {
 		if (!strcmp(into->units[i].name.s, v)) {
@@ -449,7 +444,7 @@ static void add_proto(const char *v, __u64 bit)
 	else if (!strcmp(v, "stun"))
 		into->stun_bits |= bit;
 	else
-		lex_fail("%s: not a protocol: tcp, udp, stun", v);
+		lex_fail("%s: unknown protocol, expected tcp, udp, stun", v);
 }
 
 static void add_domain(const char *v, __u64 bit)
@@ -477,8 +472,7 @@ static void add_unix(const char *v, __u64 bit)
 	if (v[0] != '/')
 		lex_fail("%s: not an absolute path", v);
 	if (strlen(v) >= UNIX_PATH)
-		lex_fail("%s: too long for unix(): %d bytes at most", v,
-			 UNIX_PATH - 1);
+		lex_fail("%s: unix() is limited to %d bytes", v, UNIX_PATH - 1);
 	for (i = 0; i < into->nunixes; i++) {
 		if (!strcmp(into->unixes[i].path.s, v)) {
 			into->unixes[i].bits |= bit;
@@ -507,7 +501,7 @@ static void add_private_dns(const char *v, __u64 bit)
 	into->private_dns |= bit;
 }
 
-/* A rule is about a program of this host or about a device, not about both. */
+/* A rule can match either local programs or devices, not both. */
 enum about { A_PROGRAM, A_DEVICE, A_PACKET, A_NAME };
 
 enum {
@@ -534,7 +528,7 @@ enum {
 static const struct kind {
 	const char *name;
 	enum about about;
-	/* one of its values, bit: of the condition */
+	/* add a value for a condition with this bit */
 	void (*add)(const char *v, __u64 bit);
 } kinds[NKINDS] = {
 	[SKUID] = { "skuid", A_PROGRAM, add_skuid },
@@ -567,7 +561,7 @@ static void add_essential(__u64 bit)
 				kinds[kind].add(e->value, bit);
 }
 
-/* the name of the first of these that is about that, or NULL */
+/* name of the first condition of this type, or NULL */
 static const char *first(unsigned int used, enum about about)
 {
 	int i;
@@ -578,7 +572,7 @@ static const char *first(unsigned int used, enum about about)
 	return NULL;
 }
 
-/* What goes together in one rule. */
+/* Check which conditions can be combined. */
 static void check_kinds(unsigned int used)
 {
 	const char *program = first(used, A_PROGRAM),
@@ -593,7 +587,8 @@ static void check_kinds(unsigned int used)
 		lex_fail("unix() cannot be specified with %s()", packet);
 }
 
-/* The bit of a condition by its text, a new one if it is the first of its kind. */
+/* Bit of a condition. Assigns a new one if the text has not been used before.
+ */
 static __u64 match_bit(char *text, bool *known)
 {
 	int i;
@@ -612,10 +607,10 @@ static __u64 match_bit(char *text, bool *known)
 	return 1ull << nmatches++;
 }
 
-/* What is known of an address may come from several names, so that a rule must
- * not find one of its domain() met by one of them and one by another. Those of
- * a rule with must have a bit that no other rule looks at: another rule goes by
- * the last name alone.
+/* An address may be associated with several names, and different names must not
+ * each satisfy one domain() of the same rule. Several domain() are therefore
+ * combined into one condition. Rules with must use separate bits, because all
+ * other rules only consider the most recent name.
  */
 static __u64 join_domains(__u64 match, bool must)
 {
@@ -636,7 +631,7 @@ static __u64 join_domains(__u64 match, bool must)
 	return (match & ~need) | bit;
 }
 
-/* The text of a condition by which it is known again. */
+/* Normalised text of a condition, used to detect duplicates. */
 static char *condition_text(const char *name, char (*values)[WORD_MAX], int n)
 {
 	char *text = NULL;
@@ -667,11 +662,11 @@ static struct way read_condition(bool dns)
 	if (kind == NKINDS || !lex_exists("condition", kinds[kind].name))
 		lex_fail("unknown condition '%s'", lex_token());
 	if (dns && kind == DOMAIN)
-		lex_fail("domain() is not known before a query is hijacked");
+		lex_fail("domain() cannot be specified in dns");
 	if (!dns && kind == DOMAIN && !into->hijacks)
-		lex_fail("domain() needs a dns section that hijacks queries");
+		lex_fail("domain() requires a hijack rule in dns");
 	if (!dns && kind == UNIX)
-		lex_fail("unix() belongs to dns");
+		lex_fail("unix() can only be specified in dns");
 	lex_next();
 	lex_expect(T_LPAREN, "(");
 	if (lex.tok == T_RPAREN)
@@ -682,8 +677,7 @@ static struct way read_condition(bool dns)
 		if (n == VALUES_MAX)
 			lex_fail("more than %d values", VALUES_MAX);
 		if (dns && kind == PROTO && lex_is("stun"))
-			lex_fail(
-				"proto(stun) is not known before a query is hijacked");
+			lex_fail("proto(stun) cannot be specified in dns");
 		strscpy(values[n++], lex.word, sizeof(values[0]));
 		lex_next();
 		if (lex.tok != T_COMMA)
@@ -703,7 +697,7 @@ static struct way read_condition(bool dns)
 static void add_way(struct ways *to, __u64 match, unsigned int used)
 {
 	if (to->n == RULE_MAX)
-		lex_fail("more than %d rules when || is taken apart", RULE_MAX);
+		lex_fail("more than %d rules after expanding ||", RULE_MAX);
 	to->of[to->n++] = (struct way){ match, used };
 }
 
@@ -722,7 +716,7 @@ static struct ways both(const struct ways *a, const struct ways *b)
 
 static struct ways expression(bool dns, bool inside);
 
-/* a condition, or conditions in parentheses */
+/* a single condition or an expression in parentheses */
 static struct ways operand(bool dns, bool inside)
 {
 	struct ways ways = { .n = 1 };
@@ -739,7 +733,9 @@ static struct ways operand(bool dns, bool inside)
 	return ways;
 }
 
-/* Conditions, && before ||. inside: of parentheses. */
+/* An expression, where && has a higher precedence than ||. inside: within
+ * parentheses.
+ */
 static struct ways expression(bool dns, bool inside)
 {
 	struct ways any = { 0 }, all, one;
@@ -759,11 +755,13 @@ static struct ways expression(bool dns, bool inside)
 		lex_next();
 	}
 	if (lex.tok == T_WORD)
-		lex_fail("conditions are joined with && or ||");
+		lex_fail("expected && or || between conditions");
 	return any;
 }
 
-/* The conditions up to -> or {, inside those of a block. */
+/* Read the conditions up to -> or {, combined with those of the enclosing
+ * block.
+ */
 static struct ways read_conditions(bool dns, const struct ways *outer)
 {
 	struct ways ways = expression(dns, false);
@@ -777,8 +775,8 @@ static struct ways read_conditions(bool dns, const struct ways *outer)
 
 /* dns and route */
 
-/* Adds what stands from s to end, or to where the line or its conditions end,
- * with one space where there are more.
+/* Append the text up to end, or up to the end of the line, collapsing white
+ * space.
  */
 static size_t add_text(char *text, size_t n, const char *s, const char *end)
 {
@@ -792,8 +790,8 @@ static size_t add_text(char *text, size_t n, const char *s, const char *end)
 	return n;
 }
 
-/* What is told of a rule: the conditions that stand at from, and the arrow with
- * what follows it. For final in a block they are those of the block.
+/* Text of a rule for display: its conditions, and the arrow with the outbound.
+ * For final in a block, the conditions of the block are used.
  */
 static char *rule_text(const char *from, const char *arrow)
 {
@@ -819,8 +817,8 @@ static void add_rule(bool dns, __u64 match, __u8 out, char *text)
 	rules[(*n)++].out = out;
 }
 
-/* What the clients send goes as it is, or it would come back to them: to their
- * servers, and the answers that they hand on.
+/* Built-in rule that sends the traffic of the Shadowsocks clients directly.
+ * Without it, connections to their servers would be redirected to the clients.
  */
 static void add_client_rule(void)
 {
@@ -836,7 +834,7 @@ static void add_client_rule(void)
 		;
 	if (out == into->nouts)
 		lex_fail(
-			"an outbound of type shadowsocks needs one of type direct, without oifname, besides");
+			"type shadowsocks also requires an outbound of type direct without oifname");
 	into->outs[out].used = true;
 	bit = match_bit(lex_strdup("skuid(" CLIENT_USER ")"), &known);
 	add_id(&into->uids, &into->nuids, into->client_uid, bit);
@@ -846,8 +844,8 @@ static void add_client_rule(void)
 	add_rule(false, bit, out, text);
 }
 
-/* The rules of domain() with must stand above those without, or one of them
- * would lose to a rule that it is meant to win against.
+/* Rules with must have to precede all domain() rules without it, otherwise the
+ * latter could take precedence.
  */
 static bool read_must(bool dns, unsigned int any, unsigned int all)
 {
@@ -859,10 +857,10 @@ static bool read_must(bool dns, unsigned int any, unsigned int all)
 		if (!lex_is("must"))
 			lex_fail("expected must");
 		if (dns || !(all & domain))
-			lex_fail("must takes a rule of route with domain()");
+			lex_fail("must requires domain() in a route rule");
 		if (plain_line)
 			lex_fail(
-				"a domain() rule with must belongs above every one without, there is one in line %d",
+				"domain() rule with must comes after one without must, see line %d",
 				plain_line);
 		lex_next();
 		lex_expect(T_RPAREN, ")");
@@ -880,8 +878,7 @@ static __u8 target(bool dns)
 
 	if (dns) {
 		if (!lex_is("hijack") && !lex_is("pass") && !lex_is("reject"))
-			lex_fail(
-				"a rule of dns ends in hijack, pass or reject");
+			lex_fail("expected hijack, pass or reject");
 		out = lex_is("hijack") ? DNS_HIJACK :
 		      lex_is("reject") ? DNS_REJECT :
 					 DNS_PASS;
@@ -907,8 +904,9 @@ static __u8 target(bool dns)
 	return out;
 }
 
-/* A socket of this host has the source for the interface of an outbound before
- * there is a datagram to look into. What an interface in lan brings in has all.
+/* For local sockets, the source address of the interface is chosen before the
+ * first datagram is available, so its content cannot be checked. Packets from
+ * the interfaces in lan are not affected.
  */
 static void check_exit(const struct way *way, __u8 out)
 {
@@ -916,11 +914,11 @@ static void check_exit(const struct way *way, __u8 out)
 	    way->match & into->stun_bits & ~into->udp_bits &&
 	    !(way->used & 1u << IIFNAME))
 		lex_fail(
-			"a rule with proto(stun) cannot end in %s, which has oifname, unless it has iifname()",
+			"proto(stun) requires iifname() for outbound %s, which has oifname",
 			into->outs[out].name);
 }
 
-/* -> and where the line leads. The conditions stand at from. */
+/* Parse -> and the outbound. from is the start of the conditions. */
 static void rule_end(bool dns, const struct ways *ways, const char *from)
 {
 	const char *arrow = lex.from;
@@ -936,10 +934,10 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 		all &= way->used;
 	}
 	if (any & 1u << UNIX && lex_is("hijack"))
-		lex_fail("a rule with unix() ends in reject or pass");
+		lex_fail("unix() requires reject or pass");
 	if (dns && !(all & 1u << UNIX) && lex_is("reject"))
 		lex_fail(
-			"reject in dns takes unix(): a query is refused by route");
+			"reject in dns requires unix(), use route to reject queries");
 	out = target(dns);
 	for (way = ways->of; !dns && way < ways->of + ways->n; way++)
 		check_exit(way, out);
@@ -949,8 +947,8 @@ static void rule_end(bool dns, const struct ways *ways, const char *from)
 		add_rule(dns, join_domains(way->match, stays), out, text);
 }
 
-/* The lines of dns or route, or those of a block in it that begins at head.
- * Says whether the last one is final.
+/* Parse the lines of dns, route or a nested block, whose conditions start at
+ * head. Returns whether the last line is final.
  */
 static bool statements(bool dns, const struct ways *outer, const char *head)
 {
@@ -962,11 +960,12 @@ static bool statements(bool dns, const struct ways *outer, const char *head)
 		rule_line = lex.line;
 		from = lex.from;
 		if (final)
-			lex_fail("final is the last line of %s",
+			lex_fail("final must be the last line of %s",
 				 head ? "a block" : "route");
 		if (lex_is("final")) {
 			if (dns)
-				lex_fail("final belongs to route");
+				lex_fail(
+					"final can only be specified in route");
 			lex_next();
 			rule_end(false, outer, head ? head : from);
 			final = true;
@@ -1005,7 +1004,7 @@ void rules_start(struct conf *c)
 	domain_matches = 0;
 }
 
-/* The domains of the sets and those that rules name themselves. */
+/* Compress the names of the sets and rules. */
 static void pack_names(void)
 {
 	size_t count = nnames, i, off;

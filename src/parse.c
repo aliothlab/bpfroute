@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The configuration file: reading it, and refusing what does not hold together
- * with the line that is at fault. Nothing in the kernel is touched here.
+/* Parser of the configuration file. Errors are reported with the line number.
+ * Nothing in the kernel is modified.
  *
- * A key is one line in the table of its block and a function that reads it.
+ * To add a key, add an entry to the table of its block and a function that
+ * reads it.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "config: " __VA_ARGS__
@@ -27,14 +28,14 @@
 #include "lib/log.h"
 #include "lib/strscpy.h"
 
-/* where the kernel has its rule for the table main */
+/* priority of the kernel's rule for the main table */
 #define RULE_MAIN 32766
 
 static struct conf *into;
-/* where these stand, for what is wrong only with all of the file */
+/* line numbers for errors that are detected at the end */
 static int cache_line, numbers_line, out_lines[OUT_MAX];
 
-/* What keys of more than one block have. */
+/* keys used in more than one block */
 
 static void read_mark(void *to)
 {
@@ -42,7 +43,7 @@ static void read_mark(void *to)
 
 	*mark = lex_number_value();
 	if (!*mark)
-		lex_fail("mark cannot be 0");
+		lex_fail("mark must not be 0");
 }
 
 static void read_table(void *to)
@@ -81,7 +82,7 @@ bool conf_good_key(const char *text)
 {
 	int i;
 
-	/* 256 bits: the last character has four of them */
+	/* the last character only encodes 4 bits */
 	for (i = 0; i < KEY_TEXT - 1; i++)
 		if (!base64(text[i]))
 			return false;
@@ -104,7 +105,7 @@ bool conf_read_key(const char *file, char key[KEY_TEXT + 1], const char **why)
 	else if ((st.st_uid && st.st_uid != geteuid() &&
 		  !platform_owns_key(st.st_uid)) ||
 		 st.st_mode & 077)
-		*why = "others can read or change this key: chown root and chmod 600";
+		*why = "readable or writable by others, run chown root and chmod 600";
 	ok = !*why && read(fd, key, KEY_TEXT) == KEY_TEXT &&
 	     (!read(fd, &end, 1) || (end == '\n' && !read(fd, &end, 1)));
 	if (fd >= 0)
@@ -112,7 +113,7 @@ bool conf_read_key(const char *file, char key[KEY_TEXT + 1], const char **why)
 	key[KEY_TEXT] = '\0';
 	if (*why || (ok && conf_good_key(key)))
 		return !*why;
-	*why = "not a key, one is made by: openssl rand -base64 32";
+	*why = "not a key, create one with: openssl rand -base64 32";
 	return false;
 }
 
@@ -182,7 +183,7 @@ static void read_priority(void *to)
 
 	*priority = lex_number_value();
 	if (!*priority || *priority >= RULE_MAIN)
-		lex_fail("priority %u: between 1 and %d", *priority,
+		lex_fail("priority %u: must be between 1 and %d", *priority,
 			 RULE_MAIN - 1);
 }
 
@@ -204,7 +205,7 @@ static void read_rule_numbers(void *to)
 	lex_close_block();
 }
 
-/* The page has no login: it is served to this host only. */
+/* The page has no authentication, so only loopback addresses are allowed. */
 static void read_monitor_address(void *to)
 {
 	struct ip *ip = to;
@@ -214,7 +215,8 @@ static void read_monitor_address(void *to)
 	strscpy(text, lex.word, sizeof(text));
 	*ip = address_value();
 	if (!is_loopback(ip))
-		lex_fail("%s: the monitor listens on a loopback address", text);
+		lex_fail("%s: the monitor address must be a loopback address",
+			 text);
 	lex_end_line();
 }
 
@@ -226,7 +228,8 @@ static void read_geoip(void *to)
 	if ((size_t)snprintf(to, size, "%s%s",
 			     lex.word[0] == '/' ? "" : DATA_DIR "/",
 			     lex.word) >= size)
-		lex_fail("%s: a path of %zu bytes at most", lex.word, size - 1);
+		lex_fail("%s: path is longer than %zu bytes", lex.word,
+			 size - 1);
 	lex_next();
 	lex_end_line();
 }
@@ -278,7 +281,7 @@ static void read_uplink(void *to)
 	lex_one_value();
 	for (;;) {
 		if (lex.tok != T_WORD)
-			lex_fail("expected the name of an interface");
+			lex_fail("expected an interface name");
 		check_ifname(lex.word, true);
 		if (conf_ifname_matches(lex.word, "lo"))
 			lex_fail("%s: lo cannot be specified in uplink",
@@ -298,14 +301,14 @@ static void read_uplink(void *to)
 	lex_end_line();
 }
 
-/* The interfaces whose devices have this machine as their router. */
+/* Interfaces of LAN devices that use this host as their gateway. */
 static void read_lan(void *to)
 {
 	(void)to;
 	lex_one_value();
 	for (;;) {
 		if (lex.tok != T_WORD)
-			lex_fail("expected the name of an interface");
+			lex_fail("expected an interface name");
 		check_lan(lex.word);
 		if (into->nlans == LAN_MAX)
 			lex_fail("more than %d interfaces in lan", LAN_MAX);
@@ -343,7 +346,7 @@ static void read_dns_cache(void *to)
 	*answers = lex_number_value();
 	if (!*answers || *answers > 65536) {
 		lex_at(lex.path, cache_line);
-		lex_fail("dns-cache %u: between 1 and 65536 answers", *answers);
+		lex_fail("dns-cache %u: must be between 1 and 65536", *answers);
 	}
 }
 
@@ -351,7 +354,7 @@ static void read_not_ready(void *to)
 {
 	lex_one_value();
 	if (!lex_is("reject"))
-		lex_fail("not-ready takes reject");
+		lex_fail("not-ready must be reject");
 	*(bool *)to = true;
 	lex_next();
 	lex_end_line();
@@ -377,7 +380,7 @@ static void read_global(void)
 			"mark { tproxy } and rule { table } must be specified together");
 }
 
-/* The name of an inbound or an outbound. */
+/* Check the name of an inbound or outbound. */
 static void check_name(const char *what, size_t size)
 {
 	if (lex.tok != T_WORD)
@@ -395,7 +398,7 @@ static bool everywhere(const struct ip *ip)
 	       (!ip->a[2] || ip->a[2] == MAPPED);
 }
 
-/* Whether who listens on a hears what is sent to b. */
+/* Whether a socket listening on a receives packets sent to b. */
 static bool covers(const struct ip *a, const struct ip *b)
 {
 	return everywhere(a) ? is_v4(a) == is_v4(b) : !memcmp(a, b, sizeof(*a));
@@ -441,9 +444,10 @@ static void read_listen_addresses(void *to)
 			bool by = covers(a, &ip);
 
 			if (by || covers(&ip, a))
-				lex_fail("inbound %s: %s is in %s already",
-					 in->name.s, ip_text(one, by ? &ip : a),
-					 ip_text(all, by ? a : &ip));
+				lex_fail(
+					"inbound %s: %s is already covered by %s",
+					in->name.s, ip_text(one, by ? &ip : a),
+					ip_text(all, by ? a : &ip));
 		}
 		in->addrs[in->naddrs++] = ip;
 		if (lex.tok != T_COMMA)
@@ -476,8 +480,9 @@ static void read_inbound(struct conf_in *in)
 		lex_fail("inbound %s: missing key", in->name.s);
 	for (other = into->ins; other < in; other++)
 		if (collide(other, in))
-			lex_fail("inbound %s: listens where %s does",
-				 in->name.s, other->name.s);
+			lex_fail(
+				"inbound %s: address and port already used by inbound %s",
+				in->name.s, other->name.s);
 	lex_close_block();
 }
 
@@ -525,8 +530,8 @@ static void read_out_port(void *to)
 		lex_fail("%s: not a port", lex.word);
 	for (other = into->outs; other < o; other++)
 		if (other->port == o->port)
-			lex_fail("port %u is taken by outbound %s", o->port,
-				 other->name);
+			lex_fail("port %u is already used by outbound %s",
+				 o->port, other->name);
 	lex_next();
 	lex_end_line();
 }
@@ -539,7 +544,7 @@ static void read_resolvers(void *to)
 	lex_one_value();
 	for (;;) {
 		if (lex.tok != T_WORD)
-			lex_fail("expected a resolver's address");
+			lex_fail("expected a resolver address");
 		if (!strcmp(lex.word, "none")) {
 			none = true;
 		} else if (!strcmp(lex.word, "original") &&
@@ -580,7 +585,8 @@ static void read_owner(void *to)
 	lex_end_line();
 }
 
-/* What ends in a number is an address that is wrong: RFC 3696 2. */
+/* A name whose last label is numeric is an invalid address, RFC 3696 section 2.
+ */
 static bool ends_in_number(const char *name)
 {
 	const char *dot = strrchr(name, '.'), *last = dot ? dot + 1 : name;
@@ -639,7 +645,7 @@ static const struct key out_keys[] = {
 	KEY("table", read_table, struct conf_out, table),
 };
 
-/* What is sent by one interface alone has a mark and a table of its own. */
+/* An outbound with an interface needs its own mark and table. */
 static void check_oifname(const struct conf_out *o)
 {
 	const struct conf_out *other;
@@ -648,39 +654,42 @@ static void check_oifname(const struct conf_out *o)
 	if (!o->oifname[0] && !o->mark && !o->table)
 		return;
 	if (o->tproxy || o->shadowsocks)
-		lex_fail("outbound %s: type %s takes no oifname, mark or table",
-			 o->name, o->tproxy ? "tproxy" : "shadowsocks");
+		lex_fail(
+			"outbound %s: type %s does not support oifname, mark or table",
+			o->name, o->tproxy ? "tproxy" : "shadowsocks");
 	if (!o->oifname[0] || !o->mark || !o->table)
 		lex_fail(
 			"outbound %s: oifname, mark and table must be specified together",
 			o->name);
-	/* the next one is taken as well */
+	/* the next priority is used as well */
 	if (!into->rule_priority)
 		lex_fail(
-			"outbound %s: oifname needs rule { priority } in global",
+			"outbound %s: oifname requires rule { priority } in global",
 			o->name);
 	if (into->rule_priority >= RULE_MAIN - 1)
 		lex_fail(
-			"outbound %s: oifname needs a priority below %d, not %u",
+			"outbound %s: oifname requires a priority below %d, not %u",
 			o->name, RULE_MAIN - 1, into->rule_priority);
 	if (o->mark == into->mark_tproxy || o->mark == into->mark_direct ||
 	    o->mark == into->mark_hijack)
-		lex_fail("outbound %s: mark %u is one of global", o->name,
-			 o->mark);
+		lex_fail("outbound %s: mark %u is already used in global",
+			 o->name, o->mark);
 	if (o->table == into->rule_table)
-		lex_fail("outbound %s: table %u is that of rule in global",
-			 o->name, o->table);
+		lex_fail(
+			"outbound %s: table %u is already used by rule in global",
+			o->name, o->table);
 	for (other = into->outs; other < o; other++)
 		if (other->mark == o->mark || other->table == o->table)
-			lex_fail("outbound %s: %s %u is taken by outbound %s",
-				 o->name,
-				 other->mark == o->mark ? "mark" : "table",
-				 other->mark == o->mark ? o->mark : o->table,
-				 other->name);
+			lex_fail(
+				"outbound %s: %s %u is already used by outbound %s",
+				o->name,
+				other->mark == o->mark ? "mark" : "table",
+				other->mark == o->mark ? o->mark : o->table,
+				other->name);
 	for (i = 0; i < o->ndns; i++)
 		if (is_loopback(&o->dns[i].ip))
 			lex_fail(
-				"outbound %s: a resolver of this host asks others by any interface, not by %s",
+				"outbound %s: a resolver on this host does not send its queries through %s",
 				o->name, o->oifname);
 }
 
@@ -700,7 +709,7 @@ static void check_url(const struct conf_out *o)
 			 o->name, o->url);
 }
 
-/* Which keys go with a type. */
+/* Check which keys are allowed for each type. */
 static void check_keys(const struct conf_out *o, unsigned int seen)
 {
 	const char *type = o->tproxy	  ? "tproxy" :
@@ -715,28 +724,31 @@ static void check_keys(const struct conf_out *o, unsigned int seen)
 	if (!lex_has_key(seen, out_keys, "dns"))
 		lex_fail("outbound %s: missing dns", o->name);
 	if (proxy && !o->port)
-		lex_fail("outbound %s: type %s needs a port", o->name, type);
+		lex_fail("outbound %s: type %s requires port", o->name, type);
 	if (!proxy && o->port)
-		lex_fail("outbound %s: type %s takes no port", o->name, type);
+		lex_fail("outbound %s: type %s does not support port", o->name,
+			 type);
 	if (!o->tproxy && o->owned)
-		lex_fail("outbound %s: type %s takes no owner", o->name, type);
+		lex_fail("outbound %s: type %s does not support owner", o->name,
+			 type);
 	if (o->shadowsocks && (!server || !port || !o->key))
 		lex_fail(
-			"outbound %s: type %s needs server, server_port and key",
+			"outbound %s: type %s requires server, server_port and key",
 			o->name, type);
 	if (o->url)
 		check_url(o);
 	else if (!o->shadowsocks &&
 		 (server || port || o->key || o->resolver[0]))
 		lex_fail(
-			"outbound %s: type %s takes no server, server_port, server_resolver or key",
+			"outbound %s: type %s does not support server, server_port, server_resolver or key",
 			o->name, type);
 	if (proxy && !into->mark_tproxy)
-		lex_fail("outbound %s: type %s needs mark { tproxy } in global",
-			 o->name, type);
+		lex_fail(
+			"outbound %s: type %s requires mark { tproxy } in global",
+			o->name, type);
 	if (proxy && !into->rule_table)
 		lex_fail(
-			"outbound %s: type %s needs rule { priority, table } in global",
+			"outbound %s: type %s requires rule { priority, table } in global",
 			o->name, type);
 	check_oifname(o);
 }
@@ -757,8 +769,8 @@ static void read_outbound(struct conf_out *o)
 	lex_close_block();
 }
 
-/* Of what is of type direct alone: the way to a proxy cannot be asked for
- * through a proxy.
+/* The resolver must be of type direct, because the address of a proxy server
+ * cannot be resolved through the proxy.
  */
 static void find_resolver(struct conf_out *o)
 {
@@ -769,7 +781,7 @@ static void find_resolver(struct conf_out *o)
 		if (o->host &&
 		    !memcmp(&o->server.ip, &(struct ip){}, sizeof(struct ip)))
 			lex_fail("outbound %s: %s is not in " HOSTS_PATH
-				 " and there is no server_resolver",
+				 " and server_resolver is not set",
 				 o->name, o->host);
 		return;
 	}
@@ -807,8 +819,9 @@ static void read_outbounds(void)
 		check_name("outbound", OUT_NAME);
 		for (i = 0; i < ARRAY_SIZE(reserved); i++)
 			if (lex_is(reserved[i]))
-				lex_fail("%s cannot name an outbound",
-					 lex.word);
+				lex_fail(
+					"%s: reserved, cannot be used as an outbound name",
+					lex.word);
 		if (conf_find_out(into, lex.word) >= 0)
 			lex_fail("duplicate outbound %s", lex.word);
 		if (into->nouts == OUT_MAX)
@@ -828,7 +841,7 @@ static void read_outbounds(void)
 	lex_at(lex.path, line);
 }
 
-/* all of the file */
+/* whole file */
 
 static void read_dns(void)
 {
@@ -840,12 +853,12 @@ static void read_route(void)
 	read_rules(false);
 }
 
-/* in the order in which they stand in the file */
+/* in the order required in the file */
 enum { GLOBAL, INBOUND, OUTBOUND, SET, DNS, ROUTE, NSECTIONS };
 
 static const struct {
 	const char *name;
-	void (*read)(void); /* what is in the block */
+	void (*read)(void); /* parses the contents of the block */
 } sections[NSECTIONS] = {
 	[GLOBAL] = { "global", read_global },
 	[INBOUND] = { "inbound", read_inbounds },
@@ -855,7 +868,7 @@ static const struct {
 	[ROUTE] = { "route", read_route },
 };
 
-/* the place in the list, NSECTIONS if there is none */
+/* index in the table, NSECTIONS if unknown */
 static int find_section(void)
 {
 	int i;
@@ -881,7 +894,7 @@ static void __noreturn unknown_section(void)
 	lex_fail("unknown section '%s', expected %s", lex.word, names);
 }
 
-/* which sections the file has, each once and in their order */
+/* Find the sections of the file, checking duplicates and order. */
 static unsigned int scan_sections(void)
 {
 	unsigned int seen = 0;
@@ -900,7 +913,7 @@ static unsigned int scan_sections(void)
 			if (seen & 1u << section)
 				lex_fail("duplicate section %s", lex.word);
 			if (section < last)
-				lex_fail("section %s belongs before %s",
+				lex_fail("section %s must come before %s",
 					 lex.word, sections[last].name);
 			seen |= 1u << section;
 			last = section;
@@ -909,8 +922,8 @@ static unsigned int scan_sections(void)
 	return seen;
 }
 
-/* The words of a line, at most n, with every brace and equals sign as one; the
- * comment is cut off. room has three times the length of text.
+/* Split a line into at most n words, with braces and equals signs as separate
+ * words, and remove the comment. room must be three times the size of text.
  */
 static int split_line(char *text, char *room, char **w, int n)
 {
@@ -934,8 +947,8 @@ static int split_line(char *text, char *room, char **w, int n)
 	return i;
 }
 
-/* Reads a line without its end as if it had one, and a long one only once: its
- * end, a comment, is no line of its own.
+/* Read a line. Adds a missing newline at the end of the file. For long lines,
+ * the remainder is skipped, as it can only be a comment.
  */
 static bool next_line(FILE *f, char *text, size_t size)
 {
@@ -949,7 +962,7 @@ static bool next_line(FILE *f, char *text, size_t size)
 	return true;
 }
 
-/* How many more blocks are open after a line than before it. */
+/* Change in nesting depth caused by a line. */
 static int blocks_opened(const char *text)
 {
 	int n = 0;
@@ -969,9 +982,9 @@ static int find_value(const char *const *values, const char *word)
 	return -1;
 }
 
-/* Which of these values the file gives a key of global, or -1, read without
- * judging the rest of it: a file with a mistake further down still says what to
- * do while nothing can be loaded, and how much of that to log.
+/* Get the value of a key in global without validating the rest of the file.
+ * Used for settings that are needed even if the configuration is invalid.
+ * Returns the index of the value, or -1.
  */
 static int value_ahead(const char *file, const char *key,
 		       const char *const *values)
@@ -1025,8 +1038,7 @@ static void finish(unsigned int seen)
 		lex_fail("missing section route");
 	if (into->dns_cache && !into->hijacks) {
 		lex_at(lex.path, cache_line);
-		lex_fail(
-			"dns-cache keeps the answers of hijacked queries: no rule of dns hijacks");
+		lex_fail("dns-cache requires a hijack rule in dns");
 	}
 	for (o = 0; o < into->nouts; o++) {
 		if (!into->outs[o].used) {
@@ -1091,7 +1103,7 @@ static void log_summary(void)
 		into->ndomains);
 }
 
-/* The whole file, with a zero at its end. */
+/* Read a whole file, terminated with a zero byte. */
 static char *read_file(const char *file)
 {
 	char *text = NULL;

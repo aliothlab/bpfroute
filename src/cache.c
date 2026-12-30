@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The answers that the relay keeps: which may be kept, for how long, and how
- * one is given to another query. What they say is not looked at here.
- */
+/* Response cache of the relay. */
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +40,7 @@ struct ttls {
 	bool soa;
 };
 
-/* the entry of number 0 stands for none */
+/* index 0 means none */
 static struct entry *entries;
 static int *slots;
 static unsigned int mask;
@@ -143,7 +141,7 @@ void cache_init(unsigned int answers)
 	last = (int)answers;
 }
 
-/* a number whose entry holds nothing, the lowest that was never used last */
+/* Index of a free entry, preferring entries that have been used before. */
 static int unused(void)
 {
 	int at;
@@ -172,8 +170,8 @@ static __u32 be32(const __u8 *m)
 	return (__u32)m[0] << 24 | m[1] << 16 | m[2] << 8 | m[3];
 }
 
-/* What the OPT record of a query says, which is all that is behind end. False
- * when it has options, or something else is there.
+/* Parse the OPT record of a query, which must be the only record after end.
+ * Returns false if it has options or if there are other records.
  */
 static bool read_edns(struct cache_key *key, const __u8 *q, size_t n,
 		      size_t end)
@@ -187,9 +185,9 @@ static bool read_edns(struct cache_key *key, const __u8 *q, size_t n,
 	return true;
 }
 
-/* The key of a query that asks one question in the plain way, with nothing
- * after it but an OPT record without options; of length 0 for any other. end is
- * where its question ends. The outbound is the caller's to set.
+/* Set the key for a query with a single question and at most an OPT record
+ * without options. The length is 0 for all other queries. end is the end of the
+ * question. The caller sets the outbound.
  */
 void cache_key(struct cache_key *key, const __u8 *q, size_t n, size_t end)
 {
@@ -218,10 +216,9 @@ void cache_key(struct cache_key *key, const __u8 *q, size_t n, size_t end)
 	key->len = len;
 }
 
-/* Every record after the question: the least time to live among them, an SOA
- * of the authority section with its minimum counted in; each time to live is
- * taken down by age. False when the records are not exactly what the message
- * holds.
+/* Visit all records after the question. Determines the lowest TTL, including
+ * the minimum field of an SOA in the authority section, and reduces all TTLs by
+ * age. Returns false if the records do not match the length of the message.
  */
 static bool walk(__u8 *m, size_t n, size_t at, __u32 age, struct ttls *t)
 {
@@ -268,8 +265,9 @@ static bool walk(__u8 *m, size_t n, size_t at, __u32 age, struct ttls *t)
 	return at == n;
 }
 
-/* The answer kept for the query q, with q's id and q's spelling of the name,
- * written to answer, which may be where q is; 0 when there is none.
+/* Look up the response to query q and write it to answer, using the ID and the
+ * case of the name in q. answer may be the same buffer as q. Returns 0 if there
+ * is none.
  */
 size_t cache_get(const struct cache_key *key, const __u8 *q, time_t now,
 		 __u8 *answer)
@@ -302,7 +300,7 @@ size_t cache_get(const struct cache_key *key, const __u8 *q, time_t now,
 	return e->len;
 }
 
-/* For how long to keep an answer to the question of key; 0 for not at all. */
+/* Time to cache a response, 0 if it must not be cached. */
 static __u32 good_for(const struct cache_key *key, const __u8 *answer, size_t n)
 {
 	size_t name_len = key->len - 4, i;

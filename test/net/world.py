@@ -1,6 +1,11 @@
-"""The outside world: answers on every address given, says what it saw.
-TCP 80/443/853/3478: one line, then close.  TCP 7: one line per line received.
-TCP 9: reads to EOF, answers with the byte count and SHA-256.  UDP 80/443/3478/7: one datagram each."""
+"""Hosts on the internet: responds on all given addresses and logs what it
+receives.
+
+  TCP 80, 443, 853, 3478  one line, then close
+  TCP 7                   one line for each line received
+  TCP 9                   reads until EOF, responds with byte count and SHA-256
+  UDP 80, 443, 3478, 7    one datagram for each datagram
+"""
 import hashlib, json, selectors, socket, sys, threading
 
 log = open(sys.argv[1], "a", buffering=1)
@@ -13,8 +18,8 @@ def place(a, port):
 def addr(a): return a[0][7:] if a[0].startswith("::ffff:") else a[0]
 
 def serve(c, peer, here, port):
-    """Never gives up by itself: a case can leave a connection behind that this host has closed without a word, and minutes
-    later its end here would be heard of in the middle of another one."""
+    """No timeout: a test may leave a connection that this host dropped
+    silently, and closing it minutes later would disturb another test."""
     try:
         if port == 7:
             f = c.makefile("rwb", buffering=0)

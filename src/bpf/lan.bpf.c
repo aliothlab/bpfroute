@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The packets of the hosts on the interfaces in lan: judged where they come in,
- * by the first of a flow. What goes back to them is not judged.
+/* Ingress from the interfaces in lan. Flows are decided by their first packet.
+ * Packets sent to LAN hosts are not checked.
  */
 #include "kernel.h"
 #include "abi.h"
@@ -81,7 +81,7 @@ static __always_inline void frag_key(struct frag_key *k, const struct pkt *p,
 	k->proto = p->frag_proto;
 }
 
-/* A reset ends both directions. */
+/* FLOW_FIN_* set by this packet. An RST closes both directions. */
 static __always_inline __u8 closing(struct __sk_buff *skb, const struct pkt *p,
 				    __u8 side)
 {
@@ -90,7 +90,7 @@ static __always_inline __u8 closing(struct __sk_buff *skb, const struct pkt *p,
 	return flags & TCP_RST ? FLOW_OVER : flags & TCP_FIN ? side : 0;
 }
 
-/* The flow was seen now, and what bits say holds for it as well. */
+/* Update the time of last use and set bits. */
 static __noinline void flow_note(struct flow *f, const struct flow_key *key,
 				 __u32 now, __u32 bits)
 {
@@ -107,8 +107,9 @@ static __noinline void flow_note(struct flow *f, const struct flow_key *key,
 	}
 }
 
-/* A LAN host speaks from an address that is routed to its interface. Link-local
- * and unspecified sources never leave the link; this host's own do not come in.
+/* Reverse path filter: the source address must be routed to the ingress
+ * interface. Link-local and unspecified sources are allowed, as they never
+ * leave the link; local addresses are not.
  */
 __noinline bool rp_filter(struct __sk_buff *skb,
 			  const struct pkt *p __arg_nonnull, __u32 ifindex)
@@ -138,7 +139,7 @@ __noinline bool rp_filter(struct __sk_buff *skb,
 	       fib.ifindex == ifindex;
 }
 
-/* the conditions on where a LAN host's packet comes from that hold */
+/* matching conditions on the source of the packet */
 static __noinline __u64 lan_bits(__u32 ifindex, const struct mac *mac,
 				 const struct pkt *p)
 {
@@ -217,8 +218,8 @@ __noinline int reject(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
 	return send_back(skb, mac);
 }
 
-/* A rule of dns takes the query over: it goes to the relay, by the address of
- * this host on the interface it came in on.
+/* Hijack a query: redirect it to the address of this host on the ingress
+ * interface, where the relay listens.
  */
 static __noinline void send_to_relay(struct flow *nf, const struct pkt *p)
 {
@@ -237,7 +238,9 @@ static __noinline void send_to_relay(struct flow *nf, const struct pkt *p)
 	nf->kind = FLOW_NAT;
 }
 
-/* what the answers to the query must seem to come from; to: the relay */
+/* Record the original destination, used as the source of the response. to is
+ * the address of the relay.
+ */
 static __noinline bool note_nat(const struct pkt *p, const struct endpoint *to,
 				__u64 who, __u32 now)
 {
@@ -302,7 +305,9 @@ static __noinline int later_fragment(struct __sk_buff *skb, const struct pkt *p,
 	return TCX_NEXT;
 }
 
-/* Whether what is noted decides over this packet. A SYN begins another connection. */
+/* Whether an existing entry applies to this packet. A SYN starts a new
+ * connection.
+ */
 static __always_inline bool flow_holds(const struct flow *f,
 				       const struct pkt *p, __u64 who, bool syn,
 				       __u32 now)
@@ -313,7 +318,7 @@ static __always_inline bool flow_holds(const struct flow *f,
 		 f->to.port != bpf_htons(cfg.relay_port));
 }
 
-/* The query goes to the relay instead, which hears who asks. */
+/* Redirect the query to the relay and record its sender. */
 __noinline bool take_over(struct __sk_buff *skb,
 			  const struct pkt *p __arg_nonnull,
 			  const struct mac *mac __arg_nonnull,
@@ -334,8 +339,9 @@ __noinline bool take_over(struct __sk_buff *skb,
 	return true;
 }
 
-/* An error goes the way of what it is about. A proxy is not told: it went
- * nowhere, and what it quotes would go direct.
+/* ICMP errors follow the flow they refer to. Errors for proxied flows are
+ * dropped: a proxy cannot receive them, and sent directly they would reveal
+ * part of the content.
  */
 static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
 {
@@ -359,7 +365,7 @@ static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
 	return TCX_NEXT;
 }
 
-/* what the routing rules and the firewall know the outbound by */
+/* mark of an outbound, used by policy routing and the firewall */
 static __always_inline __u32 mark_of(__u8 out)
 {
 	struct outbound *o = exit_of(out);
@@ -367,7 +373,7 @@ static __always_inline __u32 mark_of(__u8 out)
 	return o ? o->mark : proxy(out) ? cfg.mark_tproxy : cfg.mark_direct;
 }
 
-/* What there is to know of a packet of a LAN host besides its headers. */
+/* a packet of a LAN host and its context */
 struct arrival {
 	const struct pkt *p;
 	const struct mac *mac;
@@ -377,13 +383,13 @@ struct arrival {
 	__u64 from;
 };
 
-/* a tag with a number belongs to an interface of its own */
+/* VLAN ID other than 0, which belongs to another interface */
 static __always_inline bool of_another_vlan(const struct __sk_buff *skb)
 {
 	return skb->vlan_present && (skb->vlan_tci & VLAN_VID_MASK);
 }
 
-/* one tag behind another would be taken off after this */
+/* the stack would remove the second tag later */
 static __always_inline bool tagged_twice(const struct __sk_buff *skb)
 {
 	return skb_protocol(skb) == bpf_htons(ETH_P_8021Q) ||
@@ -405,7 +411,7 @@ static __always_inline void tell_lan_flow(const struct arrival *in,
 	event_submit(event);
 }
 
-/* A packet that no flow is noted for decides what becomes of those after it. */
+/* Decide a new flow. */
 static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 					   const struct arrival *in,
 					   __u64 matched, struct flow *there,
@@ -427,7 +433,7 @@ static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 		return false;
 	if (noted != FLOW_BEGUN)
 		return true;
-	/* the table of the outbound says that it cannot be reached */
+	/* the routing table of the outbound returns unreachable */
 	if (exit_of(f->out) && !exit_ifindex(f->out))
 		count(STAT_OIF_DOWN);
 	if (f->kind != FLOW_NAT)
@@ -435,7 +441,7 @@ static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 	return true;
 }
 
-/* quiet: the flow has had an answer in this second. */
+/* quiet: a response was already sent for this flow within the current second */
 static __always_inline int lan_verdict(struct __sk_buff *skb,
 				       const struct arrival *in,
 				       const struct flow *f, bool quiet)
@@ -454,7 +460,7 @@ static __always_inline int lan_verdict(struct __sk_buff *skb,
 		verdict.mark = mark_of(f->out);
 	}
 	note_verdict(in->p, in->kind, in->mac, &verdict);
-	/* a flow that is refused is told so once a second at most */
+	/* at most one response per second and flow */
 	if (verdict.refused)
 		return quiet ? TCX_DROP : reject(skb, in->p, in->kind, in->mac);
 	if (verdict.mark)
@@ -462,7 +468,7 @@ static __always_inline int lan_verdict(struct __sk_buff *skb,
 	return TCX_NEXT;
 }
 
-/* A packet that has ports, and so a flow. */
+/* packet with ports */
 static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 {
 	const struct pkt *p = in->p;
@@ -511,10 +517,10 @@ int lan_ingress(struct __sk_buff *skb)
 
 	if (!bpf_map_lookup_elem(&by_iif, &ifindex))
 		return TCX_NEXT;
-	/* this host's own to a group, given back to it without a MAC header */
+	/* multicast of this host, looped back without a MAC header */
 	if (skb->pkt_type == PACKET_LOOPBACK)
 		return TCX_NEXT;
-	/* see may_leave(); a container may have put anything there */
+	/* May have been set by a container, see may_leave(). */
 	if (cfg.exits)
 		skb->tc_index = 0;
 	if (of_another_vlan(skb))

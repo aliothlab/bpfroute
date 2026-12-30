@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* What a DNS message says, RFC 1035 4.1. It comes from the network: whatever it
- * holds, nothing beyond its n bytes is read.
+/* Parsing of DNS messages, RFC 1035 4.1. All functions accept untrusted input
+ * and never read beyond n bytes.
  */
 #ifndef MESSAGE_H
 #define MESSAGE_H
@@ -11,20 +11,18 @@
 
 #define MESSAGE_HEAD 12
 
-/* The name of the one question, in lower case and without the final dot, and
- * where the question ends, with its type and class right before that; 0 when the
- * message does not ask one question.
+/* Get the name of the question in lower case, without the trailing dot. Returns
+ * the end of the question, which is preceded by the type and class, or 0 if the
+ * message does not contain exactly one question.
  */
 size_t message_question(const __u8 *m, size_t n, char name[DNS_NAME]);
-/* where the name at this place ends; more than n if it does not */
+/* end of the name at this offset, greater than n on error */
 size_t message_skip_name(const __u8 *m, size_t n, size_t at);
-/* The addresses that a good answer holds, at most max. RFC 9460 4.2: one to a
- * question for SVCB or HTTPS has those of the servers it names beside it.
+/* Get up to max addresses from a successful response. Responses to SVCB and
+ * HTTPS queries may include the addresses of the target, RFC 9460 4.2.
  */
 int message_addresses(const __u8 *m, size_t n, struct ip *ips, int max);
-/* Turns the query whose question ends there into the answer that it is refused,
- * and returns how long that is.
- */
+/* Turn a query into a REFUSED response. Returns its length. */
 size_t message_refuse(__u8 *m, size_t end);
 
 #endif

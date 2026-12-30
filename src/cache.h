@@ -20,10 +20,10 @@ struct cache_of {
 	__u32 out;
 };
 
-/* What an answer is kept under. room: the largest answer its sender takes. */
+/* Cache key. room: maximum response size the client accepts. */
 struct cache_key {
 	__u8 question[CACHE_KEY];
-	size_t len; /* 0: this answer is not kept */
+	size_t len; /* 0: not cached */
 	size_t room;
 	struct cache_of of;
 	__u8 flags;
