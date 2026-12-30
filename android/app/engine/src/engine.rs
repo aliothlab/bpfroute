@@ -316,6 +316,10 @@ impl Tun {
 		});
 	}
 
+	pub fn is_over(&self) -> bool {
+		self.stopped.has_changed().is_err()
+	}
+
 	/// Sends an error to the app, so that it does not wait for a timeout.
 	pub fn refuse(&self, head: &Head, p: &[u8]) {
 		if head.many {

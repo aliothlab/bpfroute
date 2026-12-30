@@ -17,7 +17,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tokio::time::{Instant, sleep_until};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until, timeout};
 
 /// Same as in the BPF programs. RFC 4787 REQ-5 requires at least this value, except for well-known
 /// ports.
@@ -27,6 +28,12 @@ const DATAGRAM: usize = 65536;
 const ANSWER: Duration = Duration::from_secs(10);
 /// if the app has sent another packet after this time.
 const AGAIN: Duration = Duration::from_secs(2);
+/// The error of a rejected app is sent once the app has not sent anything for this time,
+const SILENCE: Duration = Duration::from_millis(100);
+/// or after this time at the latest. The next call of the app returns the error: Chromium closes a
+/// QUIC connection if it was receiving, but waits 10 seconds for another network if it was sending,
+/// see QuicChromiumClientSession::MigrateSessionOnWriteError().
+const PATIENCE: Duration = Duration::from_secs(1);
 
 struct Place {
 	used: Instant,
@@ -57,6 +64,12 @@ impl Quic {
 	fn new(data: &[u8]) -> Option<Quic> {
 		let first = data.len() >= 1200 && data[0] & 0xc0 == 0xc0 && data[1..5] != [0; 4];
 		first.then(|| Quic { since: Instant::now(), again: false, missed: false })
+	}
+
+	/// Short headers are only used after the handshake, RFC 9000 17.3. The minimum size is caused by
+	/// the sample for header protection, RFC 9001 5.4.2.
+	fn is_set_up(data: &[u8]) -> bool {
+		data.len() >= 21 && data[0] & 0xc0 == 0x40
 	}
 
 	/// When it is considered failed without a response.
@@ -93,7 +106,12 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 		let next = port.as_ref().map_or(unknown, |p| p.places.values().map(Place::next).min());
 		tokio::select! {
 			biased;
-			_ = &mut old => return,
+			_ = &mut old => {
+				if let Some(port) = &port {
+					port.end(src, entry).await;
+				}
+				return;
+			}
 			p = entry.queue.recv() => {
 				let Some(p) = p else { return };
 				let Some(head) = packet::read(&p) else { continue };
@@ -108,6 +126,10 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					}
 					let why = verdict.bars(head.dst.ip(), &world.links);
 					if verdict.route == Route::Reject || why.is_some() {
+						// a connection that was migrated to the VPN
+						if port.is_none() && Quic::is_set_up(head.payload(&p)) {
+							silence(&mut entry.queue).await;
+						}
 						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, why, world.policy.generation);
 						if port.is_none() {
 							// the app may send again as soon as it receives the error
@@ -154,6 +176,11 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 
 async fn watch(tun: Arc<Tun>, uid: i32, verdict: Verdict, server: Option<Arc<Server>>) {
 	outdated(&tun, uid, verdict, server).await
+}
+
+async fn silence(queue: &mut mpsc::Receiver<Bytes>) {
+	let last = Instant::now() + PATIENCE;
+	while Instant::now() < last && timeout(SILENCE, queue.recv()).await.is_ok_and(|p| p.is_some()) {}
 }
 
 async fn until(t: Option<Instant>) {
@@ -245,6 +272,26 @@ impl Port {
 					tun.engine.doubt();
 				}
 			}
+		}
+	}
+
+	/// Sends an error for the destinations that are rejected by the new policy.
+	async fn end(&self, src: SocketAddr, mut entry: Entry<SocketAddr>) {
+		let tun = entry.tun.clone();
+		let world = tun.engine.world.borrow().clone();
+		let verdict = world.policy.of(self.uid);
+		let refused = |dst: &&SocketAddr| verdict.route == Route::Reject || verdict.bars(dst.ip(), &world.links).is_some();
+		let refused: Vec<_> = self.places.keys().filter(refused).collect();
+		if refused.is_empty() || tun.is_over() {
+			return;
+		}
+		silence(&mut entry.queue).await;
+		// the app may send again as soon as it receives the error
+		drop(entry);
+		for &dst in refused {
+			let p = packet::datagram(src, dst, &[]);
+			let head = packet::read(&p).expect("a whole datagram");
+			tun.refuse(&head, &p);
 		}
 	}
 

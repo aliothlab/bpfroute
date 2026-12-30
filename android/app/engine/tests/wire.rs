@@ -529,6 +529,25 @@ fn rejected_connections_fail_immediately(t: &Test) {
 	assert_eq!((&refused[0]["uid"], &refused[0]["rule"], &refused[0]["gen"]), (&10022.into(), &1.into(), &5.into()));
 }
 
+/// Chromium migrates its connections when an app is added to the VPN.
+fn a_rejected_quic_connection_receives_the_error_while_idle(_: &Test) {
+	for &ip in *FAMILIES {
+		let s = udp(BLOCKED, at(ip, ECHO));
+		send_in_bursts(&[&s], &[0x40; 40]);
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	}
+}
+
+/// None of these calls may return the error.
+fn send_in_bursts(all: &[&UdpSocket], data: &[u8]) {
+	for _ in 0..4 {
+		for s in all {
+			s.send(data).unwrap();
+		}
+		sleep(Duration::from_millis(5));
+	}
+}
+
 fn unknown_owners_are_rejected(t: &Test) {
 	for &ip in *FAMILIES {
 		assert_eq!(tcp(NOBODY, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
@@ -821,18 +840,26 @@ fn only_connections_with_a_changed_route_are_closed(t: &Test) {
 	let mut a = tcp(PROXIED, at(V4, GREETS)).unwrap();
 	let mut b = tcp(PROXIED_TOO, at(V4, GREETS)).unwrap();
 	let mut c = tcp(DIRECT, at(V4, GREETS)).unwrap();
-	let u = udp(PROXIED, at(V4, ECHO));
-	u.send(b"x").unwrap();
-	u.recv(&mut [0; 9]).unwrap();
+	let datagrams = FAMILIES.iter().map(|ip| {
+		let s = udp(PROXIED, at(ip, ECHO));
+		s.send(b"x").unwrap();
+		s.recv(&mut [0; 9]).unwrap();
+		s
+	});
+	let datagrams: Vec<_> = datagrams.collect();
 	let mut greeting = [0; 21];
 	for s in [&mut a, &mut b, &mut c] {
 		s.read_exact(&mut greeting).unwrap();
 	}
 	t.engine.set_policy(Policy::parse(r#"{"gen":6,"default":["proxy",9],"apps":{"10020":["reject",1],"10021":["direct",2]}}"#).unwrap());
+	send_in_bursts(&datagrams.iter().collect::<Vec<_>>(), b"x");
 	assert_eq!(a.read(&mut greeting).unwrap_err().kind(), ErrorKind::ConnectionReset);
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
-	u.send(b"x").unwrap();
-	assert_eq!(u.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	for s in datagrams {
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused, "before sending");
+		s.send(b"x").unwrap();
+		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+	}
 	echo(b, b"still there");
 	t.engine.set_policy(Policy::parse(POLICY).unwrap());
 	t.server(SERVER, KEY);
@@ -1074,6 +1101,7 @@ fn main() {
 				a_slow_reader_receives_all_data,
 				concurrent_connections,
 				rejected_connections_fail_immediately,
+				a_rejected_quic_connection_receives_the_error_while_idle,
 				unknown_owners_are_rejected,
 				the_owner_lookup_is_repeated,
 				closed_sockets_are_not_recorded,
