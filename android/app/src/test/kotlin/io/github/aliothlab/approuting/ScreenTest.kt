@@ -1449,15 +1449,17 @@ class ScreenTest {
 		tap("BPF")
 		text("请在系统设置中关闭“始终开启的 VPN”，关闭后自动完成切换").assertIsDisplayed()
 		screen.shoot("leave-vpn")
+		// Everything that takes time is complete before the dialog appears.
+		assertEquals("app start", last())
 		tap("取消")
 		gone("切换到 BPF 模式")
-		assertEquals(0, asked("app start"))
+		gone("请先在系统设置中关闭“始终开启的 VPN”")
+		assertEquals("app stop", last())
 		assertEquals(0, opened())
 		// Return without changing the setting.
 		tap("BPF")
 		tap("打开设置")
 		assertEquals(1, opened())
-		assertEquals("app start", last())
 		text("正在切换…").assertIsDisplayed()
 		// Until then, direct connections of the VPN originate from this app.
 		assertEquals("direct", module.routes["io.github.aliothlab.approuting@0"])

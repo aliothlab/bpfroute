@@ -31,6 +31,7 @@ import io.github.aliothlab.approuting.core.text
 import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -53,16 +54,21 @@ class Ui(
 	private val resources: Resources,
 	stack: MutableState<List<Page>>,
 	overlay: MutableState<Overlay?>,
+	leaving: MutableState<CompletableDeferred<Boolean>?>,
 	/** Starts a system dialog and returns whether the user has confirmed it. */
 	private val ask: suspend (Intent) -> Boolean,
 	/** Same as [ask], for a permission. */
 	private val request: suspend (String) -> Boolean,
 	/** Opens a system page and returns when the user is back. */
-	val visit: suspend (Intent) -> Unit,
+	private val visit: suspend (Intent) -> Unit,
 ) {
 	var stack by stack
 		private set
 	var overlay by overlay
+
+	/** Receives whether the user agrees to turn off always-on VPN. Also displayed after the sheet was closed. */
+	var leaving by leaving
+		private set
 
 	fun open(page: Page) {
 		if (stack.last() != page) stack = stack + page
@@ -112,6 +118,19 @@ class Ui(
 			say(R.string.err_always_on)
 		}
 		return false
+	}
+
+	/** Lets the user turn off always-on VPN in the system settings. Returns false if the user has declined. */
+	suspend fun leaveVpn(): Boolean {
+		val answer = CompletableDeferred<Boolean>()
+		leaving = answer
+		try {
+			if (!answer.await()) return false
+		} finally {
+			leaving = null
+		}
+		visit(Intent(Settings.ACTION_VPN_SETTINGS))
+		return true
 	}
 
 	/**

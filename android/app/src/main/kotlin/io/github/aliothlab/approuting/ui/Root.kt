@@ -34,6 +34,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.aliothlab.approuting.data.Store
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 
@@ -44,13 +45,14 @@ fun rememberUi(store: Store): Ui {
 	val resources = LocalResources.current
 	val stack = rememberSaveable { mutableStateOf(listOf<Page>(Page.Home)) }
 	val overlay = rememberSaveable { mutableStateOf<Overlay?>(null) }
+	val leaving = remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
 	val answers = remember { Channel<Boolean>(Channel.CONFLATED) }
 	val question = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answers.trySend(it.resultCode == Activity.RESULT_OK) }
 	val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answers.trySend(it) }
 	return remember(resources) {
 		Ui(
-			store, scope, SnackbarHostState(), view, resources, stack, overlay,
+			store, scope, SnackbarHostState(), view, resources, stack, overlay, leaving,
 			ask = {
 				question.launch(it)
 				answers.receive()

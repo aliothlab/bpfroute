@@ -2,9 +2,7 @@
 package io.github.aliothlab.approuting.ui
 
 import android.app.LocaleManager
-import android.content.Intent
 import android.os.LocaleList
-import android.provider.Settings
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -62,6 +60,7 @@ import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Trouble
 import io.github.aliothlab.approuting.core.text
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,6 +73,7 @@ fun Overlays(ui: Ui) {
 		is Overlay.RouteOf -> RouteSheet(ui, overlay.uids)
 		is Overlay.Confirm -> Confirm(ui, overlay)
 	}
+	ui.leaving?.let { LeaveVpn(it) }
 }
 
 @Composable
@@ -207,43 +207,41 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 	)
 }
 
+/** Everything else is ready at this point, so the system settings open immediately. */
+@Composable
+private fun LeaveVpn(answer: CompletableDeferred<Boolean>) = AlertDialog(
+	{ answer.complete(false) },
+	confirmButton = { TextButton({ answer.complete(true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) } },
+	dismissButton = { TextButton({ answer.complete(false) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) } },
+	title = { Text(stringResource(R.string.leave_vpn_title)) },
+	text = { Text(stringResource(R.string.leave_vpn_body)) },
+)
+
 /** Root access, or stopping the VPN of another app, is only requested after a mode that requires it was selected. */
 @Composable
 fun ModeRows(ui: Ui, onDone: () -> Unit) {
 	var checking by remember { mutableStateOf<Mode?>(null) }
 	var failed by remember { mutableStateOf<Pair<Mode, Problem>?>(null) }
-	var asking by rememberSaveable { mutableStateOf(false) }
-	fun choose(mode: Mode, sure: Boolean = false) {
-		asking = false
+	fun choose(mode: Mode) {
 		if (checking != null) return
 		if (mode == ui.store.mode) return onDone()
-		if (ui.store.guarded && !sure) {
-			asking = true
-			return
-		}
 		ui.scope.launch {
 			checking = mode
 			failed = null
+			var declined = false
 			// If routing is not active, the VPN permission is not required yet.
-			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) { ui.visit(Intent(Settings.ACTION_VPN_SETTINGS)) } else Problem.CONSENT
+			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) { declined = !ui.leaveVpn() } else Problem.CONSENT
 			checking = null
 			if (problem == null) {
 				ui.confirm()
 				onDone()
 				return@launch ui.list()
 			}
+			if (declined) return@launch
 			ui.reject()
 			if (problem != Problem.CONSENT) failed = mode to problem
 		}
 	}
-	// Other modes cannot be selected while always-on VPN is enabled.
-	if (asking) AlertDialog(
-		{ asking = false },
-		confirmButton = { TextButton({ choose(Mode.BPF, sure = true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) } },
-		dismissButton = { TextButton({ asking = false }, ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) } },
-		title = { Text(stringResource(R.string.leave_vpn_title)) },
-		text = { Text(stringResource(R.string.leave_vpn_body)) },
-	)
 	Mode.entries.forEachIndexed { i, mode ->
 		val selected = mode == ui.store.mode
 		SegmentedListItem(
