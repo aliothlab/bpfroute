@@ -56,6 +56,8 @@
 #define KSUD "/data/adb/ksud"
 /* changes with every boot */
 #define BOOT_ID "/proc/sys/kernel/random/boot_id"
+/* cgroup of all processes */
+#define CGROUP "/sys/fs/cgroup"
 /* command line interface of system services */
 #define CMD "/system/bin/cmd"
 

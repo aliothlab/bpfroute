@@ -69,7 +69,7 @@
  * second path exists on phones with a separate hierarchy for the memory of
  * apps.
  */
-#define NO_GROUP "/sys/fs/cgroup/cgroup.procs"
+#define NO_GROUP CGROUP "/cgroup.procs"
 #define NO_MEMORY_GROUP "/dev/memcg/cgroup.procs"
 
 static const char *config;

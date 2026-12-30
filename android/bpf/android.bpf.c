@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Routing of the traffic of an Android phone. The programs are attached with
- * tcx to the egress of the uplinks, because the cgroup hooks belong to netd.
+ * tcx to the egress of the uplinks, because netd uses the cgroup hooks for
+ * connections and datagrams, and only allows one program for each.
  * DNS queries are sent by netd on behalf of the apps, so the app is identified
  * by the UID of the packet's socket.
  *
@@ -1141,6 +1142,95 @@ SEC("tcx/egress")
 int uplink_ip(struct __sk_buff *skb)
 {
 	return egress(skb, 0);
+}
+
+/* ---- local addresses ---- */
+
+/* An address that identifies this phone on the internet, unlike the addresses
+ * for local use in RFC 6890.
+ */
+static __always_inline bool is_public(const struct ip *ip)
+{
+	__u32 top;
+
+	if (!is_v4(ip))
+		return bpf_ntohl(ip->a[0]) >> 29 == 1;
+	top = bpf_ntohl(ip->a[3]);
+	return top && !in_lan(ip) && top >> 24 != 127 && top >> 22 != 0x191 &&
+	       top >> 16 != 0xa9fe && top >> 8 != 0xc00000;
+}
+
+/* Whether the socket of an app is connected to a peer that does not see the
+ * address of this phone. A decision only exists after the first packet.
+ */
+static __noinline bool leaves_elsewhere(struct bpf_sock_addr *ctx,
+					const struct ip *local)
+{
+	struct flow_key key = { .saddr = *local };
+	struct bpf_sock *sk = ctx->sk;
+	struct choice *c;
+	const void *at;
+	__u32 uid;
+	__u8 out;
+
+	if (!sk || !sk->dst_port)
+		return false;
+	bpf_probe_read_kernel(&at, sizeof(at), &sk);
+	uid = app_of(BPF_CORE_READ((struct sock___owned *)at, sk_uid.val));
+	if (uid % PER_USER < FIRST_APP || by_client(uid))
+		return false;
+	c = bpf_sk_storage_get(&choices, sk, NULL, 0);
+	if (c && !c->forced)
+		return c->way == CHOICE_TURNS;
+	if (c)
+		return way_of(c->forced - 1) == CHOICE_TURNS;
+	if (essential && for_other_network(uid, sk->mark, sk->bound_dev_if))
+		return false;
+	if (is_v4(local))
+		map4(&key.daddr, sk->dst_ip4);
+	else
+		ctx_load_ip6(key.daddr.a, sk->dst_ip6);
+	key.sport = bpf_htons(sk->src_port);
+	key.dport = sk->dst_port;
+	key.proto = sk->protocol;
+	if (own(&key.daddr))
+		return false;
+	judge(&key, uid, for_whom(bpf_get_socket_cookie(ctx), uid), 0, &out);
+	return way_of(out) == CHOICE_TURNS;
+}
+
+/* Browsers connect a socket to find the default address, and WebRTC passes it on
+ * to websites and peers. For proxied traffic, getsockname() returns the
+ * unspecified address, like for a socket that is not connected. WebRTC does not
+ * pass on this address, and a socket can be bound to it.
+ */
+SEC("cgroup/getsockname4")
+int own_address4(struct bpf_sock_addr *ctx)
+{
+	struct ip local;
+
+	map4(&local, ctx->user_ip4);
+	if (is_public(&local) && leaves_elsewhere(ctx, &local))
+		ctx->user_ip4 = 0;
+	return 1;
+}
+
+SEC("cgroup/getsockname6")
+int own_address6(struct bpf_sock_addr *ctx)
+{
+	struct ip local;
+
+	ctx_load_ip6(local.a, ctx->user_ip6);
+	if (!is_public(&local) || !leaves_elsewhere(ctx, &local))
+		return 1;
+	/* an IPv4 address remains one */
+	if (!is_v4(&local)) {
+		ctx->user_ip6[0] = 0;
+		ctx->user_ip6[1] = 0;
+		ctx->user_ip6[2] = 0;
+	}
+	ctx->user_ip6[3] = 0;
+	return 1;
 }
 
 /* ---- responses from proxies ---- */

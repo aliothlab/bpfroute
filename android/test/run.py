@@ -391,6 +391,47 @@ def installed():
     time.sleep(0.3)
 
 
+@case("A15")
+def its_address():
+    """How Chromium gets the address for a host candidate, see
+    P2PSocketManager::GetDefaultLocalAddress()."""
+    def named(address, dgram=True, bound=None, send=False, again=False):
+        s = socket.socket(family(address), socket.SOCK_DGRAM if dgram else socket.SOCK_STREAM)
+        s.settimeout(5)
+        if bound:
+            s.bind((bound, 0))
+        s.connect((address, 443))
+        if send:
+            s.send(b"xxxxx")
+            if not dgram:
+                s.shutdown(socket.SHUT_WR)
+            s.recv(99)
+        if again:   # an app may use the address for another socket
+            t = socket.socket(family(address), socket.SOCK_DGRAM)
+            t.bind((s.getsockname()[0], 0))
+            t.settimeout(5)
+            t.sendto(b"xxxxx", (address, 443))
+            return t.recv(99).decode()
+        return s.getsockname()[0] + ("" if s.getsockname()[1] else " without a port")
+    mapped = lambda a: "::ffff:" + a
+    cap.packets()
+    got = [app(PROXIED, named, WEB[6], *how) for how in ((), (False,), (True, None, True), (False, None, True))]
+    ok("A15", "proxied: the public address is not visible, before and after the first packet", got == ["::"] * 4, got)
+    ok("A15", "a socket can be bound to the result", by_proxy(6, app(PROXIED, named, WEB[6], True, None, False, True)))
+    ok("A15", "nor for a rejected app", app(10126, named, WEB[6]) == "::")
+    out = cap.packets(WEB[6], wait=1)
+    ok("A15", "no packet left the phone directly", not out, out)
+    got = [app(uid, named, to[6], dgram) for uid, to in ((WECHAT, WEB), (PROXIED, NEAR), (ITSELF, WEB)) for dgram in (True, False)]
+    ok("A15", "visible for direct apps, direct destinations and the system", got == [me(6)] * 6, got)
+    got = [app(PROXIED, named, WEB[4], dgram) for dgram in (True, False)] + [app(PROXIED, named, mapped(WEB[4]))]
+    ok("A15", "an address of the LAN is visible", got == [me(4)] * 2 + [mapped(me(4))], got)
+    ok("A15", "the address of a peer within the phone as well", app(PROXIED, named, me(6)) == me(6))
+    sh("ip2 -n phone addr add 203.0.114.9/32 dev " + UP)
+    got = [app(PROXIED, named, WEB[4], dgram, "203.0.114.9") for dgram in (True, False)] + [app(PROXIED, named, mapped(WEB[4]), True, mapped("203.0.114.9"))] + [app(WECHAT, named, WEB[4], True, "203.0.114.9")]
+    sh("ip2 -n phone addr del 203.0.114.9/32 dev " + UP)
+    ok("A15", "a public IPv4 address is treated like IPv6", got == ["0.0.0.0", "0.0.0.0", mapped("0.0.0.0"), "203.0.114.9"], got)
+
+
 @case("A13")
 def shared():
     """Two packages with the same UID."""
@@ -1769,11 +1810,12 @@ def seen_by_apps():
                 s = socket.create_connection((a, 443), 5)
                 out.append((s.getsockname()[0], s.getpeername()[:2], s.getsockopt(socket.SOL_SOCKET, socket.SO_MARK), s.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16)))
         return repr(out)
+    hidden = lambda seen: seen.replace(repr(me(6)), "'::'")   # A15
     got = app(PROXIED, look), app(WECHAT, look)
-    ok("P2", "a proxied app sees the same as a direct one", got[0] == got[1] and "wlan0" in got[0] + "wlan0" and me(4) in got[0], got)
+    ok("P2", "a proxied app sees the same as a direct one, except for its public address", got[0] == hidden(got[1]) != got[1] and "wlan0" in got[0] + "wlan0" and me(4) in got[0], got)
     bpfroute("stop")
     without = app(PROXIED, look)
-    ok("P2", "and the same as without bpfroute", without == got[0], (without, got[0]))
+    ok("P2", "and the same as without bpfroute", hidden(without) == got[0], (without, got[0]))
     start()
     usable()
     names = [socket.if_nameindex()]

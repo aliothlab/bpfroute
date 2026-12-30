@@ -463,14 +463,20 @@ void prog_attach(void (*changed)(void))
 	const struct routing routing = { .mark = conf->mark_tproxy,
 					 .priority = conf->rule_priority,
 					 .table = conf->rule_table };
+	int cgroup = open(CGROUP, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	int ns = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
 
-	if (ns < 0)
-		die("/proc/self/ns/net: %s", strerror(errno));
+	if (cgroup < 0 || ns < 0)
+		die("%s: %s", cgroup < 0 ? CGROUP : "/proc/self/ns/net",
+		    strerror(errno));
 	routing_set(&routing, MARK);
 	/* responses need the policy routing rule and the sockets */
 	net_watch(changed);
 	link_attach(skel->progs.to_socket, AT_NETNS, ns, "to_socket");
+	link_attach(skel->progs.own_address4, AT_CGROUP, cgroup,
+		    "own_address4");
+	link_attach(skel->progs.own_address6, AT_CGROUP, cgroup,
+		    "own_address6");
 	net_read();
 	if (changed) {
 		endings_start();
@@ -495,6 +501,7 @@ void prog_attach(void (*changed)(void))
 	pin_again(skel->maps.route_texts);
 	pin_again(skel->maps.uplinks);
 	pin_again(skel->maps.in_use);
+	close(cgroup);
 	close(ns);
 }
 
