@@ -143,14 +143,14 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `root is not asked for until a mode is chosen`() {
+	fun `root is not requested before a mode is selected`() {
 		text("选择运行模式").assertIsDisplayed()
 		button("分流").assertIsNotEnabled()
 		assertEquals(emptyList<Any>(), module.asked)
 	}
 
 	@Test
-	fun `each problem is explained where the mode is chosen`() {
+	fun `problems of a mode are explained in the selection`() {
 		for ((exit, code, says) in listOf(
 			Triple(Module.NO_ROOT, null, "未获得 root 权限。请在 KernelSU 中授权，然后重试。"),
 			Triple(127, "kernelsu", "需要 KernelSU 3.3.2 或更高版本"),
@@ -171,7 +171,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a server is added by hand`() {
+	fun `a server is added manually`() {
 		tap("BPF")
 		tap("手动输入")
 		text("保存").assertIsNotEnabled()
@@ -203,7 +203,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `routes can be set before there is a server`() {
+	fun `routes can be set before the server`() {
 		tap("BPF")
 		screen.shoot("home-server")
 		gone("连接")
@@ -220,7 +220,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a server that does not answer can still be saved`() {
+	fun `a server that does not respond can be saved`() {
 		module.errors["app server test"] = "silent"
 		tap("BPF")
 		app.getSystemService(ClipboardManager::class.java)
@@ -234,7 +234,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `without a network the server is saved untested`() {
+	fun `without a network the server is not tested`() {
 		module.set("run" to "on", "net" to false)
 		module.server("old.example")
 		tap("BPF")
@@ -254,7 +254,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `an existing server is taken over`() {
+	fun `an existing server is adopted`() {
 		module.mine = false
 		ready("off")
 		assertEquals(1, asked("app server adopt"))
@@ -278,7 +278,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `every state shows on the home page`() {
+	fun `the home page shows every state`() {
 		ready()
 		for ((name, fields, says) in listOf(
 			Triple("offline", arrayOf<Pair<String, Any?>>("net" to false), "无网络连接"),
@@ -307,7 +307,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `revoked root access is reported and recovers`() {
+	fun `revoked root access is reported until it is restored`() {
 		ready()
 		module.exit = Module.NO_ROOT
 		screen.runOnIdle { app.store.retry() }
@@ -333,7 +333,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the first installation, up to the restart`() {
+	fun `first installation until the reboot`() {
 		module.exit = 127
 		module.installed = CompletableDeferred()
 		module.installs = {
@@ -358,7 +358,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `an update shows while it takes, and what is wrong with it is said when the user asks`() {
+	fun `progress and failure of an update are shown`() {
 		ready()
 		module.set("version" to "old")
 		module.installed = CompletableDeferred()
@@ -385,7 +385,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what the user did in KernelSU can be taken back`() {
+	fun `a disabled or removed module can be restored`() {
 		ready()
 		module.set("module" to "disabled")
 		screen.waitForIdle()
@@ -408,7 +408,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the route of an app changes`() {
+	fun `changing the route of an app`() {
 		apps()
 		screen.shoot("apps")
 		find(10_109)
@@ -421,7 +421,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a refused change is taken back`() {
+	fun `a rejected change is reverted`() {
 		apps()
 		module.errors["app routes set"] = "syntax"
 		tap("微博")
@@ -432,7 +432,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `taking the network from what calls need is confirmed`() {
+	fun `blocking components for calls requires confirmation`() {
 		apps()
 		find(10_207)
 		tap("通话服务")
@@ -454,7 +454,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the core of the system is set like any other app`() {
+	fun `the core of the system can have a route`() {
 		apps()
 		button("更多选项").performClick()
 		screen.waitForIdle()
@@ -511,7 +511,7 @@ class ScreenTest {
 	private fun top(name: String) = text(name).getUnclippedBoundsInRoot().top
 
 	@Test
-	fun `a changed row goes to its new group, and back`() {
+	fun `a changed row moves to its group and back`() {
 		apps()
 		for (group in listOf("仅局域网", "直连")) assertTrue(top("拒绝") < screen.onAllNodesWithText(group).onLast().getUnclippedBoundsInRoot().top)
 		assertTrue(top("微博") < top("仅局域网"))
@@ -538,7 +538,7 @@ class ScreenTest {
 	private fun SemanticsNodeInteraction.bottom() = getUnclippedBoundsInRoot().bottom
 
 	@Test
-	fun `the heading of a group stays in sight until the next one pushes it away`() {
+	fun `titles of groups are sticky`() {
 		apps()
 		head("拒绝").assert(hasText("1 个应用"))
 		list().performScrollToKey(10_104)
@@ -558,7 +558,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a group can be folded away, and that is remembered`() {
+	fun `collapsed groups are saved`() {
 		apps()
 		list().performScrollToKey(10_104)
 		val still = head("直连").getUnclippedBoundsInRoot().top
@@ -594,7 +594,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the rows below stay where they are when one leaves`() {
+	fun `other rows keep their position when one moves`() {
 		apps()
 		for (first in listOf("section DIRECT", 10_103)) {
 			list().performScrollToKey(first)
@@ -613,7 +613,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `every order can be turned round, and is remembered`() {
+	fun `sort orders can be reversed and are saved`() {
 		apps()
 		fun choose(from: String, to: String) {
 			tap(from)
@@ -647,7 +647,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a system app that is put back to the default stays`() {
+	fun `a system app reset to the default remains visible`() {
 		apps()
 		find(10_207)
 		tap("通话服务")
@@ -660,7 +660,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what earlier versions set by themselves is taken back once`() {
+	fun `routes set by earlier versions are removed once`() {
 		module.server("sg.example.net")
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).commit()
@@ -677,7 +677,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the first page waits for what it shows`() {
+	fun `the first page waits for its data`() {
 		app.sample("off")
 		app.getSharedPreferences("app", 0).edit().putBoolean("bpf", true).putBoolean("used", true).commit()
 		val store = Store(app, app.backends(), CoroutineScope(Dispatchers.Unconfined), app.catalog(), app::kind)
@@ -689,7 +689,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `rules that somebody wrote are named as what is in the way`() {
+	fun `manually written rules are reported as the reason`() {
 		apps()
 		module.errors["app routes set"] = "custom"
 		tap("微博")
@@ -698,7 +698,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `an icon never stays when another app takes its place`() {
+	fun `icons are reset when a row is reused`() {
 		ready()
 		val (one, other) = app.store.apps!!.take(2)
 		var shown by mutableStateOf(one)
@@ -712,7 +712,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `searching`() {
+	fun `search`() {
 		apps()
 		val field = screen.onNode(hasSetTextAction())
 		field.performTextInput("wx")
@@ -788,7 +788,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the default route changes`() {
+	fun `changing the default route`() {
 		apps()
 		screen.onAllNodesWithText("直连").onFirst().performClick()
 		screen.waitForIdle()
@@ -799,7 +799,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what was changed is said for ten seconds`() {
+	fun `changes are confirmed for ten seconds`() {
 		apps()
 		screen.mainClock.autoAdvance = false
 		screen.onAllNodesWithText("直连").onFirst().performClick()
@@ -811,7 +811,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what was changed can be swiped away to either side`() {
+	fun `confirmations can be swiped away in both directions`() {
 		apps()
 		for ((route, swipe) in listOf<Pair<String, TouchInjectionScope.() -> Unit>>("直连" to { swipeRight() }, "代理" to { swipeLeft() })) {
 			screen.onAllNodesWithText(route).onFirst().performClick()
@@ -831,7 +831,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `network activity, down to the rule`() {
+	fun `network activity and matching rule`() {
 		activity()
 		text("已卸载的应用（UID 10999）").assertIsDisplayed()
 		text("系统进程").assertIsDisplayed()
@@ -851,7 +851,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `each record keeps the outbound it had`() {
+	fun `records keep their outbound`() {
 		activity()
 		list().performScrollToKey(10_100)
 		text("直连、代理 · 7 分钟前").assertIsDisplayed()
@@ -868,7 +868,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what one app does for another is told on both pages`() {
+	fun `connections on behalf of another app are shown for both`() {
 		activity()
 		list().performScrollToKey(10_111)
 		text("代理 · 由“下载管理器”发起 · 8 分钟前").assertIsDisplayed()
@@ -892,7 +892,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `apps that share a uid are told apart by their process`() {
+	fun `apps with the same uid are distinguished by process`() {
 		activity()
 		tap("通话服务")
 		for (who in listOf("com.qti.phone", "com.android.ims.shared", "未知进程")) text(who).assertIsDisplayed()
@@ -904,7 +904,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what is refused again and again is one line with a count`() {
+	fun `repeated rejections are one row with a counter`() {
 		activity()
 		tap("微博")
 		text("DNS · 已拒绝 3766 次 · 7 分钟前").assertIsDisplayed()
@@ -948,7 +948,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the server page causes no traffic while routing is off`() {
+	fun `the server page generates no traffic while routing is off`() {
 		ready("off")
 		tap("服务器")
 		text("服务器地址").assertIsDisplayed()
@@ -971,7 +971,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what the module lets one turn on and off`() {
+	fun `options of the module`() {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
@@ -1029,7 +1029,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `another language changes the words where they stand`() {
+	fun `changing the language keeps the page`() {
 		apps()
 		tap("微博")
 		app.apps = app.apps.map { if (it.uid == 10_107) it.copy(label = "Weibo") else it }
@@ -1039,7 +1039,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `dark, large and bold do not build the screen anew`() {
+	fun `theme and font changes do not recreate the activity`() {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
@@ -1058,7 +1058,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `what a route may do to Wi-Fi calling`() {
+	fun `routes that affect Wi-Fi calling`() {
 		apps()
 		button("更多选项").performClick()
 		tap("显示系统应用")
@@ -1077,7 +1077,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `an app that is turned off is hidden, and marked when it is not`() {
+	fun `disabled apps are hidden, or marked when shown`() {
 		app.apps = app.apps.map { if (it.uid == 10_103 || it.uid == 10_130) it.copy(disabled = true) else it }
 		app.module.packages += Installed("com.example.new", 10_500, null)
 		apps()
@@ -1118,7 +1118,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `an open sheet survives rotation`() {
+	fun `an open sheet is kept after rotation`() {
 		apps()
 		tap("微博")
 		screen.activityRule.scenario.recreate()
@@ -1129,7 +1129,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `switches say what they are`() {
+	fun `switches are labeled for accessibility`() {
 		ready()
 		screen.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).assertIsOn()
 		assertTrue(screen.onAllNodes(hasContentDescription("分流")).fetchSemanticsNodes().size == 1)
@@ -1144,7 +1144,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a VPN needs neither root nor the module`() {
+	fun `the VPN mode requires neither root nor the module`() {
 		text("使用系统 VPN 服务，无需 root").assertIsDisplayed()
 		screen.shoot("home-mode")
 		vpn()
@@ -1164,7 +1164,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the system asks before the first VPN`() {
+	fun `the first VPN requires a permission`() {
 		app.tunnel.question = Intent("consent")
 		vpn()
 		text("已停止").assertIsDisplayed()
@@ -1184,7 +1184,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the user chooses who knows the server`() {
+	fun `selecting the resolver for the server`() {
 		tap("VPN")
 		tap("手动输入")
 		val fields = screen.onAllNodes(hasSetTextAction())
@@ -1224,7 +1224,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a resolver with a name needs another one`() {
+	fun `a resolver with a host name requires a bootstrap resolver`() {
 		app.tunnel.server = Server("vps.example.com", "8443", FakeModule.KEY, Resolver("https://192.0.2.53/dns-query"))
 		tap("VPN")
 		tap("服务器")
@@ -1278,7 +1278,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `who answers behind the proxy is shown and can be changed`() {
+	fun `the remote resolver is shown and can be changed`() {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
@@ -1322,7 +1322,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the mode changes without a gap, and everything comes along`() {
+	fun `changing the mode keeps the settings without interruption`() {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
@@ -1367,7 +1367,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a phone without root any more can still change to the VPN`() {
+	fun `switching to the VPN after root access was lost`() {
 		ready("off")
 		val routes = app.store.routes
 		app.tunnel.learned = module.packages.take(1)
@@ -1383,7 +1383,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a VPN that is always on goes on until the user turns that off`() {
+	fun `an always-on VPN runs until the user disables it`() {
 		vpn()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		button("设置").performClick()
@@ -1428,7 +1428,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a mode that cannot be used leaves the other one as it is`() {
+	fun `a failed change of the mode keeps the current one`() {
 		vpn()
 		button("设置").performClick()
 		tap("运行模式")
@@ -1454,7 +1454,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a VPN shows only what it can do`() {
+	fun `the VPN mode only shows supported options`() {
 		vpn()
 		tap("应用")
 		gone("微信 (999)")
@@ -1489,7 +1489,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `a connection says why it was rejected although its route would let it go`() {
+	fun `connections blocked despite their route show the reason`() {
 		vpn()
 		fun refused(id: Int, dst: String, port: Int, proto: String, uid: Int, out: Int, why: String) =
 			"""{"t":"refused","id":$id,"ts":1798460000,"last":1798460000,"count":1,"proto":"$proto","dst":"$dst","dport":$port,"uid":$uid,"for_uid":null,"process":null,"out":$out,"rule":${if (uid < 0) null else 1},"gen":1,"name":null,"why":"$why"}"""
@@ -1530,7 +1530,7 @@ class ScreenTest {
 	}.also { screen.waitForIdle() }
 
 	@Test
-	fun `a VPN asks for the way to a server in the local network`() {
+	fun `a server in the local network requires a permission`() {
 		app.tunnel.reason = Reason.LOCAL
 		vpn()
 		app.tunnel.status.value = app.tunnel.status.value.copy(server = Health.UNREACHABLE, reason = Reason.LOCAL)
@@ -1564,7 +1564,7 @@ class ScreenTest {
 	})
 
 	@Test
-	fun `a VPN needs the list of apps, where the user decides who may see it`() {
+	fun `the VPN mode requires the permission for the app list`() {
 		hyperos()
 		fun answer(yes: Boolean) = answer(AppList.PERMISSION, yes)
 		// Choosing the mode asks for it.
@@ -1593,7 +1593,7 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the module needs nobody's permission to list the apps`() {
+	fun `the module lists apps without a permission`() {
 		hyperos()
 		apps()
 		gone("无法读取应用列表")

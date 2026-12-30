@@ -480,7 +480,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_page_gets_what_was_and_then_what_comes() {
+	async fn existing_records_are_followed_by_new_ones() {
 		let j = Journal::new();
 		j.learn(10123, "example.com", &[at(1).ip()]);
 		let a = j.begin(Protocol::Tcp, 10123, at(1), PROXY, 7);
@@ -503,7 +503,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn the_same_refusal_is_counted() {
+	async fn repeated_rejections_are_counted() {
 		let j = Journal::new();
 		for _ in 0..3 {
 			j.refuse(Protocol::Tcp, 10123, at(1), REJECT, None, 7);
@@ -515,7 +515,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn old_records_make_room() {
+	async fn old_records_are_discarded() {
 		let j = Journal::new();
 		for n in 0..REFUSED as u32 + 10 {
 			drop(j.begin(Protocol::Tcp, 1, (n.to_be_bytes(), 1).into(), PROXY, 1));
@@ -538,7 +538,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_app_has_trouble_when_only_it_gets_no_answer() {
+	fn an_app_is_reported_if_only_its_connections_fail() {
 		let j = Journal::new();
 		j.answered(Some(1));
 		for n in 0..5 {
@@ -561,25 +561,25 @@ mod tests {
 	}
 
 	#[test]
-	fn the_server_is_tried_when_it_may_be_the_reason() {
+	fn a_suspected_server_is_tested() {
 		let j = Journal::new();
-		assert!(j.missed(1, at(1).ip(), Instant::now()), "it has never answered");
-		assert!(!j.missed(1, at(2).ip(), Instant::now()), "not again within a minute");
+		assert!(j.missed(1, at(1).ip(), Instant::now()), "the server has never responded");
+		assert!(!j.missed(1, at(2).ip(), Instant::now()), "not tested again within a minute");
 		j.missed(1, at(3).ip(), Instant::now());
 		j.failed(Health::Silent);
 		assert_eq!(state(&j), json!({"server": "silent", "reason": null, "troubles": []}));
 		j.answered(None);
 		assert_eq!(state(&j)["server"], "ok");
-		assert_eq!(state(&j)["troubles"][0]["count"], 3, "it was not the server");
+		assert_eq!(state(&j)["troubles"][0]["count"], 3, "the server responds");
 
 		let j = Journal::new();
 		j.answered(None);
-		assert!(!j.missed(1, at(1).ip(), Instant::now()) && !j.missed(1, at(2).ip(), Instant::now()), "two may be the fault of the places");
+		assert!(!j.missed(1, at(1).ip(), Instant::now()) && !j.missed(1, at(2).ip(), Instant::now()), "two failures are not sufficient");
 		assert!(j.missed(1, at(3).ip(), Instant::now()));
 	}
 
 	#[test]
-	fn a_server_that_is_reached_again_may_still_be_silent() {
+	fn a_connection_does_not_prove_that_the_server_responds() {
 		let j = Journal::new();
 		j.failed(Health::Unreachable);
 		assert_eq!(state(&j)["server"], "unreachable");

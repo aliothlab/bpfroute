@@ -105,7 +105,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `what su answers`() {
+	fun `results of su`() {
 		assertEquals(Problem.ROOT, problem(NO_SU))
 		assertEquals(Problem.MISSING, problem(su(folder.newFolder())))
 		assertEquals(Problem.FOREIGN, problem(su("echo 'unknown command: app' >&2; exit 1")))
@@ -114,7 +114,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `data travels on standard input, not in the command`() = runBlocking {
+	fun `data is passed on standard input`() = runBlocking {
 		val seen = folder.newFile()
 		val server = Server("203.0.113.7", "8443", FakeModule.KEY)
 		Module(su("echo \"$*\" > $seen; cat >> $seen"), KEY_FILE).setServer(server)
@@ -122,12 +122,12 @@ class DataTest {
 	}
 
 	@Test
-	fun `a command that does not read its input is not an error`() {
+	fun `unread input is not an error`() {
 		runBlocking { Module(su("exit 0"), KEY_FILE).setServer(Server("x".repeat(200_000), "1", FakeModule.KEY)) }
 	}
 
 	@Test
-	fun `following ends with the reader and with the command`() = runBlocking {
+	fun `following ends with the collector or the command`() = runBlocking {
 		val ended = File(folder.root, "ended")
 		val module = Module(su("""echo '{"t":"state","v":1,"version":"x","run":"on","net":true}'; cat > /dev/null; touch $ended"""), KEY_FILE)
 		assertEquals(Run.ON, module.states().first()?.run)
@@ -138,12 +138,12 @@ class DataTest {
 	}
 
 	@Test
-	fun `the version of the module is read from it`() = runBlocking {
+	fun `the version is read from the package`() = runBlocking {
 		assertEquals("v0.1.0-7-gabc", su(folder.root) { zip("v0.1.0-7-gabc") }.packed())
 	}
 
 	@Test
-	fun `the module is installed by KernelSU, and nothing is left when that fails`() = runBlocking {
+	fun `KernelSU installs the module, a failure leaves no files`() = runBlocking {
 		val adb = folder.newFolder()
 		val file = File(folder.root, "module.zip")
 		val half = File(adb, "modules_update/bpfroute")
@@ -166,7 +166,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `KernelSU goes on when this app ends, and only one at a time`() {
+	fun `installations are exclusive and survive the app`() {
 		val adb = folder.newFolder()
 		File(adb, "ksud").script("echo begin >> $adb/log; echo said; sleep 1; echo said || exit 1; echo end >> $adb/log")
 		val first = thread { runBlocking { withTimeoutOrNull(300) { su(adb).install() } } }
@@ -176,7 +176,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `what the user did in KernelSU is taken back there`() = runBlocking {
+	fun `the module is enabled again in KernelSU`() = runBlocking {
 		val adb = folder.newFolder()
 		File(adb, "ksud").script("echo \"$*\" >> $adb/asked")
 		assertFalse(su(adb).present())
@@ -214,7 +214,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `the list has one row per uid that may use the network`() {
+	fun `one row per uid with network access`() {
 		install("com.tencent.mm", 10_100, "微信", icon = true)
 		install("offline", 10_101, "计算器", online = false, icon = true)
 		install("com.android.mtp", 10_112, "MTP 主机", system = true)
@@ -254,7 +254,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `what the system does not show is in the list all the same`() {
+	fun `the list contains apps that are not visible`() {
 		install("com.tencent.mm", 10_100, "微信", icon = true)
 		install("offline", 10_101, "计算器", online = false, icon = true)
 		val context = RuntimeEnvironment.getApplication()
@@ -273,7 +273,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `the network says what else is local in it`() {
+	fun `local prefixes of the network`() {
 		fun ip(text: String) = InetAddresses.parseNumericAddress(text)
 		fun net(text: String) = IpPrefix(ip(text.substringBefore('/')), text.substringAfter('/').toInt())
 		val own = mapOf(ip("198.51.100.7") to 24, ip("2001:db8:1::7") to 64)
@@ -285,7 +285,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `an app is remembered when the system no longer shows it`() {
+	fun `apps are remembered when they become invisible`() {
 		val context = RuntimeEnvironment.getApplication()
 		val prefs = context.getSharedPreferences("known", Context.MODE_PRIVATE)
 		fun known() = Known(context.packageManager, prefs, 0)
@@ -319,7 +319,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `an app that is uninstalled while the VPN is off is not one that cannot be seen`() = runBlocking {
+	fun `apps uninstalled while the VPN is off are removed`() = runBlocking {
 		val context = RuntimeEnvironment.getApplication()
 		val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
 		install("browser", 10_100, "浏览器", icon = true)
@@ -340,7 +340,7 @@ class DataTest {
 		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
 
 	@Test
-	fun `the last tap wins, however long a start takes`() = runBlocking {
+	fun `the last tap takes effect during a slow start`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
 		assertNull(store.choose(Mode.BPF))
@@ -359,7 +359,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `a start that something else stops is not a failure`() = runBlocking {
+	fun `an interrupted start is not a failure`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
 		assertNull(store.choose(Mode.BPF))
@@ -373,7 +373,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `routes that the module refuses are taken back`() = runBlocking {
+	fun `rejected routes are reverted`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val store = store(this, fake)
 		store.choose(Mode.BPF)
@@ -384,7 +384,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `the routes come along even when the module cannot be asked any more`() = runBlocking {
+	fun `routes are copied without access to the module`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val tunnel = FakeVpn()
 		val app = RuntimeEnvironment.getApplication()
@@ -402,7 +402,7 @@ class DataTest {
 	}
 
 	@Test
-	fun `a change of the mode that was cut short does not leave both running`() = runBlocking {
+	fun `an interrupted change of the mode does not leave both running`() = runBlocking {
 		val fake = FakeModule().apply { server("a.example") }
 		val tunnel = FakeVpn().apply { server = Server("a.example", "1", FakeModule.KEY) }
 		val app = RuntimeEnvironment.getApplication()

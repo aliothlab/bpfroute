@@ -266,18 +266,18 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn a_packet_counts_once() {
+	fn replayed_packets_are_rejected() {
 		let mut w = Window::default();
 		assert!(w.fresh(0) && !w.fresh(0));
 		assert!(w.fresh(5) && w.fresh(3) && !w.fresh(3) && !w.fresh(5));
 		assert!(w.fresh(1000) && w.fresh(999) && w.fresh(100) && !w.fresh(100));
-		assert!(!w.fresh(1), "too old to tell");
+		assert!(!w.fresh(1), "below the window");
 		assert!(w.fresh(1_000_000) && !w.fresh(1000) && w.fresh(999_500) && !w.fresh(999_500));
 		assert!(!w.fresh(u64::MAX));
 	}
 
 	#[test]
-	fn every_packet_in_the_window_is_told_apart() {
+	fn all_packets_in_the_window_are_tracked() {
 		let mut w = Window::default();
 		let order: Vec<u64> = (0..5000).map(|n| n ^ 63).collect();
 		assert!(order.iter().all(|&n| w.fresh(n)));
@@ -285,7 +285,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_key_of_another_length_is_refused() {
+	fn keys_with_a_wrong_length_are_rejected() {
 		assert!(Server::new("203.0.113.1", 443, "c2hvcnQ=", Via::default()).is_none());
 		assert!(Server::new("203.0.113.1", 443, &format!("{}=", "A".repeat(43)), Via::default()).is_some());
 	}
@@ -324,14 +324,14 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn all_connections_wait_for_the_same_lookup() {
+	async fn concurrent_connections_share_a_lookup() {
 		let key = format!("{}=", "A".repeat(43));
 		let server = |at: &str| Arc::new(Server::new("vpn.example", 443, &key, Via { resolvers: vec![at.parse().unwrap()], bootstrap: None }).unwrap());
 		let (at, queries) = resolver(0).await;
 		let s = server(&at);
 		for (network, sum) in [(1, 2), (1, 2), (2, 4)] {
 			assert_eq!(all_at_once(&s, network).await, Ok(vec!["192.0.2.1:443".parse().unwrap()]));
-			assert_eq!(queries.load(Ordering::SeqCst), sum, "for A and AAAA, once in each network");
+			assert_eq!(queries.load(Ordering::SeqCst), sum, "A and AAAA, once in each network");
 		}
 		let (at, queries) = resolver(2).await;
 		let s = server(&at);

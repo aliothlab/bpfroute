@@ -390,7 +390,7 @@ impl<'a> End<'a> {
 		let mut socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; BUFFER]), tcp::SocketBuffer::new(vec![0; BUFFER]));
 		socket.set_nagle_enabled(false);
 		socket.set_timeout(Some(LOST));
-		socket.listen(IpListenEndpoint { addr: Some(ip), port: dst.port() }).expect("a new socket and a port that is not 0");
+		socket.listen(IpListenEndpoint { addr: Some(ip), port: dst.port() }).expect("the socket is new and the port is not 0");
 		let mut sockets = SocketSet::new(Vec::with_capacity(1));
 		let handle = sockets.add(socket);
 		End { port, interface, sockets, handle, epoch: Time::now() }

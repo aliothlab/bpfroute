@@ -129,7 +129,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn an_app_without_a_rule_has_the_default() {
+	fn apps_without_a_rule_use_the_default() {
 		let p = Policy::parse(r#"{"gen":7,"default":["proxy",3],"apps":{"10123":["reject",1],"10124":["direct",2]}}"#).unwrap();
 		let of = |uid| (p.of(uid).route, p.of(uid).rule);
 		assert_eq!(of(10123), (Route::Reject, Some(1)));
@@ -139,7 +139,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_local_network_is_for_who_may_go_there() {
+	fn access_to_the_local_network_is_restricted() {
 		let links = Links::parse("100.64.0.0/10 2001:db8:1::/64").unwrap();
 		let bars = |route, ip: &str, links: &Links| Verdict { route, rule: None }.bars(ip.parse().unwrap(), links);
 		let why = |route, ip: &str| bars(route, ip, &links);
@@ -163,7 +163,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_broken_policy_is_none() {
+	fn invalid_policies_are_rejected() {
 		for text in ["", "{}", r#"{"gen":1,"default":["nowhere",3],"apps":{}}"#, r#"{"gen":1,"default":["proxy",3],"apps":{"x":["proxy",1]}}"#] {
 			assert!(Policy::parse(text).is_none());
 		}

@@ -97,7 +97,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn a_head_has_words_or_padding() {
+	fn a_header_has_data_or_padding() {
 		let target = Address::from("203.0.113.1:443".parse::<std::net::SocketAddr>().unwrap());
 		assert_eq!(&head(&target, b"x")[..], [1, 203, 0, 113, 1, 1, 187, 0, 0, b'x']);
 		for _ in 0..10_000 {

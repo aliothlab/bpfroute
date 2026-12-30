@@ -82,13 +82,13 @@ class Su(
 		}
 		return root(
 			"""
-			# One at a time, also after this app has started again.
+			# Installations are exclusive, even after this app was restarted.
 			exec 9< $adb && flock 9
-			# If this app ends meanwhile, KernelSU still finds somebody who reads what it says.
+			# Capture the output, so that KernelSU can continue if this app is terminated.
 			said=$($adb/ksud module install $file 2>&1)
 			code=$?
 			rm -f $file
-			# KernelSU puts to use whatever it finds there when the phone starts.
+			# KernelSU would activate an incomplete module during the next boot.
 			[ ${'$'}code = 0 ] || rm -rf $adb/modules_update/$ID
 			echo "${'$'}said"
 			exit ${'$'}code

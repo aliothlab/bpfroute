@@ -48,13 +48,13 @@ class CoreTest {
 	private val all = listOf(wechat, clone, github, group, phone, core)
 
 	@Test
-	fun `an app without a setting follows the default`() {
+	fun `an app without a route uses the default`() {
 		assertEquals(Route.PROXY, Routes().effective(wechat))
 		assertEquals(Route.DIRECT, Routes(Route.DIRECT).effective(wechat))
 	}
 
 	@Test
-	fun `components of the system are no exception`() {
+	fun `system components can have routes`() {
 		for (default in listOf(Route.PROXY, Route.DIRECT)) for (app in all) {
 			assertEquals(default, Routes(default).effective(app))
 			for (route in Route.entries) assertEquals(route, Routes(default).with(listOf(app), route).effective(app))
@@ -62,14 +62,14 @@ class CoreTest {
 	}
 
 	@Test
-	fun `users are told apart`() {
+	fun `users have separate routes`() {
 		val r = Routes().with(listOf(clone), Route.BLOCK)
 		assertEquals(mapOf("com.tencent.mm@999" to Route.BLOCK), r.apps)
 		assertNull(r.own(wechat))
 	}
 
 	@Test
-	fun `one member stands for all that share a uid`() {
+	fun `a route applies to all packages with the same uid`() {
 		val old = Routes(apps = mapOf("com.qti.phone@0" to Route.DIRECT, "org.codeaurora.ims@0" to Route.DIRECT, "gone@0" to Route.BLOCK))
 		assertEquals(Route.DIRECT, Routes(apps = mapOf("org.codeaurora.ims@0" to Route.DIRECT)).own(group))
 		assertEquals(mapOf("com.qti.phone@0" to Route.PROXY, "gone@0" to Route.BLOCK), old.with(listOf(group), Route.PROXY).apps)
@@ -77,13 +77,13 @@ class CoreTest {
 	}
 
 	@Test
-	fun `the rule that is checked first wins`() {
+	fun `the first matching rule applies`() {
 		val r = Routes(apps = mapOf("com.qti.phone@0" to Route.PROXY, "org.codeaurora.ims@0" to Route.LAN))
 		assertEquals(Route.LAN, r.own(group))
 	}
 
 	@Test
-	fun `only taking the network from the system is critical`() {
+	fun `blocking required system components is critical`() {
 		for (route in listOf(Route.LAN, Route.BLOCK)) {
 			val denied = Routes().with(all, route)
 			assertEquals(listOf(group, phone, core), all.critical(Routes(), denied))
@@ -96,11 +96,11 @@ class CoreTest {
 	}
 
 	@Test
-	fun `routes are written in full`() =
+	fun `routes are written completely`() =
 		assertEquals("default direct\nlan-only a@0\nblock b@999\nend\n", Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN)).text())
 
 	@Test
-	fun `search finds names, sounds and packages`() {
+	fun `search matches names, pinyin and packages`() {
 		for (q in listOf("微", "weixin", "WX", "wei xin", "tencent")) assertEquals(q, "微信", wechat.match(q))
 		assertNull(wechat.match("github"))
 		assertEquals("org.codeaurora.ims", group.match("aurora"))
@@ -119,7 +119,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `what is alike stays in the order of names, whichever way the rest goes`() {
+	fun `equal apps are sorted by name in both directions`() {
 		val some = listOf("d" to 5L, "b" to 0L, "c" to 9L, "a" to 0L).mapIndexed { i, (name, at) -> app(10_300 + i, name, name).copy(installed = at) }
 		val r = Routes().with(some.filter { it.label in "cb" }, Route.DIRECT).with(some.filter { it.label == "a" }, Route.PROXY)
 		fun order(by: Sort, reversed: Boolean) = some.sorted(Order(by, reversed), r, Locale.ENGLISH).joinToString("") { it.label }
@@ -131,7 +131,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `a server is checked before it is sent`() {
+	fun `server input is validated`() {
 		val ok = Server(" 203.0.113.7 ", "8443", " ${FakeModule.KEY}\n")
 		assertTrue(ok.complete && ok.validKey)
 		assertFalse(ok.domain)
@@ -143,7 +143,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `links and configurations are read`() {
+	fun `links and configurations are imported`() {
 		val server = Import.Ok(Server("203.0.113.7", "8443", FakeModule.KEY))
 		val user = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("$METHOD:${FakeModule.KEY}".toByteArray())
 		assertEquals(server, importServer(" ss://$METHOD:${FakeModule.KEY.replace("=", "%3D")}@203.0.113.7:8443#my%20server\n"))
@@ -162,7 +162,7 @@ class CoreTest {
 		"""{"t":"begin","id":$id,"ts":100,"proto":"tcp","dst":"2001:db8::1","dport":443,"uid":10100,"for_uid":null,"process":null,"out":$out,"rule":6,"gen":7,"name":${name?.let { "\"$it\"" }}$extra}"""
 
 	@Test
-	fun `connections are followed`() {
+	fun `connections are parsed`() {
 		val f = flows(begin(1, "a.example"), begin(2, out = 0), """{"t":"end","id":2,"ts":null}""", begin(3, "a.example", 0, ""","new":1"""), """{"t":"later"}""", "junk")
 		assertFalse(f.ready)
 		f.add(FakeModule.NOW)
@@ -176,7 +176,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `a host is shown once for each outcome`() {
+	fun `connections are grouped by host and outcome`() {
 		val f = flows(begin(1, "a.example"), begin(2, "a.example"), begin(3, "a.example", 0), refused(4, 100, 100, 1, out = 1), refused(5, 100, 100, 7))
 		val hosts = f.all().hosts().associate { (it.name to it.outcome) to it.connections.size }
 		assertEquals(mapOf(("a.example" to Route.PROXY) to 2, ("a.example" to Route.DIRECT) to 1, ("192.0.2.1" to null) to 2), hosts)
@@ -186,7 +186,7 @@ class CoreTest {
 		"""{"t":"refused","id":$id,"ts":$first,"last":$last,"count":$count,"proto":"udp","dst":"192.0.2.1","dport":53,"uid":10100,"for_uid":null,"process":null,"out":$out,"rule":1,"gen":7,"name":null}"""
 
 	@Test
-	fun `what is refused again and again stays one`() {
+	fun `repeated rejections are one entry`() {
 		val f = flows(begin(1), refused(2, 90, 95, 3), refused(3, 80, 100, 1, out = 1), FakeModule.NOW)
 		assertEquals(listOf(1L, 3L, 2L), f.all().map { it.id })
 		assertEquals(listOf(Route.PROXY, Route.PROXY, null), f.all().map { it.route })
@@ -203,7 +203,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `a new hello starts again`() {
+	fun `a new hello resets the list`() {
 		val f = flows(begin(1), FakeModule.NOW)
 		f.add(FakeModule.HELLO)
 		assertFalse(f.ready)
@@ -212,7 +212,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `only the newest connections are kept`() {
+	fun `the number of connections is limited`() {
 		val f = flows(*Array(16_400) { begin(it) })
 		assertEquals(16_384, f.all().size)
 		assertEquals(16L, f.all().last().id)
@@ -229,7 +229,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `every reason has its own answer`() {
+	fun `every error has its own message`() {
 		fails(Problem.ROOT) { exit = Module.NO_ROOT }
 		fails(Problem.MISSING) { exit = 127 }
 		fails(Problem.FOREIGN) { exit = 1 }
@@ -240,7 +240,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `the state is read`() = runBlocking {
+	fun `the state is parsed`() = runBlocking {
 		val fake = FakeModule()
 		assertEquals(Status("f4eca8b", Run.OFF), Module(fake, KEY_FILE).state())
 		fake.set("run" to "on", "net" to false, "server" to "silent", "key" to "missing")
@@ -259,7 +259,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `the module goes with the app`() {
+	fun `the module is updated with the app`() {
 		val good = Status("f4eca8b", Run.OFF)
 		val fails: () -> Boolean = { false }
 		// the same one
@@ -303,7 +303,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `an update that failed is tried again only when the user asks for it`() = runBlocking {
+	fun `a failed update is only repeated on request`() = runBlocking {
 		val fake = FakeModule().apply { set("version" to "old") }
 		val works = fake.installs
 		fake.installs = { false }
@@ -316,7 +316,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `two that want the module install it once, and to the end`() = runBlocking {
+	fun `concurrent installations run once and are not cancelled`() = runBlocking {
 		val fake = FakeModule().apply {
 			set("version" to "old")
 			installed = CompletableDeferred()
@@ -335,7 +335,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `apps that cannot connect are read with the state`() = runBlocking {
+	fun `failing apps are part of the state`() = runBlocking {
 		val fake = FakeModule()
 		fake.set("run" to "on")
 		assertEquals(emptyMap<Int, Trouble>(), Module(fake, KEY_FILE).state().troubles)
@@ -350,7 +350,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `who is asked for names comes back from the module as it was set`() = runBlocking {
+	fun `resolvers are written and read back`() = runBlocking {
 		val fake = FakeModule()
 		val module = Module(fake, KEY_FILE)
 		for (dns in listOf(null, Resolver("192.0.2.53"), Resolver("tls://192.0.2.53"), Resolver("https://dns.example/dns-query", "192.0.2.53"))) {
@@ -368,7 +368,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `the home page tells the truth`() {
+	fun `the home page shows the state`() {
 		fun look(status: Status?, step: Step? = null, problem: Problem? = null, asked: Boolean? = null, fresh: Boolean = false) =
 			home(step, status, problem, asked, Routes(), fresh).let { Triple(it.look, it.title, it.remedy) }
 		val on = Status("", Run.ON)
@@ -434,7 +434,7 @@ class CoreTest {
 	private fun shape(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = plan(routes, blocking, bypass).shape("self" to 10_999)
 
 	@Test
-	fun `a VPN follows the first rule`() {
+	fun `the first rule applies in the VPN`() {
 		val plan = plan(Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.PROXY, "c2@0" to Route.LAN, "gone@0" to Route.BLOCK, "a@10" to Route.BLOCK)))
 		assertEquals(
 			listOf(
@@ -450,7 +450,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `the local network comes into the VPN, unless the user wants it to bypass that`() {
+	fun `the local network is part of the VPN unless bypassed`() {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK))
 		val inside = shape(some)
 		assertTrue(inside.lan)
@@ -467,7 +467,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `apps that connect directly stay outside of the VPN, unless that is blocked`() {
+	fun `direct apps are excluded from the VPN unless that is blocked`() {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT))
 		assertEquals(Shape(except = mapOf("a" to 10_100, "c" to 10_102, "self" to 10_999)), shape(some))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(some, true))
@@ -482,7 +482,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `a route holds for an app that the system does not show`() {
+	fun `routes apply to apps that are not visible`() {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT, "c2@0" to Route.DIRECT))
 		val all = Shape(except = mapOf("self" to 10_999))
 		hidden = setOf("a", "b", "c")
@@ -498,7 +498,7 @@ class CoreTest {
 	}
 
 	@Test
-	fun `routes are read as they were written`() {
+	fun `routes are read back`() {
 		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY))
 		assertEquals(routes, Routes.read(routes.text()))
 		assertEquals(Routes(), Routes.read(""))

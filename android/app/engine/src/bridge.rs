@@ -72,7 +72,7 @@ impl Host for App {
 }
 
 fn engine() -> &'static (Runtime, Arc<Engine>) {
-	ENGINE.get().expect("not opened")
+	ENGINE.get().expect("not initialized")
 }
 
 /// Before anything else, and only once.
@@ -80,7 +80,7 @@ fn engine() -> &'static (Runtime, Arc<Engine>) {
 pub fn open<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JObject<'l>) {
 	env.with_env(|env| -> jni::errors::Result<()> {
 		let app = Arc::new(App { vm: env.get_java_vm()?, host: env.new_global_ref(host)? });
-		let runtime = Builder::new_multi_thread().worker_threads(THREADS).thread_name("engine").enable_all().build().expect("no threads");
+		let runtime = Builder::new_multi_thread().worker_threads(THREADS).thread_name("engine").enable_all().build().expect("failed to create the runtime");
 		let engine = Engine::new(app.clone());
 		let mut state = engine.journal.state.subscribe();
 		runtime.spawn(async move {
@@ -90,7 +90,7 @@ pub fn open<'l>(mut env: EnvUnowned<'l>, _: JObject<'l>, host: JObject<'l>) {
 				_ = tokio::task::spawn_blocking(tell).await;
 			}
 		});
-		assert!(ENGINE.set((runtime, engine)).is_ok(), "opened twice");
+		assert!(ENGINE.set((runtime, engine)).is_ok(), "already initialized");
 		Ok(())
 	})
 	.resolve::<ThrowRuntimeExAndDefault>()
@@ -279,7 +279,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn following_ends_with_its_reader() {
+	async fn following_ends_with_the_reader() {
 		let (mut mine, other) = std::os::unix::net::UnixStream::pair().unwrap();
 		let end = mine.try_clone().unwrap();
 		let task = tokio::spawn(follow_into(Engine::new(Arc::new(Nobody)), other.into()));
@@ -296,7 +296,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_the_user_has_chosen() {
+	fn user_input_is_parsed() {
 		assert!(via(None, None).unwrap().resolvers.is_empty());
 		let v = via(Some("https://dns.alidns.com/dns-query"), Some("223.5.5.5")).unwrap();
 		assert_eq!((v.resolvers.len(), v.bootstrap), (1, Some("223.5.5.5:53".parse().unwrap())));
@@ -306,7 +306,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_trial_is_told_as_the_module_does() {
+	fn test_result_has_the_format_of_the_module() {
 		let silent = Reason { bootstrap: true, cause: Cause::Silent };
 		assert_eq!(trial_line(Ok(86)), json!({"t": "test", "ok": true, "ms": 86}));
 		assert_eq!(trial_line(Err(Health::Unresolved(silent))), json!({"t": "error", "code": "unresolved", "reason": "bootstrap.silent"}));

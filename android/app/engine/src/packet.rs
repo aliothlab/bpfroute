@@ -275,7 +275,7 @@ pub fn unreachable(head: &Head, p: &[u8]) -> Vec<u8> {
 				repr.emit(&dst, &src, &mut Icmpv6Packet::new_unchecked(b), &ChecksumCapabilities::default())
 			})
 		}
-		_ => unreachable!("both are of one packet"),
+		_ => unreachable!("source and destination have the same address family"),
 	}
 }
 
@@ -331,7 +331,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_datagram_is_read_back() {
+	fn a_datagram_can_be_parsed() {
 		for ends in [V4, V6] {
 			let (src, dst) = at(ends);
 			let p = datagram(src, dst, b"hello");
@@ -341,7 +341,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_syn_is_refused_with_its_number() {
+	fn rst_for_a_syn_acknowledges_it() {
 		for ends in [V4, V6] {
 			let p = segment(ends, TcpControl::Syn, None, b"");
 			let r = reset(&read(&p).unwrap(), &p).unwrap();
@@ -354,7 +354,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_segment_with_an_ack_is_refused_at_that_number() {
+	fn rst_for_an_ack_uses_its_number() {
 		let p = segment(V4, TcpControl::Psh, Some(77), b"abc");
 		let r = reset(&read(&p).unwrap(), &p).unwrap();
 		let t = answer(&r);
@@ -363,13 +363,13 @@ mod tests {
 	}
 
 	#[test]
-	fn a_reset_is_not_answered() {
+	fn no_response_to_an_rst() {
 		let p = segment(V4, TcpControl::Rst, Some(1), b"");
 		assert_eq!(reset(&read(&p).unwrap(), &p), None);
 	}
 
 	#[test]
-	fn a_refused_datagram_is_quoted() {
+	fn icmp_error_contains_the_datagram() {
 		let (src, dst) = at(V4);
 		let p = datagram(src, dst, &[7; 2000]);
 		let r = unreachable(&read(&p).unwrap(), &p);
@@ -391,7 +391,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_nobody_sent_is_dropped() {
+	fn invalid_packets_and_kernel_messages_are_ignored() {
 		let (src, dst) = at(V4);
 		let good = datagram(src, dst, b"x");
 		assert_eq!(read(&[]), None);
@@ -411,7 +411,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_no_proxy_takes_is_read_as_well() {
+	fn other_protocols_are_recognized() {
 		let (src, dst) = at(V4);
 		let mut p = datagram(src, dst, b"x");
 		(p[9], p[20]) = (1, 8);
@@ -453,7 +453,7 @@ mod tests {
 	}
 
 	#[test]
-	fn what_was_cut_is_put_together() {
+	fn fragments_are_reassembled() {
 		for ends in [V4, V6] {
 			let (src, dst) = at(ends);
 			let mut all = Parts::default();
@@ -507,7 +507,7 @@ mod tests {
 	}
 
 	#[test]
-	fn nothing_that_can_be_read_breaks_the_reader() {
+	fn random_input_does_not_panic() {
 		let mut all = Parts::default();
 		let mut n = 1u32;
 		for ends in [V4, V6] {

@@ -289,7 +289,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn a_question_says_how_long_the_answer_may_be() {
+	fn response_size_is_limited_by_the_query() {
 		let mut q = message::query(1, "example.com", 1).unwrap();
 		assert_eq!(limit(&q), 512);
 		q[11] = 1;

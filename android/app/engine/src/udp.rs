@@ -120,16 +120,16 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 						old = Box::pin(watch(tun.clone(), uid, verdict, new.server.clone()));
 						port = Some(new);
 					}
-					let port = port.as_mut().expect("it was made just now");
+					let port = port.as_mut().expect("created above");
 					let open = tun.engine.journal.begin(Protocol::Udp, uid, head.dst, port.verdict, world.policy.generation);
 					let quic = if port.verdict.route == Route::Proxy { Quic::new(head.payload(&p)) } else { None };
 					port.places.insert(head.dst, Place { used: Instant::now(), answered: None, quic, _open: open });
 				}
-				let port = port.as_mut().expect("a place belongs to a port");
+				let port = port.as_mut().expect("flows only exist with a port");
 				port.send(&tun, &head, &p).await;
 			}
 			r = receive(port.as_ref().map(|p| &p.way), &mut buf) => {
-				let port = port.as_mut().expect("there is a way");
+				let port = port.as_mut().expect("set above");
 				match r {
 					Ok((n, from)) => port.take(&tun, src, from, &buf[..n]),
 					// such as the word of a router that nobody is there
@@ -267,7 +267,7 @@ async fn direct(socket: &mut Option<UdpSocket>, to: SocketAddr, data: &[u8]) -> 
 		let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
 		*socket = Some(UdpSocket::bind((any, 0)).await?);
 	}
-	socket.as_ref().expect("it was made just now").send_to(data, to).await?;
+	socket.as_ref().expect("created above").send_to(data, to).await?;
 	Ok(())
 }
 

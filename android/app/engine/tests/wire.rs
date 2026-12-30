@@ -63,7 +63,7 @@ impl Host for Ports {
 			NOBODY => -1,
 			LATE if NOT_YET.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() => -1,
 			n @ 20..=28 => 10000 + n as i32,
-			n => panic!("a port of nobody: {n}"),
+			n => panic!("unexpected source port: {n}"),
 		}
 	}
 }
@@ -449,7 +449,7 @@ fn echo(mut s: TcpStream, data: &[u8]) {
 	});
 }
 
-fn tcp_comes_back(_: &Test) {
+fn tcp_in_both_directions(_: &Test) {
 	for app in [PROXIED, DIRECT] {
 		for &ip in *FAMILIES {
 			for n in [0, 1, 1000, 8940, 8941, 70_000, 3_000_000] {
@@ -459,7 +459,7 @@ fn tcp_comes_back(_: &Test) {
 	}
 }
 
-fn the_other_side_may_speak_first(_: &Test) {
+fn the_destination_sends_first(_: &Test) {
 	for app in [PROXIED, DIRECT] {
 		let mut s = tcp(app, at(V4, GREETS)).unwrap();
 		let mut b = [0; 21];
@@ -469,7 +469,7 @@ fn the_other_side_may_speak_first(_: &Test) {
 	}
 }
 
-fn each_side_closes_for_itself(t: &Test) {
+fn connections_can_be_half_closed(t: &Test) {
 	for app in [PROXIED, DIRECT] {
 		// the app has finished, and the answer comes after that
 		let mut s = tcp(app, at(V4, SINK)).unwrap();
@@ -487,7 +487,7 @@ fn each_side_closes_for_itself(t: &Test) {
 	}
 }
 
-fn an_app_that_reads_slowly_gets_everything(_: &Test) {
+fn a_slow_reader_receives_all_data(_: &Test) {
 	let mut s = tcp(PROXIED, at(V4, SOURCE)).unwrap();
 	s.write_all(&[8]).unwrap();
 	let part = bytes(1 << 20);
@@ -501,7 +501,7 @@ fn an_app_that_reads_slowly_gets_everything(_: &Test) {
 	}
 }
 
-fn many_at_once(_: &Test) {
+fn concurrent_connections(_: &Test) {
 	let all: Vec<_> = (0..300).map(|i| (i, tcp(if i % 3 == 0 { DIRECT } else { PROXIED }, at(FAMILIES[i % FAMILIES.len()], ECHO)).unwrap())).collect();
 	std::thread::scope(|scope| {
 		for (i, s) in all {
@@ -510,7 +510,7 @@ fn many_at_once(_: &Test) {
 	});
 }
 
-fn a_refused_app_knows_at_once(t: &Test) {
+fn rejected_connections_fail_immediately(t: &Test) {
 	for &ip in *FAMILIES {
 		let began = Instant::now();
 		assert_eq!(tcp(BLOCKED, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
@@ -524,7 +524,7 @@ fn a_refused_app_knows_at_once(t: &Test) {
 	assert_eq!((&refused[0]["uid"], &refused[0]["rule"], &refused[0]["gen"]), (&10022.into(), &1.into(), &5.into()));
 }
 
-fn nobody_gets_through(t: &Test) {
+fn unknown_owners_are_rejected(t: &Test) {
 	for &ip in *FAMILIES {
 		assert_eq!(tcp(NOBODY, at(ip, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 		let s = udp(NOBODY, at(ip, ECHO));
@@ -540,8 +540,8 @@ fn nobody_gets_through(t: &Test) {
 	}
 }
 
-fn an_owner_may_be_found_late(t: &Test) {
-	// at once, and when the system sends its first packet again
+fn the_owner_lookup_is_repeated(t: &Test) {
+	// the first SYN and its retransmission
 	for times in [2, 4] {
 		NOT_YET.store(times, SeqCst);
 		echo(tcp(LATE, at(V4, ECHO)).unwrap(), b"found");
@@ -559,7 +559,7 @@ fn an_owner_may_be_found_late(t: &Test) {
 	assert_eq!(t.refused().len(), 0);
 }
 
-fn a_socket_that_is_gone_leaves_no_record(t: &Test) {
+fn closed_sockets_are_not_recorded(t: &Test) {
 	udp(NOBODY, at(V4, ECHO)).send(b"x").unwrap();
 	// closed while it still wants a connection
 	assert_eq!(socket(NOBODY, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, at(V4, ECHO)).unwrap_err().raw_os_error(), Some(libc::EINPROGRESS));
@@ -567,7 +567,7 @@ fn a_socket_that_is_gone_leaves_no_record(t: &Test) {
 	assert_eq!(t.refused().len(), 0);
 }
 
-fn a_closed_port_is_no_connection(t: &Test) {
+fn a_closed_port_ends_the_connection(t: &Test) {
 	assert_eq!(tcp(DIRECT, at(V4, CLOSED)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	// the server does not say why it ends a connection
 	let mut s = tcp(PROXIED, at(V4, CLOSED)).unwrap();
@@ -576,7 +576,7 @@ fn a_closed_port_is_no_connection(t: &Test) {
 	assert_ne!(t.state()["server"], "unreachable");
 }
 
-fn an_app_that_goes_takes_its_connection_along(t: &Test) {
+fn connections_end_with_the_app(t: &Test) {
 	let before = t.places.silent.load(SeqCst);
 	for app in [PROXIED, DIRECT] {
 		let mut s = tcp(app, at(V4, SILENT)).unwrap();
@@ -593,12 +593,12 @@ fn an_app_that_goes_takes_its_connection_along(t: &Test) {
 fn wait(ok: impl Fn() -> bool) {
 	let until = Instant::now() + Duration::from_secs(10);
 	while !ok() {
-		assert!(Instant::now() < until, "it did not happen");
+		assert!(Instant::now() < until, "timed out");
 		sleep(Duration::from_millis(5));
 	}
 }
 
-fn udp_comes_back(_: &Test) {
+fn udp_in_both_directions(_: &Test) {
 	for app in [PROXIED, DIRECT] {
 		for &ip in *FAMILIES {
 			let s = udp(app, at(ip, ECHO));
@@ -620,7 +620,7 @@ fn udp_comes_back(_: &Test) {
 	}
 }
 
-fn anybody_can_answer_over_udp(_: &Test) {
+fn udp_is_full_cone(_: &Test) {
 	for app in [PROXIED, DIRECT] {
 		let s = udp(app, at(V4, ECHO));
 		unsafe {
@@ -634,7 +634,7 @@ fn anybody_can_answer_over_udp(_: &Test) {
 	}
 }
 
-fn a_session_goes_on_in_another_network(t: &Test) {
+fn a_udp_session_survives_a_network_change(t: &Test) {
 	let s = udp(PROXIED, at(V4, ECHO));
 	let from = || {
 		s.send(b"from?").unwrap();
@@ -644,11 +644,11 @@ fn a_session_goes_on_in_another_network(t: &Test) {
 	};
 	let before = from();
 	t.engine.network_changed();
-	assert_eq!(from(), before, "the place sees the same port of the server");
+	assert_eq!(from(), before, "the source port of the server is unchanged");
 	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"and TCP connects");
 }
 
-fn names_come_by_the_route_of_the_app(t: &Test) {
+fn dns_uses_the_route_of_the_app(t: &Test) {
 	let a = t.ask(PROXIED, "example.com").unwrap();
 	assert_eq!(a[a.len() - 4..], [192, 0, 2, 1]);
 	assert_eq!(a[a.len() - 10..a.len() - 6], [0; 4], "the TTL");
@@ -656,7 +656,7 @@ fn names_come_by_the_route_of_the_app(t: &Test) {
 	assert_eq!(a[a.len() - 4..], [192, 0, 2, 2]);
 	let asked = t.places.asked.load(SeqCst);
 	assert!(t.ask(PROXIED_TOO, "example.com").is_some());
-	assert_eq!(t.places.asked.load(SeqCst), asked, "it is still known");
+	assert_eq!(t.places.asked.load(SeqCst), asked, "the response was cached");
 	for app in [BLOCKED, NOBODY] {
 		assert_eq!(t.ask(app, "example.com").unwrap()[3] & 15, 5, "refused");
 	}
@@ -670,11 +670,11 @@ fn names_come_by_the_route_of_the_app(t: &Test) {
 	assert_eq!(names, [Value::from("example.com"), Value::Null]);
 }
 
-fn long_answers_come_by_tcp(t: &Test) {
+fn long_dns_responses_use_tcp(t: &Test) {
 	for app in [PROXIED, DIRECT] {
 		if app == PROXIED {
 			let a = t.ask(app, "big.example.com").unwrap();
-			assert!(a[2] & 2 != 0, "it does not fit");
+			assert!(a[2] & 2 != 0, "the response is truncated");
 		}
 		let mut s = tcp(app, RESOLVER).unwrap();
 		for id in 0..2 {
@@ -692,7 +692,7 @@ fn long_answers_come_by_tcp(t: &Test) {
 	}
 }
 
-fn a_server_without_udp_still_answers_for_names(t: &Test) {
+fn dns_works_without_udp_support_of_the_server(t: &Test) {
 	t.server(TCP_ONLY, KEY);
 	let a = t.ask(PROXIED, "without-udp.example.com").unwrap();
 	assert_eq!(a[a.len() - 4..], [192, 0, 2, 1]);
@@ -700,23 +700,23 @@ fn a_server_without_udp_still_answers_for_names(t: &Test) {
 	t.server(SERVER, KEY);
 }
 
-fn the_user_may_choose_who_answers_behind_the_proxy(t: &Test) {
+fn the_remote_resolver_can_be_changed(t: &Test) {
 	let answer = |app, name| t.ask(app, name).map(|a| a[a.len() - 4..].to_vec());
 	let remote = |ip: &str| t.engine.set_remote(ip.parse().unwrap());
 	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 1]);
 	remote("203.0.113.12");
-	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 3], "what was known is forgotten");
-	assert_eq!(answer(DIRECT, "remote.example.com").unwrap(), [192, 0, 2, 2], "that is for the network to say");
+	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 3], "the cache was cleared");
+	assert_eq!(answer(DIRECT, "remote.example.com").unwrap(), [192, 0, 2, 2], "direct apps use the resolver of the network");
 	t.server(TCP_ONLY, KEY);
 	assert_eq!(answer(PROXIED, "remote-by-tcp.example.com").unwrap(), [192, 0, 2, 3]);
 	t.server(SERVER, KEY);
 	remote("203.0.113.13");
-	assert_eq!(answer(PROXIED, "remote.example.com"), None, "and nobody else is asked");
+	assert_eq!(answer(PROXIED, "remote.example.com"), None, "and no other resolver is used");
 	remote("1.1.1.1");
 	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 1]);
 }
 
-fn dns_over_tls_is_refused_by_the_resolver_alone(_: &Test) {
+fn dns_over_tls_is_only_rejected_at_the_resolver(_: &Test) {
 	assert_eq!(tcp(PROXIED, (RESOLVER.ip(), 853).into()).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 }
 
@@ -729,7 +729,7 @@ fn raw(protocol: i32) -> OwnedFd {
 	}
 }
 
-fn what_no_proxy_takes_is_refused_and_written_down(t: &Test) {
+fn other_protocols_are_rejected_and_recorded(t: &Test) {
 	let answers = raw(libc::IPPROTO_ICMP);
 	let ping = [8u8, 0, 0xf7, 0xfe, 0, 1, 0, 0];
 	for (protocol, data) in [(libc::IPPROTO_ICMP, &ping[..]), (libc::IPPROTO_GRE, &[0; 8])] {
@@ -749,7 +749,7 @@ fn what_no_proxy_takes_is_refused_and_written_down(t: &Test) {
 	assert_eq!(refused, ["icmp", "ip-47"].map(|p| (p.into(), V4.into(), (-1).into(), "protocol".into())));
 }
 
-fn the_local_network_goes_by_the_route_of_the_app(t: &Test) {
+fn the_local_network_uses_the_route_of_the_app(t: &Test) {
 	echo(tcp(PROXIED, at(LAN, ECHO)).unwrap(), b"the one that the server is in");
 	for app in [DIRECT, BLOCKED] {
 		assert_eq!(tcp(app, at(LAN, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
@@ -783,7 +783,7 @@ fn the_local_network_goes_by_the_route_of_the_app(t: &Test) {
 	assert_eq!(said(t.refused()), vec![(PROXIED, 1, "link".into()); groups.len()]);
 }
 
-fn there_is_an_end_to_connections(t: &Test) {
+fn the_number_of_connections_is_limited(t: &Test) {
 	// Each of them occupies an entry while its owner is unknown. On a busy computer,
 	// more than the limit are necessary, because some packets are lost.
 	let limited = (0..40_000u16).step_by(64).any(|first| {
@@ -812,7 +812,7 @@ fn there_is_an_end_to_connections(t: &Test) {
 	});
 }
 
-fn only_what_changes_is_cut(t: &Test) {
+fn only_connections_with_a_changed_route_are_closed(t: &Test) {
 	let mut a = tcp(PROXIED, at(V4, GREETS)).unwrap();
 	let mut b = tcp(PROXIED_TOO, at(V4, GREETS)).unwrap();
 	let mut c = tcp(DIRECT, at(V4, GREETS)).unwrap();
@@ -835,7 +835,7 @@ fn only_what_changes_is_cut(t: &Test) {
 	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"again");
 }
 
-fn a_server_that_is_not_there(t: &Test) {
+fn an_unreachable_server(t: &Test) {
 	t.server(CLOSED, KEY);
 	assert_eq!(tcp(PROXIED, at(V4, ECHO)).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 	assert_eq!((&t.state()["server"], &t.state()["reason"]), (&"unreachable".into(), &Value::Null));
@@ -855,7 +855,7 @@ fn a_server_that_is_not_there(t: &Test) {
 	t.wait_for("it answers", |s| s["server"] == "ok" && s["reason"].is_null());
 }
 
-fn a_server_that_does_not_answer(t: &Test) {
+fn a_server_that_does_not_respond(t: &Test) {
 	for (port, key) in [(MUTE, KEY), (SERVER, OTHER_KEY)] {
 		t.server(port, key);
 		let mut s = tcp(PROXIED, at(V4, ECHO)).unwrap();
@@ -872,7 +872,7 @@ fn a_server_that_does_not_answer(t: &Test) {
 	t.server(SERVER, KEY);
 }
 
-fn an_app_whose_places_do_not_answer(t: &Test) {
+fn an_app_whose_destinations_do_not_respond(t: &Test) {
 	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"the server works");
 	for ip in [V4, "203.0.113.3", V4] {
 		let mut s = tcp(PROXIED_TOO, at(ip, SILENT)).unwrap();
@@ -895,7 +895,7 @@ fn an_app_whose_places_do_not_answer(t: &Test) {
 		assert_eq!(s.read(&mut [0; 9]).unwrap(), 0);
 	}
 	assert!(t.state()["troubles"].as_array().unwrap().is_empty(), "{}", t.state());
-	quic_without_an_answer(t);
+	quic_without_a_response(t);
 }
 
 /// The first packet of a QUIC client, in all that can be seen from outside.
@@ -906,7 +906,7 @@ fn initial(version: u32, size: usize) -> Vec<u8> {
 	p
 }
 
-fn quic_without_an_answer(t: &Test) {
+fn quic_without_a_response(t: &Test) {
 	let none = |t: &Test| t.state()["troubles"].as_array().unwrap().is_empty();
 	let places = [V4, "203.0.113.3", V4];
 	let ask = |p: &[u8]| -> Vec<UdpSocket> {
@@ -936,7 +936,7 @@ fn quic_without_an_answer(t: &Test) {
 	let all = ask(&quic);
 	again(&all, &quic);
 	sleep(Duration::from_secs(6));
-	assert!(none(t), "not within 10 seconds");
+	assert!(none(t), "not reported within 10 seconds");
 	t.wait_for("trouble with QUIC", |s| s["troubles"][0]["uid"] == 10023 && s["troubles"][0]["count"] == 3);
 	// What is no connection clears nothing.
 	let ping = udp(PROXIED_TOO, at(V4, ECHO));
@@ -956,7 +956,7 @@ fn quic_without_an_answer(t: &Test) {
 	assert!(none(t), "{}", t.state());
 }
 
-fn the_trial_tells_what_is_wrong(t: &Test) {
+fn the_server_test_reports_the_error(t: &Test) {
 	let trial = |host: &str, port, key| {
 		let s = Server::new(host, port, key, Via::default()).unwrap();
 		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
@@ -968,7 +968,7 @@ fn the_trial_tells_what_is_wrong(t: &Test) {
 	assert_eq!(trial("no-such-name.invalid", SERVER, KEY), Err("unresolved".into()));
 }
 
-fn the_user_may_choose_who_knows_the_server(t: &Test) {
+fn the_resolver_for_the_server_can_be_changed(t: &Test) {
 	let trial = |resolver: &str, name| {
 		let s = Server::new(name, SERVER, KEY, Via { resolvers: vec![resolver.parse().unwrap()], bootstrap: None }).unwrap();
 		let trial = t.runtime.spawn(async move { s.trial(0, &Links::default()).await.map(|_| ()).map_err(|h| h.reason().unwrap_or(h.word().into())) });
@@ -977,11 +977,11 @@ fn the_user_may_choose_who_knows_the_server(t: &Test) {
 	assert_eq!(trial("203.0.113.10", "vpn.example.com"), Ok(()));
 	assert_eq!(trial("203.0.113.10", "big.vpn.example.com"), Ok(()), "by TCP");
 	let began = Instant::now();
-	assert_eq!(trial("203.0.113.11", "vpn.example.com"), Err("unreachable".into()), "and nobody else is asked");
+	assert_eq!(trial("203.0.113.11", "vpn.example.com"), Err("unreachable".into()), "and no other resolver is used");
 	assert!(began.elapsed() < Duration::from_secs(6));
 }
 
-fn nothing_is_left(t: &Test) {
+fn stop_releases_all_resources(t: &Test) {
 	t.engine.stop();
 	sleep(Duration::from_millis(200));
 	// the interface goes when nobody has it open any more
@@ -991,7 +991,7 @@ fn nothing_is_left(t: &Test) {
 	echo(tcp(PROXIED, at(V4, ECHO)).unwrap(), b"another interface");
 }
 
-fn it_is_fast(_: &Test) {
+fn throughput(_: &Test) {
 	for (name, app) in [("proxy", PROXIED), ("direct", DIRECT)] {
 		let began = Instant::now();
 		let mut s = tcp(app, at(V4, SOURCE)).unwrap();
@@ -1063,36 +1063,36 @@ fn main() {
 			}
 			let mut failed = 0;
 			for (name, run) in tests![
-				tcp_comes_back,
-				the_other_side_may_speak_first,
-				each_side_closes_for_itself,
-				an_app_that_reads_slowly_gets_everything,
-				many_at_once,
-				a_refused_app_knows_at_once,
-				nobody_gets_through,
-				an_owner_may_be_found_late,
-				a_socket_that_is_gone_leaves_no_record,
-				a_closed_port_is_no_connection,
-				an_app_that_goes_takes_its_connection_along,
-				udp_comes_back,
-				anybody_can_answer_over_udp,
-				a_session_goes_on_in_another_network,
-				names_come_by_the_route_of_the_app,
-				long_answers_come_by_tcp,
-				a_server_without_udp_still_answers_for_names,
-				the_user_may_choose_who_answers_behind_the_proxy,
-				dns_over_tls_is_refused_by_the_resolver_alone,
-				what_no_proxy_takes_is_refused_and_written_down,
-				the_local_network_goes_by_the_route_of_the_app,
-				there_is_an_end_to_connections,
-				only_what_changes_is_cut,
-				a_server_that_is_not_there,
-				a_server_that_does_not_answer,
-				an_app_whose_places_do_not_answer,
-				the_trial_tells_what_is_wrong,
-				the_user_may_choose_who_knows_the_server,
-				nothing_is_left,
-				it_is_fast,
+				tcp_in_both_directions,
+				the_destination_sends_first,
+				connections_can_be_half_closed,
+				a_slow_reader_receives_all_data,
+				concurrent_connections,
+				rejected_connections_fail_immediately,
+				unknown_owners_are_rejected,
+				the_owner_lookup_is_repeated,
+				closed_sockets_are_not_recorded,
+				a_closed_port_ends_the_connection,
+				connections_end_with_the_app,
+				udp_in_both_directions,
+				udp_is_full_cone,
+				a_udp_session_survives_a_network_change,
+				dns_uses_the_route_of_the_app,
+				long_dns_responses_use_tcp,
+				dns_works_without_udp_support_of_the_server,
+				the_remote_resolver_can_be_changed,
+				dns_over_tls_is_only_rejected_at_the_resolver,
+				other_protocols_are_rejected_and_recorded,
+				the_local_network_uses_the_route_of_the_app,
+				the_number_of_connections_is_limited,
+				only_connections_with_a_changed_route_are_closed,
+				an_unreachable_server,
+				a_server_that_does_not_respond,
+				an_app_whose_destinations_do_not_respond,
+				the_server_test_reports_the_error,
+				the_resolver_for_the_server_can_be_changed,
+				stop_releases_all_resources,
+				throughput,
 			] {
 				if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
 					continue;
