@@ -109,7 +109,7 @@ Shadowsocks 2022 的服务器不返回是否已连上目的地，因此连接建
 
 ### 模块
 
-需要 Android NDK r30、`bpftool`、`zip`、JDK 21，以及 Android SDK 的 `platforms;android-37.2` 和 `build-tools;37.0.0`。NDK 不在 SDK 的目录中时，通过 `SDK=…` 指定 SDK。首次编译时先编译依赖的库：
+需要 Android NDK r30、`bpftool`、`zip`、JDK 27，以及 Android SDK 的 `platforms;android-37.2` 和 `build-tools;37.0.0`。NDK 不在 SDK 的目录中时，通过 `SDK=…` 指定 SDK。首次编译时先编译依赖的库：
 
 ```bash
 android/deps.sh NDK aarch64 SOURCES DEPS
@@ -131,7 +131,7 @@ make -C android NDK=… DEPS=… check-style
 
 ### App
 
-需要 JDK 21、Gradle 9.9.4、Android SDK 37.2、NDK 30.0.16248370 和 Rust，`ANDROID_HOME` 设置为 SDK 的目录：
+需要 JDK 27、Gradle 9.9.4、Android SDK 37.2、NDK 30.0.16248370 和 Rust，`ANDROID_HOME` 设置为 SDK 的目录：
 
 ```bash
 rustup target add aarch64-linux-android

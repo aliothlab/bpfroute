@@ -43,6 +43,11 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 27
+
       - name: Tools
         run: |
           ndk=$(sed -n 's/.*ndkVersion = "\(.*\)"/\1/p' android/app/build.gradle.kts)
@@ -63,7 +68,6 @@ jobs:
             echo "NDK=$ANDROID_HOME/ndk/$ndk"
             echo "NDK_VERSION=$ndk"
             echo "DEPS=$RUNNER_TEMP/deps"
-            echo "JAVA_HOME=$JAVA_HOME_21_X64"
           } >> "$GITHUB_ENV"
 
       # The caches are saved even if a later step fails.
