@@ -1297,6 +1297,11 @@ struct bpf_iter__tcp___seq {
 	__u32 uid;
 };
 
+struct bpf_iter__udp___seq {
+	struct bpf_iter_meta___seq *meta;
+	struct udp_sock *udp_sk;
+};
+
 struct sock_common___this_end {
 	__be32 skc_rcv_saddr;
 	__u16 skc_num;
@@ -1311,21 +1316,20 @@ struct sock_common___this_end {
  * kernel compares the cookie, so that no other socket is closed. Sockets that
  * do not fit into the buffer are found by the next run.
  */
-static __always_inline void end(struct bpf_iter__tcp___seq *ctx,
-				struct tcp_sock *sk)
+static __always_inline void end(struct bpf_iter_meta___seq *meta,
+				struct sock_common *skc, __u8 proto)
 {
-	struct sock_common *skc = (void *)sk;
 	struct sock_common___this_end *here = (void *)skc;
 	struct sock_common___other_end *there = (void *)skc;
 	struct inet_diag_req_v2 this = {
 		.sdiag_family = skc->skc_family,
-		.sdiag_protocol = IPPROTO_TCP,
+		.sdiag_protocol = proto,
 		.idiag_states = ~0U,
 		.id.idiag_sport = bpf_htons(here->skc_num),
 		.id.idiag_dport = there->skc_dport,
 		.id.idiag_if = here->skc_bound_dev_if,
 	};
-	__u64 cookie = bpf_get_socket_cookie(sk);
+	__u64 cookie = bpf_get_socket_cookie(skc);
 	struct in6_addr at;
 
 	if (skc->skc_family == AF_INET) {
@@ -1339,7 +1343,7 @@ static __always_inline void end(struct bpf_iter__tcp___seq *ctx,
 	}
 	this.id.idiag_cookie[0] = cookie;
 	this.id.idiag_cookie[1] = cookie >> 32;
-	bpf_seq_write(ctx->meta->seq, &this, sizeof(this));
+	bpf_seq_write(meta->seq, &this, sizeof(this));
 }
 
 /* Close an incoming connection if the app is blocked now. */
@@ -1350,7 +1354,7 @@ static __always_inline void end_closed(struct bpf_iter__tcp___seq *ctx,
 	struct sock_common *skc = (void *)sk;
 
 	if (!own(&key->daddr) && unwelcome(key, uid, for_whom_sock(skc, uid)))
-		end(ctx, sk);
+		end(ctx->meta, skc, IPPROTO_TCP);
 }
 
 /* Also true if unknown, when nothing has been received yet. */
@@ -1408,7 +1412,7 @@ static __always_inline void choose_again(struct bpf_iter__tcp___seq *ctx,
 		now.out = out;
 	}
 	if (now.way == CHOICE_TURNS || (was && was->way == CHOICE_TURNS))
-		end(ctx, sk);
+		end(ctx->meta, skc, IPPROTO_TCP);
 	else if (was)
 		*was = now;
 	else
@@ -1505,7 +1509,50 @@ int settle_apps(struct bpf_iter__tcp___seq *ctx)
 		return 0;
 	judge(&key, uid, for_uid, essential_sock(sk, uid, was), &out);
 	if (out != was->out)
-		end(ctx, sk);
+		end(ctx->meta, skc, IPPROTO_TCP);
+	return 0;
+}
+
+/* Closes connected UDP sockets that are rejected now, so that the app receives
+ * the error immediately. If the error is only returned when sending, Chromium
+ * waits 10 seconds for another network, see
+ * QuicChromiumClientSession::MigrateSessionOnWriteError(). Destinations that were
+ * already rejected have no flow.
+ */
+SEC("iter/udp")
+int settle_udp(struct bpf_iter__udp___seq *ctx)
+{
+	struct udp_sock *sk = ctx->udp_sk;
+	struct sock_common___this_end *here;
+	struct sock_common *skc;
+	struct flow_choice *f;
+	struct flow_key key;
+	struct in6_addr at;
+	__u8 out;
+
+	if (!sk)
+		return 0;
+	skc = &sk->inet.sk.__sk_common;
+	if (skc->skc_state != BPF_TCP_ESTABLISHED)
+		return 0;
+	here = (void *)skc;
+	other_end(&key, skc);
+	key.proto = IPPROTO_UDP;
+	if (skc->skc_family == AF_INET) {
+		map4(&key.saddr, here->skc_rcv_saddr);
+	} else {
+		at = here->skc_v6_rcv_saddr;
+		__builtin_memcpy(&key.saddr, &at, sizeof(at));
+	}
+	key.sport = bpf_htons(here->skc_num);
+	f = bpf_map_lookup_elem(&flows, &key);
+	if (!f || f->cookie != bpf_get_socket_cookie(skc) ||
+	    f->out == OUT_RELAY)
+		return 0;
+	judge(&key, f->uid, f->for_uid,
+	      f->is & CHOICE_IS_ESSENTIAL ? essential : 0, &out);
+	if (out == OUT_REJECT)
+		end(ctx->meta, skc, IPPROTO_UDP);
 	return 0;
 }
 
@@ -1523,7 +1570,7 @@ int end_proxied(struct bpf_iter__tcp___seq *ctx)
 		return 0;
 	was = bpf_sk_storage_get(&choices, sk, NULL, 0);
 	if (was && was->way == CHOICE_TURNS)
-		end(ctx, sk);
+		end(ctx->meta, skc, IPPROTO_TCP);
 	return 0;
 }
 

@@ -115,12 +115,20 @@ static bool end_by(int prog)
 	return ok;
 }
 
+/* tcp: iterator for TCP sockets. UDP is also processed if TCP fails. */
+static bool end_with_udp(int tcp)
+{
+	bool ok = end_by(tcp);
+
+	return end_by(bpf_program__fd(skel->progs.settle_udp)) && ok;
+}
+
 void connections_settle(void)
 {
 	if (!started)
 		return;
 	memset(skel->bss->listening, 0, sizeof(skel->bss->listening));
-	if (!end_by(bpf_program__fd(skel->progs.settle)))
+	if (!end_with_udp(bpf_program__fd(skel->progs.settle)))
 		pr_warn("failed to close existing connections: %s",
 			strerror(errno));
 	skel->bss->settled = 1;
@@ -178,7 +186,7 @@ void connections_apps_changed(const struct changed_app *apps, size_t n)
 				    CHANGED_ONE(apps[i].uid);
 		map_set(skel->maps.changed, &key, &yes);
 	}
-	if (!end_by(bpf_program__fd(skel->progs.settle_apps)))
+	if (!end_with_udp(bpf_program__fd(skel->progs.settle_apps)))
 		pr_warn("failed to close connections of changed apps: %s",
 			strerror(errno));
 	for (i = 0; i < n; i++) {

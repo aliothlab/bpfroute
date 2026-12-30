@@ -4,7 +4,7 @@
 kernel of a phone. The output is KTAP. Usage: run.py wlan0|rmnet_data0
 [TEST...]. Requires module.zip and installer.sh of KernelSU
 (userspace/ksud/src/) in the same directory."""
-import concurrent.futures, hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback, zipfile
+import concurrent.futures, errno, hashlib, itertools, json, os, re, shutil, signal, socket, struct, subprocess, sys, threading, time, traceback, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import world
 from world import *
@@ -1655,17 +1655,24 @@ def apps_set(*lines, end=True):
 
 
 class HeldUdp:
-    """A UDP socket of this user that remains open."""
+    """A UDP socket of this user that remains open. connected: connected to its
+    peer, like the sockets of QUIC."""
 
-    def __init__(self, uid, address):
+    def __init__(self, uid, address, connected=False):
         self.to = (address, 443)
         self.s = socket.socket(family(address), socket.SOCK_DGRAM)
         self.s.settimeout(5)
         os.fchown(self.s.fileno(), uid, -1)
+        if connected:
+            self.s.connect(self.to)
 
     def ask(self):
         self.s.sendto(b"x" * 5, self.to)
         return self.s.recv(4096).decode()
+
+    def told(self):
+        """The pending error of the socket, or None."""
+        return self.s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) or None
 
 
 @case("N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8")
@@ -1830,6 +1837,8 @@ def closed():
     before = {what: app(PROXIED, f, to) for what, f, to in everything}
     ok("B1", "everything works before", not [g for g in before.values() if "error" in g or not g], before)
     lan, far, mine = Held(PROXIED, NEAR[4]), Held(PROXIED, WEB[4]), Held(SECOND, WEB[4])
+    quic, others = [[HeldUdp(uid, WEB[f], connected=True) for f in (4, 6)] for uid in (PROXIED, SECOND)]
+    ok("B4", "its UDP sockets work before", all(q.ask() for q in quic + others))
     pid, visit = listens(PROXIED)
     ok("B3", "other devices can connect to the app", app(0, visit) == "echo ")
     enter("net")
@@ -1837,6 +1846,8 @@ def closed():
     enter("phone")
     r = apps_set("block com.example.app")
     ok("B4", "all connections of the app are closed immediately", r == (0, "") and not lan.alive() and not far.alive(), r)
+    told = [q.told() for q in quic]
+    ok("B4", "its UDP sockets receive the error before sending", told == [errno.ECONNABORTED] * 2, told)
     try:
         guest.sendall(b"echo ")
         heard_of = guest.recv(9)
@@ -1844,7 +1855,7 @@ def closed():
         heard_of = e
     ok("B4", "also those from other devices", heard_of != b"echo ", heard_of)
     guest.close()
-    ok("B4", "those of another app are not", mine.alive())
+    ok("B4", "those of another app are not", mine.alive() and not [q for q in others if q.told()] and all(q.ask() for q in others))
     cap.packets(), heard()
     began = time.monotonic()
     after = {what: app(PROXIED, f, to) for what, f, to in everything}
@@ -1901,7 +1912,7 @@ def attempt(uid, whom):
         Held(uid, WEB[4], whom=whom)
         return ""
     except OSError as e:
-        return __import__("errno").errorcode.get(e.errno, "timeout")
+        return errno.errorcode.get(e.errno, "timeout")
 
 
 # ---- interface for the app, see interface.md ----

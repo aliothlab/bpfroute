@@ -12,11 +12,13 @@
 /* Call after loading the iterators. connections_settle() has no effect before.
  */
 void connections_start(void);
-/* Close connections whose routing would be different with the current rules. */
+/* Close connections whose routing would be different with the current rules, and
+ * connected UDP sockets that are rejected now.
+ */
 void connections_settle(void);
 /* Apply changed conditions of some apps after the maps have been updated: TCP
- * connections with a different outbound are closed, and UDP flows are routed
- * again. all: uid is an app ID and stands for all users.
+ * connections with a different outbound and rejected UDP sockets are closed, and
+ * other UDP flows are routed again. all: uid is an app ID and stands for all users.
  */
 struct changed_app {
 	__u32 uid;
