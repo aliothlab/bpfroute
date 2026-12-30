@@ -317,6 +317,12 @@ def apps():
         got = app(PROXIED, several)
         ok("A3", f"IPv{f}: one socket, each destination is routed separately", got.split(", ")[1] == f"{me(f)} {NEAR[f]}" and got.split(", ")[0] == got.split(", ")[2]
            and got.split(", ")[0].endswith(WEB[f]) and not got.startswith(me(f)), got)
+        others = (WEB[f], 80), (NEAR[f], 443), (ZONE["www.cn.example"][f], 853)
+        for uid, how, source in ((PROXIED, "proxied", WEB[f]), (WECHAT, "direct", me(f))):
+            cap.packets()
+            got = app(uid, udp_from_others, WEB[f], others)
+            out = cap.packets(WEB[f]) if uid == PROXIED else []
+            ok("A3", f"IPv{f}: {how}, responses from other ports and addresses", [g.split()[:4] for g in got.split(", ")] == [[a, str(p), "from", source] for a, p in others] and not out, (got, out))
         cap.packets()
         got = app(PROXIED, udp, WEB[f], 443, 4000)
         out = cap.packets(WEB[f])

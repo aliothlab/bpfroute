@@ -424,9 +424,14 @@ def ends(address, port, at_once):
         threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
 
 
+webs = {}  # UDP sockets of web() by address and port
+
+
 def web(f, address, port):
+    """Respond with the source, the destination and the length. A datagram "via
+    ADDRESS PORT" is answered from that address and port instead."""
     t = socket.socket(AF[f])
-    u = socket.socket(AF[f], socket.SOCK_DGRAM)
+    u = webs[address, port] = socket.socket(AF[f], socket.SOCK_DGRAM)
     for s in (t, u):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((address, port))
@@ -435,7 +440,8 @@ def web(f, address, port):
     def datagrams():
         while True:
             d, peer = u.recvfrom(65535)
-            u.sendto(f"from {peer[0]} to {address} {len(d)}".encode(), peer)
+            other = d.decode().split()[1:] if d.startswith(b"via ") else (address, port)
+            webs[other[0], int(other[1])].sendto(f"from {peer[0]} to {address} {len(d)}".encode(), peer)
     threading.Thread(target=datagrams, daemon=True).start()
     while True:
         c, peer = t.accept()
@@ -914,6 +920,19 @@ def udp(address, port=443, n=5, connected=False, timeout=5):
     s.sendto(b"x" * n, (address, port))
     d, peer = s.recvfrom(4096)
     return d.decode() + ("" if peer[:2] == (address, port) else f" WRONG SOURCE {peer}")
+
+
+def udp_from_others(address, others):
+    """Send to one address only, and return which of the others the responses
+    come from."""
+    s = socket.socket(family(address), socket.SOCK_DGRAM)
+    s.settimeout(5)
+    got = []
+    for a, port in others:
+        s.sendto(f"via {a} {port}".encode(), (address, 443))
+        d, peer = s.recvfrom(999)
+        got.append(f"{peer[0]} {peer[1]} {d.decode()}")
+    return ", ".join(got)
 
 
 def chosen(s, name, permission=0):
