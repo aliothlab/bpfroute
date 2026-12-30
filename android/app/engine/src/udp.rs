@@ -109,10 +109,13 @@ pub async fn run(mut entry: Entry<SocketAddr>, src: SocketAddr) {
 					let why = verdict.bars(head.dst.ip(), &world.links);
 					if verdict.route == Route::Reject || why.is_some() {
 						tun.engine.journal.refuse(Protocol::Udp, uid, head.dst, verdict, why, world.policy.generation);
-						tun.refuse(&head, &p);
 						if port.is_none() {
+							// the app may send again as soon as it receives the error
+							drop(entry);
+							tun.refuse(&head, &p);
 							return;
 						}
+						tun.refuse(&head, &p);
 						continue;
 					}
 					// the port may be used by another app now

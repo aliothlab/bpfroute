@@ -518,6 +518,11 @@ fn rejected_connections_fail_immediately(t: &Test) {
 		s.send(b"x").unwrap();
 		assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 		assert!(began.elapsed() < Duration::from_secs(1));
+		// immediately after the previous error, too
+		for _ in 0..100 {
+			s.send(b"x").unwrap();
+			assert_eq!(s.recv(&mut [0; 9]).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+		}
 	}
 	let refused = t.refused();
 	assert_eq!(refused.len(), 2 * FAMILIES.len());
