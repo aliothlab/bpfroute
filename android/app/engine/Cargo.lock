@@ -364,6 +364,7 @@ dependencies = [
  "shadowsocks",
  "shadowsocks-service",
  "smoltcp",
+ "socket2",
  "tokio",
 ]
 

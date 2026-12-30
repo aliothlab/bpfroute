@@ -17,6 +17,7 @@ resolver = { path = "../../resolver" }
 serde_json = "1"
 shadowsocks = { version = "1.25", default-features = false, features = ["aead-cipher-2022"] }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
+socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "sync", "time", "macros"] }
 
 [profile.release]
@@ -31,7 +32,7 @@ opt-level = "s"
 
 [dev-dependencies]
 shadowsocks-service = { version = "1.25", default-features = false, features = ["server", "aead-cipher-2022"] }
-tokio = { version = "1", features = ["process", "io-std"] }
+tokio = { version = "1", features = ["process", "io-std", "test-util"] }
 
 [[test]]
 name = "wire"

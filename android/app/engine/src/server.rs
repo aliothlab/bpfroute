@@ -3,7 +3,7 @@
 
 use crate::journal::Health;
 use crate::policy::Network;
-use crate::stream::Stream;
+use crate::stream::{Stream, prepare};
 use resolver::lookup::ROOTS;
 use resolver::{Via, look_up};
 use shadowsocks::config::{ServerConfig, ServerType};
@@ -109,7 +109,7 @@ impl Server {
 		for (i, a) in all.iter().enumerate() {
 			let patience = if i + 1 < all.len() { CONNECT } else { CONNECT_LAST };
 			if let Ok(Ok(s)) = timeout(patience, TcpStream::connect(a)).await {
-				_ = s.set_nodelay(true);
+				prepare(&s);
 				if i > 0
 					&& let Some(k) = &mut *self.known.lock().unwrap()
 				{

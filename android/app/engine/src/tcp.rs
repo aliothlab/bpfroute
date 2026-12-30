@@ -8,6 +8,7 @@ use crate::journal::{ANSWER, HEARD, Protocol};
 use crate::packet::Head;
 use crate::policy::{Route, Verdict};
 use crate::server::random;
+use crate::stream::prepare;
 use bytes::Bytes;
 use smoltcp::iface::{Config, Interface, SocketSet};
 use smoltcp::phy::{Checksum, ChecksumCapabilities, Device, DeviceCapabilities, Medium};
@@ -76,7 +77,7 @@ pub async fn run(mut entry: Entry<(SocketAddr, SocketAddr)>, head: Head, syn: By
 	let connect = async {
 		if verdict.route == Route::Direct {
 			let s = timeout(CONNECT, TcpStream::connect(head.dst)).await.ok()?.ok()?;
-			_ = s.set_nodelay(true);
+			prepare(&s);
 			return Some(Box::pin(s) as Pin<Box<dyn Stream>>);
 		}
 		let s = engine.note(server.as_ref()?.connect(&world.network, head.dst).await)?;

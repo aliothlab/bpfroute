@@ -8,13 +8,23 @@ use shadowsocks::config::ServerConfig;
 use shadowsocks::context::SharedContext;
 use shadowsocks::relay::socks5::Address;
 use shadowsocks::relay::tcprelay::crypto_io::{CryptoRead, CryptoStream, CryptoWrite, StreamType};
+use socket2::{SockRef, TcpKeepalive};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::{Instant, Sleep, sleep};
 
 const PADDING: u64 = 900;
+/// Same values as in src/ss/tcp.c, where the reasons are given: keepalive to detect a peer that
+/// disappeared, and the time after which data must have been acknowledged.
+const IDLE: Duration = Duration::from_secs(600);
+const PROBE: Duration = Duration::from_secs(30);
+const PROBES: u32 = 4;
+const GONE: Duration = Duration::from_secs(100);
 
 pub struct Stream {
 	inner: CryptoStream<TcpStream>,
@@ -22,6 +32,14 @@ pub struct Stream {
 	head: Head,
 	/// The response header matches this request.
 	checked: bool,
+	/// Set while data may be unacknowledged: when to check it again.
+	unacked: Option<Pin<Box<Sleep>>>,
+}
+
+/// Prepares a new connection. The keepalive of the app only reaches the engine.
+pub fn prepare(s: &TcpStream) {
+	_ = s.set_nodelay(true);
+	_ = SockRef::from(s).set_tcp_keepalive(&TcpKeepalive::new().with_time(IDLE).with_interval(PROBE).with_retries(PROBES));
 }
 
 /// The request header, until it has been sent together with the first data.
@@ -35,8 +53,31 @@ impl Stream {
 	pub fn new(context: SharedContext, stream: TcpStream, config: &ServerConfig, target: Address) -> Stream {
 		let inner =
 			CryptoStream::from_stream_with_identity(&context, stream, StreamType::Client, config.method(), config.key(), config.identity_keys(), None);
-		Stream { inner, context, head: Head::Waiting(target), checked: false }
+		Stream { inner, context, head: Head::Waiting(target), checked: false, unacked: None }
 	}
+
+	fn expect_acks(&mut self, yes: bool) {
+		_ = SockRef::from(self.inner.get_ref()).set_tcp_user_timeout(yes.then_some(GONE));
+		self.unacked = yes.then(|| Box::pin(sleep(GONE)));
+	}
+
+	fn check_acks(&mut self, cx: &mut Context<'_>) {
+		while let Some(timer) = &mut self.unacked
+			&& timer.as_mut().poll(cx).is_ready()
+		{
+			if outstanding(self.inner.get_ref()) {
+				timer.as_mut().reset(Instant::now() + GONE);
+			} else {
+				self.expect_acks(false);
+			}
+		}
+	}
+}
+
+/// Whether data has not been acknowledged yet, tcp(7).
+fn outstanding(s: &TcpStream) -> bool {
+	let mut n: libc::c_int = 0;
+	unsafe { libc::ioctl(s.as_raw_fd(), libc::TIOCOUTQ as _, &mut n) == 0 && n > 0 }
 }
 
 fn head(target: &Address, words: &[u8]) -> BytesMut {
@@ -53,6 +94,9 @@ impl AsyncWrite for Stream {
 	/// Sends the request header with the first data, or without data on flush.
 	fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
 		let this = &mut *self;
+		if this.unacked.is_none() {
+			this.expect_acks(true);
+		}
 		loop {
 			match &this.head {
 				Head::Waiting(target) => this.head = Head::Sending { all: head(target, data), words: data.len() },
@@ -80,6 +124,7 @@ impl AsyncRead for Stream {
 	fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
 		let this = &mut *self;
 		let before = buf.filled().len();
+		this.check_acks(cx);
 		ready!(Pin::new(&mut this.inner).poll_read_decrypted(cx, &this.context, buf))?;
 		if !this.checked && buf.filled().len() > before {
 			if this.inner.received_request_nonce() != Some(this.inner.sent_nonce()) {
@@ -95,6 +140,31 @@ impl AsyncRead for Stream {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::policy::Network;
+	use crate::server::Server;
+	use resolver::Via;
+	use tokio::io::{AsyncReadExt, AsyncWriteExt};
+	use tokio::net::TcpListener;
+	use tokio::time::timeout;
+
+	/// The timeout would also apply to keepalive probes of an idle connection.
+	#[tokio::test(start_paused = true)]
+	async fn data_must_be_acknowledged_in_time() {
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let server = Server::new("127.0.0.1", port, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", Via::default()).unwrap();
+		let mut s = server.connect(&Network::default(), ("192.0.2.1".to_string(), 80)).await.unwrap();
+		let limit = |s: &Stream| SockRef::from(s.inner.get_ref()).tcp_user_timeout().unwrap();
+		assert_eq!(SockRef::from(s.inner.get_ref()).tcp_keepalive_time().unwrap(), IDLE);
+		assert_eq!(limit(&s), None);
+		for _ in 0..2 {
+			s.write_all(b"x").await.unwrap();
+			assert_eq!(limit(&s), Some(GONE));
+			// the kernel has acknowledged it
+			assert!(timeout(GONE + PROBE, s.read_u8()).await.is_err());
+			assert_eq!(limit(&s), None);
+		}
+	}
 
 	#[test]
 	fn a_header_has_data_or_padding() {
