@@ -54,7 +54,6 @@
 #define UNKNOWN RUN_DIR "/unknown"
 /* created by module/service.sh if the checksums do not match */
 #define CORRUPT RUN_DIR "/corrupt"
-#define BOOT_ID "/proc/sys/kernel/random/boot_id"
 /* timeout in seconds for loading a configuration, including the verifier */
 #define READY_WITHIN 30
 #define LOG_MOST (1024 * 1024)

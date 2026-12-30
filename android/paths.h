@@ -54,6 +54,8 @@
 #define MODULE_DIR "/data/adb/modules/" MODULE_ID
 /* the program of KernelSU, see defs.rs */
 #define KSUD "/data/adb/ksud"
+/* changes with every boot */
+#define BOOT_ID "/proc/sys/kernel/random/boot_id"
 /* command line interface of system services */
 #define CMD "/system/bin/cmd"
 
