@@ -131,10 +131,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val BAR = 48.dp
-/** Below the search field: what the header covers, and what is left before the list. */
+/** Padding below the search field: covered by the header, and before the list. */
 private val HEADER = 8.dp
 private val HEADER_GAP = 6.dp
-/** Chinese is set apart from Latin letters by a space. */
+/** In Chinese text, a space is inserted before Latin letters. */
 private val TOUCHING = Regex("([\\u4e00-\\u9fff])(?=[A-Za-z0-9])")
 
 @Composable
@@ -151,12 +151,12 @@ fun AppsPage(ui: Ui) {
 
 	val text = query.text.toString().trim()
 	val routes = store.routes
-	// What matches a search is listed by name, and stays where it is when its route changes.
+	// Search results are sorted by name, so that they do not move when a route is changed.
 	val order = if (text.isEmpty()) store.order else Order(Sort.NAME)
 	val sorted = remember(store.apps, routes, order, locale) { store.apps?.sorted(order, routes, locale) }
-	// A system app that the user has just put back to the default does not vanish.
+	// System apps that were reset to the default remain visible until the page is reloaded.
 	val kept = remember(store.apps, store.ready) { HashSet<Int>() }
-	// An app that begins to fail is marked where it stands, so that nothing moves by itself under the finger.
+	// Apps that start to fail are marked in place, so that rows do not move while the page is in use.
 	val failing = remember(store.apps, store.ready, order) { store.troubles.keys }
 	val sections = remember(sorted, text, system, disabled, failing, store.troubles) {
 		val all = sorted.orEmpty()
@@ -172,12 +172,12 @@ fun AppsPage(ui: Ui) {
 			}
 		}
 	}
-	// Only the groups can be folded, and a search looks into all of them.
+	// Only groups can be collapsed. A search includes all of them.
 	fun folded(section: Section) = section.title != null && section.title.toString() in store.folded
-	// What cannot be seen is not selected with the rest.
+	// Rows that are not visible are not selected by "Select all".
 	val shown = remember(sections, store.folded) { sections.filterNot(::folded).flatMap(Section::apps) }
 
-	// The title gives way to the search field as the list scrolls.
+	// The title is replaced by the search field while scrolling.
 	val density = LocalDensity.current
 	val titleHeight = with(density) { MaterialTheme.typography.headlineLargeEmphasized.lineHeight.toDp() }
 	val travel = 68.dp + titleHeight + 20.dp - BAR
@@ -186,14 +186,14 @@ fun AppsPage(ui: Ui) {
 	val field = with(density) { fieldPixels.toDp() }
 	fun scrolled() = if (list.firstVisibleItemIndex > 0) travelPixels else list.firstVisibleItemScrollOffset.toFloat().coerceAtMost(travelPixels)
 	LaunchedEffect(list, travelPixels) {
-		// Also when the list has become too short to stay where it was.
+		// Also applies if the list has become too short to keep its position.
 		snapshotFlow { !list.isScrollInProgress && scrolled().let { it > 0 && it < travelPixels } }.collect { between ->
 			val y = scrolled()
 			if (between) list.animateScrollBy(if (y < travelPixels / 2 || !list.canScrollForward) -y else travelPixels - y)
 		}
 	}
 
-	// The list stays where it is when a row leaves it for another place.
+	// Keep the scroll position when a row moves to another group.
 	DisposableEffect(sorted) {
 		list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
 		onDispose {}
@@ -207,7 +207,7 @@ fun AppsPage(ui: Ui) {
 	}
 	BackHandler(picked != null) { picked = null }
 
-	// The heading of the group at the top stays below the search field until the next one pushes it away.
+	// The title of the topmost group remains visible below the search field until it is displaced by the next one.
 	val edge = with(density) { -HEADER_GAP.roundToPx() }
 	val heads = remember(sections, store.folded) {
 		var at = 2
@@ -222,7 +222,7 @@ fun AppsPage(ui: Ui) {
 
 	fun fold(section: Section) {
 		ui.tick()
-		// What follows comes up to the heading, which does not move.
+		// The rows below move up to the title, which stays in place.
 		if (pinned?.second?.title == section.title) list.requestScrollToItem(pinned!!.first, -edge)
 		store.fold(section.title.toString())
 	}
@@ -296,7 +296,7 @@ fun AppsPage(ui: Ui) {
 			) { fold(section) }
 		}
 
-		// The header: covers the list above the search field.
+		// Background of the header, covers the list above the search field.
 		val y = { scrolled() }
 		Box(
 			Modifier.fillMaxWidth().height(top + travel + BAR + field + HEADER)
@@ -344,7 +344,7 @@ fun AppsPage(ui: Ui) {
 		}
 	}
 
-	// A changed selection has been dealt with.
+	// The change of the selection was processed.
 	LaunchedEffect(Unit) {
 		var old = store.routes
 		snapshotFlow { store.routes }.collect { new ->
@@ -354,7 +354,7 @@ fun AppsPage(ui: Ui) {
 	}
 }
 
-/** Why apps are missing here, and what to do about it. */
+/** Explains why apps are missing, with a button to grant the permission. */
 @Composable
 private fun ListCard(modifier: Modifier, onAllow: () -> Unit) = Row(
 	modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.large).padding(16.dp),
@@ -369,7 +369,7 @@ private fun ListCard(modifier: Modifier, onAllow: () -> Unit) = Row(
 	}
 }
 
-/** Rows that stand together. [title] is a [Route], [DEFAULT], [FAILING], or null when they have nothing in common. */
+/** A group of rows. [title] is a [Route], [DEFAULT], [FAILING], or null for the ungrouped list. */
 private data class Section(val title: Any?, val apps: List<App>)
 
 private const val DEFAULT = "default"
@@ -387,7 +387,7 @@ private fun Modifier.moving(item: LazyItemScope) = with(item) {
 	animateItem(MaterialTheme.motionScheme.defaultEffectsSpec(), MaterialTheme.motionScheme.defaultSpatialSpec(), MaterialTheme.motionScheme.fastEffectsSpec())
 }
 
-/** Where the apps below go and how many they are. Folds them away, or shows them again. */
+/** Title of a group with the number of apps. Collapses and expands it. */
 @Composable
 private fun Heading(text: String, count: Int, folded: Boolean, modifier: Modifier, onClick: () -> Unit) = Row(
 	modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick).semantics {
@@ -402,7 +402,7 @@ private fun Heading(text: String, count: Int, folded: Boolean, modifier: Modifie
 	Icon(painterResource(R.drawable.keyboard_arrow_down), null, Modifier.graphicsLayer { rotationZ = turn }, MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** What the list is sorted by, and an arrow that turns it round. */
+/** Selects the sort order. The arrow inverts it. */
 @Composable
 private fun SortControl(order: Order, modifier: Modifier, onSort: (Order) -> Unit) = Row(modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
 	var open by remember { mutableStateOf(false) }
@@ -448,7 +448,7 @@ private fun DefaultRoute(chosen: Route, onChoose: (Route) -> Unit) = Column {
 	}
 }
 
-/** [told]: the heading above says where the app goes, so the row does not. */
+/** [told]: the route is contained in the title of the group and not repeated in the row. */
 @Composable
 private fun AppRow(
 	app: App, own: Route?, told: Boolean, trouble: Trouble?, query: String, dated: Boolean, index: Int, count: Int, picked: Boolean?,
@@ -480,7 +480,7 @@ private fun AppRow(
 				picked == true -> Color.Unspecified
 				own == null -> MaterialTheme.colorScheme.onSurfaceVariant
 				own == Route.PROXY -> MaterialTheme.colorScheme.primary
-				// Red is for what went wrong, not for what the user chose.
+				// Red is reserved for errors.
 				else -> MaterialTheme.colorScheme.onSurface
 			},
 			style = if (own == null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyMediumEmphasized,
@@ -503,7 +503,7 @@ private fun AppRow(
 	)
 }
 
-/** The icon, which turns into a check mark as [check] goes from 0 to 1. */
+/** The icon changes to a check mark as [check] goes from 0 to 1. */
 @Composable
 private fun AppMark(app: App, check: Float) = Box(Modifier.size(40.dp), Alignment.Center) {
 	if (check < 1f) AppIcon(app, Modifier.graphicsLayer {
@@ -549,7 +549,7 @@ private fun marked(label: String, query: String): AnnotatedString {
 	}
 }
 
-/** [narrow] is 1 when the field sits between the two buttons of the top bar. */
+/** [narrow] is 1 when the field is between the two buttons of the top bar. */
 @Composable
 private fun SearchField(query: TextFieldState, modifier: Modifier, narrow: () -> Float, enabled: Boolean, onFocus: () -> Unit) {
 	val label = stringResource(R.string.search_apps)
@@ -609,7 +609,7 @@ private fun Menu(system: Boolean, onSystem: (Boolean) -> Unit, disabled: Boolean
 	}
 }
 
-/** [chosen] is null for an item that does something instead of being on or off. */
+/** [chosen] is null for items that are not options. */
 @Composable
 private fun MenuItem(label: Int, index: Int, count: Int, chosen: Boolean? = null, kind: Role = Role.Button, onClick: () -> Unit) {
 	val shapes = MenuDefaults.itemShape(index, count)
@@ -636,10 +636,7 @@ private fun Toolbar(picked: Set<Int>?, modifier: Modifier, onChange: (Set<Int>) 
 	}
 }
 
-/**
- * A long press starts selecting, and dragging on from there selects everything in between. The list
- * scrolls when the finger comes near its edges.
- */
+/** A long press starts the selection, and dragging extends it. The list scrolls when the finger is near an edge. */
 @Composable
 private fun Modifier.dragToPick(list: LazyListState, apps: List<App>, picked: Set<Int>?, onTick: () -> Unit, onPick: (Set<Int>) -> Unit): Modifier {
 	val scope = rememberCoroutineScope()

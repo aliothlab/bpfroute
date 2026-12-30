@@ -57,26 +57,26 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** An app that is no longer installed, or a part of the system that is not an app, has no [app]. */
+/** [app] is null for apps that have been uninstalled, and for system components that are not apps. */
 private data class User(val uid: Int, val app: App?, val connections: List<Connection>)
 
 /**
- * How connections belong to an app: made [by] another app for it, made by it for [whose], or its
- * own, made by [process] when several apps share the uid.
+ * How a connection is related to an app: created [by] another app on its behalf, created by it on behalf of [whose], or
+ * its own. [process] is set if several apps share the UID.
  */
 data class Source(val by: Int? = null, val whose: Int? = null, val process: String? = null) : Serializable
 
 private const val DNS = "DNS"
 
-/** All parts of the system that are not apps are shown together, under this uid. */
+/** All system components that are not apps are displayed as one entry with this UID. */
 private const val SYSTEM = 0
 
-/** The system no longer knew, or did not tell, whose it was. */
+/** The owner could not be determined. */
 private const val NOBODY = -1
 
 private fun Store.user(uid: Int) = app(uid)?.uid ?: if (uid != NOBODY && uid % PER_USER < FIRST_APP) SYSTEM else uid
 
-/** The app that made a connection, and the one it was made for. */
+/** The app that created a connection, and the app on whose behalf. */
 private fun Store.users(c: Connection) = setOfNotNull(user(c.uid), c.forUid?.let(::user))
 
 private fun users(ui: Ui): List<User> = ui.store.connections.orEmpty()
@@ -100,12 +100,12 @@ private fun source(ui: Ui, uid: Int, c: Connection): Source {
 private fun name(ui: Ui, uid: Int) = ui.store.app(uid)?.label ?: when {
 	uid == SYSTEM -> stringResource(R.string.rule_system)
 	uid == NOBODY -> stringResource(R.string.uid_none)
-	// Only the module sees all of them, and can tell that one is gone.
+	// Only the module has the complete list of apps and can detect that one was uninstalled.
 	ui.store.missing(uid) -> stringResource(if (ui.store.mode == Mode.BPF) R.string.uid_removed else R.string.uid_unseen, uid)
 	else -> stringResource(R.string.uid_unknown, uid)
 }
 
-/** Null for what needs no name: an app's own connections. */
+/** Null for connections of the app itself. */
 @Composable
 private fun name(ui: Ui, uid: Int, source: Source) = when {
 	source.by != null -> stringResource(R.string.by_app, name(ui, source.by))
@@ -246,7 +246,8 @@ fun HostActivityPage(ui: Ui, uid: Int, host: String, outcome: Route?, source: So
 				else SegmentedListItem(
 					{ ui.open(Page.CurrentRules(rule)) }, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
 					supportingContent = {
-						// The rule of one that was refused for another reason still names the proxy, or whatever it says.
+						// If a connection was rejected for another reason, its rule still contains the route, such as
+						// proxy.
 						val by = joined(last.route.takeIf { it != outcome }?.let { stringResource(it.label) }, stringResource(R.string.rule_n, rule))
 						Text(listOfNotNull(why, by).joinToString("\n"))
 					},
@@ -276,7 +277,7 @@ private fun joined(vararg parts: String?) = parts.filterNotNull().reduce { a, b 
 @Composable
 private fun refused(count: Int) = pluralStringResource(R.plurals.conn_refused, count, count)
 
-/** How many connections were made, and how often one was refused. */
+/** Number of connections, or of rejections of a single one. */
 @Composable
 private fun count(all: List<Connection>): String {
 	val made = all.count { it.refused == 0 }
@@ -287,7 +288,7 @@ private fun count(all: List<Connection>): String {
 	)
 }
 
-/** Unix seconds, kept up to date while minutes are shown. */
+/** Unix time in seconds, updated every 20 seconds. */
 @Composable
 private fun now(): Long {
 	val now by produceState(Instant.now().epochSecond) {

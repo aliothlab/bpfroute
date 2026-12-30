@@ -15,15 +15,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Keeps the server's key. May take a while. */
+/** Stores the server key. Blocks. */
 interface Vault {
-	/** Null when there is none, or none that can be read. */
+	/** Null if there is none, or it cannot be decrypted. */
 	fun read(): String?
 
 	fun write(secret: String)
 }
 
-/** Encrypted with a key that never leaves the hardware, so that a copy of the file is worth nothing. */
+/** Encrypted with a key of the hardware-backed keystore, so that a copy of the file is useless. */
 class SealedFile(private val context: Context) : Vault {
 	private val file = AtomicFile(File(context.noBackupFilesDir, "vpn.key"))
 

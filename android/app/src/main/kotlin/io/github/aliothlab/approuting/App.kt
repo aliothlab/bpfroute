@@ -27,7 +27,7 @@ open class App : Application() {
 
 	protected open fun backends(): Map<Mode, Backend> = mapOf(Mode.VPN to vpn, Mode.BPF to Module(Su({ assets.open("module.zip") }, noBackupFilesDir), File(noBackupFilesDir, "server.key")))
 
-	/** How the address of a resolver is written. Does without the VPN. */
+	/** Validates the address of a resolver. Does not require the VPN. */
 	open fun kind(text: String) = Kind.entries[Native.resolver(text)]
 
 	protected open fun catalog(): Catalog = Packages(this)

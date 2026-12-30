@@ -8,8 +8,7 @@ import android.os.Process
 import io.github.aliothlab.approuting.app
 
 /**
- * Hears of an app that is uninstalled while the VPN is off, too. Without that it would count as one that
- * the system does not show.
+ * Detects uninstalled apps, also while the VPN is off. Otherwise they would be treated as apps that are not visible.
  */
 class Removals : BroadcastReceiver() {
 	override fun onReceive(context: Context, intent: Intent) {

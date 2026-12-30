@@ -40,7 +40,8 @@ import org.json.JSONArray
 @Composable
 fun SettingsPage(ui: Ui) {
 	val context = LocalContext.current
-	// The language of the system can also be chosen, after which nothing else changes.
+	// The language can also be changed in the system settings. If the system language is selected, no other event
+	// follows.
 	val locales = remember(ui.overlay, LocalConfiguration.current) { context.getSystemService(LocaleManager::class.java).applicationLocales }
 	val language = LANGUAGES.find { !locales.isEmpty && it.first.startsWith(locales.get(0).language) }?.second ?: stringResource(R.string.system_default)
 	val name = stringResource(R.string.app_name)
@@ -106,7 +107,7 @@ fun SettingsPage(ui: Ui) {
 		}
 		item(key = "version") {
 			val app = context.packageManager.getPackageInfo(context.packageName, 0).versionName
-			// The module has the same one, unless its update failed.
+			// Only displayed if the version of the module differs because its update has failed.
 			val module = ui.store.status?.takeIf { it.stale }?.version
 			SegmentedListItem(
 				ListItemDefaults.segmentedShapes(1, 2), colors = rowColors(),
@@ -116,7 +117,7 @@ fun SettingsPage(ui: Ui) {
 	}
 }
 
-/** The switch says it already. */
+/** The state is already indicated by the switch. */
 @Composable
 private fun switchColors() = rowColors().let {
 	it.copy(selectedContainerColor = it.containerColor, selectedContentColor = it.contentColor, selectedSupportingContentColor = it.supportingContentColor)
@@ -133,7 +134,7 @@ private fun Setting.summary(on: Boolean, guard: Guard?) = when (this) {
 	Setting.NETWORK_CHECK -> R.string.network_check_summary
 }
 
-/** Something built into the app. [text] is null for the Apache license. */
+/** A library included in the app. [text] is null for the Apache license. */
 private class Library(val name: String, val license: String, val text: String?)
 
 @Composable

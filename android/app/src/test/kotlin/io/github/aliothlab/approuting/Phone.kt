@@ -22,7 +22,7 @@ import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.data.Catalog
 import java.io.File
 
-/** The app on a phone with these apps, whose module is a [FakeModule]. */
+/** The app on a phone with the given apps and a [FakeModule]. */
 class TestApp : App() {
 	val module = FakeModule()
 	var apps = APPS
@@ -35,10 +35,10 @@ class TestApp : App() {
 
 	val tunnel = FakeVpn()
 
-	/** What the engine tells apart, but for a few characters. */
+	/** Same result as the engine, except for unusual characters. */
 	override fun kind(text: String): Kind {
 		val address = if ("://" in text) Regex("(?:tls://|https://(?=[^/]+/))([^/]+).*").matchEntire(text)?.groupValues?.get(1) ?: return Kind.WRONG else text
-		// Robolectric asks the DNS of this computer about names.
+		// Robolectric would send a DNS query for names.
 		if (address.any { it !in "0123456789abcdefABCDEF:." } || !InetAddresses.isNumericAddress(address)) return if (address != text && address.any(Char::isLetter)) Kind.NAME else Kind.WRONG
 		return InetAddresses.parseNumericAddress(address).run { if (isAnyLocalAddress || isLoopbackAddress || isLinkLocalAddress || isMulticastAddress) Kind.WRONG else Kind.ADDRESS }
 	}
@@ -51,7 +51,7 @@ class TestApp : App() {
 		override fun icon(app: Row): Drawable = letter(app)
 	}
 
-	/** Gives the module a server and some routes. */
+	/** Configures a server and routes. */
 	fun sample(run: String) {
 		module.server("sg.example.net")
 		val direct = listOf("a10101@0", "a10102@0", "a10103@0", "a10104@0", "a10105@0", "a10106@0", "a10101@999", "a10109@0").map { "com.example.$it" } +
@@ -113,7 +113,7 @@ class TestApp : App() {
 	}
 }
 
-/** Saves what is on the screen, dialogs and menus included, under build/screens. */
+/** Saves a screenshot, including dialogs and menus, to build/screens. */
 fun AndroidComposeTestRule<*, *>.shoot(name: String) {
 	val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
 	val views = onAllNodes(isRoot()).fetchSemanticsNodes().map { (it.root as ViewRootForTest).view.rootView }

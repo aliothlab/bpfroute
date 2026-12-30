@@ -53,48 +53,48 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * What the app knows, shared by the activity and the tile. The backend holds the truth: nothing it
- * can answer is kept here longer than the screen that shows it. Used on the main thread only.
+ * State of the app, shared by the activity and the tile. Data provided by the backend is only kept while it is
+ * displayed. Only used on the main thread.
  */
 class Store(
 	private val context: Context,
 	private val backends: Map<Mode, Backend>,
 	private val scope: CoroutineScope,
 	private val catalog: Catalog,
-	/** How the address of a [Resolver] is written. */
+	/** Validates the address of a [Resolver]. */
 	val kind: (String) -> Kind,
 ) {
 	private val prefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 	private val writing = Mutex()
 	private val watching = Mutex()
 
-	/** Whether it is an IP address, and one that can be asked. */
+	/** Whether it is an IP address that can be used as a resolver. */
 	fun plain(address: String) = "://" !in address && kind(address) == Kind.ADDRESS
 
-	/** Null until the user has chosen one. The first versions had only [Mode.BPF]. */
+	/** Null until the user has selected a mode. The first versions only supported [Mode.BPF]. */
 	var mode by mutableStateOf(Mode.entries.find { it.name == prefs.getString(MODE, null) } ?: Mode.BPF.takeIf { prefs.getBoolean(BPF, false) })
 		private set
 	val chosen get() = mode != null
 	private val backend get() = backends.getValue(mode!!)
 
-	/** While it changes. */
+	/** True while the mode is being changed. */
 	private var changing by mutableStateOf(false)
-	/** While the module is installed or updated. */
+	/** True while the module is being installed or updated. */
 	var installing by mutableStateOf(false)
 		private set
 	var tile by mutableStateOf(prefs.getBoolean(TILE, false))
 		private set
-	/** How the user last sorted the apps. */
+	/** Sort order of the apps, as last selected by the user. */
 	var order by mutableStateOf(Order(Sort.entries.find { it.name == prefs.getString(SORT, null) } ?: Sort.ROUTE, prefs.getBoolean(REVERSED, false)))
 		private set
-	/** Until routing is turned on for the first time. */
+	/** True until routing is turned on for the first time. */
 	private var fresh by mutableStateOf(!prefs.getBoolean(USED, chosen))
 
-	/** The groups of apps that the user has folded away. */
+	/** Groups of apps that the user has collapsed. */
 	var folded by mutableStateOf(prefs.getStringSet(FOLDED, null).orEmpty().toSet())
 		private set
 
-	/** Until the routes that this app once set by itself are gone. */
+	/** True until routes that were set by an old version of this app have been removed. */
 	private var preset = chosen && !prefs.contains(USED)
 	var status by mutableStateOf<Status?>(null)
 		private set
@@ -113,22 +113,22 @@ class Store(
 	var rules by mutableStateOf<Rules?>(null)
 		private set
 
-	/** What the user asked for last, until it is done. */
+	/** The last request of the user, until it is complete. */
 	private var asked by mutableStateOf<Boolean?>(null)
 	private var switching: Job? = null
 	private var taps = 0
 
-	/** Goes up whenever the backend should be asked again from the beginning. */
+	/** Incremented to load everything from the backend again. */
 	var round by mutableIntStateOf(0)
 		private set
 
-	/** Whether [configured] has been asked for: null means that there is none. */
+	/** Whether [configured] has been loaded: null then means that there is no server. */
 	private var known by mutableStateOf(false)
 
-	/** False until the backend has answered for the first time. */
+	/** True until the first response of the backend. */
 	private var asks by mutableStateOf(chosen)
 
-	/** False until what the first page shows is known. */
+	/** Whether the data of the first page has been loaded. */
 	val ready get() = !asks && (apps != null || !chosen)
 
 	val step
@@ -142,19 +142,19 @@ class Store(
 	private var privateDns by mutableStateOf(false)
 	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing, configured?.dns, privateDns)
 
-	/** Whether the system keeps the VPN on, so that this app cannot end it. */
+	/** Whether the system keeps the VPN running, so that this app cannot stop it. */
 	val guarded get() = mode == Mode.VPN && status?.guard.let { it != null && it != Guard.NONE }
 
-	/** Apps that connect directly are outside of a VPN, unless the system blocks all that is. */
+	/** Direct apps are excluded from the VPN, unless the system blocks connections without VPN. */
 	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
-	/** Whether even apps that are rejected reach the local network, which a VPN leaves outside. */
+	/** Whether the local network is excluded from the VPN, which also applies to rejected apps. */
 	val lan get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && options.switches[Setting.LAN] == true
 
-	/** The apps that cannot get online through the proxy. */
+	/** Apps whose connections through the proxy fail. */
 	val troubles get() = status?.troubles.orEmpty()
 
-	/** Follows the backend until cancelled, or until it cannot be asked any more. */
+	/** Follows the state of the backend until cancelled, or until it fails. */
 	suspend fun follow() = coroutineScope {
 		val network = launch { NetworkDns.watch(context).collect { privateDns = it?.name != null } }
 		while (chosen && sync()) {
@@ -168,7 +168,7 @@ class Store(
 		network.cancel()
 	}
 
-	/** Asks for everything once. */
+	/** Loads everything once. */
 	suspend fun sync(): Boolean {
 		problem = attempt {
 			if (!changing) prefs.getString(NEXT, null)?.let { halt(backends.getValue(Mode.valueOf(it))) }
@@ -184,11 +184,11 @@ class Store(
 	}
 
 	/**
-	 * Takes over what the first mode already has, or else brings the server and the routes along. What
-	 * runs goes on: the new mode starts before the old one stops. Null on success.
+	 * Uses the configuration of the first mode, or copies the server and the routes to a new one. When switching, the
+	 * new mode is started before the old one is stopped. Returns null on success.
 	 *
-	 * Only the user can end a VPN that is always on. [visit] shows the system's settings for that, and
-	 * returns when the user is back.
+	 * An always-on VPN can only be stopped by the user. [visit] opens the system settings for this and returns when the
+	 * user is back.
 	 */
 	suspend fun choose(new: Mode, visit: suspend () -> Unit = {}): Problem? {
 		val old = mode?.takeIf { it != new }?.let(backends::getValue)
@@ -226,15 +226,15 @@ class Store(
 		installing = false
 	}
 
-	/** After the phone has restarted, or the app was updated: the module goes with the app. */
+	/** Called after a reboot or an update of the app. The module is updated with the app. */
 	suspend fun maintain() {
 		if (chosen) attempt { show(prepare(backend)) }
 	}
 
-	/** Installs the module again because the user has asked for it. As [setServer], like the next two. */
+	/** Installs the module again on request of the user. Returns null on success, like the next two functions. */
 	suspend fun install() = attempt { prepare(backend, install = true) }.also { if (it == null) retry() }
 
-	/** The user wants the module after all. */
+	/** Enables the module again. */
 	suspend fun restore() = attempt { backend.restore() }.also { if (it == null) retry() }
 
 	suspend fun restart() = attempt { backend.restart() }
@@ -242,7 +242,7 @@ class Store(
 	private suspend fun bring(old: Backend, next: Backend, visit: suspend () -> Unit) {
 		val server = server()
 		if (server.complete) next.setServer(server)
-		// Whoever leaves the module behind may no longer have root. What is known already stays then.
+		// Root access may have been lost when switching away from the module. In this case, the known data is used.
 		val all = try {
 			old.packages()
 		} catch (_: BackendException) {
@@ -250,7 +250,7 @@ class Store(
 		}
 		all?.let { next.learn(it) }
 		val wanted = if (known) routes else kept
-		// Until the user has been to the settings, what the VPN connects directly leaves as from this app.
+		// Until the user has changed the settings, direct connections of the VPN appear as traffic of this app.
 		val both = if (running && guarded) wanted?.let { it.copy(apps = it.apps + ("${context.packageName}@${Process.myUid() / PER_USER}" to Route.DIRECT)) } else null
 		(both ?: wanted)?.let { next.setRoutes(it) }
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
@@ -266,24 +266,24 @@ class Store(
 			if (both != null) next.setRoutes(wanted!!)
 			old.stop()
 		} catch (e: Throwable) {
-			// It may still come up later, and never are there two.
+			// It may still be starting, and both must not run at the same time.
 			withContext(NonCancellable) { halt(next) }
 			throw e
 		}
 	}
 
-	/** The routes as they were last read, for when the module cannot be asked any more. */
+	/** The last known routes, in case the module is not available. */
 	private val kept get() = prefs.getString(ROUTES, null)?.let(Routes::read)
 
 	private fun keep(routes: Routes) = prefs.edit { putString(ROUTES, routes.text()) }
 
-	/** Also when this app ended before it could finish the change. */
+	/** Also called if the app was terminated during the change. */
 	private suspend fun halt(next: Backend) {
 		next.stop()
 		prefs.edit { remove(NEXT) }
 	}
 
-	/** Until the user no longer has the VPN always on. The system then ends it by itself. */
+	/** Waits until the user has turned off always-on VPN. The system then stops it. */
 	private suspend fun leave(old: Backend, visit: suspend () -> Unit) {
 		coroutineScope {
 			val ended = launch { old.states(status).first { it?.guard == Guard.NONE } }
@@ -297,7 +297,7 @@ class Store(
 		if (old.state().guard != Guard.NONE) throw BackendException(Problem.ALWAYS_ON)
 	}
 
-	/** What the user has to answer before [switch] can turn it on, or before the change to [to]. */
+	/** A system dialog that must be confirmed before [switch] can turn it on, or before changing to [to]. */
 	fun consent(to: Mode? = mode): Intent? = to?.let(backends::getValue)?.consent()
 
 	private fun show(new: Status) {
@@ -307,7 +307,7 @@ class Store(
 		if (!preset) prefs.edit { putBoolean(USED, true) }
 	}
 
-	/** Until 0.1.0-173 this app connected what calls and Wi-Fi sign-in need directly by itself. */
+	/** Up to 0.1.0-173, this app set direct routes for calls and Wi-Fi sign-in by default. */
 	private suspend fun unset() {
 		val all = apps ?: load()
 		val new = routes.with(all.filter { it.role != null && routes.own(it) == Route.DIRECT }, null)
@@ -326,28 +326,28 @@ class Store(
 			if (on) before?.join()
 			val failure = attempt { if (on) backend.start() else backend.stop() }
 			val now = attempt { show(backend.state()) }
-			// A later tap has taken over.
+			// The switch was used again in the meantime.
 			if (tap != taps) return@launch
 			problem = failure ?: now
 			asked = null
 		}
 	}
 
-	/** Null on success. The new routes show at once, and are taken back when the backend refuses. */
+	/** Returns null on success. The new routes are displayed immediately, and reverted on failure. */
 	suspend fun setRoutes(new: Routes): Problem? = writing.withLock {
 		val old = routes
 		routes = new
 		attempt { backend.setRoutes(new) }.also { if (it != null) routes = old else keep(new) }
 	}
 
-	/** As [setRoutes]. */
+	/** Same as [setRoutes]. */
 	suspend fun set(setting: Setting, on: Boolean): Problem? = writing.withLock {
 		val old = options
 		options = old.copy(switches = old.switches + (setting to on))
 		attempt { backend.set(setting, on) }.also { if (it != null) options = old }
 	}
 
-	/** As [setRoutes]. */
+	/** Same as [setRoutes]. */
 	suspend fun setRemoteDns(address: String): Problem? = writing.withLock {
 		val old = options
 		options = old.copy(remoteDns = address)
@@ -371,11 +371,11 @@ class Store(
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
 
-	/** The user does not let this app see the others, and there is no module to ask. */
+	/** The permission for the list of apps was denied, and there is no module to provide it. */
 	var blind by mutableStateOf(false)
 		private set
 
-	/** Reads the installed apps again when they, or the language of their names, have changed. */
+	/** Loads the installed apps again if they or the language have changed. */
 	suspend fun loadApps() {
 		blind = mode == Mode.VPN && AppList.denied(context)
 		val now = Locale.getDefault()
@@ -394,13 +394,13 @@ class Store(
 		load()
 	}
 
-	/** A uid of this user that no app is known to have. */
+	/** Whether no known app of this user has this UID. */
 	fun missing(uid: Int) = uid in FIRST_APP..<PER_USER && installed?.none { it.uid == uid } == true
 
 	private suspend fun load(): List<App> {
 		val all = installed.orEmpty()
 		return withContext(Dispatchers.Default) { catalog.load(all) }
-			// a VPN is only for the user that started it
+			// a VPN only applies to its own user
 			.filter { mode != Mode.VPN || !it.clone }.also { apps = it }
 	}
 
@@ -462,7 +462,7 @@ class Store(
 
 	private companion object {
 		const val MODE = "mode"
-		/** The mode that was started and is not used yet. */
+		/** The mode that was started, but is not in use yet. */
 		const val NEXT = "next"
 		const val BPF = "bpf"
 		const val ROUTES = "routes"
@@ -471,7 +471,7 @@ class Store(
 		const val SORT = "sort"
 		const val FOLDED = "folded"
 		const val REVERSED = "reversed"
-		/** The module was updated or restarted. */
+		/** Delay before connecting to the module again after it was updated or restarted. */
 		const val RESTART = 1_000L
 		const val BATCH = 500L
 	}

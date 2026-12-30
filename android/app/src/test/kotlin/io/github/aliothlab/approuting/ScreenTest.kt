@@ -119,7 +119,7 @@ class ScreenTest {
 	private val app get() = RuntimeEnvironment.getApplication() as TestApp
 	private val module get() = app.module
 
-	/** Whatever lies over the page comes first. */
+	/** Prefers text in dialogs and sheets above the page. */
 	private fun text(s: String): SemanticsNodeInteraction {
 		val over = hasText(s) and hasAnyAncestor(isDialog())
 		return if (screen.onAllNodes(over).fetchSemanticsNodes().isNotEmpty()) screen.onNode(over) else screen.onNodeWithText(s)
@@ -131,12 +131,12 @@ class ScreenTest {
 	private fun button(name: String) = screen.onNodeWithContentDescription(name)
 	private fun back() = screen.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }.also { screen.waitForIdle() }
 	private fun list() = screen.onNode(hasScrollToKeyAction())
-	/** Scrolls to an app, which is then not below the heading that stands still. */
+	/** Scrolls to an app and ensures that it is not covered by the sticky title. */
 	private fun find(uid: Int) = list().run { performScrollToIndex(fetchSemanticsNode().config[SemanticsProperties.IndexForKey](uid) - 1) }
 	private fun gone(s: String) = screen.onAllNodesWithText(s).assertCountEquals(0)
 	private fun asked(what: String) = module.asked.count { it.first == what }
 
-	/** A phone that already has a server and some routes. */
+	/** A phone with a configured server and routes. */
 	private fun ready(run: String = "on") {
 		app.sample(run)
 		tap("BPF")
@@ -192,7 +192,7 @@ class ScreenTest {
 		text("所有应用默认走代理，也可以单独设置").assertIsDisplayed()
 		screen.shoot("home-ready")
 		text("vps.example.com").assertExists()
-		// Nothing was set or turned on by itself.
+		// No settings were changed automatically.
 		assertEquals(0, asked("app routes set") + asked("app start"))
 		button("分流").performClick()
 		screen.waitForIdle()
@@ -392,7 +392,7 @@ class ScreenTest {
 		tap("恢复")
 		text("运行中").assertIsDisplayed()
 		gone("恢复")
-		// removed, and the phone has restarted
+		// removed, after a reboot
 		module.exit = 127
 		screen.runOnIdle { app.store.retry() }
 		screen.waitForIdle()
@@ -493,7 +493,7 @@ class ScreenTest {
 		text("2 个应用无法通过代理连接").assertExists()
 		screen.shoot("home-trouble")
 		tap("应用")
-		// Also one that is hidden otherwise.
+		// Including hidden ones.
 		text("下载管理器").assertIsDisplayed()
 		text("最近 5 个连接无响应").assertIsDisplayed()
 		screen.shoot("apps-trouble")
@@ -522,7 +522,7 @@ class ScreenTest {
 		assertTrue(top("仅局域网") < top("美团") && top("美团") < top("微博"))
 		tap("撤销")
 		assertTrue(top("拒绝") < top("微博") && top("微博") < top("仅局域网"))
-		// Set to what the default is already: a group of its own.
+		// A route equal to the default has its own group.
 		tap("微博")
 		screen.onAllNodes(hasText("代理") and hasAnyAncestor(isDialog())).onLast().performClick()
 		screen.waitForIdle()
@@ -533,7 +533,7 @@ class ScreenTest {
 		screen.shoot("apps-groups")
 	}
 
-	/** The heading of a group, and where its lower edge is. The one that stands still is the last. */
+	/** The title of a group and its lower edge. The sticky title is the last one. */
 	private fun head(name: String) = screen.onAllNodes(hasText(name) and hasText("个应用", substring = true)).onLast()
 	private fun SemanticsNodeInteraction.bottom() = getUnclippedBoundsInRoot().bottom
 
@@ -546,7 +546,7 @@ class ScreenTest {
 		screen.shoot("apps-heading")
 		list().performScrollToKey(10_105)
 		assertEquals(still, head("直连").getUnclippedBoundsInRoot())
-		// The next one comes from below and takes its place.
+		// The next title displaces it from below.
 		val next = head("默认（代理）").getUnclippedBoundsInRoot().top
 		list().performTouchInput { swipe(center, center.copy(y = center.y - (next - still.top).toPx() + 20.dp.toPx()), 2000) }
 		screen.waitForIdle()
@@ -564,12 +564,12 @@ class ScreenTest {
 		val still = head("直连").getUnclippedBoundsInRoot().top
 		head("直连").performClick()
 		screen.waitForIdle()
-		// The next group follows at once, and the heading does not move.
+		// The next group follows directly, and the title does not move.
 		assertEquals(still, head("直连").getUnclippedBoundsInRoot().top)
 		gone("淘宝")
 		assertTrue(head("默认（代理）").getUnclippedBoundsInRoot().top - head("直连").bottom() < 8.dp)
 		screen.shoot("apps-folded")
-		// What cannot be seen is not selected.
+		// Collapsed rows are not selected.
 		button("更多选项").performClick()
 		screen.waitForIdle()
 		tap("选择多个应用")
@@ -579,7 +579,7 @@ class ScreenTest {
 		screen.waitForIdle()
 		assertEquals("direct", module.routes["com.example.a10104@0"])
 		tap("撤销")
-		// A search looks into every group.
+		// A search includes all groups.
 		screen.onNode(hasSetTextAction()).performTextInput("淘宝")
 		screen.waitForIdle()
 		screen.onAllNodesWithText("淘宝").onLast().assertIsDisplayed()
@@ -599,7 +599,7 @@ class ScreenTest {
 		for (first in listOf("section DIRECT", 10_103)) {
 			list().performScrollToKey(first)
 			val before = top("网易云音乐")
-			// Its upper part is below the heading that stands still.
+			// Its upper part is covered by the sticky title.
 			text("淘宝").performTouchInput { click(bottomCenter.copy(y = bottom - 4.dp.toPx())) }
 			screen.waitForIdle()
 			screen.onAllNodes(hasText("仅局域网") and hasAnyAncestor(isDialog())).onLast().performClick()
@@ -725,7 +725,7 @@ class ScreenTest {
 		text("没有与“abc”匹配的应用").assertIsDisplayed()
 		screen.shoot("search-none")
 		gone("显示系统应用")
-		// What is hidden is not found, but that it is there is said.
+		// Hidden apps are not found, but a hint is displayed.
 		field.performTextReplacement("soundpicker")
 		text("没有与“soundpicker”匹配的应用").assertIsDisplayed()
 		gone("下载管理器")
@@ -988,7 +988,7 @@ class ScreenTest {
 		screen.waitForIdle()
 		check.assertIsOn()
 		text("保存失败").assertIsDisplayed()
-		// the system did not answer
+		// the system did not respond
 		module.errors.clear()
 		module.options = mapOf("lan" to true, "network-check" to null)
 		screen.runOnIdle { app.store.retry() }
@@ -1014,7 +1014,7 @@ class ScreenTest {
 		screen.shoot("license")
 	}
 
-	/** The system changes something about the phone, and does not build the screen anew if the manifest has [what]. */
+	/** Changes the configuration of the device. The activity is not recreated if the manifest contains [what]. */
 	private fun phone(what: Int, change: Configuration.() -> Unit) {
 		val all = app.packageManager.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_ACTIVITIES.toLong())).activities!!
 		assertEquals(what, all.first { it.name == MainActivity::class.java.name }.configChanges and what)
@@ -1087,7 +1087,7 @@ class ScreenTest {
 			tap(item)
 		}
 		assertFalse(listed(10_103) || listed(10_130))
-		// It was not chosen as a system app either.
+		// Not selected by "Select all" either.
 		menu("显示系统应用")
 		assertTrue(listed(1_000))
 		assertFalse(listed(10_130))
@@ -1108,7 +1108,7 @@ class ScreenTest {
 		tap("直连")
 		menu("隐藏已停用的应用")
 		assertFalse(listed(10_103))
-		// A search says that there is one.
+		// The search shows a hint.
 		val field = screen.onNode(hasSetTextAction())
 		field.performTextReplacement("淘宝")
 		text("没有与“淘宝”匹配的应用").assertIsDisplayed()
@@ -1135,7 +1135,7 @@ class ScreenTest {
 		assertTrue(screen.onAllNodes(hasContentDescription("分流")).fetchSemanticsNodes().size == 1)
 	}
 
-	/** A phone that runs as a VPN. */
+	/** A phone in VPN mode. */
 	private fun vpn() {
 		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
 		tap("VPN")
@@ -1172,7 +1172,7 @@ class ScreenTest {
 		assertEquals(emptyList<String>(), app.tunnel.asked)
 	}
 
-	/** What the network tells the phone. */
+	/** Sets the DNS configuration of the network. */
 	private fun resolvers(vararg addresses: String, private: String? = null) {
 		val connectivity = app.getSystemService(ConnectivityManager::class.java)
 		val properties = LinkProperties().apply {
@@ -1248,14 +1248,14 @@ class ScreenTest {
 		text("请输入 DNS 服务器的 IP 地址").assertIsDisplayed()
 		fields[4].performTextReplacement("192.0.2.54")
 		screen.shoot("server-doh-custom")
-		// each step says which one failed, and at whom
+		// every error names the resolver that has failed
 		for ((reason, says) in listOf(
 			Reason(Cause.SILENT, true) to "无法解析 DNS 服务器的域名\n192.0.2.54 无响应",
 			Reason(Cause.CERTIFICATE_EXPIRED, false) to "无法解析服务器域名\nhttps://\u2060dns.example/dns-query 的证书已过期。请检查设备时间。",
 			Reason(Cause.UNRESOLVED, false) to "无法解析服务器域名",
 		)) {
 			app.tunnel.reason = reason
-			// another server than the one that was refused
+			// a different server than the rejected one
 			list().performScrollToIndex(0)
 			fields[1].performTextReplacement("${8000 + reason.cause.ordinal}")
 			save()
@@ -1269,7 +1269,7 @@ class ScreenTest {
 		text("无法解析 DNS 服务器的域名").assertIsDisplayed()
 		text("192.0.2.54 无响应").assertIsDisplayed()
 		screen.shoot("home-unresolved")
-		// what is not needed any more is not kept
+		// unused values are not stored
 		tap("查看服务器")
 		fields[3].performTextReplacement("tls://192.0.2.53")
 		fields.assertCountEquals(4)
@@ -1299,7 +1299,7 @@ class ScreenTest {
 		tap("保存")
 		assertEquals("proxy-dns 192.0.2.53\nend\n", module.asked.last { it.first == "app options set" }.second)
 		text("192.0.2.53").assertIsDisplayed()
-		// it comes along
+		// kept when the mode is changed
 		tap("运行模式")
 		tap("VPN")
 		assertEquals("192.0.2.53", app.tunnel.remoteDns)
@@ -1308,7 +1308,7 @@ class ScreenTest {
 		tap("远程 DNS")
 		tap("默认")
 		assertEquals("1.1.1.1", app.tunnel.remoteDns)
-		// the module keeps what it has if it refuses
+		// if the module rejects it, the previous value remains
 		tap("运行模式")
 		tap("BPF")
 		text("1.1.1.1").assertIsDisplayed()
@@ -1378,7 +1378,7 @@ class ScreenTest {
 		screen.waitForIdle()
 		assertEquals(Mode.VPN, app.store.mode)
 		assertEquals(routes, app.tunnel.routes)
-		// What the VPN knew of apps that it does not see is not forgotten.
+		// Apps that were only known to the VPN are not lost.
 		assertEquals(module.packages.take(1), app.tunnel.learned)
 	}
 
@@ -1398,13 +1398,13 @@ class ScreenTest {
 		gone("切换到 BPF 模式")
 		assertEquals(0, asked("app start"))
 		assertEquals(0, opened())
-		// Back without having done it.
+		// Return without changing the setting.
 		tap("BPF")
 		tap("打开设置")
 		assertEquals(1, opened())
 		assertEquals("app start", last())
 		text("正在切换…").assertIsDisplayed()
-		// What the VPN connects directly comes from this app until then.
+		// Until then, direct connections of the VPN originate from this app.
 		assertEquals("direct", module.routes["io.github.aliothlab.approuting@0"])
 		screen.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
 		screen.waitForIdle()
@@ -1413,7 +1413,7 @@ class ScreenTest {
 		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
 		assertEquals("app stop", last())
 		assertEquals(listOf("start"), app.tunnel.asked)
-		// The system ends the VPN as soon as it is not always on, before the user is back.
+		// The system stops the VPN when always-on is disabled, before the user returns.
 		tap("BPF")
 		tap("打开设置")
 		assertEquals("app start", last())
@@ -1438,7 +1438,7 @@ class ScreenTest {
 		tap("BPF")
 		text("模块安装失败").assertIsDisplayed()
 		assertEquals(listOf("start"), app.tunnel.asked)
-		// It is there now, but only after a restart.
+		// Installed, but requires a reboot.
 		module.installs = { works().also { module.set("run" to "down", "module" to "restart") } }
 		tap("BPF")
 		text("模块已安装，重启设备后可切换到 BPF 模式").assertIsDisplayed()
@@ -1448,7 +1448,7 @@ class ScreenTest {
 		module.errors["app start"] = "kernel"
 		tap("BPF")
 		text("内核不支持 BPF 模式").assertIsDisplayed()
-		// What was too slow to be ready in time would still come up.
+		// A start that has timed out must be cancelled, as it could still succeed later.
 		assertEquals("app stop", module.asked.last { it.first == "app start" || it.first == "app stop" }.first)
 		assertEquals(listOf("start"), app.tunnel.asked)
 	}
@@ -1463,7 +1463,7 @@ class ScreenTest {
 		text("禁止联网，包括局域网").assertIsDisplayed()
 		screen.shoot("route-vpn")
 		tap("直连")
-		// What bypasses the VPN is not rejected by it, unless the system does.
+		// Traffic excluded from the VPN is only rejected if the system blocks it.
 		screen.runOnIdle { app.scope.launch { app.store.set(Setting.LAN, true) } }
 		screen.waitForIdle()
 		tap("微博")
@@ -1516,11 +1516,11 @@ class ScreenTest {
 		tap("未知应用")
 		tap("203.0.113.9")
 		text("VPN 模式只支持 TCP 和 UDP").assertIsDisplayed()
-		// a ping has no port
+		// ICMP has no port
 		assertEquals(2, screen.onAllNodesWithText("203.0.113.9").fetchSemanticsNodes().size)
 	}
 
-	/** Answers what the app has asked the system for. */
+	/** Responds to a permission request of the app. */
 	private fun answer(permission: String, yes: Boolean) = screen.activityRule.scenario.onActivity {
 		val asked = shadowOf(it).lastRequestedPermission
 		assertEquals(listOf(permission), asked.requestedPermissions.toList())
@@ -1538,7 +1538,7 @@ class ScreenTest {
 		screen.shoot("server-local")
 		tap("授权")
 		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, false)
-		// The same when a server is entered.
+		// Also when a server is added.
 		tap("服务器")
 		screen.onNode(hasSetTextAction() and hasText("服务器地址")).performTextReplacement("192.168.1.2")
 		tap("保存")
@@ -1555,7 +1555,7 @@ class ScreenTest {
 		assertEquals("192.168.1.3", app.tunnel.server!!.host)
 	}
 
-	/** A phone whose system asks who may see the list of apps. */
+	/** A phone that requires a permission for the list of apps. */
 	@Suppress("DEPRECATION")
 	private fun hyperos() = shadowOf(app.packageManager).addPermissionInfo(PermissionInfo().apply {
 		name = AppList.PERMISSION
@@ -1567,7 +1567,7 @@ class ScreenTest {
 	fun `the VPN mode requires the permission for the app list`() {
 		hyperos()
 		fun answer(yes: Boolean) = answer(AppList.PERMISSION, yes)
-		// Choosing the mode asks for it.
+		// Requested when the mode is selected.
 		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
 		tap("VPN")
 		SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 2_000)
@@ -1583,7 +1583,7 @@ class ScreenTest {
 		tap("应用")
 		text("系统未授予“获取应用列表”权限。未显示的应用无法设置出站。").assertIsDisplayed()
 		screen.shoot("list-denied")
-		// Refused for good, the system answers at once.
+		// If permanently denied, the system responds immediately without a dialog.
 		tap("授权")
 		answer(false)
 		assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), opened())

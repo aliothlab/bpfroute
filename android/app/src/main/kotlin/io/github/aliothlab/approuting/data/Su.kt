@@ -17,8 +17,8 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 /**
- * Runs the module's program, and that of KernelSU, through su. Data only ever travels on standard
- * input. [module] is what KernelSU installs, for which it needs a file in [dir].
+ * Runs the programs of the module and of KernelSU with su. Data is only passed on standard input. [module] is the
+ * package of the module, which is written to [dir] for the installation.
  */
 class Su(
 	private val module: () -> InputStream,
@@ -33,7 +33,7 @@ class Su(
 	private suspend fun root(command: String, input: String = ""): Pair<List<String>, Int> = runInterruptible(Dispatchers.IO) {
 		try {
 			val p = start(command)
-			// The command may fail before it has read everything.
+			// The command may exit before it has read all input.
 			try {
 				p.outputStream.use { it.write(input.toByteArray()) }
 			} catch (_: IOException) {
@@ -61,7 +61,7 @@ class Su(
 			}
 			close()
 		}.start()
-		// The command runs as root, so it cannot be killed from here: it ends when its input does.
+		// The process runs as root and cannot be killed by the app. It exits when its input is closed.
 		awaitClose { p.outputStream.close() }
 	}
 
@@ -100,7 +100,7 @@ class Su(
 
 	override suspend fun restore() = root("$adb/ksud module undo-uninstall $ID && $adb/ksud module enable $ID").second
 
-	/** As the app of KernelSU does. */
+	/** Same as in the KernelSU app. */
 	override suspend fun restart() = root("svc power reboot").second
 
 	private companion object {

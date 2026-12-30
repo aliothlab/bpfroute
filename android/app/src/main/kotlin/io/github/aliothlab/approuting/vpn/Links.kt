@@ -6,13 +6,13 @@ import android.net.IpPrefix
 import android.net.LinkProperties
 import java.net.InetAddress
 
-/** Where a route leads, and whether it does so through a router. */
+/** Destination of a route, and whether it uses a gateway. */
 data class Way(val to: IpPrefix, val routed: Boolean)
 
 /**
- * What belongs to the local network only in the network that the phone is in, as Android has it:
- * https://developer.android.com/privacy-and-security/local-network-definition. A cellular network is none.
- * 100.64.0.0/10 is the carrier's there.
+ * Addresses that belong to the local network only in the current network, as defined by Android:
+ * https://developer.android.com/privacy-and-security/local-network-definition. Cellular networks have none, as
+ * 100.64.0.0/10 belongs to the carrier there.
  */
 fun links(own: Map<InetAddress, Int>, ways: List<Way>, cellular: Boolean): Set<IpPrefix> {
 	if (cellular) return emptySet()

@@ -36,12 +36,11 @@ private const val POINTS = 144
 private const val TURN = 2 * PI.toFloat()
 
 /**
- * Shapes are kept as the distance from the centre to the edge in [POINTS] directions. That way one
- * can turn into another halfway through an animation. They follow Material's shape library, whose
- * own code is still experimental.
+ * Shapes are stored as distances from the center to the edge in [POINTS] directions, so that they can be interpolated
+ * in animations. Based on the shape library of Material, whose implementation is still experimental.
  */
 object Shapes {
-	/** Waves between two distances, with one of the [count] crests at the top. */
+	/** A wave between two distances with [count] crests, one of them at the top. */
 	private fun waves(count: Int, low: Float, high: Float = 1f, top: Float = -TURN / 4) = FloatArray(POINTS) { i ->
 		(low + high) / 2 + (high - low) / 2 * cos(count * (i * TURN / POINTS - top))
 	}
@@ -58,11 +57,11 @@ object Shapes {
 	val cookie9 = waves(9, .9f, 1.02f)
 	val cookie12 = waves(12, .91f)
 
-	/** The order of Material's loading indicator. */
+	/** Same order as in the loading indicator of Material. */
 	val loop = listOf(burst, cookie9, waves(5, .85f, 1.05f), ellipse(.75f), waves(8, .85f), cookie4, ellipse(.64f))
 }
 
-/** A shape that turns, grows and changes into others. */
+/** An animated shape: rotation, scale, and transitions to other shapes. */
 class Blob(shape: FloatArray, scale: Float = 1f) {
 	private var radii by mutableStateOf(shape)
 	var rotation by mutableFloatStateOf(0f)
@@ -86,7 +85,7 @@ class Blob(shape: FloatArray, scale: Float = 1f) {
 		}
 	}
 
-	/** Changes shape until cancelled. */
+	/** Runs through the shapes until cancelled. */
 	suspend fun loop(spec: FiniteAnimationSpec<Float>): Unit = coroutineScope {
 		if (currentCoroutineContext()[MotionDurationScale]?.scaleFactor == 0f) return@coroutineScope
 		var i = 0
@@ -117,7 +116,7 @@ class Blob(shape: FloatArray, scale: Float = 1f) {
 	}
 }
 
-/** Shown next to what is being waited for. */
+/** Loading indicator. */
 @Composable
 fun Waiting(modifier: Modifier = Modifier) {
 	val blob = remember { Blob(Shapes.burst) }

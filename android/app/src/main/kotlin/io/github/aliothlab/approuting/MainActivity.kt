@@ -17,22 +17,22 @@ class MainActivity : ComponentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		enableEdgeToEdge()
 		super.onCreate(savedInstanceState)
-		// Which apps are routed how is nobody else's business.
+		// The routes of apps are private.
 		setRecentsScreenshotEnabled(false)
-		// The server's key does not belong in a password manager.
+		// The server key should not be saved by password managers.
 		window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
 		setContent { Root(rememberUi(app.store), app.icons) }
 		waitForModule()
 	}
 
-	/** The page follows by itself. The window, and the card among the recent apps, only had the colors to begin with. */
+	/** The page updates itself. The window and the entry in the recent apps only use the initial colors. */
 	override fun onConfigurationChanged(newConfig: Configuration) {
 		super.onConfigurationChanged(newConfig)
 		window.setBackgroundDrawableResource(R.color.page)
 		setTaskDescription(ActivityManager.TaskDescription.Builder().setBackgroundColor(getColor(R.color.page)).build())
 	}
 
-	/** Keeps the splash screen until the state is known, so that a wrong one never shows. */
+	/** Keeps the splash screen until the state is known, so that no wrong state is displayed. */
 	private fun waitForModule() {
 		val content = findViewById<View>(android.R.id.content)
 		val start = SystemClock.uptimeMillis()

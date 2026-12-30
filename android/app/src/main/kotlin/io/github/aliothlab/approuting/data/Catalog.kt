@@ -24,12 +24,12 @@ import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.SYSTEM_UID
 import io.github.aliothlab.approuting.core.Sound
 
-/** The apps that may use the network, one per uid. */
+/** Apps with network access, one per UID. */
 interface Catalog {
-	/** True when apps were installed, updated or removed since the last call. */
+	/** Whether apps were installed, updated or removed since the last call. */
 	fun changed(): Boolean
 
-	/** [all] has the packages that may use the network, also those that this app cannot see. */
+	/** [all] contains the packages with network access, including those not visible to this app. */
 	fun load(all: List<Installed>): List<App>
 
 	fun icon(app: App): Drawable
@@ -46,11 +46,11 @@ class Packages(private val context: Context) : Catalog {
 		return true
 	}
 
-	/** What [all] has and the system does not show to this app, read from the packages themselves. */
+	/** Packages in [all] that are not visible to this app, read from their files. */
 	private var hidden = emptyMap<String, ApplicationInfo>()
 
 	override fun load(all: List<Installed>): List<App> {
-		// Its own connections are those to the server.
+		// Connections of this app are those to the server.
 		val seen = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0)).filter { it.packageName != context.packageName }
 		val names = seen.mapTo(HashSet()) { it.packageName }
 		hidden = all.filter { it.packageName !in names && it.packageName != context.packageName }.associate { it.packageName to read(it) }
@@ -90,7 +90,7 @@ class Packages(private val context: Context) : Catalog {
 			members = members,
 			preinstalled = uid % PER_USER < FIRST_APP || all.all { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.packageName !in launchable },
 			disabled = all.none { it.enabled },
-			// An app of the system image keeps the date of its file there, however new its update is.
+			// An updated system app keeps the date of its file on the system image.
 			installed = all.filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }.let { added ->
 				if (added.isEmpty()) 0 else added.filter { it.packageName !in hidden }.minOfOrNull { pm.getPackageInfo(it.packageName, NO_FLAGS).firstInstallTime }
 			},
@@ -99,7 +99,7 @@ class Packages(private val context: Context) : Catalog {
 		)
 	}
 
-	/** Apps of the profiles that belong to this user. Only those with an icon can be seen from here. */
+	/** Apps of other profiles of this user. Only those with an icon are visible. */
 	private fun clones(online: Set<Int>): List<App> {
 		val launcher = context.getSystemService(LauncherApps::class.java)
 		return context.getSystemService(UserManager::class.java).userProfiles.filter { it != Process.myUserHandle() }
@@ -116,11 +116,11 @@ class Packages(private val context: Context) : Catalog {
 			}
 	}
 
-	/** The member that asks for the most permissions does the most, and gives a group its name. */
+	/** The member with the most permissions is considered the main one and provides the name of the group. */
 	private fun weight(app: ApplicationInfo) =
 		if (app.packageName in hidden) 0 else pm.getPackageInfo(app.packageName, PERMISSIONS).requestedPermissions?.size ?: 0
 
-	/** Found by the job they do in the system, not by name: every manufacturer names them differently. */
+	/** Determined by their function in the system, as the package names depend on the manufacturer. */
 	private fun roles(): Map<Int, Role> = buildMap {
 		fun services(action: String, role: Role) =
 			pm.queryIntentServices(Intent(action), SYSTEM_ONLY).forEach { put(it.serviceInfo.applicationInfo.uid, role) }

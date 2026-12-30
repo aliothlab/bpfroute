@@ -2,14 +2,14 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
 	xmlns:tools="http://schemas.android.com/tools">
-	<!-- The list shows every app on the device. -->
+	<!-- Required to list all apps. -->
 	<uses-permission
 		android:name="android.permission.QUERY_ALL_PACKAGES"
 		tools:ignore="QueryAllPackagesPermission" />
-	<!-- For the VPN mode. The first one is there on phones sold in China only. -->
+	<!-- For the VPN mode. The first permission only exists on phones sold in China. -->
 	<uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
 	<uses-permission android:name="android.permission.INTERNET" />
-	<!-- Asked for only when the server is there. -->
+	<!-- Requested when the server is configured. -->
 	<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -54,7 +54,7 @@
 				android:name="android.service.quicksettings.TOGGLEABLE_TILE"
 				android:value="true" />
 		</service>
-		<!-- lint does not know that VPN apps are exempt too: https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted -->
+		<!-- lint does not take into account that VPN apps are exempt: https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted -->
 		<service
 			android:name=".vpn.Tunnel"
 			android:exported="true"

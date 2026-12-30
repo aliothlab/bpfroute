@@ -8,7 +8,7 @@ import io.github.aliothlab.approuting.app
 import io.github.aliothlab.approuting.core.Mode
 import kotlinx.coroutines.launch
 
-/** Goes on after the phone has restarted, or the app was updated. */
+/** Resumes after a reboot or an update of the app. */
 class Restart : BroadcastReceiver() {
 	override fun onReceive(context: Context, intent: Intent) {
 		if (intent.action !in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) return

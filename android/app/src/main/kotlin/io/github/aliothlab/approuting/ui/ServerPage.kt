@@ -82,7 +82,7 @@ import io.github.aliothlab.approuting.data.NetworkDns
 import io.github.aliothlab.approuting.data.Store
 import kotlinx.coroutines.launch
 
-/** Reads the clipboard only when it is called, and only goes on to [then] with a usable server. */
+/** Only reads the clipboard when it is called. [then] is only called with a valid server. */
 @Composable
 fun rememberImport(ui: Ui, then: (Server) -> Unit): () -> Unit {
 	val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
@@ -111,7 +111,7 @@ private sealed interface Test {
 	data class Failed(val why: Failure) : Test
 }
 
-/** Used both to add the server and to change it. Nothing on this page can be captured. */
+/** Used for adding and editing the server. Screenshots are blocked on this page. */
 @Composable
 fun ServerPage(ui: Ui, paste: Boolean) {
 	Secure()
@@ -123,10 +123,10 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	val port = rememberTextFieldState()
 	val key = remember { TextFieldState() }
 	val dns = rememberTextFieldState()
-	/** Whether the user names who is asked for the server's address. */
+	/** Whether the resolver for the server address is specified by the user. */
 	var custom by rememberSaveable { mutableStateOf(false) }
 	val bootstrap = rememberTextFieldState()
-	/** Whether the user names who is asked for the address of that one. */
+	/** Whether the resolver for the host name of that resolver is specified by the user. */
 	var customBootstrap by rememberSaveable { mutableStateOf(false) }
 	val named = custom && store.kind("${dns.text}".trim()) == Kind.NAME
 	val typed = Server("${host.text}", "${port.text}", "${key.text}").let {
@@ -136,9 +136,9 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 	var visible by remember { mutableStateOf(false) }
 	var saving by remember { mutableStateOf(false) }
 	var error by remember { mutableStateOf<Failure?>(null) }
-	/** The server that could not be reached, which the user may still want to save. */
+	/** The server that failed the test. The user may still save it. */
 	var refused by remember { mutableStateOf<Server?>(null) }
-	/** Without a proxy that is running, the page shows no latency and causes no traffic. */
+	/** If the proxy is not running, no latency is displayed and no traffic is generated. */
 	val testable = !adding && store.running
 	var ping by remember { mutableIntStateOf(0) }
 	var latency by remember { mutableStateOf<Test>(Test.Idle) }
@@ -159,7 +159,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		if (error != null) return ui.reject()
 		saving = true
 		scope.launch {
-			// Without a network there is nothing to test yet. That is only known while it runs.
+			// A test requires a network. Its state is only known while the backend is running.
 			val offline = store.running && store.status?.net == false
 			if (!offline && refused != server) {
 				var result = store.test(server)
@@ -207,7 +207,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 		}
 		item(key = "key") {
 			SecureTextField(
-				// Other services than those for people with disabilities could read it even while it is hidden.
+				// Other accessibility services could read the key even while it is hidden.
 				key, Modifier.fillMaxWidth().heightIn(min = 72.dp).semantics { isSensitiveData = true },
 				label = { Text(stringResource(R.string.server_password)) },
 				trailingIcon = {
@@ -234,7 +234,7 @@ fun ServerPage(ui: Ui, paste: Boolean) {
 private val FIELD_PADDING = PaddingValues(16.dp, 14.dp)
 private val DIGITS = InputTransformation.maxLengthTrim(5).then(InputTransformation.byValue { old, new -> if (new.all(Char::isDigit)) new else old })
 
-/** What nobody has to be asked for. */
+/** Checks that do not require a connection. */
 private fun Store.wrong(server: Server) = when {
 	!server.validKey -> R.string.server_err_password
 	!server.domain || server.dns == null -> null
@@ -253,7 +253,7 @@ private fun BackendException.failure(dns: Resolver?) = when (problem) {
 @Composable
 private fun Failure.text() = listOfNotNull(stringResource(title), reason()).joinToString("\n")
 
-/** Who is asked for a name: the DNS of the network, or, if [custom], who is in [address]. */
+/** Selects the resolver for a name: the DNS of the network, or, if [custom], the one in [address]. */
 private fun LazyListScope.resolver(title: Int, summary: Int?, custom: Boolean, address: TextFieldState, onChoose: (Boolean) -> Unit) {
 	val count = if (custom) 3 else 2
 	item(key = "$title gap") { Spacer(Modifier.height(12.dp)) }
@@ -265,7 +265,7 @@ private fun LazyListScope.resolver(title: Int, summary: Int?, custom: Boolean, a
 	}
 }
 
-/** The one that the system asks now. */
+/** The resolver that is currently used by the system. */
 @Composable
 private fun networkDns(): String {
 	val context = LocalContext.current

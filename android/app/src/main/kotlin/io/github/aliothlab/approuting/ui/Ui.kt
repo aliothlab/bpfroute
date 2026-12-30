@@ -34,17 +34,17 @@ import java.io.Serializable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** What lies over the page. */
+/** Dialogs and sheets above the page. */
 sealed interface Overlay : Serializable {
 	data object Language : Overlay
 	data object Modes : Overlay
 	data object RemoteDns : Overlay
 	data class RouteOf(val uids: Set<Int>) : Overlay
-	/** The components in [critical] would no longer connect directly. No [uids] means the default route. */
+	/** The components in [critical] would no longer connect directly. An empty [uids] means the default route. */
 	data class Confirm(val uids: Set<Int>, val route: Route?, val critical: Set<Int>) : Overlay
 }
 
-/** What the pages share: where the user is, and the changes that several pages can make. */
+/** State and actions shared by the pages. */
 class Ui(
 	val store: Store,
 	val scope: CoroutineScope,
@@ -53,11 +53,11 @@ class Ui(
 	private val resources: Resources,
 	stack: MutableState<List<Page>>,
 	overlay: MutableState<Overlay?>,
-	/** Puts a question of the system to the user. True for yes. */
+	/** Starts a system dialog and returns whether the user has confirmed it. */
 	private val ask: suspend (Intent) -> Boolean,
-	/** As [ask], for a permission. */
+	/** Same as [ask], for a permission. */
 	private val request: suspend (String) -> Boolean,
-	/** Shows a page of the system, until the user is back. */
+	/** Opens a system page and returns when the user is back. */
 	val visit: suspend (Intent) -> Unit,
 ) {
 	var stack by stack
@@ -83,7 +83,7 @@ class Ui(
 	fun say(text: String, undo: (suspend () -> Unit)? = null) {
 		snacks.currentSnackbarData?.dismiss()
 		scope.launch {
-			// One with a button stays until it is dismissed, unless told otherwise.
+			// Messages with a button remain until they are dismissed, unless specified otherwise.
 			val answer = if (undo == null) snacks.showSnackbar(text) else snacks.showSnackbar(text, resources.getString(R.string.undo), duration = SnackbarDuration.Long)
 			if (answer == SnackbarResult.ActionPerformed) undo?.invoke()
 		}
@@ -101,12 +101,12 @@ class Ui(
 
 	fun attempt(change: suspend () -> Problem?) = scope.launch { change()?.let(::refuse) }.let {}
 
-	/** False when the user, or the system, does not allow the VPN that [mode] needs. */
+	/** Requests the VPN permission if [mode] requires it. Returns false if it is denied by the user or the system. */
 	suspend fun allowed(mode: Mode? = store.mode): Boolean {
 		val question = store.consent(mode) ?: return true
 		val began = SystemClock.uptimeMillis()
 		if (ask(question)) return true
-		// Nobody answers that fast: the system did not even ask, because it keeps another VPN on.
+		// The user cannot respond this quickly: the system did not show the dialog, because another VPN is always on.
 		if (SystemClock.uptimeMillis() - began < READING) {
 			reject()
 			say(R.string.err_always_on)
@@ -114,12 +114,15 @@ class Ui(
 		return false
 	}
 
-	/** Asks for the list of apps where the user decides who may see it. Once refused, only the system's settings can change it. */
+	/**
+	 * Requests the permission for the list of apps, if it exists. After it was denied, it can only be granted in the
+	 * system settings.
+	 */
 	suspend fun list(settings: Boolean = false) {
 		if (store.blind && request(AppList.PERMISSION, settings)) store.loadApps()
 	}
 
-	/** Asks for the way to a server in the local network. */
+	/** Requests the permission for a server in the local network. */
 	suspend fun local() = request(Manifest.permission.ACCESS_LOCAL_NETWORK, settings = true)
 
 	private suspend fun request(permission: String, settings: Boolean): Boolean {
@@ -133,7 +136,10 @@ class Ui(
 
 	fun apps(uids: Set<Int>) = store.apps.orEmpty().filter { it.uid in uids }
 
-	/** Sets [route] for [uids], or the default route when there are none. Asks first when calls could be affected. */
+	/**
+	 * Sets [route] for [uids], or the default route if there are none. Asks for confirmation if calls could be
+	 * affected.
+	 */
 	fun change(uids: Set<Int>, route: Route?, sure: Boolean = false) {
 		val old = store.routes
 		val chosen = apps(uids)
@@ -168,7 +174,7 @@ class Ui(
 	}
 }
 
-/** Which step has failed, and at whom. No line ends after `tls://`. */
+/** Describes which step has failed with which resolver. No line break after `tls://`. */
 @Composable
 fun Failure.reason() = cause?.let { stringResource(it, who?.replace("//", "//\u2060") ?: stringResource(R.string.dns_network)) }
 

@@ -67,8 +67,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
- * This app as a VPN. It goes on without the activity, and holds the settings that the module holds
- * in the other mode. Used on the main thread only.
+ * This app as a VPN. Runs independently of the activity, and stores the settings that are stored by the module in the
+ * other mode. Only used on the main thread.
  */
 class Vpn(private val context: Context, native: Lazy<Engine>, private val vault: Vault, private val scope: CoroutineScope) : Backend {
 	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
@@ -77,14 +77,14 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	private val now = MutableStateFlow(Status(null, Run.OFF))
 	private val applying = Mutex()
 
-	/** What the user asked for last. */
+	/** The last request of the user. */
 	private var wanted
 		get() = prefs.getBoolean(ON, false)
 		set(value) = prefs.edit { putBoolean(ON, value) }
 
 	private val engine by lazy { native.value.also { it.open(host) } }
 
-	/** While the VPN runs, or is about to. */
+	/** Set while the VPN is running or starting. */
 	private var service: Tunnel? = null
 	private var shape: Shape? = null
 
@@ -99,7 +99,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 	}
 
-	/** The network below the VPN. For the owner of a VPN, the default network is that VPN. */
+	/** The network used by the VPN. The default network of a VPN app is its own VPN. */
 	private val network = object : ConnectivityManager.NetworkCallback() {
 		private var last: Network? = null
 
@@ -119,14 +119,17 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.setLinks(properties?.links(cellular).orEmpty().joinToString(" "))) { "links" }
 	}
 
-	/** The system does not say when it begins or ceases to block what is outside the VPN, but it then makes the VPN's network anew. */
+	/**
+	 * The system does not notify apps when blocking of connections without VPN is changed, but it creates the network
+	 * of the VPN again.
+	 */
 	private val own = object : ConnectivityManager.NetworkCallback() {
 		override fun onAvailable(network: Network) {
 			scope.launch { state() }
 		}
 	}
 
-	/** An app that was not there may have a route already. */
+	/** Newly installed apps may already have a route. */
 	private val installs = object : BroadcastReceiver() {
 		override fun onReceive(context: Context, intent: Intent) {
 			val name = intent.data!!.schemeSpecificPart
@@ -143,7 +146,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override fun consent(): Intent? = VpnService.prepare(context)
 
-	/** The system tells it only to a VPN that runs. Before that, what it keeps of its setting says as much as is needed to begin. */
+	/** The system only provides this to a running VPN. Before that, its stored setting is sufficient for the start. */
 	private val guard: Guard
 		get() {
 			if (shape != null) return VpnService().run { if (!isAlwaysOn) Guard.NONE else if (isLockdownEnabled) Guard.BLOCKING else Guard.ALWAYS_ON }
@@ -156,12 +159,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		now.update { it.copy(server = word<Health>(state.text("server")), reason = reason(state), troubles = troubles(state.getJSONArray("troubles"))) }
 	}
 
-	/** That the server is in the local network is only a reason as long as this app may not go there. */
+	/** The local network is only a reason as long as this app does not have the permission. */
 	private fun reason(o: JSONObject) = Reason.of(o.text("reason")).takeIf {
 		it != Reason.LOCAL || context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 	}
 
-	// What the service tells.
+	// Events of the service.
 
 	fun open(from: Tunnel) {
 		service = from
@@ -170,7 +173,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 	}
 
-	/** The user, or another VPN, has ended this one, which is not always on any more either. */
+	/** The VPN was stopped by the user or by another VPN. Always-on VPN is off as well. */
 	fun revoked() {
 		wanted = false
 		now.update { it.copy(guard = Guard.NONE) }
@@ -181,7 +184,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		if (service == from) end(Run.OFF)
 	}
 
-	/** After the phone or the app has started anew. */
+	/** Called after a reboot, or a restart of the app. */
 	fun resume() {
 		if (service == null && wanted && consent() == null) launch()
 	}
@@ -207,7 +210,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		now.value = Status(null, run, key = now.value.key, guard = now.value.guard)
 	}
 
-	/** Brings the engine and the system up to date with the routes. False when the VPN is not allowed. */
+	/** Applies the routes to the engine and the system. Returns false if the VPN is not allowed. */
 	private suspend fun apply(): Boolean = applying.withLock {
 		val guard = guard
 		now.update { it.copy(guard = guard) }
@@ -217,14 +220,14 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			return true
 		}
 		val plan = plan(guard)
-		// it may have ended meanwhile
+		// it may have been stopped in the meantime
 		if (this.service != service) return true
 		check(engine.setPolicy(plan.policy)) { "policy" }
 		val new = plan.shape(context.packageName to Process.myUid())
 		if (new == shape) return true
 		val online = shape?.let { now.value.net } ?: (connectivity.activeNetwork != null)
 		if (shape == null) connectivity.activeNetwork.let { tell(it, connectivity.getLinkProperties(it)) }
-		// The one before goes on until this one is there.
+		// The previous interface remains in use until the new one is established.
 		val tun = service.establish(new) ?: return false
 		check(engine.start(tun.detachFd())) { "interface" }
 		if (shape == null) {
@@ -239,7 +242,10 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		true
 	}
 
-	/** Gives the engine the server. False when there is none, or its key could not be read and has to be entered again. */
+	/**
+	 * Passes the server to the engine. Returns false if there is none, or its key could not be read and must be entered
+	 * again.
+	 */
 	private suspend fun ready(): Boolean {
 		now.update { it.copy(run = Run.STARTING) }
 		val server = server() ?: return false
@@ -257,13 +263,13 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 	}
 
-	// What the app asks for.
+	// Backend interface.
 
-	/** Looks at the system's settings too: nothing tells of a change while the VPN is off, nor of a permission. */
+	/** Also checks the system settings, as there is no event for changes while the VPN is off, or of permissions. */
 	override suspend fun state(): Status {
 		if (now.value.reason == Reason.LOCAL) {
 			refresh()
-			// it may be reached now
+			// the server may be reachable now
 			if (now.value.reason != Reason.LOCAL) engine.moved()
 		}
 		if (now.value.guard != guard && !apply()) end(Run.REVOKED)
@@ -294,7 +300,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun options() = Options(mapOf(Setting.LAN to bypass), prefs.getString(REMOTE, null) ?: REMOTE_DNS)
 
-	/** The rules have other numbers then. */
+	/** This changes the numbers of the rules. */
 	override suspend fun set(setting: Setting, on: Boolean) {
 		prefs.edit { putBoolean(setting.word, on).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
 		if (!apply()) end(Run.REVOKED)
@@ -325,7 +331,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun learn(apps: List<Installed>) = withContext(Dispatchers.Default) { known.learn(apps) }
 
-	/** The user may have allowed this app to see others since. Nothing tells of that. */
+	/** The permission for the list of apps may have been granted in the meantime. There is no event for this. */
 	override suspend fun packages(): List<Installed> {
 		if (!apply()) end(Run.REVOKED)
 		return withContext(Dispatchers.Default) { known.all() }
@@ -341,12 +347,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			mine.close()
 			close()
 		}.start()
-		// ends the reading, and the writing with it
+		// closing the socket ends reading here and writing in the engine
 		awaitClose {
 			try {
 				Os.shutdown(mine.fileDescriptor, OsConstants.SHUT_RDWR)
 			} catch (_: ErrnoException) {
-				// the engine was first
+				// already closed by the engine
 			}
 		}
 	}.flowOn(Dispatchers.Main.immediate)
@@ -354,11 +360,11 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	override suspend fun clearFlows() = engine.clear()
 
 	private companion object {
-		/** Also when this app itself is outside, as it always is. */
+		/** Also matches if this app is excluded from the VPN, which is always the case. */
 		val OWN: NetworkRequest = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
 			.addTransportType(NetworkCapabilities.TRANSPORT_VPN).setIncludeOtherUidNetworks(true).build()
 
-		/** `Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN`, which apps may read. */
+		/** `Settings.Secure.ALWAYS_ON_VPN_LOCKDOWN`, readable by apps. */
 		const val LOCKDOWN = "always_on_vpn_lockdown"
 
 		const val HOST = "host"
@@ -369,7 +375,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		const val ROUTES = "routes"
 		const val ON = "on"
 		const val GENERATION = "generation"
-		/** The engine has 32 bits for it. */
+		/** The engine uses 32 bits. */
 		const val MASK = 0x7fffffffL
 
 		val INSTALLS = IntentFilter().apply {

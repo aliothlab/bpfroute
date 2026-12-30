@@ -6,18 +6,15 @@ import java.util.Locale
 
 enum class Sort { ROUTE, NAME, INSTALLED }
 
-/** [reversed] turns round what [by] starts with: what has a route of its own, A, or the newest. */
+/** The default order of [by] is: apps with their own route first, A to Z, or newest first. [reversed] inverts it. */
 data class Order(val by: Sort = Sort.ROUTE, val reversed: Boolean = false) {
-	/** Dates go down when the newest comes first. */
+	/** Newest first means that dates are descending. */
 	val ascending get() = reversed == (by == Sort.INSTALLED)
 }
 
 private fun String.plain() = lowercase().filterNot(Char::isWhitespace)
 
-/**
- * Null when nothing matches; otherwise the name to show, which is that of a member when only the
- * member matches.
- */
+/** Null if nothing matches. Otherwise the name to display, which is that of a member if only the member matches. */
 fun App.match(query: String): String? {
 	val q = query.plain()
 	fun hit(vararg text: String) = text.any { it.plain().contains(q) }
@@ -27,7 +24,7 @@ fun App.match(query: String): String? {
 	}
 }
 
-/** Apps that are alike stay in the order of their names, whichever way the rest goes. */
+/** Apps that compare equal are sorted by name, regardless of [Order.reversed]. */
 fun List<App>.sorted(order: Order, routes: Routes, locale: Locale): List<App> {
 	val collator = Collator.getInstance(locale)
 	val keys = associate { it.uid to collator.getCollationKey(it.label) }
@@ -40,6 +37,6 @@ fun List<App>.sorted(order: Order, routes: Routes, locale: Locale): List<App> {
 	return sortedWith((if (order.reversed) first.reversed() else first).then(name))
 }
 
-/** What the clock, calls, messages or Wi-Fi sign-in need, and that would no longer be online. */
+/** Components required for the clock, calls, messages or Wi-Fi sign-in that would go offline. */
 fun List<App>.critical(from: Routes, to: Routes) =
 	filter { (it.core || it.role != null) && !from.effective(it).denies && to.effective(it).denies }

@@ -6,13 +6,13 @@ import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 
 /**
- * On phones sold in China the user decides which apps may see the others. Android itself does not
- * have this permission: https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1619
+ * On phones sold in China, access to the list of apps requires a permission of the user. It is not part of Android:
+ * https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1619
  */
 object AppList {
 	const val PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
 
-	/** False also where nobody has to be asked. */
+	/** Also false if the permission does not exist. */
 	fun denied(context: Context): Boolean {
 		val info = try {
 			context.packageManager.getPermissionInfo(PERMISSION, 0)

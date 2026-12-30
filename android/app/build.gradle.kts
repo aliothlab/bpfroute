@@ -22,7 +22,7 @@ android {
 		applicationId = "io.github.aliothlab.approuting"
 		minSdk = 37
 		targetSdk = 37
-		// as the module has them
+		// same as the module
 		versionCode = output("git", "rev-list", "--count", "HEAD").toInt()
 		versionName = output(file("../version.sh").path)
 		ndk { abiFilters += "arm64-v8a" }
@@ -37,13 +37,13 @@ android {
 		}
 	}
 
-	// Nothing reads these on a device.
+	// not used at runtime
 	packaging {
 		resources.excludes += listOf("META-INF/**", "kotlin/**", "DebugProbesKt.bin")
 	}
 
 	androidResources {
-		// It is one already.
+		// The module is already compressed.
 		noCompress += "zip"
 		localeFilters += listOf("en", "zh-rCN")
 	}
@@ -56,7 +56,7 @@ android {
 		abortOnError = true
 		warningsAsErrors = true
 		checkDependencies = true
-		// The module, without which there is nothing to route, is for phones.
+		// The module only supports phones.
 		disable += "ChromeOsAbiSupport"
 	}
 
@@ -64,16 +64,16 @@ android {
 		unitTests {
 			isIncludeAndroidResources = true
 			all {
-				// Lets a test draw the screen the way a device does.
+				// render screenshots with hardware acceleration, like a device
 				it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
-				// It fetches the image of Android itself.
+				// Robolectric downloads its Android image itself, not through Gradle.
 				it.systemProperty("robolectric.dependency.repo.url", providers.gradleProperty("mavenMirror").get())
 			}
 		}
 	}
 }
 
-/** What forwards the traffic as a VPN: see engine/. */
+/** Builds the native library of the VPN mode, see engine/. */
 abstract class Engine @Inject constructor(private val exec: ExecOperations, private val files: FileSystemOperations) : DefaultTask() {
 	@get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
 	abstract val source: DirectoryProperty
@@ -87,7 +87,7 @@ abstract class Engine @Inject constructor(private val exec: ExecOperations, priv
 	@get:Internal
 	abstract val target: DirectoryProperty
 
-	/** What the kernel calls them. */
+	/** Maps ABIs to architecture names. */
 	@get:Input
 	abstract val abis: MapProperty<String, String>
 
@@ -117,7 +117,7 @@ abstract class Engine @Inject constructor(private val exec: ExecOperations, priv
 	}
 }
 
-/** The module that this app installs: make -C android module. */
+/** Adds the module package, built by make -C android module. */
 abstract class Packed @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
 	@get:InputFile @get:PathSensitive(PathSensitivity.NONE)
 	abstract val module: RegularFileProperty
@@ -132,7 +132,7 @@ abstract class Packed @Inject constructor(private val files: FileSystemOperation
 	}
 }
 
-/** What is built into it, and under which license. Apache 2.0 where a library leaves the choice: the app has its text already. */
+/** Lists the libraries in the engine and their licenses. If a library offers a choice, Apache 2.0 is used, as the app already contains its text. */
 abstract class Licenses @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
 	@get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
 	abstract val manifests: ConfigurableFileCollection
@@ -180,7 +180,7 @@ androidComponents {
 		variant.sources.res?.addGeneratedSourceDirectory(licenses, Licenses::out)
 		val engine = tasks.register<Engine>("${variant.name}Engine") {
 			source = layout.projectDirectory.dir("engine/src")
-			// and what it shares with the module
+			// including the code shared with the module
 			manifests.from("engine/Cargo.toml", "engine/Cargo.lock", "../resolver/Cargo.toml", fileTree("../resolver/src"))
 			ndk = sdkComponents.ndkDirectory
 			target = layout.projectDirectory.dir("engine/target")

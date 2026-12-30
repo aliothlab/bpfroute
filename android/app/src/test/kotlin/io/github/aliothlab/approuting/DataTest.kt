@@ -64,14 +64,14 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** The parts that talk to the system. */
+/** Classes that use system APIs. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = TestApp::class, qualifiers = "zh-rCN")
 class DataTest {
 	@get:Rule
 	val folder = TemporaryFolder()
 
-	/** What su runs, without su, where [adb] is /data/adb. */
+	/** Runs commands without su. [adb] replaces /data/adb. */
 	private fun su(adb: File, module: () -> InputStream = { zip("v1") }) = Su(module, folder.root, listOf("sh", "-c"), adb.path)
 
 	private fun File.script(text: String) {
@@ -80,7 +80,7 @@ class DataTest {
 		setExecutable(true)
 	}
 
-	/** Runs [script] where su would run the module's program. */
+	/** Runs [script] instead of the program of the module. */
 	private fun su(script: String) = folder.newFolder().let {
 		File(it, "modules/bpfroute/bin/bpfroute").script(script)
 		su(it)
@@ -149,7 +149,7 @@ class DataTest {
 		val half = File(adb, "modules_update/bpfroute")
 		fun ksud(script: String) = File(adb, "ksud").script("echo \"$*\" >> $adb/asked; $script")
 
-		// not KernelSU
+		// KernelSU is not installed
 		assertEquals(127, su(adb).install().second)
 		ksud("cmp $file $adb/packed && echo '- Done'; echo 'to the log' >&2")
 		File(adb, "packed").writeBytes(zip("v1").readBytes())
@@ -159,7 +159,7 @@ class DataTest {
 		ksud("mkdir -p $half; echo '- Error'; exit 1")
 		assertEquals(listOf("- Error") to 1, su(adb).install())
 		assertFalse(half.exists() || file.exists())
-		// no space for it
+		// no space left
 		assertEquals(1, su(adb) { throw IOException() }.install().second)
 		assertFalse(file.exists())
 		assertEquals(Module.NO_ROOT, Su({ zip("v1") }, folder.root, listOf("/nonexistent/su", "-c")).install().second)
@@ -280,7 +280,7 @@ class DataTest {
 		val ways = listOf(Way(net("0.0.0.0/0"), true), Way(net("::/0"), true), Way(net("2001:db8:2::/64"), false), Way(net("2001:db8:3::/64"), true), Way(net("2001:db8::/46"), true))
 		assertEquals(setOf("198.51.100.0/24", "2001:db8:1::/64", "2001:db8:2::/64", "2001:db8::/46", "100.64.0.0/10").map(::net).toSet(), links(own, ways, cellular = false))
 		assertEquals(emptySet<IpPrefix>(), links(own, ways, cellular = true))
-		// A default route is in no way local, even without a router.
+		// A default route does not define local addresses, even without a gateway.
 		assertEquals(setOf(net("100.64.0.0/10")), links(emptyMap(), listOf(Way(net("::/0"), false)), cellular = false))
 	}
 
@@ -291,28 +291,28 @@ class DataTest {
 		fun known() = Known(context.packageManager, prefs, 0)
 		val code = folder.newFile("base.apk").path
 		install("seen", 10_100, "微信", icon = true)
-		// The module sees all of them, those of other users too.
+		// The module provides all apps, including those of other users.
 		known().learn(listOf(Installed("seen", 10_100, "/x"), Installed("telegram", 10_338, code), Installed("moved", 10_339, "/data/app/gone/base.apk"), Installed("telegram2", 1_010_338, code)))
 		assertEquals(Place(10_100), known().find("seen"))
 		assertEquals(Place(10_338, seen = false), known().find("telegram"))
 		assertEquals(Place(10_339, seen = false), known().find("moved"))
 		assertNull(known().find("telegram2"))
 		assertNull(known().find("never.there"))
-		// Listed is what can be named.
+		// Only visible apps are included.
 		assertEquals(mapOf("seen" to 10_100, "telegram" to 10_338), known().all().filter { it.packageName != context.packageName }.associate { it.packageName to it.uid })
-		// One that could be seen has been remembered by itself.
+		// Visible apps are saved automatically.
 		shadowOf(context.packageManager).removePackage("seen")
 		assertEquals(Place(10_100, seen = false), known().find("seen"))
-		// Its uid is another app's now.
+		// The UID now belongs to another app.
 		install("other", 10_100, "淘宝", icon = true)
 		assertNull(known().find("seen"))
 		assertEquals(Place(10_100), known().find("other"))
-		// Installed again it has another uid, uninstalled it has none.
+		// A new installation has another UID, and an uninstalled app has none.
 		known().moved("telegram", 10_400)
 		assertEquals(Place(10_400, seen = false), known().find("telegram"))
 		known().moved("telegram", null)
 		assertNull(known().find("telegram"))
-		// What the module says next counts alone.
+		// The next list of the module replaces all entries.
 		known().learn(emptyList())
 		assertNull(known().find("moved"))
 		assertEquals(Place(10_100), known().find("other"))
@@ -328,7 +328,7 @@ class DataTest {
 		context.app.vpn.rules()
 		shadowOf(context.packageManager).removePackage("browser")
 		assertEquals(Place(10_100, seen = false), known().find("browser"))
-		// The system starts the app for this.
+		// The broadcast starts the app.
 		val gone = Intent(Intent.ACTION_PACKAGE_FULLY_REMOVED, Uri.parse("package:browser"))
 		assertEquals(listOf(Removals::class.java.name), context.packageManager.queryBroadcastReceivers(gone, PackageManager.ResolveInfoFlags.of(0)).map { it.activityInfo.name })
 		context.app.vpn.moved("browser", 10_100, added = false)
@@ -393,7 +393,7 @@ class DataTest {
 		assertNull(first.choose(Mode.BPF))
 		val routes = Routes(Route.DIRECT, mapOf("a.b@0" to Route.BLOCK, "c.d@10" to Route.PROXY))
 		assertNull(first.setRoutes(routes))
-		// The phone has no root after an update of the system.
+		// Root access was lost after a system update.
 		fake.exit = 127
 		val second = store()
 		assertFalse(second.sync())
@@ -415,7 +415,7 @@ class DataTest {
 		val change = launch { first.choose(Mode.BPF) { awaitCancellation() } }
 		repeat(20) { yield() }
 		assertEquals("on", fake.state.value.getString("run"))
-		// The process is gone, and another one begins.
+		// The process is restarted.
 		assertTrue(store(this).sync())
 		assertEquals("off", fake.state.value.getString("run"))
 		assertEquals(Run.ON, tunnel.status.value.run)

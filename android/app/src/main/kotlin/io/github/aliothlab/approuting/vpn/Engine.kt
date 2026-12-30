@@ -4,51 +4,51 @@ package io.github.aliothlab.approuting.vpn
 import androidx.annotation.Keep
 import io.github.aliothlab.approuting.core.Kind
 
-/** Forwards the traffic: see `engine/src/bridge.rs`. */
+/** Forwards the traffic, see `engine/src/bridge.rs`. */
 interface Engine {
-	/** Called by name. */
+	/** Called by the engine by name. */
 	@Keep
 	interface Host {
-		/** The uid of a socket, or -1. Called on any thread. */
+		/** Returns the UID of a socket, or -1. Called on any thread. */
 		fun owner(tcp: Boolean, from: ByteArray, fromPort: Int, to: ByteArray, toPort: Int): Int
 
-		/** [state] says something else. Called on any thread. */
+		/** The result of [state] has changed. Called on any thread. */
 		fun changed()
 	}
 
-	/** Before anything else, and only once. */
+	/** Must be called first, and only once. */
 	fun open(host: Host)
 
-	/** False when it cannot be read, which leaves the one before. */
+	/** Returns false if the policy is invalid. The previous one is kept. */
 	fun setPolicy(text: String): Boolean
 
-	/** How a resolver is written: the number of a [Kind]. Needs no [open]. */
+	/** Validates a resolver and returns the index of its [Kind]. Does not require [open]. */
 	fun resolver(text: String): Int
 
-	/** Without a [host] there is no server. The [bootstrap] is for a [dns] that has a name. */
+	/** No server is used if [host] is null. [bootstrap] is used if [dns] contains a host name. */
 	fun setServer(host: String?, port: Int, key: String?, dns: String?, bootstrap: String?): Boolean
 
-	/** The IP address of who answers behind the proxy. */
+	/** Sets the IP address of the resolver used through the proxy. */
 	fun setRemoteDns(address: String): Boolean
 
-	/** What `app server test` says: interface.md. Takes up to 17 seconds. */
+	/** Returns the output of `app server test`, see interface.md. Blocks for up to 17 seconds. */
 	fun test(host: String, port: Int, key: String, dns: String?, bootstrap: String?): String
 
-	/** Takes over the interface [fd], in place of the one before. */
+	/** Uses the interface [fd] from now on, instead of the previous one. Takes ownership. */
 	fun start(fd: Int): Boolean
 
 	fun stop()
 
-	/** What else is in the local network now: `address/length`, with spaces in between. */
+	/** Sets the additional prefixes of the local network: `address/length`, separated by spaces. */
 	fun setLinks(text: String): Boolean
 
-	/** The phone is in another network. */
+	/** Called when the phone has changed to another network. */
 	fun moved()
 
 	/** `{"server":"ok","reason":null,"troubles":[…]}` */
 	fun state(): String
 
-	/** Writes the connections into the socket [fd] until its other end is shut. */
+	/** Writes the connections to the socket [fd] until the other end is closed. */
 	fun follow(fd: Int)
 
 	fun clear()

@@ -121,7 +121,7 @@ fun HomePage(ui: Ui) {
 	}
 }
 
-/** The main switch: two shapes, whose form and colour both tell the state. */
+/** The main switch: two shapes, whose form and color indicate the state. */
 @Composable
 private fun MainSwitch(look: Look, on: Boolean, enabled: Boolean, scroll: ScrollState, modifier: Modifier, onTap: () -> Unit) {
 	val colors = MaterialTheme.colorScheme
@@ -266,7 +266,7 @@ private fun Cards(ui: Ui, modifier: Modifier = Modifier) = Column(modifier.fillM
 	) { Text(stringResource(R.string.server_title)) }
 }
 
-/** As many icons as fit on one line. */
+/** Limited to the number of icons that fit on one line. */
 @Composable
 private fun Strip(apps: List<App>) {
 	val fits = ((contentWidth() - 32.dp + 8.dp) / 48.dp).toInt().coerceAtLeast(2)

@@ -18,112 +18,112 @@ import org.json.JSONObject
 enum class Run { OFF, STARTING, ON, HOLD, BAD, DOWN, REVOKED }
 enum class Health { OK, UNRESOLVED, UNREACHABLE, SILENT }
 
-/** What becomes of the module when the phone restarts. */
+/** What happens to the module after a reboot. */
 enum class Kept {
 	OK,
-	/** It is only used, or replaced by the one in this app, from then on. */
+	/** It is activated, or updated to the version in this app. */
 	RESTART,
-	/** The user has turned it off, or removed it, in KernelSU. */
+	/** The user has disabled or removed it in KernelSU. */
 	DISABLED, REMOVED,
-	/** Its files are not what was installed. */
+	/** Its files are corrupt. */
 	CORRUPT
 }
 
 data class Status(
-	/** Of the module. */
+	/** Version of the module. */
 	val version: String?,
 	val run: Run,
 	val kept: Kept = Kept.OK,
-	/** It is not the one that is in this app. */
+	/** Differs from the version in this app. */
 	val stale: Boolean = false,
 	val net: Boolean = true,
-	/** Null until something has used the server. */
+	/** Null until the server has been used. */
 	val server: Health? = null,
-	/** Why it is [Health.UNRESOLVED], or [Reason.LOCAL] when it is [Health.UNREACHABLE]. */
+	/** Reason for [Health.UNRESOLVED], or [Reason.LOCAL] for [Health.UNREACHABLE]. */
 	val reason: Reason? = null,
-	/** False when the app's data, and the server's key with it, were cleared. */
+	/** False if the data of the app was cleared, including the server key. */
 	val key: Boolean = true,
-	/** By uid. */
+	/** By UID. */
 	val troubles: Map<Int, Trouble> = emptyMap(),
-	/** What the system does with this app as a VPN. */
+	/** Settings of the system for this app as a VPN. */
 	val guard: Guard = Guard.NONE,
 )
 
-/** Whether the system starts the VPN by itself, and lets nothing out without it. */
+/** Always-on VPN, and whether connections without VPN are blocked. */
 enum class Guard { NONE, ALWAYS_ON, BLOCKING }
 
 /**
- * Since [since], [count] connections of an app in a row got no data through the proxy, though the
- * server works. The last one was to [name], if that is known.
+ * The last [count] connections of an app through the proxy, starting at [since], received no data although the server
+ * works. [name] is the destination of the last one, if known.
  */
 data class Trouble(val since: Long, val count: Int, val name: String?)
 
-/** The server in use. [mine] is true once the key is in the app's directory. */
+/** The current server. [mine] is true if the key is stored in the directory of the app. */
 data class Configured(val host: String, val port: Int, val mine: Boolean = true, val dns: Resolver? = null)
 
-/** Why the module could not do what it was asked. */
+/** Why a request to the module has failed. */
 enum class Problem {
-	/** The user did not grant root access, or the device has none: KernelSU does not tell them apart. */
+	/** Root access was denied or is not available. KernelSU does not distinguish these cases. */
 	ROOT,
-	/** The module is not there. */
+	/** The module is not installed. */
 	MISSING,
-	/** It is, but it is not one that this app knows. */
+	/** The installed module does not support this app. */
 	FOREIGN,
-	/** What the installer says is in the way: no KernelSU that has what the module needs. */
+	/** Reported by the installer: KernelSU is missing or not supported. */
 	KERNELSU, LATE_LOAD,
-	/** The module could not be installed for another reason. */
+	/** The installation has failed for another reason. */
 	INSTALL,
-	/** The other mode can be used once the phone has restarted. */
+	/** The other mode is available after a reboot. */
 	RESTART,
 	KERNEL, CONFIG, CUSTOM, DOWN, STOPPED, UNRESOLVED, UNREACHABLE, SILENT,
-	/** The user has not allowed the VPN. */
+	/** The user has denied the VPN permission. */
 	CONSENT,
-	/** The system keeps this app running as a VPN. */
+	/** This app is configured as always-on VPN. */
 	ALWAYS_ON,
 	OTHER
 }
 
 class BackendException(val problem: Problem, val reason: Reason? = null) : Exception(problem.name)
 
-/** A package that may use the network, as the system itself lists it. [path] is where its code is. */
+/** A package with network access, as listed by the system. [path] is the location of its code. */
 data class Installed(val packageName: String, val uid: Int, val path: String?)
 
 data class Line(val n: Int, val text: String, val kind: String)
 
 data class Rules(val gen: Long?, val lines: List<Line>)
 
-/** Runs one of the module's commands as root. */
+/** Runs commands of the module as root. */
 interface Shell {
-	/** Everything the command printed, and its exit code. */
+	/** Returns the output of the command and its exit code. */
 	suspend fun run(args: String, input: String): Pair<List<String>, Int>
 
-	/** The lines as they are printed, until the collector stops. Ends when the command does. */
+	/** Emits the output line by line, until the collector or the command stops. */
 	fun follow(args: String): Flow<String>
 
-	/** The version of the module that is in this app. */
+	/** Version of the module in this app. */
 	suspend fun packed(): String
 
-	/** Installs that one, as [run]. */
+	/** Installs the module in this app. The result is that of [run]. */
 	suspend fun install(): Pair<List<String>, Int>
 
-	/** Whether any of its files are there. */
+	/** Whether the module or parts of it are installed. */
 	suspend fun present(): Boolean
 
-	/** Takes back that the user has turned the module off, or removed it, in KernelSU. */
+	/** Enables the module again after the user has disabled or removed it in KernelSU. */
 	suspend fun restore(): Int
 
-	/** Restarts the phone. */
+	/** Reboots the phone. */
 	suspend fun restart(): Int
 }
 
-/** The commands in interface.md. */
+/** Implements the commands in interface.md. */
 class Module(private val shell: Shell, private val keyFile: File) : Backend {
 	private val preparing = Mutex()
 
-	/** The version in this app, once it has been compared. */
+	/** Version of the module in this app, once it is known to match. */
 	private var packed: String? = null
 
-	/** It could not be installed: that is only tried again when the user asks for it. */
+	/** The installation has failed, and is only repeated on request of the user. */
 	private var refused = false
 
 	private suspend fun ask(args: String, input: String = ""): List<JSONObject> {
@@ -142,7 +142,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 
 	override suspend fun state() = ask("state").fold(null, ::read) ?: throw BackendException(Problem.FOREIGN)
 
-	/** Even if nobody waits for it any more: half of a module is worse than an old one. */
+	/** Not cancellable, as an incomplete installation is worse than an old version. */
 	override suspend fun prepare(install: Boolean, began: () -> Unit) = withContext(NonCancellable) { preparing.withLock { ready(install, began) } }
 
 	private suspend fun ready(install: Boolean, began: () -> Unit): Status {
@@ -150,13 +150,13 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		val now = try {
 			state()
 		} catch (e: BackendException) {
-			// Without any file it was the user who has removed it.
+			// If there are no files, the user has removed the module.
 			if (e.problem != Problem.FOREIGN && (e.problem != Problem.MISSING || !install && !shell.present())) throw e
 			null
 		}
 		if (now != null) {
 			val off = now.kept == Kept.DISABLED || now.kept == Kept.REMOVED
-			// The installer would turn it on again.
+			// The installation would enable it again.
 			if (off && !install) return now
 			if (now.version == version && now.kept != Kept.CORRUPT) {
 				if (off) shell.restore()
@@ -166,7 +166,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		} else if (refused && !install) throw BackendException(Problem.INSTALL)
 		began()
 		val (out, code) = shell.install()
-		// KernelSU does not say whether what it starts after an update has failed.
+		// KernelSU does not report whether the script run after an update has failed.
 		val after = try {
 			state()
 		} catch (_: BackendException) {
@@ -207,7 +207,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 
 	override suspend fun setServer(server: Server) = ask("server set", server.text()).let {}
 
-	/** Moves the key of a server that is already configured into the app's directory. */
+	/** Moves the key of an existing server to the directory of the app. */
 	override suspend fun adopt() = ask("server adopt").let {}
 
 	override suspend fun test(server: Server) = one("server test", "test", server.text()).getInt("ms")
@@ -220,7 +220,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 
 	override suspend fun setRemoteDns(address: String) = ask("options set", "proxy-dns $address\nend\n").let {}
 
-	/** Returns early when something else stops it meanwhile, which is not a failure. */
+	/** Returns early if it is stopped in the meantime, which is not a failure. */
 	override suspend fun start() {
 		try {
 			ask("start")
@@ -250,12 +250,12 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 	companion object {
 		const val VERSION = 1
 
-		/** Not an exit code: su itself could not be run. */
+		/** Not an exit code: su could not be run. */
 		const val NO_ROOT = -1
 		private const val NOT_FOUND = 127
 	}
 
-	/** What is known after one more line. */
+	/** Returns the state after processing another line. */
 	private fun read(before: Status?, o: JSONObject) = when (o.optString("t")) {
 		"state" -> status(o).copy(troubles = before?.troubles.orEmpty())
 		"troubles" -> before?.copy(troubles = troubles(o.getJSONArray("apps")))
@@ -278,7 +278,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 	}
 }
 
-/** What an error line says. */
+/** Converts an error message to an exception. */
 internal fun failure(o: JSONObject?) = when (val code = o?.text("code")) {
 	null -> BackendException(Problem.FOREIGN)
 	else -> BackendException(word<Problem>(code.replace('-', '_')) ?: Problem.OTHER, Reason.of(o.text("reason")))

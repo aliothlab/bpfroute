@@ -6,13 +6,13 @@ import android.content.Intent
 import io.github.aliothlab.approuting.app
 
 /**
- * Runs beside [Tunnel], and has the VPN started again when the process had to go. The system does not always
- * do that by itself: the interface goes with the process, and when the system hears of that first, it unbinds
- * [Tunnel], fails, and forgets that it was started. Nobody binds this one.
+ * Restarts the VPN after the process was terminated. The system does not always restart [Tunnel]: the interface is
+ * removed with the process, and if the system processes this event first, it tries to unbind [Tunnel], fails, and
+ * discards the information that it was started. This service is not bound, and therefore not affected.
  */
 class Keeper : Service() {
 	override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-		// null when it is the system that starts it
+		// null if started by the system
 		if (intent == null) app.vpn.resume()
 		return START_STICKY
 	}

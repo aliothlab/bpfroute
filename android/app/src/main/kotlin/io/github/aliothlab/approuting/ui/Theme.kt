@@ -34,7 +34,7 @@ fun Theme(content: @Composable () -> Unit) {
 	)
 }
 
-/** Other colors come all at once. Rows and buttons would fade to them, on a page that already has them. */
+/** Colors change immediately when the theme is switched. Animated rows and buttons would lag behind the page. */
 private object Still : MotionScheme {
 	override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = snap()
 	override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = snap()

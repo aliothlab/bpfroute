@@ -16,10 +16,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.selects.select
 import org.json.JSONObject
 
-/** For a module that has none. */
+/** Not used by tests without a key. */
 val KEY_FILE = File("/nowhere")
 
-/** Answers as interface.md says the module does. */
+/** Emulates the module, see interface.md. */
 class FakeModule(var keyFile: File? = null) : Shell {
 	val asked = mutableListOf<Pair<String, String>>()
 	val state = MutableStateFlow(JSONObject("""{"t":"state","v":1,"version":"f4eca8b","module":"ok","run":"off","net":null,"server":null,"key":null,"since":null}"""))
@@ -34,13 +34,13 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	var mine = true
 	var exit = 0
 
-	/** What is in the app. */
+	/** Version in the app. */
 	var packed = "f4eca8b"
 
-	/** What the installer says when it fails. */
+	/** Output of a failed installation. */
 	var installer = emptyList<String>()
 
-	/** What it does: false if it fails. */
+	/** Installs the module. Returns false on failure. */
 	var installs: () -> Boolean = {
 		exit = 0
 		set("version" to packed, "module" to "ok")
@@ -48,23 +48,23 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	}
 	var present = false
 
-	/** Until somebody lets go, an installation goes on. */
+	/** An installation continues until this is completed. */
 	var installed = CompletableDeferred(Unit)
 
-	/** Ends an `app start` that is not done. */
+	/** Interrupts a pending `app start`. */
 	private var stopped = CompletableDeferred<Unit>()
 
-	/** What `app start` waits for. */
+	/** `app start` waits for this. */
 	var connected = CompletableDeferred(Unit)
 
-	/** What a command answers with instead, by its name: the code, and the reason. */
+	/** Errors returned by commands: code, or code and reason. */
 	val errors = mutableMapOf<String, String>()
 	var options = mapOf<String, Boolean?>("lan" to false, "network-check" to true)
 	var rules = listOf("""{"t":"rules","gen":7}""")
 	var flows = listOf(HELLO, NOW)
 	var packages = emptyList<Installed>()
 
-	/** The module knows of a network only while it runs. */
+	/** The state of the network is only known while the module is running. */
 	fun set(vararg fields: Pair<String, Any?>) {
 		state.value = JSONObject("${state.value}").apply {
 			for ((k, v) in fields) {

@@ -73,7 +73,7 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 	val store = ui.store
 	val watching = ui.stack.any { it == Page.Activity }
 
-	// Nothing runs while the app is not on the screen.
+	// Only active while the app is visible.
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
 	LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.follow() } }
 	LaunchedEffect(LocalLocale.current) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
@@ -101,7 +101,7 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 	}
 }
 
-/** Can be swiped away to either side. */
+/** Can be dismissed by swiping in either direction. */
 @Composable
 private fun Snack(data: SnackbarData) {
 	val threshold = SwipeToDismissBoxDefaults.positionalThreshold

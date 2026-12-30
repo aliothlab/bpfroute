@@ -9,15 +9,18 @@ import org.json.JSONObject
 
 const val METHOD = "2022-blake3-aes-256-gcm"
 
-/** A server as the user types it. [dns] is asked for the address of a [domain]: null is the DNS of the network. */
+/**
+ * A server as entered by the user. [dns] resolves the address of a [domain]. If it is null, the DNS of the network is
+ * used.
+ */
 data class Server(val host: String = "", val port: String = "", val key: String = "", val dns: Resolver? = null) : Serializable {
 	val complete get() = host.isNotBlank() && port.toIntOrNull() in 1..65535 && key.isNotBlank() && !(domain && dns != null && (dns.address.isBlank() || dns.bootstrap?.isBlank() == true))
 	val validKey get() = KEY.matches(key.trim())
 
-	/** Looked up without the proxy, which cannot be there before. */
+	/** Must be resolved without the proxy. */
 	val domain get() = host.trim().let { h -> ':' !in h && h.any(Char::isLetter) }
 
-	/** The input of `app server set` and `app server test`. */
+	/** Input of `app server set` and `app server test`. */
 	fun text() = buildString {
 		append("host $host\nport $port\n")
 		dns?.let { append("dns ${it.address}\n") }
@@ -39,7 +42,7 @@ sealed interface Import {
 	data object Plugin : Import
 }
 
-/** Reads an ss:// link (SIP002) or a shadowsocks configuration. */
+/** Parses an ss:// link (SIP002) or a Shadowsocks configuration. */
 fun importServer(text: String): Import {
 	val t = text.trim()
 	return when {

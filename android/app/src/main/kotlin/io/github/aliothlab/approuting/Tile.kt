@@ -10,7 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 
-/** The Quick Settings tile. Asks for the state once each time the panel is opened. */
+/** The Quick Settings tile. The state is read once whenever the panel is opened. */
 class Tile : TileService() {
 	private val scope = MainScope()
 	private var showing: Job? = null

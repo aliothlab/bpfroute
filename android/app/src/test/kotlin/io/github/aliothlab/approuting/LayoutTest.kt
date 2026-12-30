@@ -29,7 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Every page in every kind of layout: no text may be cut off. */
+/** Checks all pages in all layouts for truncated text. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], application = TestApp::class)
@@ -53,7 +53,7 @@ class LayoutTest {
 		}
 	}
 
-	/** By more than what rounding explains. */
+	/** Ignores rounding errors. */
 	private val TextLayoutResult.isCut
 		get() = multiParagraph.height > size.height + 2 || (0..<lineCount).any { getLineRight(it) - getLineLeft(it) > size.width + 2 }
 

@@ -4,7 +4,7 @@ package io.github.aliothlab.approuting.core
 import androidx.annotation.StringRes
 import io.github.aliothlab.approuting.R
 
-/** What is still missing before the main switch can be used. It is [LOADING] until the backend has said what there is. */
+/** What is missing before the main switch can be used. [LOADING] until the state of the backend is known. */
 enum class Step { MODE, LOADING, SERVER }
 
 enum class Look { ON, OFF, WAIT, OFFLINE, ERROR }
@@ -15,13 +15,12 @@ enum class Remedy(@param:StringRes val label: Int) {
 	LOCAL(R.string.grant)
 }
 
-/** What the home page and the Quick Settings tile say. [failure] says more than [body] could. */
+/** Content of the home page and the Quick Settings tile. [failure] contains more details than [body]. */
 data class Home(val look: Look, @param:StringRes val title: Int, @param:StringRes val body: Int? = null, val remedy: Remedy? = null, val failure: Failure? = null)
 
 /**
- * [asked] is what the user last asked for, while the module is still doing it. [fresh] is true until
- * routing is turned on for the first time. With [privateDns] the system asks a resolver that the user
- * chose, and does not say for which app.
+ * [asked] is the last request of the user while it is in progress. [fresh] is true until routing is turned on for the
+ * first time. With [privateDns], the system uses the resolver selected by the user and does not provide the app.
  */
 fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, routes: Routes, fresh: Boolean = false, changing: Boolean = false, installing: Boolean = false, dns: Resolver? = null, privateDns: Boolean = false): Home {
 	val off = if (fresh) Home(Look.OFF, R.string.setup_ready_title, if (routes == Routes()) R.string.setup_ready_body else null)

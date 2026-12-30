@@ -59,15 +59,15 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
- * A modal bottom sheet. Material's is still experimental. [content] is given a function that closes
- * the sheet and then does what the user chose.
+ * A modal bottom sheet, as that of Material is still experimental. [content] receives a function that closes the sheet
+ * and then runs an action.
  */
 @Composable
 fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.((then: () -> Unit) -> Unit) -> Unit) {
 	val scope = rememberCoroutineScope()
 	val enter = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 	val leave = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-	/** How far the sheet is from its place, as a part of its height: 1 is out of sight. */
+	/** Offset of the sheet relative to its height, 1 if it is not visible. */
 	val away = remember { Animatable(1f) }
 	var height by remember { mutableIntStateOf(0) }
 
@@ -96,7 +96,7 @@ fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.((then: () -> 
 			window?.setWindowAnimations(0)
 		}
 		LaunchedEffect(Unit) { away.animateTo(0f, enter) }
-		// Dragging the content down when it is at its top moves the sheet.
+		// Dragging down moves the sheet if the content is scrolled to the top.
 		val nested = remember {
 			object : NestedScrollConnection {
 				override fun onPreScroll(available: Offset, source: NestedScrollSource) =

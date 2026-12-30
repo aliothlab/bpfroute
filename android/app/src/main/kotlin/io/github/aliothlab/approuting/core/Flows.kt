@@ -3,67 +3,67 @@ package io.github.aliothlab.approuting.core
 
 import org.json.JSONObject
 
-/** One connection, or all the times an app was refused the same one. Times are Unix seconds. */
+/** A connection, or repeated rejections of the same one. Times are in Unix seconds. */
 data class Connection(
 	val id: Long,
 	val time: Long,
-	/** Differs from [time] only when it was refused more than once. */
+	/** Only differs from [time] if it was rejected more than once. */
 	val last: Long,
-	/** How many times it was refused: 0 for one that was let through. */
+	/** Number of rejections, or 0 if it was allowed. */
 	val refused: Int,
 	val protocol: String,
 	val address: String,
 	val port: Int,
 	val uid: Int,
 	val forUid: Int?,
-	/** Null when a rule rejects it. One that was to use the proxy is also refused while there is none. */
+	/** Null if rejected by a rule. A proxied connection is also rejected if the proxy is unavailable. */
 	val route: Route?,
 	val rule: Int?,
 	val gen: Long?,
 	val name: String?,
-	/** The full name of the process that made it, when that could still be found out. */
+	/** The full name of the process that created it, if it could be determined. */
 	val process: String?,
-	/** Why it was refused although its route would let it go. */
+	/** Why it was rejected although the route allows it. */
 	val why: Why?,
 	val open: Boolean,
 ) {
-	/** The name that was looked up, or else the address. */
+	/** The domain, or the address if it is unknown. */
 	val host get() = name ?: address
-	/** What became of it, whatever the route of the app is now: null when it was rejected. */
+	/** How it was routed, regardless of the current route of the app. Null if it was rejected. */
 	val outcome get() = route.takeIf { refused == 0 }
 	val dns get() = port == 53
 	/** Only TCP and UDP have ports. */
 	val endpoint get() = if (port == 0) address else if (':' in address) "[$address]:$port" else "$address:$port"
 }
 
-/** By the engine's words for them. */
+/** Names as used by the engine. */
 enum class Why {
-	/** It is for those on the same link, whom a proxy does not reach. */
+	/** The destination is only valid on the link, and cannot be reached through a proxy. */
 	LINK,
-	/** It is for the local network, which this app does not open to others. */
+	/** The destination is in the local network, for which this app would bypass the permission of the other app. */
 	LAN,
-	/** It is neither TCP nor UDP. */
+	/** Neither TCP nor UDP. */
 	PROTOCOL,
-	/** There are too many connections. */
+	/** Too many connections. */
 	FULL
 }
 
-/** What shares a host and an outcome, newest first. */
+/** Connections with the same host and outcome, newest first. */
 data class Host(val name: String, val outcome: Route?, val connections: List<Connection>) {
 	val last get() = connections.first().last
 	val dns get() = connections.all { it.dns }
 }
 
 /**
- * Follows `app flows`. What is refused has a limit of its own, as in the module, so that an app that
- * keeps trying does not push out what others did. Not thread-safe.
+ * Processes the output of `app flows`. Rejected connections have a separate limit, as in the module, so that repeated
+ * attempts of one app do not displace connections of others. Not thread-safe.
  */
 class Flows {
 	private val made = LinkedHashMap<Long, Connection>()
 	private val refused = LinkedHashMap<Long, Connection>()
 	private var outs = emptyMap<Int, Route?>()
 
-	/** True after the connections from before the page was opened have all been read. */
+	/** Set when all connections from before the page was opened have been read. */
 	var ready = false
 		private set
 
@@ -104,7 +104,7 @@ class Flows {
 		rule = o.int("rule"), gen = o.long("gen"), name = o.text("name"), process = o.text("process"), why = word<Why>(o.text("why")), open = refused == 0,
 	)
 
-	/** The one that changed last is the last. */
+	/** The most recently modified entry is last. */
 	private fun LinkedHashMap<Long, Connection>.add(c: Connection, limit: Int) {
 		putLast(c.id, c)
 		if (size > limit) pollFirstEntry()

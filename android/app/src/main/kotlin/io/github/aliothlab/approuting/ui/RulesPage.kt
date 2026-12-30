@@ -23,7 +23,7 @@ import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.Line
 import kotlinx.coroutines.launch
 
-/** The rules in effect, read only. The first [Page.CurrentRules.hit] is pointed out. */
+/** The current rules, read-only. The rule [Page.CurrentRules.hit] is highlighted. */
 @Composable
 fun RulesPage(ui: Ui, hit: Int?) {
 	val rules = ui.store.rules
@@ -67,7 +67,7 @@ fun RulesPage(ui: Ui, hit: Int?) {
 	}
 }
 
-/** The items above the first rule. */
+/** Number of list items before the first rule. */
 private const val HEADERS = 2
 private val PACKAGE = Regex("""app\(([^@,)]+)(?:@(\d+))?""")
 

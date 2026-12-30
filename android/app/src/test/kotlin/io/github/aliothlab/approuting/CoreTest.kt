@@ -247,7 +247,7 @@ class CoreTest {
 		assertEquals(Status("f4eca8b", Run.ON, net = false, server = Health.SILENT, key = false), Module(fake, KEY_FILE).states().first())
 	}
 
-	/** What [Module.prepare] comes to, how often it installed, and how often it took back what was done in KernelSU. */
+	/** Result of [Module.prepare], and how often the module was installed and enabled again. */
 	private fun prepared(install: Boolean = false, module: Module? = null, prepare: FakeModule.() -> Unit) = runBlocking {
 		val fake = FakeModule().apply(prepare)
 		val got = try {
@@ -262,36 +262,36 @@ class CoreTest {
 	fun `the module is updated with the app`() {
 		val good = Status("f4eca8b", Run.OFF)
 		val fails: () -> Boolean = { false }
-		// the same one
+		// same version
 		assertEquals(Triple(good, 0, 0), prepared {})
 		assertEquals(Triple(good, 0, 0), prepared(true) {})
-		// another one, newer or older, or one that does not know this app
+		// another version, newer or older, or one that does not support this app
 		assertEquals(Triple(good, 1, 0), prepared { set("version" to "old") })
 		assertEquals(Triple(good, 1, 0), prepared { exit = 1 })
-		// its files are damaged, or some are gone
+		// corrupt or missing files
 		assertEquals(Triple(good, 1, 0), prepared { set("module" to "corrupt") })
 		assertEquals(Triple(good, 1, 0), prepared { exit = 127; present = true })
-		// the user has removed it
+		// removed by the user
 		assertEquals(Triple(Problem.MISSING, 0, 0), prepared { exit = 127 })
 		assertEquals(Triple(good, 1, 0), prepared(true) { exit = 127 })
-		// or has turned it off: whatever its version, that is left alone until the user wants it back
+		// disabled: not changed regardless of the version, unless requested by the user
 		for (word in listOf("disabled", "removed")) {
 			val off = good.copy(version = "old", kept = Kept.valueOf(word.uppercase()), stale = true)
 			assertEquals(Triple(off, 0, 0), prepared { set("version" to "old", "module" to word) })
 			assertEquals(Triple(good, 0, 1), prepared(true) { set("module" to word) })
 			assertEquals(Triple(good, 1, 0), prepared(true) { set("version" to "old", "module" to word) })
 		}
-		// init has to learn of the new one first: it is there, and not installed again
+		// a first installation requires a reboot, and is not repeated
 		val later: FakeModule.() -> Boolean = { set("module" to "restart").let { true } }
 		assertEquals(Triple(Status("old", Run.ON, Kept.RESTART, true), 1, 0), prepared { set("version" to "old", "run" to "on"); installs = { later() } })
 		assertEquals(Triple(Status("old", Run.ON, Kept.RESTART, true), 0, 0), prepared { set("version" to "old", "run" to "on", "module" to "restart") })
-		// but nothing runs yet: then it can be replaced
+		// before the reboot it is not running and can be replaced
 		assertEquals(Triple(good.copy(run = Run.DOWN, kept = Kept.RESTART), 1, 0), prepared { set("version" to "old", "run" to "down", "module" to "restart"); installs = { set("version" to packed).let { true } } })
-		// without root nothing is tried
+		// without root access
 		assertEquals(Triple(Problem.ROOT, 0, 0), prepared(true) { exit = Module.NO_ROOT })
-		// the update fails: the old one goes on, and the user learns why after asking for it
+		// if the update fails, the old version remains in use, and the reason is reported on request
 		assertEquals(Triple(good.copy(version = "old", stale = true), 1, 0), prepared { set("version" to "old"); installs = fails })
-		// KernelSU says it is done, but it is not
+		// KernelSU reports success although the update has failed
 		assertEquals(Triple(good.copy(version = "old", stale = true), 1, 0), prepared { set("version" to "old"); installs = { true } })
 		for ((code, problem) in listOf(
 			"kernelsu" to Problem.KERNELSU, "late-load" to Problem.LATE_LOAD, "kernel" to Problem.KERNEL, "config" to Problem.CONFIG, "corrupt" to Problem.INSTALL, "arch" to Problem.INSTALL,
@@ -343,7 +343,7 @@ class CoreTest {
 		val both = mapOf(10_100 to Trouble(1_798_460_000, 5, "example.com"), 10_101 to Trouble(1_798_460_000, 3, null))
 		val now = Module(fake, KEY_FILE).state()
 		assertEquals(both, now.troubles)
-		// Nothing flickers when it is followed again: only the module takes one back.
+		// The state does not change when following starts again: only the module can revoke it.
 		assertEquals(listOf(both, both), Module(fake, KEY_FILE).states(now).take(2).toList().map { it?.troubles })
 		fake.troubles.value = emptyList()
 		assertEquals(listOf(both, emptyMap()), Module(fake, KEY_FILE).states(now).take(2).toList().map { it?.troubles })
@@ -400,13 +400,13 @@ class CoreTest {
 		assertEquals(Triple(Look.ERROR, R.string.err_reply_title, Remedy.SERVER), look(on.copy(server = Health.SILENT)))
 		assertEquals(Triple(Look.ERROR, R.string.err_switch_title, Remedy.RESUME), look(Status("", Run.HOLD)))
 		assertEquals(Triple(Look.ERROR, R.string.err_module_title, Remedy.RESTORE), look(Status("", Run.DOWN, Kept.DISABLED)))
-		// The server can be set before the phone restarts.
+		// The server can be configured before the reboot.
 		val down = Status("", Run.DOWN, Kept.RESTART)
 		assertEquals(Triple(Look.OFF, R.string.setup_server_title, null), look(down, Step.SERVER))
 		assertEquals(Triple(Look.OFF, R.string.restart_title, Remedy.RESTART), look(down))
 		assertEquals(Triple(Look.OFF, R.string.restart_title, Remedy.RESTART), look(down, problem = Problem.DOWN))
 		assertEquals(Triple(Look.WAIT, R.string.status_installing, null), home(null, on, null, null, Routes(), installing = true).let { Triple(it.look, it.title, it.remedy) })
-		// What is wrong now comes before what will be.
+		// Current problems take precedence over future ones.
 		for ((status, body) in listOf(
 			on.copy(kept = Kept.DISABLED, stale = true) to R.string.on_disabled_body, on.copy(kept = Kept.REMOVED) to R.string.on_removed_body,
 			on.copy(stale = true) to R.string.on_stale_body, on.copy(kept = Kept.RESTART, stale = true) to R.string.on_restart_body, on.copy(kept = Kept.DISABLED, server = Health.SILENT) to R.string.err_reply_body,
@@ -426,7 +426,7 @@ class CoreTest {
 
 	private val uids = mapOf("a" to 10_100, "b" to 10_101, "c" to 10_102, "c2" to 10_102, "self" to 10_999)
 
-	/** What the system does not show to this app. */
+	/** Packages that are not visible to this app. */
 	private var hidden = emptySet<String>()
 
 	private fun plan(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = Plan(routes, 7, blocking, 0, bypass) { name -> uids[name]?.let { Place(it, name !in hidden) } }
@@ -462,7 +462,7 @@ class CoreTest {
 		assertEquals(listOf(1, 2, 3, 4), plan.lines.map(Line::n))
 		val policy = JSONObject(plan.policy)
 		assertEquals("""["reject",2]["direct",3]["proxy",4]""", "${policy.getJSONObject("apps")["10101"]}${policy.getJSONObject("apps")["10100"]}${policy["default"]}")
-		// The system itself rejects what is outside then.
+		// In this case, the system rejects traffic outside of the VPN.
 		assertEquals("daddr(@lan) -> reject", plan(some, blocking = true, bypass = true).lines.first().text)
 	}
 
@@ -474,8 +474,8 @@ class CoreTest {
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes()))
 		assertEquals(Shape(only = mapOf("b" to 10_101)), shape(some.copy(default = Route.DIRECT)))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(some.copy(default = Route.DIRECT), true))
-		// none at all would mean everyone, so everyone it is, and the engine connects for them
-		// but not to the local network, where it must not
+		// an empty list would include all apps, so all are included, and the engine connects directly on their behalf,
+		// except to the local network
 		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT)))
 		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT), true))
@@ -486,11 +486,12 @@ class CoreTest {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT, "c2@0" to Route.DIRECT))
 		val all = Shape(except = mapOf("self" to 10_999))
 		hidden = setOf("a", "b", "c")
-		// The engine knows them by their uids.
+		// The engine identifies apps by UID.
 		assertEquals("""{"10100":["direct",2],"10101":["reject",1],"10102":["direct",3]}""", JSONObject(plan(some).policy).getJSONObject("apps").run { keys().asSequence().sorted().joinToString(",", "{", "}") { "\"$it\":${get(it)}" } })
-		// The one stays inside, where the engine connects for it. The other has a member to name it by.
+		// The first one remains in the VPN, and the engine connects on its behalf. The second one can be excluded
+		// through a visible package.
 		assertEquals(Shape(except = mapOf("c2" to 10_102, "self" to 10_999)), shape(some))
-		// The VPN cannot take in b alone. Left outside, it would get online.
+		// b cannot be the only app included. If it were excluded, it would not be rejected.
 		assertEquals(all, shape(some.copy(default = Route.DIRECT)))
 		hidden = setOf("a")
 		assertEquals(Shape(only = mapOf("b" to 10_101)), shape(some.copy(default = Route.DIRECT)))

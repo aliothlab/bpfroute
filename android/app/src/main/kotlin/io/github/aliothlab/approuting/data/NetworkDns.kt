@@ -13,16 +13,19 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 
-/** Whom the system asks in the network that the phone is in: [name] over TLS, or else [addresses] in this order. */
+/**
+ * DNS settings of the current network: Private DNS with the host name [name], or else [addresses], in the order in
+ * which they are used.
+ */
 data class NetworkDns(val name: String?, val addresses: List<String>) {
 	companion object {
-		/** That network, even if a VPN goes over it. */
+		/** The current network without a VPN. */
 		val BELOW: NetworkRequest = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
 
-		/** `MAXNS` in the system's resolver: it does not ask more than these. */
+		/** `MAXNS` of the system resolver: further ones are ignored. */
 		private const val MOST = 4
 
-		/** Null while there is no network. */
+		/** Null if there is no network. */
 		fun watch(context: Context): Flow<NetworkDns?> = callbackFlow {
 			val connectivity = context.getSystemService(ConnectivityManager::class.java)
 			val callback = object : ConnectivityManager.NetworkCallback() {

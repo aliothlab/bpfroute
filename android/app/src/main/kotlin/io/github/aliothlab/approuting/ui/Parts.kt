@@ -79,10 +79,10 @@ import io.github.aliothlab.approuting.data.Catalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** On a wide screen, lines longer than this would be hard to read. */
+/** Longer lines are difficult to read on wide screens. */
 val MAX_WIDTH = 640.dp
 
-/** The width of a page's content, without its margins. */
+/** Width of the content of a page, without margins. */
 @Composable
 fun contentWidth(): Dp {
 	val insets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal).asPaddingValues()
@@ -121,7 +121,7 @@ fun ListPage(
 	}
 }
 
-/** The system bars, the keyboard, and margins that centre the content of a wide screen. */
+/** System bars, keyboard, and margins that center the content on wide screens. */
 @Composable
 fun pagePadding(): PaddingValues {
 	val insets = WindowInsets.safeDrawing.union(WindowInsets.ime).asPaddingValues()
@@ -144,7 +144,7 @@ fun TopAction(label: String, onClick: () -> Unit) =
 
 val GROUP_PADDING = PaddingValues(16.dp, 18.dp, 16.dp, 6.dp)
 
-/** The label above a group of rows. */
+/** Title of a group of rows. */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier, padding: PaddingValues = GROUP_PADDING) = Text(
 	text, modifier.fillMaxWidth().padding(padding).semantics { heading() },
@@ -154,10 +154,10 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier, padding: PaddingValu
 @Composable
 fun rowColors(): ListItemColors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright)
 
-/** Something to look at, on one line of a row. */
+/** An icon within a line of text. */
 @Composable
 fun Warning(text: String) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-	// As high as a line of the text, however large that is.
+	// Scales with the line height of the text.
 	Icon(painterResource(R.drawable.warning_f), null, Modifier.size(with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }), MaterialTheme.colorScheme.error)
 	Text(text, color = MaterialTheme.colorScheme.error)
 }
@@ -165,7 +165,7 @@ fun Warning(text: String) = Row(horizontalArrangement = Arrangement.spacedBy(6.d
 @Composable
 fun Check() = Icon(painterResource(R.drawable.check), null)
 
-/** Shown instead of an empty list. */
+/** Displayed instead of an empty list. */
 @Composable
 fun Nothing(@DrawableRes icon: Int, shape: FloatArray, title: String) = Column(
 	Modifier.fillMaxWidth().padding(24.dp, 40.dp, 24.dp, 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,7 +191,7 @@ fun Centered(text: String, style: TextStyle, color: Color, modifier: Modifier = 
 	style = style.copy(lineBreak = LineBreak.Heading),
 )
 
-/** Icons of the apps, drawn once at the size they are shown. */
+/** Cache of app icons in the size in which they are displayed. */
 class Icons(private val catalog: Catalog) {
 	private val cache = LruCache<Pair<Int, Int>, ImageBitmap>(300)
 
@@ -206,12 +206,12 @@ class Icons(private val catalog: Catalog) {
 
 val LocalIcons = compositionLocalOf<Icons> { error("no icons") }
 
-/** The icon as the launcher shows it. [stack] marks several components that share a uid. */
+/** The icon as displayed by the launcher. [stack] marks several components that share a UID. */
 @Composable
 fun AppIcon(app: App, modifier: Modifier = Modifier, size: Dp = 40.dp, stack: Boolean = app.shared) {
 	val icons = LocalIcons.current
 	val pixels = with(LocalDensity.current) { size.roundToPx() }
-	// Where another app is shown now, nothing of the one before may stay.
+	// Reset when the row is reused for another app.
 	val icon by key(app.uid, pixels) { produceState(icons.cached(app, pixels)) { if (value == null) value = icons.load(app, pixels) } }
 	Box(modifier.size(size).alpha(if (app.disabled) .38f else 1f)) {
 		icon?.let {

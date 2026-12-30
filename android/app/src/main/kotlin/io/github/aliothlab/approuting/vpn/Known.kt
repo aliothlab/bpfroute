@@ -8,13 +8,13 @@ import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.PER_USER
 import java.io.File
 
-/** An app's uid, and whether the system shows the app to this one. */
+/** The UID of an app, and whether the app is visible to this one. */
 data class Place(val uid: Int, val seen: Boolean = true)
 
 /**
- * The apps, also those that the system does not show to this one: because the user has not allowed
- * it, or hides them. A route is still theirs. What is kept of them comes from the module, and from
- * when they could be seen.
+ * Known apps, including those that are not visible to this one because the permission was denied or the system hides
+ * them. Their routes still have to be applied. Their data is provided by the module, or was saved while they were
+ * visible.
  */
 class Known(private val pm: PackageManager, private val prefs: SharedPreferences, private val user: Int) {
 	private var kept = prefs.getString(KNOWN, null).orEmpty().lineSequence().map { it.split(' ', limit = 3) }.filter { it.size == 3 }
@@ -25,14 +25,14 @@ class Known(private val pm: PackageManager, private val prefs: SharedPreferences
 			prefs.edit { putString(KNOWN, value.values.joinToString("\n") { "${it.uid} ${it.packageName} ${it.path.orEmpty()}" }) }
 		}
 
-	/** Begins anew with [all], which misses nothing. */
+	/** Replaces all entries with [all], which is complete. */
 	@Synchronized
 	fun learn(all: List<Installed>) {
 		val seen = visible().mapTo(HashSet()) { it.packageName }
 		kept = all.filter { it.uid / PER_USER == user && it.packageName !in seen }.associateBy { it.packageName }
 	}
 
-	/** Where an app with a route is. Null when it is not installed, as far as is known. */
+	/** UID of an app with a route. Null if it is not installed or unknown. */
 	@Synchronized
 	fun find(name: String): Place? {
 		try {
@@ -47,13 +47,13 @@ class Known(private val pm: PackageManager, private val prefs: SharedPreferences
 		}
 	}
 
-	/** What the system tells of an app with a route: where it is now, or null when it was uninstalled. */
+	/** Updates the entry of an app with a route after a broadcast: its current UID, or null if it was uninstalled. */
 	@Synchronized
 	fun moved(name: String, uid: Int?) {
 		if (uid == null) kept -= name else if (kept[name]?.uid != uid) kept += name to Installed(name, uid, null)
 	}
 
-	/** Without those whose code is no longer where it was: they are updated, or gone. */
+	/** Excludes apps whose files were moved, because they were updated or uninstalled. */
 	@Synchronized
 	fun all(): List<Installed> {
 		val all = visible()
@@ -63,7 +63,7 @@ class Known(private val pm: PackageManager, private val prefs: SharedPreferences
 
 	private fun visible() = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0)).map { Installed(it.packageName, it.uid, it.sourceDir) }
 
-	/** Whether the uid has gone to another app. One that is shared is "name:uid". */
+	/** Whether the UID now belongs to another app. The name of a shared UID is "name:uid". */
 	private fun taken(uid: Int, name: String) = pm.getNameForUid(uid)?.let { it != name && ':' !in it } == true
 
 	private companion object {

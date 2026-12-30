@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import org.junit.Assert.assertEquals
 
-/** The VPN without the system below it. */
+/** The VPN mode without the system API. */
 class FakeVpn : Backend {
 	val status = MutableStateFlow(Status(null, Run.OFF))
 	val asked = mutableListOf<String>()
@@ -33,7 +33,7 @@ class FakeVpn : Backend {
 	var server: Server? = null
 	var remoteDns = REMOTE_DNS
 	var bypass = false
-	/** Why the server cannot be resolved, or reached. */
+	/** Why the server cannot be resolved or reached. */
 	var reason: Reason? = null
 	var question: Intent? = null
 	var lines = listOf(FakeModule.HELLO, FakeModule.NOW)
@@ -86,7 +86,7 @@ class FakeVpn : Backend {
 		status.value = status.value.copy(run = Run.OFF)
 	}
 
-	/** What the other mode knew. */
+	/** Apps provided by the other mode. */
 	var learned = emptyList<Installed>()
 
 	override suspend fun learn(apps: List<Installed>) {
@@ -97,7 +97,7 @@ class FakeVpn : Backend {
 
 	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0, bypass) { null }.lines)
 
-	/** Goes on, as the engine does. */
+	/** Does not end, like in the engine. */
 	override fun flows(): Flow<String> = flow {
 		emitAll(lines.asFlow())
 		awaitCancellation()

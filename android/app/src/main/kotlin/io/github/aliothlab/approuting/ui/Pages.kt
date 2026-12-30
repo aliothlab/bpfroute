@@ -33,9 +33,9 @@ sealed interface Page : Serializable {
 	data object Apps : Page
 	data object Activity : Page
 	data class AppActivity(val uid: Int) : Page
-	/** [source] tells apart the connections to [host] that the page of the app shows separately. */
+	/** [source] distinguishes connections to the same [host] that are listed separately on the page of the app. */
 	data class HostActivity(val uid: Int, val host: String, val outcome: Route?, val source: Source) : Page
-	/** [hit] is the rule to point out. */
+	/** [hit] is the rule to highlight. */
 	data class CurrentRules(val hit: Int? = null) : Page
 	data class ServerForm(val paste: Boolean = false) : Page
 	data object Settings : Page
@@ -44,19 +44,19 @@ sealed interface Page : Serializable {
 }
 
 /**
- * Shows the last page of [stack]. A new page slides in from the end and pushes the previous one
- * back; during a back gesture the page shrinks to 90 % and the previous one shows behind it.
+ * Displays the last page of [stack]. New pages slide in from the end and push the previous one back. During a back
+ * gesture, the page shrinks to 90 %, and the previous one is visible behind it.
  */
 @Composable
 fun Pages(stack: List<Page>, onBack: () -> Unit, content: @Composable (Page) -> Unit) {
 	val saved = rememberSaveableStateHolder()
 	val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 	val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-	/** 0 when the top page has just been added, 1 when it has arrived. */
+	/** 0 when the top page has been added, 1 when it is in place. */
 	val slide = remember { Animatable(1f) }
 	val fade = remember { Animatable(1f) }
 	var shown by remember { mutableStateOf(stack) }
-	/** The page that is on its way out. */
+	/** The page that is being removed. */
 	var leaving by remember { mutableStateOf<Page?>(null) }
 	var gesture by remember { mutableFloatStateOf(0f) }
 	var side by remember { mutableFloatStateOf(1f) }

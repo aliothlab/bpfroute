@@ -6,29 +6,32 @@ import kotlinx.coroutines.flow.Flow
 
 enum class Mode { VPN, BPF }
 
-/** What the module lets the user turn on and off besides the routes, by its name for it. */
+/** Options of the module other than routes, with their names in its interface. */
 enum class Setting(val word: String) { LAN("lan"), NETWORK_CHECK("network-check") }
 
-/** Only what can be changed: the switches that are there, and [remoteDns], who answers behind the proxy, unless it is null. */
+/**
+ * Only contains what can be changed: the available switches, and [remoteDns], the resolver used through the proxy,
+ * unless it is null.
+ */
 data class Options(val switches: Map<Setting, Boolean> = emptyMap(), val remoteDns: String? = null)
 
-/** What does the routing: the module, or this app as a VPN. Whatever fails throws a [BackendException]. */
+/** Routes the traffic: the module, or this app as a VPN. Failures are thrown as [BackendException]. */
 interface Backend {
 	/**
-	 * As [state], once what does the routing is there and goes with this app. [install] puts it back if
-	 * the user has removed it, and tries again what has failed. [began] is called if that takes a while.
+	 * Same as [state], after ensuring that the backend is installed and matches this app. With [install], it is also
+	 * installed if the user has removed it or a previous attempt has failed. [began] is called if this takes a while.
 	 */
 	suspend fun prepare(install: Boolean = false, began: () -> Unit = {}): Status = state()
 
 	suspend fun state(): Status
 
-	/** Takes back that the user has turned it off elsewhere. */
+	/** Enables the module again after the user has disabled or removed it elsewhere. */
 	suspend fun restore() {}
 
-	/** Restarts the phone. */
+	/** Reboots the phone. */
 	suspend fun restart() {}
 
-	/** Goes on from what is known. */
+	/** [from] is the last known state. */
 	fun states(from: Status? = null): Flow<Status?>
 
 	suspend fun routes(): Routes
@@ -37,40 +40,42 @@ interface Backend {
 
 	suspend fun server(): Configured?
 
-	/** The server's key, or nothing when there is none. */
+	/** The server key, or empty. */
 	suspend fun key(): String
 
 	suspend fun setServer(server: Server)
 
-	/** Takes over what was configured without this app. */
+	/** Takes over a configuration that was not created by this app. */
 	suspend fun adopt() {}
 
-	/** Milliseconds for one real request through [server]. */
+	/** Sends a request through [server] and returns the time in milliseconds. */
 	suspend fun test(server: Server): Int
 
 	suspend fun options(): Options
 
 	suspend fun set(setting: Setting, on: Boolean) {}
 
-	/** An IP address. */
+	/** [address] is an IP address. */
 	suspend fun setRemoteDns(address: String)
 
-	/** What the user has to answer before [start], or null. Asking for it ends the VPN of another app. */
+	/**
+	 * A system dialog that the user must confirm before [start], or null. Requesting it stops the VPN of another app.
+	 */
 	fun consent(): Intent? = null
 
 	suspend fun start()
 
 	suspend fun stop()
 
-	/** Takes over which [apps] there are from the other mode, before the routes. */
+	/** Receives the list of [apps] from the other mode, before the routes are set. */
 	suspend fun learn(apps: List<Installed>) {}
 
-	/** Also what the system does not show to this app, as far as it is known. */
+	/** Includes apps that the system does not show to this app, if they are known. */
 	suspend fun packages(): List<Installed>
 
 	suspend fun rules(): Rules
 
-	/** The lines that [Flows] reads. */
+	/** The lines parsed by [Flows]. */
 	fun flows(): Flow<String>
 
 	suspend fun clearFlows()

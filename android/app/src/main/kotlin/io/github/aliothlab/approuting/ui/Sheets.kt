@@ -90,7 +90,7 @@ private fun OptionRow(option: Option, selected: Boolean, index: Int, count: Int,
 	trailingContent = if (selected) ({ Check() }) else null,
 ) { Text(option.title) }
 
-/** Where the traffic of one app, of components that share a uid, or of several apps goes. */
+/** Selects the route of an app, of components that share a UID, or of several apps. */
 @Composable
 private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { close ->
 	val apps = ui.apps(uids)
@@ -110,12 +110,12 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 	one?.let { ui.store.troubles[it.uid] }?.let { TroubleCard(it) }
 	val own = apps.map(routes::own).distinct()
 	val vpn = ui.store.mode == Mode.VPN
-	// In a VPN, these calls are not up to this app.
+	// With a VPN, the routing of these calls is not determined by this app.
 	if (!vpn && one?.role == Role.NETWORK && routes.effective(one).let { it == Route.PROXY || it == Route.DIRECT }) Text(
 		stringResource(R.string.wifi_calling_note), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp),
 		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
 	)
-	// A VPN either has the local network of all apps in it, or that of none.
+	// A VPN either includes or excludes the local network for all apps.
 	val options = listOf(null) + Route.entries.filter { it != Route.LAN || !vpn || it in own }
 	options.forEachIndexed { i, route ->
 		val option = when (route) {
@@ -136,7 +136,7 @@ private val App.about
 		null -> if (clone) R.string.app_cloned else null
 	}
 
-/** What went wrong, above the choices that may help. */
+/** Describes a problem, above the options that may solve it. */
 @Composable
 fun TroubleCard(trouble: Trouble, modifier: Modifier = Modifier) = Row(
 	modifier.fillMaxWidth().padding(bottom = 14.dp).background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.large).padding(16.dp),
@@ -197,7 +197,7 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 	)
 }
 
-/** Root access, or a VPN that runs, is only asked for once the user has chosen a mode that needs it. */
+/** Root access, or stopping the VPN of another app, is only requested after a mode that requires it was selected. */
 @Composable
 fun ModeRows(ui: Ui, onDone: () -> Unit) {
 	var checking by remember { mutableStateOf<Mode?>(null) }
@@ -214,7 +214,7 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 		ui.scope.launch {
 			checking = mode
 			failed = null
-			// Without a VPN to go on there is no need to ask yet.
+			// If routing is not active, the VPN permission is not required yet.
 			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) { ui.visit(Intent(Settings.ACTION_VPN_SETTINGS)) } else Problem.CONSENT
 			checking = null
 			if (problem == null) {
@@ -226,7 +226,7 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 			if (problem != Problem.CONSENT) failed = mode to problem
 		}
 	}
-	// No other mode is chosen while the VPN is always on.
+	// Other modes cannot be selected while always-on VPN is enabled.
 	if (asking) AlertDialog(
 		{ asking = false },
 		confirmButton = { TextButton({ choose(Mode.BPF, sure = true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) } },
@@ -258,7 +258,7 @@ private fun ModeSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
 	ModeRows(ui) { close {} }
 }
 
-/** Who answers behind the proxy. */
+/** Selects the resolver used through the proxy. */
 @Composable
 private fun RemoteDnsSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
 	val store = ui.store
@@ -284,7 +284,7 @@ private fun RemoteDnsSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
 	}
 }
 
-/** Names of languages are written in the language itself. */
+/** Names of languages are not translated. */
 val LANGUAGES = listOf("zh-CN" to "简体中文", "en" to "English")
 
 @Composable
