@@ -1689,7 +1689,7 @@ static __always_inline void count_trouble(__u32 uid, const struct ip *to,
 {
 	const struct trouble *was = bpf_map_lookup_elem(&troubles, &uid);
 	const __u32 *last = bpf_map_lookup_elem(&heard, &uid);
-	const bool counts = (__s32)(h->answered - asked) > 0;
+	const bool counts = answered_after(h->answered, asked);
 	struct trouble new = {
 		.began = asked,
 		.last = asked,
@@ -1701,13 +1701,13 @@ static __always_inline void count_trouble(__u32 uid, const struct ip *to,
 	if (last && (__s32)(*last - asked) >= 0)
 		return;
 	if (was) {
-		new.count += was->count + trouble_counts(was, h);
-		if (was->count || trouble_counts(was, h))
+		new.count += was->count + trouble_counts(was, h->answered);
+		if (was->count || trouble_counts(was, h->answered))
 			new.began = was->began;
 		new.several = was->several || !same_ip(&was->to, to);
 		if ((__s32)(asked - was->last) < 0) {
 			new.last = was->last;
-			new.open = was->open && !trouble_counts(was, h);
+			new.open = was->open && !trouble_counts(was, h->answered);
 			new.to = was->to;
 		}
 	}

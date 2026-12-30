@@ -265,11 +265,16 @@ struct trouble {
 };
 
 #define TROUBLES_MAX 1024
-/* whether the last connection counts, if that was unknown */
-static inline bool trouble_counts(const struct trouble *t,
-				  const struct server_health *h)
+/* server: time of its last response. The ticks wrap around after 497 days. */
+static inline bool answered_after(__u32 server, __u32 asked)
 {
-	return t->open && h->answered > t->last;
+	return (__s32)(server - asked) > 0;
+}
+
+/* whether the last connection counts, if that was unknown */
+static inline bool trouble_counts(const struct trouble *t, __u32 server)
+{
+	return t->open && answered_after(server, t->last);
 }
 
 /* number of connections until it is reported */

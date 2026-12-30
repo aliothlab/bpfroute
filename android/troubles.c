@@ -112,7 +112,7 @@ static void add_quic(void *ctx, const void *key, const void *value)
 /* Count the last connection if the server has responded in the meantime. */
 static void settle(struct trouble *t, __u32 server)
 {
-	if (t->open && server > t->last) {
+	if (trouble_counts(t, server)) {
 		t->count++;
 		if (!t->began)
 			t->began = t->last;
