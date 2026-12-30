@@ -396,6 +396,12 @@ struct {
 	__uint(max_entries, 1 << 12);
 } wakeups __weak SEC(".maps");
 
+/* flows whose connection tracking entry the daemon should delete */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 12);
+} moved_flows __weak SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 12);

@@ -35,6 +35,21 @@ void nl_put(struct nl_req *req, int type, const void *data, size_t len)
 	req->h.nlmsg_len = at + RTA_ALIGN(a->rta_len);
 }
 
+size_t nl_nest(struct nl_req *req, int type)
+{
+	size_t at = NLMSG_ALIGN(req->h.nlmsg_len);
+
+	nl_put(req, type | NLA_F_NESTED, "", 0);
+	return at;
+}
+
+void nl_nest_end(struct nl_req *req, size_t nest)
+{
+	struct rtattr *a = (void *)((char *)req + nest);
+
+	a->rta_len = req->h.nlmsg_len - nest;
+}
+
 int nl_request(int protocol, struct nlmsghdr *h)
 {
 	struct nlmsghdr *reply;

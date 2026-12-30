@@ -135,6 +135,7 @@ config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tprox
 | `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 无法删除表中的记录 |
 | `warning` | `sweep: map lan_flows: failed to check for idle connections: Operation not permitted, retrying in 60 s` | 无法检查空闲连接 |
 | `warning` | `load: map uplinks: failed to update: Cannot allocate memory` | 无法更新表 |
+| `warning` | `net: failed to delete connection tracking entry: Operation not permitted` | 设备的流改变出站后，无法删除内核的连接跟踪记录，这条流可能一直不通 |
 | `warning` | `load: failed to iterate over sockets: Cannot allocate memory` | 无法识别代理的 UDP 套接字，发往该代理的 UDP 流量可能失败 |
 
 ### DNS

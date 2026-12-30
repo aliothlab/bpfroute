@@ -14,6 +14,10 @@
  * Each map is limited to NOTED_MAX entries. When a map is full, the oldest
  * entries of the sources with the most entries are evicted until half of it is
  * free. A source that creates many entries therefore does not affect others.
+ *
+ * With the entry of a LAN host that used a proxy or an interface of its own, its
+ * connection tracking entry is deleted, because the next packet may take another
+ * path, see conntrack.h.
  */
 #define pr_fmt(...) "sweep: " __VA_ARGS__
 #include <errno.h>
@@ -23,10 +27,12 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <bpf/bpf.h>
+#include "conntrack.h"
 #include "entry.h"
 #include "nl.h"
 #include "pin.h"
 #include "sweep.h"
+#include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 
@@ -95,6 +101,9 @@ struct pass {
 	/* entries to delete after the map has been read */
 	struct expire_query *queries;
 	size_t nqueries;
+	/* deleted entries whose connection tracking entry is deleted as well */
+	struct flow_key *paths;
+	size_t npaths;
 	struct silence_query *silences;
 	size_t nsilences;
 };
@@ -102,7 +111,9 @@ struct pass {
 static int fds[NOTED_TABLES] = { [0 ... NOTED_TABLES - 1] = -1 };
 static int expire = -1;
 static int silence = -1;
+static int outbounds = -1;
 static int local_addrs = -1;
+static int lan = -1;
 
 static bool open_pin(int *fd, bool config, const char *name)
 {
@@ -116,15 +127,17 @@ static bool open_pin(int *fd, bool config, const char *name)
 	return *fd >= 0;
 }
 
-bool sweep_open(int addrs)
+bool sweep_open(int addrs, int by_iif)
 {
 	bool ok = open_pin(&expire, true, "expire");
 	int i;
 
 	ok &= open_pin(&silence, true, "silence");
+	ok &= open_pin(&outbounds, true, "outbounds");
 	for (i = 0; i < NOTED_TABLES; i++)
 		ok &= open_pin(&fds[i], tables[i].config, tables[i].name);
 	local_addrs = addrs;
+	lan = by_iif;
 	return ok;
 }
 
@@ -154,6 +167,41 @@ static void *more_room(void *array, size_t n, size_t size)
 	return array;
 }
 
+/* Whether packets of the flow were forwarded or delivered by a rule or route of
+ * bpfroute. Rejected packets are not tracked.
+ */
+static bool has_own_path(const struct flow *f)
+{
+	__u32 out = f->out;
+	struct outbound o;
+
+	if (out >= OUT_MAX)
+		return false;
+	return bpf_map_lookup_elem(outbounds, &out, &o) || o.gen != f->gen ||
+	       o.port || o.mark;
+}
+
+static void note_path(struct pass *p, const struct flow_key *key,
+		      const struct flow *f)
+{
+	if (!has_own_path(f))
+		return;
+	p->paths = more_room(p->paths, p->npaths, sizeof(*p->paths));
+	p->paths[p->npaths++] = *key;
+}
+
+/* An entry that turns out to be in use again loses nothing: its next packet is
+ * tracked anew on the same path.
+ */
+static void forget_paths(struct pass *p)
+{
+	size_t i;
+
+	for (i = 0; i < p->npaths; i++)
+		conntrack_forget(&p->paths[i]);
+	free(p->paths);
+}
+
 static void take_out(struct pass *p, const void *key, const struct noted *n)
 {
 	struct expire_query *query;
@@ -162,6 +210,8 @@ static void take_out(struct pass *p, const void *key, const struct noted *n)
 	query = &p->queries[p->nqueries++];
 	*query = (struct expire_query){ .table = p->table, .state = n->state };
 	memcpy(query->key, key, tables[p->table].key_size);
+	if (p->table == NOTED_LAN_FLOWS)
+		note_path(p, key, container_of(n, struct flow, noted));
 }
 
 /* Deleting shrinks the map, which would cause entries to be missed while
@@ -271,6 +321,15 @@ static __u64 source_of(const struct pass *p, const void *key,
 	return n->source;
 }
 
+/* Whether the interface of the flow is no longer in lan, or gone. */
+static bool left_lan(const struct pass *p, const struct flow_key *key)
+{
+	__u64 bits;
+
+	return p->table == NOTED_LAN_FLOWS && lan >= 0 &&
+	       bpf_map_lookup_elem(lan, &key->ifindex, &bits);
+}
+
 static void each_use(void *ctx, const void *key, const void *value)
 {
 	const struct noted *n = value;
@@ -279,6 +338,10 @@ static void each_use(void *ctx, const void *key, const void *value)
 
 	if (NOTED_BITS(n->state) & NOTED_GONE)
 		return;
+	if (left_lan(p, key)) {
+		take_out(p, key, n);
+		return;
+	}
 	if ((__s32)(p->now - seen) > (__s32)idle_limit(p, key, n)) {
 		take_out(p, key, n);
 		return;
@@ -430,6 +493,7 @@ static void sweep_table(__u32 table, bool full)
 			       tables[table].name, strerror(errno),
 			       SWEEP_EVERY);
 	find_silent(&p);
+	forget_paths(&p);
 	free(p.silences);
 	free(p.queries);
 	free(p.uses);
@@ -450,7 +514,21 @@ void sweep_start(void)
 	static struct timer next;
 
 	timers_add(&every);
-	timer_set(&every, &next);
+	sweep_again(&next);
+}
+
+static void each_path(void *ctx, const void *key, const void *value)
+{
+	note_path(ctx, key, value);
+}
+
+void sweep_stop(void)
+{
+	struct pass p = { .table = NOTED_LAN_FLOWS };
+
+	entries_each(fds[p.table], tables[p.table].key_size,
+		     tables[p.table].value_size, each_path, &p);
+	forget_paths(&p);
 }
 
 void sweep(bool full)

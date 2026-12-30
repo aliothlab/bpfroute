@@ -211,7 +211,7 @@ void prog_recover(void)
 	if (mkdir(LINK_DIR, 0700) && errno != EEXIST)
 		die(LINK_DIR ": %s", strerror(errno));
 	state = state_read();
-	if (state_holds(&state) && sweep_open(-1))
+	if (state_holds(&state) && sweep_open(-1, -1))
 		sweep(false);
 }
 
@@ -345,7 +345,8 @@ void prog_load(struct conf *c, const char *config)
 
 	note_state(config, cfg->relay_port);
 	exchange_maps();
-	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs)))
+	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs),
+			bpf_map__fd(skel->maps.by_iif)))
 		die("map host_flows: %s", strerror(errno));
 }
 
@@ -416,6 +417,7 @@ void prog_unload(void)
 	if (dir)
 		closedir(dir);
 	pr_info("detached %u links", n);
+	sweep_stop();
 	for (i = 0; i < ARRAY_SIZE(dirs); i++) {
 		pin_clear(dirs[i]);
 		rmdir(dirs[i]);

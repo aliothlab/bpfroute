@@ -130,7 +130,7 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 {
 	__u32 ifindex = ctx->ingress_ifindex;
 	__u16 port = ctx->local_port;
-	struct flow_key key = {};
+	struct flow_key key = {}, back;
 	struct flow *entry = NULL;
 	bool lan;
 	__u8 *out;
@@ -152,6 +152,14 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	}
 	if ((lan || ifindex == LOOPBACK_IFINDEX) &&
 	    !addr_is_local(&key.daddr)) {
+		/* NAT that was set up before the flow used a proxy has changed
+		 * the source to an address of this host. Other sources are from
+		 * lookups by programs, see tells_of_proxy().
+		 */
+		if (lan && addr_is_local(&key.saddr)) {
+			flow_reverse(&back, &key);
+			flow_moved(&back);
+		}
 		count(STAT_NO_FLOW);
 		return SK_DROP;
 	}

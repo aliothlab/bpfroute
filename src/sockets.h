@@ -9,7 +9,9 @@
 void sockets_find(void);
 /* Report all listening sockets to the monitor. */
 bool sockets_tell_listeners(void);
-/* Handle wakeups: sockets bound by a proxy, and full maps. */
+/* Handle wakeups: sockets bound by a proxy, full maps, and flows that changed
+ * their outbound.
+ */
 void sockets_watch(void);
 /* close the descriptors in a child process */
 void sockets_release(void);

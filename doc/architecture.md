@@ -16,7 +16,7 @@
 | 发送方 | 接收方 | 接口 | 定义 |
 | --- | --- | --- | --- |
 | 守护进程 | eBPF 程序 | BPF map、`struct config` | `src/bpf/abi.h`、`config.h`、`maps.h` |
-| eBPF 程序 | 守护进程 | 错误统计；新的监听套接字、表已满、新的 cgroup | `src/bpf/stats.h`、`maps.h` |
+| eBPF 程序 | 守护进程 | 错误统计；新的监听套接字、表已满、新的 cgroup；出站改变的流 | `src/bpf/stats.h`、`maps.h` |
 | eBPF 程序 | 监控 | `struct flow_event` | `src/bpf/event.h` |
 | 守护进程 | 服务端、客户端 | 配置（memfd），服务器地址（管道） | `src/shadowsocks.c`、`src/ss/conf.c` |
 | 服务端、客户端 | eBPF 程序 | 套接字的来源和出站 | `src/bpf/origin.h` |
@@ -30,7 +30,7 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` | 加载过程；`stat`、`route` 和 `flush` 的输出 | |
-| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `sweep`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、错误统计、出站状态和子进程 | `link` → `map` `pin` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
@@ -53,6 +53,7 @@
 | `sockets.c`、`units.c` | 启动前已有的套接字；`unit()` 对应的 cgroup |
 | `state.c` | 跨重启保存的状态：固定的表、修改过的系统设置 |
 | `sweep.c` | 清理过期记录，表满时淘汰记录 |
+| `conntrack.c` | 删除连接跟踪记录 |
 | `dns.c`、`upstream.c`、`worker.c` | DNS 转发；向 DNS 服务器查询；处理 TCP 查询的子进程 |
 | `answers.c`、`records.c` | 处理 DNS 响应；域名映射 |
 | `shadowsocks.c` | 启动内置服务端和客户端 |

@@ -375,13 +375,24 @@ static __always_inline void tell_lan_flow(const struct arrival *in,
 	event_submit(event);
 }
 
-/* Decide a new flow. */
+static __always_inline void lan_flow_begun(const struct arrival *in,
+					   const struct flow *f, __u32 rule)
+{
+	/* the routing table of the outbound returns unreachable */
+	if (exit_of(f->out) && !exit_ifindex(f->out))
+		count(STAT_OIF_DOWN);
+	if (f->kind != FLOW_NAT)
+		tell_lan_flow(in, f, rule);
+}
+
+/* Decide a new flow. Returns false if the packet must be dropped. */
 static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 					   const struct arrival *in,
 					   __u64 matched, struct flow *there,
 					   struct flow *f)
 {
 	__u32 rule = RULE_MAX;
+	bool moved;
 	int noted;
 
 	if (hijacks(matched)) {
@@ -391,18 +402,19 @@ static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 		f->out = out_of(rule);
 		f->gen = gen_of(f->out);
 	}
+	moved = there && (there->out != f->out || there->gen != f->gen);
+	if (moved && !flow_moved(&in->p->key))
+		return false;
 	f->noted.source = in->who;
 	noted = flow_write(&lan_flows, &in->p->key, f, in->now, there);
 	if (noted == FLOW_LOST)
 		return false;
-	if (noted != FLOW_BEGUN)
-		return true;
-	/* the routing table of the outbound returns unreachable */
-	if (exit_of(f->out) && !exit_ifindex(f->out))
-		count(STAT_OIF_DOWN);
-	if (f->kind != FLOW_NAT)
-		tell_lan_flow(in, f, rule);
-	return true;
+	if (noted == FLOW_BEGUN)
+		lan_flow_begun(in, f, rule);
+	/* The daemon might delete an entry created by this SYN, and the kernel
+	 * would then reset the connection. Wait for the next SYN.
+	 */
+	return !moved || in->p->key.proto != IPPROTO_TCP;
 }
 
 /* quiet: a response was already sent for this flow within the current second */

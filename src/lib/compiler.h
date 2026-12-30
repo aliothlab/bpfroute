@@ -9,6 +9,7 @@
 #define __noreturn __attribute__((__noreturn__))
 #define __aligned(x) __attribute__((__aligned__(x)))
 #define __used __attribute__((__used__))
+#define noinline __attribute__((__noinline__))
 
 /* Tells sparse that a cast between __be32 and __u32 is intended. */
 #ifdef __CHECKER__

@@ -103,6 +103,16 @@ static __always_inline void flow_reverse(struct flow_key *to,
 	to->proto = from->proto;
 }
 
+/* The path of the flow has changed, but its connection tracking entry still has
+ * the NAT of the previous one, see src/conntrack.h. Let the daemon delete it.
+ * If this fails, the caller must not let the packet pass, so that the next one
+ * tries again.
+ */
+static __always_inline bool flow_moved(const struct flow_key *key)
+{
+	return !bpf_ringbuf_output(&moved_flows, (void *)key, sizeof(*key), 0);
+}
+
 /* info: state of the sending socket, NULL for LAN hosts */
 struct asker {
 	__u64 bits;

@@ -8,6 +8,7 @@
 #include <linux/fib_rules.h>
 #include <linux/inet_diag.h>
 #include <linux/neighbour.h>
+#include <linux/netfilter/nfnetlink.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/types.h>
@@ -22,6 +23,7 @@ struct nl_req {
 	union {
 		struct fib_rule_hdr rule;
 		struct ndmsg neigh;
+		struct nfgenmsg nf;
 		struct rtmsg route;
 	};
 	char attrs[256];
@@ -29,7 +31,12 @@ struct nl_req {
 
 int nl_open(int protocol, __u32 groups);
 void nl_put(struct nl_req *req, int type, const void *data, size_t len);
-/* returns 0 or a negative error code from the kernel */
+/* Begin an attribute that contains the following ones. nl_nest_end() takes the
+ * return value.
+ */
+size_t nl_nest(struct nl_req *req, int type);
+void nl_nest_end(struct nl_req *req, size_t nest);
+/* returns 0 or the error code of the kernel, such as ENOENT */
 int nl_request(int protocol, struct nlmsghdr *h);
 /* What to do with the messages of a dump. begin() is optional. */
 struct nl_walker {

@@ -972,6 +972,92 @@ static void test_judged(void)
 	check(f && f->out == HK, "out %d", f ? f->out : -1);
 }
 
+static struct flow_key moved;
+static int nmoved;
+
+static int on_moved(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	if (size == sizeof(moved))
+		memcpy(&moved, data, size);
+	nmoved++;
+	return 0;
+}
+
+/* The packet has mark, and the daemon was told or not that its path changed. */
+static void moves(struct ring_buffer *ring, const char *what,
+		  const struct pkt *p, __u32 mark, bool told)
+{
+	struct flow_key key = key_of(p, lan);
+	struct result r;
+
+	ring_buffer__consume(ring);
+	nmoved = 0;
+	r = from_lan(p);
+	ring_buffer__consume(ring);
+	check(r.verdict == -1 && r.mark == mark, "%s: %d %u", what, r.verdict,
+	      r.mark);
+	check(nmoved == told && (!told || !memcmp(&moved, &key, sizeof(key))),
+	      "%s: told %d times", what, nmoved);
+}
+
+static void test_moved(void)
+{
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.moved_flows), on_moved, NULL, NULL);
+	int room = bpf_map__max_entries(skel->maps.moved_flows) /
+		   (sizeof(struct flow_key) + BPF_RINGBUF_HDR_SZ);
+	int i;
+
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
+	for_each_side(s) {
+		struct pkt syn = { s->src, s->foreign, 6, 4200, 80, TH_SYN };
+		struct pkt udp = { s->src, s->foreign, 17, 4200, 80, .size = 1 };
+		struct flow idle = { .noted.source = mac_id(mac1),
+				     .noted.state =
+					     NOTED_STATE(0, seconds() - 121),
+				     .gen = 1,
+				     .out = MAIN };
+		struct flow direct = idle, removed = idle;
+
+		direct.out = DIRECT;
+		removed.gen = 0;
+		begin("[LI-11] %s: the daemon is told when the path of a flow changes",
+		      s->name);
+		forget_flows();
+		moves(ring, "new flow", &udp, MARK_TPROXY, false);
+		moves(ring, "existing flow", &udp, MARK_TPROXY, false);
+		put_flow(skel->maps.lan_flows, &udp, lan, idle);
+		moves(ring, "same outbound", &udp, MARK_TPROXY, false);
+		put_flow(skel->maps.lan_flows, &udp, lan, direct);
+		moves(ring, "direct before", &udp, MARK_TPROXY, true);
+		put_flow(skel->maps.lan_flows, &syn, lan, direct);
+		check(from_lan(&syn).verdict == TCX_DROP, "tcp: SYN dropped");
+		nmoved = 0;
+		ring_buffer__consume(ring);
+		check(nmoved == 1, "tcp: told %d times", nmoved);
+		moves(ring, "tcp: next SYN", &syn, MARK_TPROXY, false);
+		put_flow(skel->maps.lan_flows, &udp, lan, removed);
+		moves(ring, "outbound replaced", &udp, MARK_TPROXY, true);
+
+		begin("[LI-12] %s: while the daemon cannot be told, the packets are dropped",
+		      s->name);
+		for (i = 0; i <= room; i++) {
+			put_flow(skel->maps.lan_flows, &udp, lan, direct);
+			if (from_lan(&udp).verdict == TCX_DROP)
+				break;
+		}
+		check(i > 0 && i <= room, "%d of %d", i, room);
+		check(from_lan(&udp).verdict == TCX_DROP, "again");
+		ring_buffer__consume(ring);
+		moves(ring, "after the daemon has caught up", &udp, MARK_TPROXY,
+		      true);
+	}
+	ring_buffer__free(ring);
+	forget_flows();
+}
+
 static void test_constant(void)
 {
 	__u32 now = seconds();
@@ -999,6 +1085,8 @@ static void test_constant(void)
 		r = from_lan(&udp);
 		check(r.verdict == -1 && r.mark == MARK_DIRECT, "udp: %d %u",
 		      r.verdict, r.mark);
+		/* the first one is dropped, see LI-11 */
+		from_lan(&syn);
 		r = from_lan(&syn);
 		check(r.verdict == -1 && r.mark == MARK_TPROXY,
 		      "new SYN is matched again: %d %u", r.verdict, r.mark);
@@ -2559,12 +2647,12 @@ static void test_random_frames(void)
 
 static atomic_bool stop;
 
-static void *change(void *arg)
+static void *change(void *ring)
 {
 	__u32 gen = 1;
 
-	(void)arg;
 	while (!stop) {
+		ring_buffer__consume(ring);
 		gen++;
 		set_gen(MAIN, 3000, gen);
 		set_gen(HK, gen & 1 ? 3001 : 0, gen);
@@ -2573,6 +2661,9 @@ static void *change(void *arg)
 	return NULL;
 }
 
+/* A packet whose flow has changed its outbound is dropped while the ring buffer
+ * is full.
+ */
 static void *send_packets(void *arg)
 {
 	long wrong = 0;
@@ -2588,6 +2679,8 @@ static void *send_packets(void *arg)
 				 5 };
 		struct result r = from_lan(&p);
 
+		if (i & 1 && r.verdict == TCX_DROP)
+			continue;
 		if (r.verdict != TCX_NEXT ||
 		    (i & 1 ? r.mark != MARK_TPROXY && r.mark != MARK_DIRECT :
 			     r.mark != MARK_DIRECT))
@@ -2598,13 +2691,17 @@ static void *send_packets(void *arg)
 
 static void test_races(void)
 {
+	struct ring_buffer *ring = ring_buffer__new(
+		bpf_map__fd(skel->maps.moved_flows), on_moved, NULL, NULL);
 	pthread_t changer, senders[4];
 	void *wrong;
 	long i;
 
+	if (!ring)
+		die("ring buffer: %s", strerror(errno));
 	begin("[RACE-01] concurrent updates of outbounds and records: each packet gets a consistent decision");
 	forget_flows();
-	pthread_create(&changer, NULL, change, NULL);
+	pthread_create(&changer, NULL, change, ring);
 	for (i = 0; i < 4; i++)
 		pthread_create(&senders[i], NULL, send_packets, (void *)i);
 	for (i = 0; i < 4; i++) {
@@ -2613,6 +2710,7 @@ static void test_races(void)
 	}
 	stop = true;
 	pthread_join(changer, NULL);
+	ring_buffer__free(ring);
 	set_gen(MAIN, 3000, 1);
 	set_gen(HK, 3001, 1);
 	forget_domains();
@@ -3456,6 +3554,7 @@ int main(void)
 	test_who_asked();
 	test_judged();
 	test_constant();
+	test_moved();
 	test_whose();
 	test_no_connection();
 	test_refused();

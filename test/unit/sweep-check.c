@@ -12,6 +12,7 @@
 #include "../../src/lib/compiler.h"
 #include "../../src/lib/log.h"
 #include "../../src/lib/loop.h"
+#include "../../src/conntrack.h"
 #include "../../src/entry.h"
 #include "../../src/nl.h"
 
@@ -25,17 +26,31 @@ static struct {
 	};
 	struct flow flow;
 	bool gone;
+	bool forgotten;
 } rows[NOTED_MAX];
 static int nentries;
 /* the table that contains the entries, all others are empty */
 static __u32 filled;
 static int failed;
 
-#define SILENCE 1
+enum { TABLES, SILENCE, OUTBOUNDS, ADDRS, LAN };
+
+/* outbounds: direct, a proxy, one with its own interface */
+enum { DIRECT, PROXY, WG };
+static const struct outbound outs[] = {
+	[DIRECT] = { .gen = 1 },
+	[PROXY] = { .gen = 1, .port = 3000 },
+	[WG] = { .gen = 1, .mark = 5 },
+};
+
+/* interface in lan */
+#define WLAN 3
 
 static int fake_get(const char *path)
 {
-	return strstr(path, "/silence") ? SILENCE : 0;
+	return strstr(path, "/silence")	  ? SILENCE :
+	       strstr(path, "/outbounds") ? OUTBOUNDS :
+					    TABLES;
 }
 
 static int fake_close(int fd)
@@ -44,16 +59,40 @@ static int fake_close(int fd)
 	return 0;
 }
 
-/* addresses of this host start with LOCAL */
-static int fake_lookup(int fd, const void *key, void *value)
-{
-	(void)fd;
-	(void)value;
-	return ((const struct ip *)key)->a[0] == htonl(LOCAL) ? 0 : -1;
-}
-
 static __u32 asked;
 static bool reading;
+
+/* Addresses of this host start with LOCAL. Not inlined, because the size of value
+ * depends on fd, which the compiler does not know.
+ */
+static noinline int fake_lookup(int fd, const void *key, void *value)
+{
+	const __u32 *index = key;
+
+	switch (fd) {
+	case OUTBOUNDS:
+		if (*index >= ARRAY_SIZE(outs))
+			return -1;
+		memcpy(value, &outs[*index], sizeof(outs[0]));
+		return 0;
+	case LAN:
+		return *index == WLAN ? 0 : -1;
+	case ADDRS:
+		return *(const __be32 *)key == htonl(LOCAL) ? 0 : -1;
+	default:
+		abort();
+	}
+}
+
+void conntrack_forget(const struct flow_key *key)
+{
+	int i = ntohl(key->saddr.a[1]);
+
+	if (reading || filled != NOTED_LAN_FLOWS || rows[i].forgotten)
+		abort();
+	rows[i].forgotten = true;
+}
+
 /* number of checks per entry and of probes per neighbour. Entries with an odd
  * number do not need a probe.
  */
@@ -206,6 +245,8 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 	rows[i].key.saddr.a[0] = htonl(LOCAL);
 	rows[i].key.saddr.a[1] = htonl(i);
 	rows[i].key.proto = proto;
+	rows[i].key.ifindex = WLAN;
+	rows[i].flow.gen = 1;
 	rows[i].flow.noted.source = source;
 	rows[i].flow.noted.state = NOTED_STATE(bits, NOW - idle);
 	return i;
@@ -424,14 +465,61 @@ static void test_full(void)
 	check("and keeps its half", asked == NOTED_MAX / 2);
 }
 
+static void test_paths(void)
+{
+	static const struct {
+		const char *what;
+		__u8 out;
+		__u32 gen;
+		bool forgotten;
+	} t[] = {
+		{ "direct", DIRECT, 1, false },
+		{ "proxied", PROXY, 1, true },
+		{ "through an interface of its own", WG, 1, true },
+		{ "through a removed outbound", DIRECT, 0, true },
+		{ "through an unknown outbound", 9, 1, true },
+		{ "rejected", OUT_REJECT, 0, false },
+		{ "to this host", OUT_LOCAL, 0, false },
+	};
+	int used, idle, left, held;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		begin(NOTED_LAN_FLOWS);
+		used = add(1, 10, 17, 0);
+		idle = add(1, 121, 17, 0);
+		left = add(1, 10, 6, FLOW_ANSWERED);
+		rows[left].key.ifindex = WLAN + 1;
+		for (int k = 0; k < nentries; k++) {
+			rows[k].flow.out = t[i].out;
+			rows[k].flow.gen = t[i].gen;
+		}
+		sweep(false);
+		check(t[i].what, !rows[used].gone && !rows[used].forgotten);
+		check(t[i].what, rows[idle].gone && rows[left].gone);
+		check(t[i].what,
+		      rows[idle].forgotten == t[i].forgotten &&
+			      rows[left].forgotten == t[i].forgotten);
+		held = add(1, 10, 6, FLOW_ANSWERED);
+		rows[held].flow.out = t[i].out;
+		rows[held].flow.gen = t[i].gen;
+		sweep_stop();
+		check(t[i].what,
+		      rows[used].forgotten == t[i].forgotten &&
+			      rows[held].forgotten == t[i].forgotten);
+	}
+}
+
 int main(void)
 {
-	sweep_open(0);
+	sweep_open(ADDRS, LAN);
 	test_lifetimes();
 	report("[EXP-02] lifetime of each type of entry");
 	test_silent();
 	report("[EXP-08] detection of idle connections, and probes of LAN devices");
 	test_full();
 	report("[EXP-03] full table: entries of the largest source are removed first");
+	test_paths();
+	report("[EXP-09] connection tracking entries of removed flows, and interfaces removed from lan");
 	return failed != 0;
 }

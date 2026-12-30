@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <bpf/bpf.h>
+#include "conntrack.h"
 #include "map.h"
 #include "sockets.h"
 #include "sweep.h"
@@ -58,6 +59,14 @@ static int on_wakeup(void *ctx, void *data, size_t size)
 	return 0;
 }
 
+static int on_moved(void *ctx, void *data, size_t size)
+{
+	(void)ctx;
+	(void)size;
+	conntrack_forget(data);
+	return 0;
+}
+
 static void on_wakeups(struct watch *w, uint32_t events)
 {
 	__u32 wanted;
@@ -96,7 +105,9 @@ void sockets_watch(void)
 
 	wakeups = ring_buffer__new(bpf_map__fd(skel->maps.wakeups), on_wakeup,
 				   NULL, NULL);
-	if (!wakeups)
+	if (!wakeups ||
+	    ring_buffer__add(wakeups, bpf_map__fd(skel->maps.moved_flows),
+			     on_moved, NULL))
 		die("ring buffer: %s", strerror(errno));
 	woken.fd = ring_buffer__epoll_fd(wakeups);
 	if (!watch_set(&woken, EPOLLIN))
