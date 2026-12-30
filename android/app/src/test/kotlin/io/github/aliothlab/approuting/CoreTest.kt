@@ -110,9 +110,9 @@ class CoreTest {
 	fun `apps are filtered`() {
 		fun shown(preinstalled: Boolean = false, disabled: Boolean = false, set: Boolean = false) =
 			github.copy(preinstalled = preinstalled, disabled = disabled).let { app -> Filter.entries.filter { app.passes(it, set) } }
-		assertEquals(listOf(Filter.MINE, Filter.ALL), shown())
+		assertEquals(listOf(Filter.USER, Filter.ALL), shown())
 		assertEquals(listOf(Filter.SYSTEM, Filter.ALL), shown(preinstalled = true))
-		assertEquals(listOf(Filter.MINE, Filter.SYSTEM, Filter.ALL), shown(preinstalled = true, set = true))
+		assertEquals(listOf(Filter.USER, Filter.SYSTEM, Filter.ALL), shown(preinstalled = true, set = true))
 		assertEquals(listOf(Filter.DISABLED, Filter.ALL), shown(disabled = true, set = true))
 		assertEquals(listOf(Filter.SYSTEM, Filter.DISABLED, Filter.ALL), shown(preinstalled = true, disabled = true))
 	}

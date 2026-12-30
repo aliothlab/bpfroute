@@ -411,7 +411,7 @@ class ScreenTest {
 	}
 
 	/** Selects the filter of the app list. */
-	private fun list(which: String, now: String = "我的应用") {
+	private fun list(which: String, now: String = "用户应用") {
 		list().performScrollToKey("sort")
 		tap(now)
 		screen.onNode(hasText(which) and hasAnyAncestor(isPopup())).performClick()
@@ -1087,7 +1087,7 @@ class ScreenTest {
 			assertEquals(listOf(mine, system, disabled, disabledSystem), listOf(10_101, 1_000, 10_103, 10_130).map(::listed))
 		shows(mine = true, system = false, disabled = false, disabledSystem = false)
 		list().performScrollToKey("sort")
-		tap("我的应用")
+		tap("用户应用")
 		screen.shoot("filter")
 		screen.onNode(hasText("系统应用") and hasAnyAncestor(isPopup())).performClick()
 		screen.waitForIdle()
@@ -1101,7 +1101,7 @@ class ScreenTest {
 		screen.onNode(hasText("已停用") and hasAnyAncestor(isDialog())).assertIsDisplayed()
 		screen.shoot("disabled-sheet")
 		tap("直连")
-		list("全部应用", "已停用的应用")
+		list("所有应用", "已停用的应用")
 		shows(mine = true, system = true, disabled = true, disabledSystem = true)
 		// does not change the routes, and is not saved
 		assertEquals(before, module.routes.toMap())
@@ -1114,7 +1114,7 @@ class ScreenTest {
 	fun `the filter for disabled apps requires disabled apps`() {
 		apps()
 		list().performScrollToKey("sort")
-		tap("我的应用")
+		tap("用户应用")
 		text("系统应用").assertIsDisplayed()
 		gone("已停用的应用")
 	}

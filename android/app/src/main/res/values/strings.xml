@@ -162,7 +162,7 @@
 	<string name="sort_reverse">Reverse order</string>
 	<string name="a11y_ascending">Ascending</string>
 	<string name="a11y_descending">Descending</string>
-	<string name="apps_mine">My apps</string>
+	<string name="apps_user">User apps</string>
 	<string name="apps_system">System apps</string>
 	<string name="apps_disabled">Disabled apps</string>
 	<string name="apps_all">All apps</string>

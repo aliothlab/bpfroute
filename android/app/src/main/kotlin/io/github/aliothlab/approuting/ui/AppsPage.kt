@@ -147,7 +147,7 @@ fun AppsPage(ui: Ui) {
 	val focus = LocalFocusManager.current
 	val locale = LocalLocale.current.platformLocale
 	val query = rememberTextFieldState()
-	var filter by rememberSaveable { mutableStateOf(Filter.MINE) }
+	var filter by rememberSaveable { mutableStateOf(Filter.USER) }
 	var picked by rememberSaveable { mutableStateOf<Set<Int>?>(null) }
 
 	val text = query.text.toString().trim()
@@ -164,7 +164,7 @@ fun AppsPage(ui: Ui) {
 		all.filter { routes.own(it) != null }.mapTo(kept, App::uid)
 		if (text.isNotEmpty()) all.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
 		else {
-			val listed = all.filter { it.passes(filter, it.uid in kept) || filter == Filter.MINE && it.uid in store.troubles }
+			val listed = all.filter { it.passes(filter, it.uid in kept) || filter == Filter.USER && it.uid in store.troubles }
 			val (bad, rest) = listed.partition { it.uid in failing && it.uid in store.troubles && routes.effective(it) == Route.PROXY }
 			buildList {
 				if (bad.isNotEmpty()) add(Section(FAILING, bad))
@@ -437,7 +437,7 @@ private fun SortControl(order: Order, onSort: (Order) -> Unit) = Row(verticalAli
 
 private val Filter.label
 	get() = when (this) {
-		Filter.MINE -> R.string.apps_mine
+		Filter.USER -> R.string.apps_user
 		Filter.SYSTEM -> R.string.apps_system
 		Filter.DISABLED -> R.string.apps_disabled
 		Filter.ALL -> R.string.apps_all
