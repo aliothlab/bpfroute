@@ -139,7 +139,7 @@ class DataTest {
 
 	@Test
 	fun `the version is read from the package`() = runBlocking {
-		assertEquals("v0.1.0-7-gabc", su(folder.root) { zip("v0.1.0-7-gabc") }.packed())
+		assertEquals("0.1.0-7-gabc", su(folder.root) { zip("0.1.0-7-gabc") }.packed())
 	}
 
 	@Test

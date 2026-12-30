@@ -24,6 +24,8 @@ Android App，按应用为每条连接选择出站：代理、直连、仅局域
 
 在 [Releases](https://github.com/aliothlab/bpfroute/releases) 页面下载并安装 APK。开发版在 [Actions](https://github.com/aliothlab/bpfroute/actions/workflows/android.yml) 中下载，需要登录 GitHub。
 
+使用 Obtainium 更新时，将版本的正则表达式（Version regex）设为 `\d+\.\d+\.\d+$`，因为 Android 版的标签带有 `android-` 前缀。
+
 ### BPF 模式
 
 安装包中已包含模块，由 App 安装和更新：

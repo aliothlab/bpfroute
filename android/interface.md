@@ -53,7 +53,7 @@ App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1�
 `app state` 输出一次当前状态。`app state --follow` 先输出当前状态，之后在状态改变时输出，标准输入关闭时退出。
 
 ```json
-{"t":"state","v":1,"version":"v0.1.0-162-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","reason":null,"key":"ok","no-network":true,"since":1798460000}
+{"t":"state","v":1,"version":"0.1.0-12-g7730ec7","module":"ok","run":"on","net":true,"server":"ok","reason":null,"key":"ok","no-network":true,"since":1798460000}
 ```
 
 | 字段 | 说明 |

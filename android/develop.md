@@ -150,7 +150,7 @@ NDK=… DEPS=… android/test/commits.sh origin/android..android
 
 ### 版本号
 
-版本号由 [`version.sh`](version.sh) 根据 Git 标签生成，例如 `v0.1.0-162-g7730ec7` 表示 0.1.0 之后的第 162 个提交。优先使用 `android-v…` 标签，不存在时使用 `main` 的 `v…` 标签。模块和 App 的 `versionCode` 为提交总数。
+版本号由 [`version.sh`](version.sh) 根据 Git 标签生成，例如 `0.1.0-12-g7730ec7` 表示 0.1.0 之后的第 12 个提交。优先使用 `android-v…` 标签，不存在时使用 `main` 的 `v…` 标签。模块和 App 的 `versionCode` 为提交总数。
 
 两者都需要完整的历史和标签，浅克隆需要先执行：
 
@@ -197,7 +197,7 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
 | --- | --- | --- |
 | 分支 | `main` | `android` |
 | 标签 | `v0.2.0` | `android-v0.2.0` |
-| 显示的版本 | `v0.2.0` | `v0.2.0` |
+| 显示的版本 | `v0.2.0` | `0.2.0` |
 
 只包含修复时增加第三位，增加功能或修改配置语法时增加第二位。
 

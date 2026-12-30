@@ -40,7 +40,7 @@ jobs:
       - name: Check the tag
         if: github.ref_type == 'tag'
         run: |
-          if [ "android-$(android/version.sh)" != "$GITHUB_REF_NAME" ]; then
+          if [ "android-v$(android/version.sh)" != "$GITHUB_REF_NAME" ]; then
             echo "::error::$GITHUB_REF_NAME is not an annotated tag, or not the newest of its commit"
             exit 1
           fi
