@@ -770,7 +770,7 @@ char *managed_with_proxy_dns(char *text, const char *address)
 }
 
 struct importing {
-	void (*each)(void *ctx, int list, const char *name, int user);
+	managed_app_fn *each;
 	void *ctx;
 	int list;
 	bool before; /* written by a version that had was_needed */
@@ -821,20 +821,23 @@ static void import(void *ctx, const struct app_bits *app)
 		closedir(users);
 }
 
-void managed_import(const struct conf *was,
-		    void (*each)(void *ctx, int list, const char *name,
-				 int user),
-		    void *ctx)
+bool managed_apps_in(int list, managed_app_fn *each, void *ctx)
+{
+	struct importing to = { .each = each, .ctx = ctx, .list = list };
+	const struct app_set set = { .file = (char *)managed_list(list) };
+
+	return apps_in(&set, import, &to);
+}
+
+void managed_import(const struct conf *was, managed_app_fn *each, void *ctx)
 {
 	struct importing to = { .each = each, .ctx = ctx };
-	struct app_set set = {};
 	const struct rule *r;
 	size_t i;
+	int list;
 
-	for (; !was && to.list < LISTS; to.list++) {
-		set.file = (char *)managed_list(to.list);
-		apps_in(&set, import, &to);
-	}
+	for (list = 0; !was && list < LISTS; list++)
+		managed_apps_in(list, each, ctx);
 	if (!was)
 		return;
 	for (i = 0; i < (size_t)was->nroutes; i++)

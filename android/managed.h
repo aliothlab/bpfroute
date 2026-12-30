@@ -61,6 +61,11 @@ char *managed_with_proxy_dns(char *text, const char *address);
 
 /* Path of the file of a list. */
 const char *managed_list(int list);
+/* Call each() for all apps in this file. Apps without a user are passed once
+ * for each user. Returns false and sets errno if the file cannot be read.
+ */
+typedef void managed_app_fn(void *ctx, int list, const char *name, int user);
+bool managed_apps_in(int list, managed_app_fn *each, void *ctx);
 /* Global settings. They are kept in a file until a configuration exists, one
  * per line: the default outbound, "lan" if LAN access is allowed, and the
  * resolver for proxied apps.
@@ -97,14 +102,10 @@ char *managed_new(const struct conf *was, const struct server *server,
  */
 char *managed_edit(char *text, const struct conf *c,
 		   const struct server *server, bool proxy);
-/* Call each() for every app in the rules of a configuration that can be
- * converted, with its list. Apps without a user are passed once for each user.
- * Apps added by default in older versions are omitted. If was is NULL, the
- * existing list files are read.
+/* Like managed_apps_in() for all apps in the rules of a configuration that can
+ * be converted. Apps added by default in older versions are omitted. If was is
+ * NULL, the existing list files are read.
  */
-void managed_import(const struct conf *was,
-		    void (*each)(void *ctx, int list, const char *name,
-				 int user),
-		    void *ctx);
+void managed_import(const struct conf *was, managed_app_fn *each, void *ctx);
 
 #endif
