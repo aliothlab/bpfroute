@@ -1767,7 +1767,8 @@ static __always_inline void count_trouble(__u32 uid, const struct ip *to,
 		new.several = was->several || !same_ip(&was->to, to);
 		if ((__s32)(asked - was->last) < 0) {
 			new.last = was->last;
-			new.open = was->open && !trouble_counts(was, h->answered);
+			new.open = was->open &&
+				   !trouble_counts(was, h->answered);
 			new.to = was->to;
 		}
 	}

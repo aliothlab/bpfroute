@@ -21,8 +21,7 @@
 #define TABLE(n) ((void *)(0x151520000UL + (n)))
 #define ACCESS TABLE(0) /* local_net_access_map */
 #define ALLOWED TABLE(1) /* local_net_uid_host_allowlist_map */
-#define PERMITTED \
-	TABLE(2) /* PERMISSION_BIT_ACCESS_LOCAL_NETWORK by app ID */
+#define PERMITTED TABLE(2) /* PERMISSION_BIT_ACCESS_LOCAL_NETWORK by app ID */
 
 static __always_inline int passes(struct __sk_buff *skb, bool egress)
 {

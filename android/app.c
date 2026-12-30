@@ -68,11 +68,11 @@ static const struct {
 	const char *word, *text;
 } failures[] = {
 	[FAILED] = { "failed", "failed, see bpfroute log" },
-	[SYNTAX] = { "syntax",
-		     "invalid or incomplete input" },
+	[SYNTAX] = { "syntax", "invalid or incomplete input" },
 	[TOO_MANY] = { "too-many", "too many apps" },
 	[NO_SERVER] = { "no-server", "no server configured" },
-	[CUSTOM] = { "custom", "the configuration was changed manually and has additional rules" },
+	[CUSTOM] = { "custom",
+		     "the configuration was changed manually and has additional rules" },
 	[CONFIG] = { "config", "invalid configuration" },
 	[NO_APP] = { "no-app", "the data directory of the app does not exist" },
 	[LOCKED] = { "locked", "the phone has not been unlocked since boot" },
@@ -82,7 +82,8 @@ static const struct {
 	[UNRESOLVED] = { "unresolved", "failed to resolve the server name" },
 	[UNREACHABLE] = { "unreachable", "failed to connect to the server" },
 	[SILENT] = { "silent", "no response from the server with this key" },
-	[TIMEOUT] = { "timeout", "not completed within 30 seconds, still in progress" },
+	[TIMEOUT] = { "timeout",
+		      "not completed within 30 seconds, still in progress" },
 };
 
 /* code reported if the program exits now */

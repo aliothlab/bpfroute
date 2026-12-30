@@ -124,9 +124,8 @@ static void start_client(bool held)
 {
 	if (held) {
 		pr_notice("rejecting proxy traffic: %s",
-			  conf->key_missing ?
-				  "failed to read a server key" :
-				  "block mode");
+			  conf->key_missing ? "failed to read a server key" :
+					      "block mode");
 		return;
 	}
 	if (conf->client_uid)

@@ -409,8 +409,8 @@ static void leave_group(const char *none)
 	int fd = open(none, O_WRONLY | O_CLOEXEC);
 
 	if (fd < 0 || write(fd, "0", 1) != 1)
-		pr_warn("%s: %s, may be killed together with its parent process", none,
-			strerror(errno));
+		pr_warn("%s: %s, may be killed together with its parent process",
+			none, strerror(errno));
 	if (fd >= 0)
 		close(fd);
 }

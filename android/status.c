@@ -208,9 +208,9 @@ static const struct facts *facts_now(void)
 
 static void tell(const struct state *now)
 {
-	static const char *const known[] = {
-		[UNKNOWN] = "null", [NO] = "false", [YES] = "true"
-	};
+	static const char *const known[] = { [UNKNOWN] = "null",
+					     [NO] = "false",
+					     [YES] = "true" };
 
 	static const char *const modules[] = {
 		[MODULE_OK] = "ok",

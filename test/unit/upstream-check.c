@@ -289,7 +289,8 @@ static void test_tcp(void)
 	close(resolver_at(0, SOCK_STREAM));
 	good = resolver_at(1, SOCK_STREAM);
 	fd = upstream_connect(0, &asker, &o, tell);
-	check("over TCP the second resolver is connected immediately", fd >= 0 && o.at == 1);
+	check("over TCP the second resolver is connected immediately",
+	      fd >= 0 && o.at == 1);
 	check("and the failure of the first is reported",
 	      ntold == 1 && !told[0].at && told[0].error == ECONNREFUSED);
 	check("report of a child process is accepted", upstream_told(&told[0]));

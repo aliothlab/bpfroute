@@ -105,8 +105,7 @@ static void read_lists(const struct conf *c, struct text *lists)
 		if (i == c->napp_sets)
 			die("line %d: %s: unknown app set", at, line);
 		if (!parse_app(app, &a))
-			die("line %d: %s: invalid package name", at,
-			    app);
+			die("line %d: %s: invalid package name", at, app);
 		free(a.name);
 		if (has(&lists[i], app))
 			continue;
