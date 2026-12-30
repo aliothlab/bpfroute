@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.Flow
 
 enum class Mode { VPN, BPF }
 
-/** Options of the module other than routes, with their names in its interface. */
+/** Options other than routes, with their names in the interface of the module. */
 enum class Setting(val word: String) { LAN("lan"), NETWORK_CHECK("network-check") }
 
 /**
@@ -17,6 +17,9 @@ data class Options(val switches: Map<Setting, Boolean> = emptyMap(), val remoteD
 
 /** Routes the traffic: the module, or this app as a VPN. Failures are thrown as [BackendException]. */
 interface Backend {
+	/** Whether [packages] returns the apps of all users, and not only those of the current user that are visible to this app. */
+	val seesAll: Boolean
+
 	/**
 	 * Same as [state], after ensuring that the backend is installed and matches this app. With [install], it is also
 	 * installed if the user has removed it or a previous attempt has failed. [began] is called if this takes a while.

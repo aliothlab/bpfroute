@@ -1273,7 +1273,7 @@ class ScreenTest {
 		app.tunnel.failure = null
 		save("仍然保存")
 		assertEquals(Resolver("https://dns.example/dns-query", "192.0.2.54"), app.tunnel.server!!.dns)
-		app.tunnel.status.value = Status(null, Run.ON, server = Health.UNRESOLVED, reason = Reason(Cause.SILENT, true))
+		app.tunnel.status.value = Status(null, Run.ON, guard = Guard.NONE, server = Health.UNRESOLVED, reason = Reason(Cause.SILENT, true))
 		text("无法解析 DNS 服务器的域名").assertIsDisplayed()
 		text("192.0.2.54 无响应").assertIsDisplayed()
 		screen.shoot("home-unresolved")
@@ -1427,7 +1427,7 @@ class ScreenTest {
 		tap("BPF")
 		tap("打开设置")
 		assertEquals("app start", last())
-		app.tunnel.status.value = Status(null, Run.REVOKED)
+		app.tunnel.status.value = Status(null, Run.REVOKED, guard = Guard.NONE)
 		screen.waitForIdle()
 		gone("始终开启的 VPN")
 		assertEquals("app start", last())

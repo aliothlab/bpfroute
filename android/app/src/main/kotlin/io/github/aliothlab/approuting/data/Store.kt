@@ -16,7 +16,6 @@ import io.github.aliothlab.approuting.core.Configured
 import io.github.aliothlab.approuting.core.Connection
 import io.github.aliothlab.approuting.core.FIRST_APP
 import io.github.aliothlab.approuting.core.Flows
-import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Kept
 import io.github.aliothlab.approuting.core.Kind
@@ -142,14 +141,14 @@ class Store(
 	private var privateDns by mutableStateOf(false)
 	val home get() = home(step, status, problem, asked, routes, fresh, changing, installing, configured?.dns, privateDns)
 
-	/** Whether the system keeps the VPN running, so that this app cannot stop it. */
-	val guarded get() = mode == Mode.VPN && status?.guard.let { it != null && it != Guard.NONE }
+	/** See [Status]. */
+	val guarded get() = status?.guarded == true
 
-	/** Direct apps are excluded from the VPN, unless the system blocks connections without VPN. */
-	val hidesDirect get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
+	/** Whether some connections are not recorded. */
+	val hidesDirect get() = status?.open == true && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
 	/** Whether the local network is excluded from the VPN, which also applies to rejected apps. */
-	val lan get() = mode == Mode.VPN && status?.guard != Guard.BLOCKING && options.switches[Setting.LAN] == true
+	val lan get() = status?.open == true && options.switches[Setting.LAN] == true
 
 	/** Apps whose connections through the proxy fail. */
 	val troubles get() = status?.troubles.orEmpty()
@@ -286,7 +285,7 @@ class Store(
 	/** Waits until the user has turned off always-on VPN. The system then stops it. */
 	private suspend fun leave(old: Backend, visit: suspend () -> Unit) {
 		coroutineScope {
-			val ended = launch { old.states(status).first { it?.guard == Guard.NONE } }
+			val ended = launch { old.states(status).first { it?.guarded == false } }
 			val back = launch { visit() }
 			select {
 				ended.onJoin {}
@@ -294,7 +293,7 @@ class Store(
 			}
 			coroutineContext.cancelChildren()
 		}
-		if (old.state().guard != Guard.NONE) throw BackendException(Problem.ALWAYS_ON)
+		if (old.state().guarded) throw BackendException(Problem.ALWAYS_ON)
 	}
 
 	/** A system dialog that must be confirmed before [switch] can turn it on, or before changing to [to]. */
@@ -371,13 +370,16 @@ class Store(
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
 
+	/** Whether [apps] is complete. */
+	val seesAll get() = backend.seesAll
+
 	/** The permission for the list of apps was denied, and there is no module to provide it. */
 	var blind by mutableStateOf(false)
 		private set
 
 	/** Loads the installed apps again if they or the language have changed. */
 	suspend fun loadApps() {
-		blind = mode == Mode.VPN && AppList.denied(context)
+		blind = chosen && !seesAll && AppList.denied(context)
 		val now = Locale.getDefault()
 		if (withContext(Dispatchers.IO) { catalog.changed() } || apps == null || locale != now) {
 			locale = now
@@ -400,8 +402,7 @@ class Store(
 	private suspend fun load(): List<App> {
 		val all = installed.orEmpty()
 		return withContext(Dispatchers.Default) { catalog.load(all) }
-			// a VPN only applies to its own user
-			.filter { mode != Mode.VPN || !it.clone }.also { apps = it }
+			.filter { !chosen || seesAll || !it.clone }.also { apps = it }
 	}
 
 	fun app(uid: Int): App? = apps?.let { all ->

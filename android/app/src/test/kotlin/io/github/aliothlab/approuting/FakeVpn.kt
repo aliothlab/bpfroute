@@ -5,6 +5,7 @@ import android.content.Intent
 import io.github.aliothlab.approuting.core.Backend
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Configured
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Options
 import io.github.aliothlab.approuting.core.Problem
@@ -26,7 +27,8 @@ import org.junit.Assert.assertEquals
 
 /** The VPN mode without the system API. */
 class FakeVpn : Backend {
-	val status = MutableStateFlow(Status(null, Run.OFF))
+	override val seesAll = false
+	val status = MutableStateFlow(Status(null, Run.OFF, guard = Guard.NONE))
 	val asked = mutableListOf<String>()
 	var routes = Routes()
 	var server: Server? = null

@@ -50,9 +50,15 @@ data class Status(
 	val key: Boolean = true,
 	/** By UID. */
 	val troubles: Map<Int, Trouble> = emptyMap(),
-	/** Settings of the system for this app as a VPN. */
-	val guard: Guard = Guard.NONE,
-)
+	/** Settings of the system for this app as a VPN. Null in the other mode. */
+	val guard: Guard? = null,
+) {
+	/** Whether the system keeps the VPN running, so that this app cannot stop it. */
+	val guarded get() = guard != null && guard != Guard.NONE
+
+	/** Whether direct connections bypass the VPN, so that they are not recorded. */
+	val open get() = guard != null && guard != Guard.BLOCKING
+}
 
 /** Always-on VPN, and whether connections without VPN are blocked. */
 enum class Guard { NONE, ALWAYS_ON, BLOCKING }
@@ -125,6 +131,8 @@ interface Shell {
 
 /** Implements the commands in interface.md. */
 class Module(private val shell: Shell, private val keyFile: File) : Backend {
+	override val seesAll = true
+
 	private val preparing = Mutex()
 
 	/** Version of the module in this app, once it is known to match. */

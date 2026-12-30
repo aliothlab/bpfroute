@@ -71,10 +71,12 @@ import org.json.JSONObject
  * other mode. Only used on the main thread.
  */
 class Vpn(private val context: Context, native: Lazy<Engine>, private val vault: Vault, private val scope: CoroutineScope) : Backend {
+	override val seesAll = false
+
 	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
 	private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 	private val known = Known(context.packageManager, prefs, Plan.user(Process.myUid()))
-	private val now = MutableStateFlow(Status(null, Run.OFF))
+	private val now = MutableStateFlow(Status(null, Run.OFF, guard = Guard.NONE))
 	private val applying = Mutex()
 
 	/** The last request of the user. */
