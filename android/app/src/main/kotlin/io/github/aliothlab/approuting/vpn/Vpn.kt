@@ -171,9 +171,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	fun open(from: Tunnel) {
 		service = from
-		scope.launch {
-			if (!apply()) end(Run.REVOKED)
-		}
+		scope.launch { apply() }
 	}
 
 	/** The VPN was stopped by the user or by another VPN. Always-on VPN is off as well. */
@@ -213,25 +211,22 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		now.value = Status(null, run, key = now.value.key, guard = now.value.guard)
 	}
 
-	/** Applies the routes to the engine and the system. Returns false if the VPN is not allowed. */
-	private suspend fun apply(): Boolean = applying.withLock {
+	/** Applies the routes to the engine and the system. Stops the VPN if it is no longer allowed. */
+	private suspend fun apply(): Unit = applying.withLock {
 		val guard = guard
 		now.update { it.copy(guard = guard) }
-		val service = service ?: return true
-		if (shape == null && !ready()) {
-			end(Run.OFF)
-			return true
-		}
+		val service = service ?: return
+		if (shape == null && !ready()) return end(Run.OFF)
 		val plan = plan(guard)
 		// it may have been stopped in the meantime
-		if (this.service != service) return true
+		if (this.service != service) return
 		check(engine.setPolicy(plan.policy)) { "policy" }
 		val new = plan.shape(context.packageName to Process.myUid())
-		if (new == shape) return true
+		if (new == shape) return
 		val online = shape?.let { now.value.net } ?: (connectivity.activeNetwork != null)
 		if (shape == null) connectivity.activeNetwork.let { tell(it, connectivity.getLinkProperties(it)) }
 		// The previous interface remains in use until the new one is established.
-		val tun = service.establish(new) ?: return false
+		val tun = service.establish(new) ?: return end(Run.REVOKED)
 		check(engine.start(tun.detachFd())) { "interface" }
 		if (shape == null) {
 			connectivity.registerBestMatchingNetworkCallback(NetworkDns.BELOW, network, Handler(Looper.getMainLooper()))
@@ -242,7 +237,6 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		shape = new
 		wanted = true
 		now.update { it.copy(run = Run.ON, net = online) }
-		true
 	}
 
 	/**
@@ -275,7 +269,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			// the server may be reachable now
 			if (now.value.server != Health.LOCAL) engine.moved()
 		}
-		if (now.value.guard != guard && !apply()) end(Run.REVOKED)
+		if (now.value.guard != guard) apply()
 		return now.value
 	}
 
@@ -285,7 +279,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun setRoutes(routes: Routes) {
 		prefs.edit { putString(ROUTES, routes.text()).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
-		if (!apply()) end(Run.REVOKED)
+		apply()
 	}
 
 	/** Direct connections of the engine belong to this app. */
@@ -310,7 +304,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	/** This changes the numbers of the rules. */
 	override suspend fun set(setting: Setting, on: Boolean) {
 		prefs.edit { putBoolean(setting.word, on).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
-		if (!apply()) end(Run.REVOKED)
+		apply()
 	}
 
 	override suspend fun setRemoteDns(address: String) {
@@ -340,7 +334,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	/** The permission for the list of apps may have been granted in the meantime. There is no event for this. */
 	override suspend fun packages(): List<Installed> {
-		if (!apply()) end(Run.REVOKED)
+		apply()
 		return withContext(Dispatchers.Default) { known.all() }
 	}
 
