@@ -67,7 +67,7 @@
 		<item quantity="other">已更改 %1$d 个应用</item>
 	</plurals>
 	<plurals name="shared_uid_note">
-		<item quantity="other">以下 %1$d 个组件共用 UID，出站相同</item>
+		<item quantity="other">以下 %1$d 个组件共用一个 UID，只能一起更改出站</item>
 	</plurals>
 	<string name="list_sep">、</string>
 	<string name="go_on">继续</string>
@@ -241,6 +241,7 @@
 	<string name="a11y_more">更多选项</string>
 	<string name="a11y_close_select">退出选择</string>
 	<string name="a11y_collapse">收起</string>
+	<string name="show_all">显示全部</string>
 	<plurals name="a11y_more_apps">
 		<item quantity="other">还有 %1$d 个应用</item>
 	</plurals>

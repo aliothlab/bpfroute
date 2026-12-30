@@ -69,7 +69,7 @@
 	</plurals>
 	<plurals name="shared_uid_note">
 		<item quantity="one">%1$d component uses this UID</item>
-		<item quantity="other">These %1$d components share one UID and one outbound</item>
+		<item quantity="other">These %1$d components share a UID, so their outbound can only be changed together</item>
 	</plurals>
 	<string name="list_sep">,\u0020</string>
 	<string name="go_on">Continue</string>
@@ -251,6 +251,7 @@
 	<string name="a11y_more">More options</string>
 	<string name="a11y_close_select">Exit selection</string>
 	<string name="a11y_collapse">Collapse</string>
+	<string name="show_all">Show all</string>
 	<plurals name="a11y_more_apps">
 		<item quantity="one">%1$d more app</item>
 		<item quantity="other">%1$d more apps</item>

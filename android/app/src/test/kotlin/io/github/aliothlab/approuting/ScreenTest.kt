@@ -472,7 +472,7 @@ class ScreenTest {
 		find(1_000)
 		tap("Android 系统")
 		text("默认").assertIsSelected()
-		tap("还有 4 个应用")
+		tap("显示全部")
 		text("com.android.core11").performScrollTo().assertIsDisplayed()
 		screen.shoot("route-core")
 		text("直连").performScrollTo()

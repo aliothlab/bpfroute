@@ -172,7 +172,7 @@ private fun Members(app: App) = Column(Modifier.padding(start = 8.dp, end = 8.dp
 			style = MaterialTheme.typography.bodyMediumEmphasized,
 		)
 		if (!all) TextButton({ all = true }, ButtonDefaults.shapes()) {
-			Text(pluralStringResource(R.plurals.a11y_more_apps, names.size - MEMBERS, names.size - MEMBERS))
+			Text(stringResource(R.string.show_all))
 		}
 	}
 }
