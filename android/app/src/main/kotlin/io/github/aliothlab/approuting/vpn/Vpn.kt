@@ -136,11 +136,13 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			val name = intent.data!!.schemeSpecificPart
 			val uid = intent.getIntExtra(Intent.EXTRA_UID, Process.INVALID_UID)
 			val added = intent.action == Intent.ACTION_PACKAGE_ADDED
-			if (added || !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) moved(name, uid, added)
+			val update = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) && !intent.getBooleanExtra(Intent.EXTRA_ARCHIVAL, false)
+			if (added || !update) moved(name, uid, added)
 		}
 	}
 
 	fun moved(name: String, uid: Int, added: Boolean) = scope.launch {
+		if (!added) now.update { it.copy(removed = it.removed + uid) }
 		if (key(name, uid) in routes().apps) known.moved(name, uid.takeIf { added })
 		apply()
 	}
@@ -207,7 +209,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 		service.stopForeground(VpnService.STOP_FOREGROUND_REMOVE)
 		service.stopSelf()
-		now.value = Status(null, run, key = now.value.key, guard = now.value.guard)
+		now.update { Status(null, run, key = it.key, guard = it.guard, removed = it.removed) }
 	}
 
 	/** Applies the routes to the engine and the system. Stops the VPN if it is no longer allowed. */

@@ -829,7 +829,6 @@ class ScreenTest {
 	@Test
 	fun `network activity and matching rule`() {
 		activity()
-		text("已卸载的应用（UID 10999）").assertIsDisplayed()
 		text("系统进程").assertIsDisplayed()
 		screen.shoot("activity")
 		tap("GitHub")
@@ -844,6 +843,39 @@ class ScreenTest {
 		screen.shoot("rules")
 		repeat(4) { back() }
 		text("运行中").assertIsDisplayed()
+	}
+
+	@Test
+	fun `connections of uninstalled apps are removed`() {
+		app.connections()
+		ready()
+		// installed after the list was loaded
+		module.packages += Installed("com.example.new", 10_999, null)
+		tap("连接")
+		await("UID 10999")
+		tap("GitHub")
+		tap("api.github.com")
+		text("203.0.113.3:443").assertIsDisplayed()
+		module.packages = module.packages.filter { it.uid !in setOf(10_109, 10_999) }
+		screen.activityRule.scenario.moveToState(Lifecycle.State.CREATED).moveToState(Lifecycle.State.RESUMED)
+		// The pages of the app are closed.
+		await("清除")
+		gone("GitHub")
+		gone("UID 10999")
+		text("系统进程").assertIsDisplayed()
+	}
+
+	@Test
+	fun `the VPN mode distinguishes uninstalled apps from hidden ones`() {
+		vpn()
+		fun begin(id: Int, uid: Int) = """{"t":"begin","id":$id,"ts":1798460000,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":$uid,"for_uid":null,"process":null,"out":1,"rule":2,"gen":1,"name":null}"""
+		app.tunnel.lines = listOf(FakeModule.HELLO, begin(1, 10_338), begin(2, 10_339), FakeModule.NOW)
+		tap("连接")
+		await("未知应用（UID 10338）")
+		app.tunnel.status.value = app.tunnel.status.value.copy(removed = setOf(10_339))
+		screen.waitForIdle()
+		text("未知应用（UID 10338）").assertIsDisplayed()
+		gone("未知应用（UID 10339）")
 	}
 
 	@Test

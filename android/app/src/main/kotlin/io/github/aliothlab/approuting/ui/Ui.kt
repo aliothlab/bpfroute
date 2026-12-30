@@ -78,6 +78,10 @@ class Ui(
 		if (stack.size > 1) stack = stack.dropLast(1)
 	}
 
+	fun closeRemoved() {
+		stack = stack.filterNot { page -> page.uid?.let(store::removed) == true }
+	}
+
 	fun tick() = view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK).let {}
 
 	fun confirm() = view.performHapticFeedback(HapticFeedbackConstants.CONFIRM).let {}

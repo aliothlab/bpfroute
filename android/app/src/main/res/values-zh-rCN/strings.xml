@@ -252,7 +252,6 @@
 	</plurals>
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
-	<string name="uid_removed">已卸载的应用（UID %1$d）</string>
 	<string name="uid_unseen">未知应用（UID %1$d）</string>
 	<string name="uid_none">未知应用</string>
 	<string name="uid_none_why">系统无法确定连接属于哪个应用，因此拒绝</string>

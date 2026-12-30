@@ -29,12 +29,15 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 sealed interface Page : Serializable {
+	/** The UID of the app to which it belongs. */
+	val uid: Int? get() = null
+
 	data object Home : Page
 	data object Apps : Page
 	data object Activity : Page
-	data class AppActivity(val uid: Int) : Page
+	data class AppActivity(override val uid: Int) : Page
 	/** [source] distinguishes connections to the same [host] that are listed separately on the page of the app. */
-	data class HostActivity(val uid: Int, val host: String, val outcome: Route?, val source: Source) : Page
+	data class HostActivity(override val uid: Int, val host: String, val outcome: Route?, val source: Source) : Page
 	/** [hit] is the rule to highlight. */
 	data class CurrentRules(val hit: Int? = null) : Page
 	data class ServerForm(val paste: Boolean = false) : Page

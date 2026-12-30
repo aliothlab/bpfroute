@@ -99,7 +99,7 @@ private fun source(ui: Ui, uid: Int, c: Connection): Source {
 private fun name(ui: Ui, uid: Int) = ui.store.app(uid)?.label ?: when {
 	uid == SYSTEM -> stringResource(R.string.rule_system)
 	uid == NOBODY -> stringResource(R.string.uid_none)
-	ui.store.missing(uid) -> stringResource(if (ui.store.seesAll) R.string.uid_removed else R.string.uid_unseen, uid)
+	ui.store.missing(uid) -> stringResource(R.string.uid_unseen, uid)
 	else -> stringResource(R.string.uid_unknown, uid)
 }
 

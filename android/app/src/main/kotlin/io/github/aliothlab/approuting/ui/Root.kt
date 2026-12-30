@@ -81,6 +81,9 @@ fun Root(ui: Ui, icons: Icons) = Theme {
 	LaunchedEffect(LocalLocale.current) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.loadApps() } }
 	if (watching) LaunchedEffect(store.mode, store.round) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() } }
 
+	val removed = ui.stack.any { page -> page.uid?.let(store::removed) == true }
+	LaunchedEffect(removed) { ui.closeRemoved() }
+
 	CompositionLocalProvider(LocalIcons provides icons) {
 		Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
 			Pages(ui.stack, ui::back) { page ->

@@ -54,6 +54,8 @@ data class Status(
 	val offline: Boolean? = null,
 	/** Settings of the system for this app as a VPN. Null in the other mode. */
 	val guard: Guard? = null,
+	/** UIDs of uninstalled apps. Empty in the other mode, where the list of apps is complete. */
+	val removed: Set<Int> = emptySet(),
 ) {
 	/** Whether the system keeps the VPN running, so that this app cannot stop it. */
 	val guarded get() = guard != null && guard != Guard.NONE

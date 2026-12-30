@@ -3,6 +3,8 @@ package io.github.aliothlab.approuting.data
 
 import android.content.Context
 import android.content.Intent
+import android.os.Process
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -106,8 +108,9 @@ class Store(
 		private set
 	var apps by mutableStateOf<List<App>?>(null)
 		private set
-	var connections by mutableStateOf<List<Connection>?>(null)
-		private set
+	/** Includes those of apps that were uninstalled since. */
+	private var recorded by mutableStateOf<List<Connection>?>(null)
+	val connections by derivedStateOf { recorded?.filterNot { removed(it.uid) || it.forUid?.let(::removed) == true } }
 	var rules by mutableStateOf<Rules?>(null)
 		private set
 
@@ -381,6 +384,7 @@ class Store(
 
 	private var locale: Locale? = null
 	private var installed by mutableStateOf<List<Installed>?>(null)
+	private val uids by derivedStateOf { installed?.mapTo(HashSet()) { it.uid } }
 
 	/** Whether [apps] is complete. */
 	val seesAll get() = backend.seesAll
@@ -409,7 +413,13 @@ class Store(
 	}
 
 	/** Whether no known app of this user has this UID. */
-	fun missing(uid: Int) = uid in FIRST_APP..<PER_USER && installed?.none { it.uid == uid } == true
+	fun missing(uid: Int) = uid % PER_USER >= FIRST_APP && uid / PER_USER == Process.myUid() / PER_USER && uids?.contains(uid) == false
+
+	/**
+	 * Whether the app with this UID was uninstalled. The system does not use the UID for another app until the next reboot,
+	 * and connections are not kept that long.
+	 */
+	fun removed(uid: Int) = missing(uid) && (seesAll || status?.removed?.contains(uid) == true)
 
 	private suspend fun load(): List<App> {
 		val all = installed.orEmpty()
@@ -428,20 +438,24 @@ class Store(
 
 	private suspend fun readConnections() = coroutineScope {
 		val flows = Flows()
+		val asked = HashSet<Int>()
 		val lines = backend.flows().produceIn(this)
 		try {
 			for (line in lines) {
 				// Assigned by the main thread, as the list must not change while the page is measured.
-				connections = withContext(Dispatchers.Default) {
+				val all = withContext(Dispatchers.Default) {
 					flows.add(line)
 					while (true) flows.add(lines.tryReceive().getOrNull() ?: break)
 					if (flows.ready) flows.all() else null
 				} ?: continue
+				recorded = all
+				// These apps may have been installed since the list was loaded.
+				if (asked.addAll(all.map { it.uid }.filter(::missing))) loadApps()
 				delay(BATCH)
 			}
 		} finally {
 			lines.cancel()
-			connections = null
+			recorded = null
 		}
 	}
 

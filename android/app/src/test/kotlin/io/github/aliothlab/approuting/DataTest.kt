@@ -337,6 +337,7 @@ class DataTest {
 		context.app.vpn.moved("browser", 10_100, added = false)
 		shadowOf(Looper.getMainLooper()).idle()
 		assertNull(known().find("browser"))
+		assertEquals(setOf(10_100), context.app.vpn.state().removed)
 	}
 
 	@Test

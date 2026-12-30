@@ -263,7 +263,6 @@
 	</plurals>
 	<string name="joined">%1$s · %2$s</string>
 	<string name="uid_unknown">UID %1$d</string>
-	<string name="uid_removed">Uninstalled app (UID %1$d)</string>
 	<string name="uid_unseen">Unknown app (UID %1$d)</string>
 	<string name="uid_none">Unknown app</string>
 	<string name="uid_none_why">Rejected because Android couldn’t tell which app it’s from</string>
