@@ -125,6 +125,9 @@ class ScreenTest {
 		return if (screen.onAllNodes(over).fetchSemanticsNodes().isNotEmpty()) screen.onNode(over) else screen.onNodeWithText(s)
 	}
 	private fun tap(s: String) = text(s).performClick().also { screen.waitForIdle() }
+	/** Waits for content that another thread loads. waitForIdle() does not include such threads. */
+	private fun await(s: String, substring: Boolean = false) = screen.waitUntil(10_000) { screen.onAllNodesWithText(s, substring).fetchSemanticsNodes().isNotEmpty() }
+	private fun awaitRow(key: Any) = screen.waitUntil(10_000) { runCatching { list().performScrollToKey(key) }.isSuccess }
 	private fun button(name: String) = screen.onNodeWithContentDescription(name)
 	private fun back() = screen.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }.also { screen.waitForIdle() }
 	private fun list() = screen.onNode(hasScrollToKeyAction())
@@ -824,6 +827,7 @@ class ScreenTest {
 		app.connections()
 		ready()
 		tap("连接")
+		await("清除")
 	}
 
 	@Test
@@ -927,7 +931,7 @@ class ScreenTest {
 		tap("全部")
 		text("GitHub").assertIsDisplayed()
 		tap("清除")
-		text("暂无连接").assertIsDisplayed()
+		await("暂无连接")
 		screen.shoot("activity-none")
 	}
 
@@ -999,14 +1003,14 @@ class ScreenTest {
 		button("设置").performClick()
 		screen.waitForIdle()
 		tap("开源许可")
+		awaitRow("Jetpack Compose")
 		screen.shoot("licenses")
-		list().performScrollToKey("Jetpack Compose")
 		tap("Jetpack Compose")
-		screen.waitUntil { screen.onAllNodesWithText("Apache License", substring = true).fetchSemanticsNodes().isNotEmpty() }
+		await("Apache License", substring = true)
 		back()
-		list().performScrollToKey("tokio")
+		awaitRow("tokio")
 		tap("tokio")
-		screen.waitUntil { screen.onAllNodesWithText("Permission is hereby granted", substring = true).fetchSemanticsNodes().isNotEmpty() }
+		await("Permission is hereby granted", substring = true)
 		screen.shoot("license")
 	}
 
@@ -1472,8 +1476,7 @@ class ScreenTest {
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)
 		tap("连接")
-		// they are read on another thread
-		screen.waitUntil { screen.onAllNodesWithText("未知应用").fetchSemanticsNodes().isNotEmpty() }
+		await("未知应用")
 		text("直连的应用不经过 VPN，这里没有记录").assertIsDisplayed()
 		screen.shoot("connections-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
@@ -1495,7 +1498,7 @@ class ScreenTest {
 			refused(3, "203.0.113.8", 443, "tcp", 10_106, 1, "full"), refused(4, "203.0.113.9", 0, "icmp", -1, 2, "protocol"), FakeModule.NOW,
 		)
 		tap("连接")
-		screen.waitUntil { screen.onAllNodesWithText("微博").fetchSemanticsNodes().isNotEmpty() }
+		await("微博")
 		tap("微博")
 		for ((host, why) in listOf(
 			"239.255.255.250" to "多播、广播和链路本地地址无法通过代理访问", "192.168.1.9" to "此应用无法排除在 VPN 之外，因此不能访问局域网", "203.0.113.8" to "同时连接数已达上限",
@@ -1575,7 +1578,7 @@ class ScreenTest {
 		screen.shoot("list-denied-home")
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"begin","id":1,"ts":1798460000,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":10338,"for_uid":null,"process":null,"out":1,"rule":2,"gen":1,"name":null}""", FakeModule.NOW)
 		tap("连接")
-		screen.waitUntil { screen.onAllNodesWithText("未知应用（UID 10338）").fetchSemanticsNodes().isNotEmpty() }
+		await("未知应用（UID 10338）")
 		back()
 		tap("应用")
 		text("系统未授予“获取应用列表”权限。未显示的应用无法设置出站。").assertIsDisplayed()
@@ -1586,7 +1589,7 @@ class ScreenTest {
 		assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), opened())
 		tap("授权")
 		answer(true)
-		screen.waitUntil { screen.onAllNodesWithText("无法读取应用列表").fetchSemanticsNodes().isEmpty() }
+		screen.waitUntil(10_000) { screen.onAllNodesWithText("无法读取应用列表").fetchSemanticsNodes().isEmpty() }
 	}
 
 	@Test
