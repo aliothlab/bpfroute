@@ -198,74 +198,6 @@ static __u32 number(const struct rtattr *a)
 	return n;
 }
 
-/* Request a dump. If it changes while being read, the request is repeated, so
- * begin() must reset the result. Returns false on error.
- */
-struct list {
-	void (*begin)(void *ctx);
-	void (*each)(void *ctx, struct nlmsghdr *h);
-	void *ctx;
-};
-
-static bool ask_once(int protocol, struct nlmsghdr *req,
-		     const struct list *list, bool *interrupted)
-{
-	static char buf[65536];
-	int fd = nl_open(protocol, 0), one = 1;
-	bool done = false;
-	struct nlmsghdr *h;
-	int err = 0;
-	ssize_t n;
-
-	setsockopt(fd, SOL_NETLINK, NETLINK_GET_STRICT_CHK, &one, sizeof(one));
-	*interrupted = false;
-	if (send(fd, req, req->nlmsg_len, 0) < 0)
-		err = errno;
-	while (!done && !err) {
-		n = recv(fd, buf, sizeof(buf), 0);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0) {
-			err = n ? errno : EIO;
-			break;
-		}
-		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, n);
-		     h = NLMSG_NEXT(h, n)) {
-			if (h->nlmsg_flags & NLM_F_DUMP_INTR)
-				*interrupted = true;
-			done = h->nlmsg_type == NLMSG_DONE ||
-			       h->nlmsg_type == NLMSG_ERROR;
-			/* NLMSG_ERROR and NLMSG_DONE both start with the error
-			 * code
-			 */
-			if (done && NLMSG_PAYLOAD(h, 0) >= sizeof(int))
-				err = -*(int *)NLMSG_DATA(h);
-			if (done)
-				break;
-			list->each(list->ctx, h);
-		}
-	}
-	close(fd);
-	errno = err;
-	return !err;
-}
-
-static bool ask(int protocol, struct nlmsghdr *req, const struct list *list)
-{
-	bool interrupted, ok;
-	int tries = 0;
-
-	req->nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-	do {
-		if (list->begin)
-			list->begin(list->ctx);
-		ok = ask_once(protocol, req, list, &interrupted);
-	} while (interrupted && ++tries < 5);
-	if (ok && interrupted)
-		errno = EAGAIN;
-	return ok && !interrupted;
-}
-
 /* Interfaces, by name, and whether they are up. */
 
 static void begin_links(void *ctx)
@@ -499,8 +431,8 @@ static bool read_rules(struct selectors *there)
 		       .nlmsg_type = RTM_GETRULE },
 	};
 
-	return ask(NETLINK_ROUTE, &req.h,
-		   &(struct list){ begin_rules, on_rule, there });
+	return nl_walk(NETLINK_ROUTE, &req.h,
+		       &(struct nl_walker){ begin_rules, on_rule, there });
 }
 
 static bool find_rule(const struct selectors *all, const struct selector *s)
@@ -853,8 +785,8 @@ static bool read_ways(struct ways *ways, int family, __u32 table, __u32 index,
 	if (!own)
 		nl_put(&req, RTA_OIF, &index, sizeof(index));
 	/* the kernel creates a table when the first route is added */
-	if (ask(NETLINK_ROUTE, &req.h,
-		&(struct list){ begin_wanted, on_route, &want }))
+	if (nl_walk(NETLINK_ROUTE, &req.h,
+		    &(struct nl_walker){ begin_wanted, on_route, &want }))
 		return true;
 	return errno == ENOENT || nl_absent(errno, family);
 }
@@ -1210,10 +1142,10 @@ static bool list_links(void)
 		       .nlmsg_type = RTM_GETADDR },
 	};
 
-	return ask(NETLINK_ROUTE, &get_links.h,
-		   &(struct list){ begin_links, on_link, links }) &&
-	       ask(NETLINK_ROUTE, &get_addrs.h,
-		   &(struct list){ begin_addrs, on_addr, links });
+	return nl_walk(NETLINK_ROUTE, &get_links.h,
+		       &(struct nl_walker){ begin_links, on_link, links }) &&
+	       nl_walk(NETLINK_ROUTE, &get_addrs.h,
+		       &(struct nl_walker){ begin_addrs, on_addr, links });
 }
 
 static bool update_exits(void)
@@ -1447,18 +1379,8 @@ static void on_socket(void *ctx, struct nlmsghdr *h)
 {
 	const struct inet_diag_msg *m = NLMSG_DATA(h);
 	struct doomed *d = ctx;
-	struct {
-		struct nlmsghdr h;
-		struct inet_diag_req_v2 r;
-	} req = {
-		.h = { .nlmsg_len = sizeof(req), .nlmsg_type = SOCK_DESTROY },
-		.r = { .sdiag_family = m->idiag_family,
-		       .sdiag_protocol = d->protocol,
-		       .idiag_states = ~0U,
-		       .id = m->id },
-	};
 
-	d->closed += !nl_request(NETLINK_SOCK_DIAG, &req.h);
+	d->closed += !nl_close_socket(m->idiag_family, d->protocol, &m->id);
 }
 
 static void close_sockets(const struct exit_routing *e)
@@ -1489,8 +1411,8 @@ static void close_sockets(const struct exit_routing *e)
 		req.r.sdiag_family = families[i / 2];
 		d.protocol = protocols[i % 2];
 		req.r.sdiag_protocol = d.protocol;
-		if (!ask(NETLINK_SOCK_DIAG, &req.h,
-			 &(struct list){ NULL, on_socket, &d }))
+		if (!nl_walk(NETLINK_SOCK_DIAG, &req.h,
+			     &(struct nl_walker){ NULL, on_socket, &d }))
 			outbound_log(LOG_WARNING, e->name,
 				     "failed to list sockets: %s",
 				     strerror(errno));

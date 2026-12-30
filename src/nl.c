@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <linux/neighbour.h>
 #include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
 #include "address.h"
 #include "nl.h"
 #include "lib/log.h"
@@ -51,6 +52,81 @@ int nl_request(int protocol, struct nlmsghdr *h)
 	}
 	close(fd);
 	return err;
+}
+
+static bool dump_once(int protocol, struct nlmsghdr *req,
+		      const struct nl_walker *w, bool *interrupted)
+{
+	static char buf[65536];
+	int fd = nl_open(protocol, 0), one = 1;
+	bool done = false;
+	struct nlmsghdr *h;
+	int err = 0;
+	ssize_t n;
+
+	setsockopt(fd, SOL_NETLINK, NETLINK_GET_STRICT_CHK, &one, sizeof(one));
+	*interrupted = false;
+	if (send(fd, req, req->nlmsg_len, 0) < 0)
+		err = errno;
+	while (!done && !err) {
+		n = recv(fd, buf, sizeof(buf), 0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			err = n ? errno : EIO;
+			break;
+		}
+		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, n);
+		     h = NLMSG_NEXT(h, n)) {
+			if (h->nlmsg_flags & NLM_F_DUMP_INTR)
+				*interrupted = true;
+			done = h->nlmsg_type == NLMSG_DONE ||
+			       h->nlmsg_type == NLMSG_ERROR;
+			/* NLMSG_ERROR and NLMSG_DONE both start with the error
+			 * code
+			 */
+			if (done && NLMSG_PAYLOAD(h, 0) >= sizeof(int))
+				err = -*(int *)NLMSG_DATA(h);
+			if (done)
+				break;
+			w->each(w->ctx, h);
+		}
+	}
+	close(fd);
+	errno = err;
+	return !err;
+}
+
+bool nl_walk(int protocol, struct nlmsghdr *req, const struct nl_walker *w)
+{
+	bool interrupted, ok;
+	int tries = 0;
+
+	req->nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+	do {
+		if (w->begin)
+			w->begin(w->ctx);
+		ok = dump_once(protocol, req, w, &interrupted);
+	} while (interrupted && ++tries < 5);
+	if (ok && interrupted)
+		errno = EAGAIN;
+	return ok && !interrupted;
+}
+
+int nl_close_socket(int family, int protocol, const struct inet_diag_sockid *id)
+{
+	struct {
+		struct nlmsghdr h;
+		struct inet_diag_req_v2 r;
+	} req = {
+		.h = { .nlmsg_len = sizeof(req), .nlmsg_type = SOCK_DESTROY },
+		.r = { .sdiag_family = family,
+		       .sdiag_protocol = protocol,
+		       .idiag_states = ~0U,
+		       .id = *id },
+	};
+
+	return nl_request(NETLINK_SOCK_DIAG, &req.h);
 }
 
 /* Errors are ignored: the interface may be gone, or the table full. */

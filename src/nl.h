@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <linux/fib_rules.h>
+#include <linux/inet_diag.h>
 #include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -30,6 +31,20 @@ int nl_open(int protocol, __u32 groups);
 void nl_put(struct nl_req *req, int type, const void *data, size_t len);
 /* returns 0 or a negative error code from the kernel */
 int nl_request(int protocol, struct nlmsghdr *h);
+/* What to do with the messages of a dump. begin() is optional. */
+struct nl_walker {
+	void (*begin)(void *ctx);
+	void (*each)(void *ctx, struct nlmsghdr *h);
+	void *ctx;
+};
+
+/* Request a dump. If it changes while being read, the request is repeated, so
+ * begin() must reset the result. Returns false on error.
+ */
+bool nl_walk(int protocol, struct nlmsghdr *req, const struct nl_walker *w);
+/* Close a socket of any process. The peer of a TCP connection receives a RST. */
+int nl_close_socket(int family, int protocol,
+		    const struct inet_diag_sockid *id);
 /* Whether the error only means that the object does not exist, or that IPv6 is
  * not supported.
  */
