@@ -191,12 +191,13 @@ jobs:
           pattern: approuting-*.apk
           merge-multiple: true
 
-      # gh creates a draft and publishes it after the upload.
+      # gh creates a draft and publishes it after the upload. The latest release of the
+      # repository is that of main.
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           message() { git tag --list "$GITHUB_REF_NAME" --format="%(contents:$1)"; }
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
             --title "$(message subject)" --notes "$(message body)" \
             approuting-*.apk

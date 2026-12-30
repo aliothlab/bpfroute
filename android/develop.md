@@ -203,17 +203,16 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
 
 1. 确认[测试矩阵](test-plan.md)中的测试全部通过。
 2. 推送 `android`，等待自动构建成功，并在手机上试用生成的 APK。
-3. 在同一个提交上创建并推送标签：
+3. 将发布说明写入一个 Markdown 文件，第一行作为 Releases 页面的标题，空一行后为正文。
+4. 在同一个提交上创建并推送标签。不指定 `--cleanup=whitespace` 时，Git 会删除以 `#` 开头的标题：
 
    ```bash
    git switch android
-   git tag -a android-v0.2.0
+   git tag -a --cleanup=whitespace -F 发布说明.md android-v0.2.0
    git push origin android-v0.2.0
    ```
 
-   标签说明的第一行作为 Releases 页面的标题，空一行后为正文。
-
-推送标签后，[`android.yml`](../.github/workflows/android.yml) 重新编译、测试和签名，并将 APK 发布到 [Releases](https://github.com/aliothlab/bpfroute/releases) 页面。
+推送标签后，[`android.yml`](../.github/workflows/android.yml) 重新编译、测试和签名，并将 APK 发布到 [Releases](https://github.com/aliothlab/bpfroute/releases) 页面。页面上的 Latest 标记留给 Linux 版。
 
 因网络问题失败时，在运行页面点击 Re-run failed jobs。需要修改代码时，使用新的版本号，不移动已推送的标签。
 
