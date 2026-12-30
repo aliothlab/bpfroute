@@ -166,7 +166,9 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	// Events of the service.
 
+	/** Ignored if the VPN was stopped before the system created the service. */
 	fun open(from: Tunnel) {
+		if (now.value.run != Run.STARTING && !wanted && !from.isAlwaysOn) return from.stopSelf()
 		service = from
 		scope.launch { apply() }
 	}

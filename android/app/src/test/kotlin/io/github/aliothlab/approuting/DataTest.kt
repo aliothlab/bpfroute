@@ -32,6 +32,7 @@ import io.github.aliothlab.approuting.data.Su
 import io.github.aliothlab.approuting.vpn.Known
 import io.github.aliothlab.approuting.vpn.Place
 import io.github.aliothlab.approuting.vpn.Removals
+import io.github.aliothlab.approuting.vpn.Tunnel
 import io.github.aliothlab.approuting.vpn.Way
 import io.github.aliothlab.approuting.vpn.links
 import java.io.ByteArrayOutputStream
@@ -59,10 +60,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowVpnService
 
 /** Classes that use system APIs. */
 @RunWith(RobolectricTestRunner::class)
@@ -336,8 +339,44 @@ class DataTest {
 		assertNull(known().find("browser"))
 	}
 
+	@Test
+	fun `the VPN can be stopped before the service is created`() = runBlocking {
+		ShadowVpnService.setPrepareResult(null)
+		val context = RuntimeEnvironment.getApplication()
+		context.getSharedPreferences("vpn", Context.MODE_PRIVATE).edit().putString("host", "192.0.2.1").putInt("port", 8388).commit()
+		val vpn = context.app.vpn
+		val start = launch { vpn.start() }
+		yield()
+		assertEquals(Run.STARTING, vpn.state().run)
+		vpn.stop()
+		start.join()
+		val service = Robolectric.buildService(Tunnel::class.java).create().startCommand(0, 1).get()
+		assertTrue(shadowOf(service).isStoppedBySelf)
+		assertEquals(Run.OFF, vpn.state().run)
+	}
+
+	@Test
+	fun `the VPN is only resumed in its mode`() {
+		ShadowVpnService.setPrepareResult(null)
+		val context = RuntimeEnvironment.getApplication()
+		context.getSharedPreferences("vpn", Context.MODE_PRIVATE).edit().putBoolean("on", true).commit()
+		context.getSharedPreferences("app", Context.MODE_PRIVATE).edit().putString("mode", "BPF").commit()
+		context.sendBroadcast(Intent(Intent.ACTION_BOOT_COMPLETED))
+		shadowOf(Looper.getMainLooper()).idle()
+		assertNull(shadowOf(context).nextStartedService)
+	}
+
 	private fun store(scope: CoroutineScope, fake: FakeModule) =
 		Store(RuntimeEnvironment.getApplication(), mapOf(Mode.BPF to Module(fake, KEY_FILE)), scope, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
+
+	@Test
+	fun `the previous mode is also stopped if it is not running`() = runBlocking {
+		val vpn = FakeVpn()
+		val store = Store(RuntimeEnvironment.getApplication(), mapOf(Mode.VPN to vpn, Mode.BPF to Module(FakeModule(), KEY_FILE)), this, Packages(RuntimeEnvironment.getApplication())) { Kind.WRONG }
+		assertNull(store.choose(Mode.VPN))
+		assertNull(store.choose(Mode.BPF))
+		assertEquals(listOf("stop"), vpn.asked)
+	}
 
 	@Test
 	fun `the last tap takes effect during a slow start`() = runBlocking {

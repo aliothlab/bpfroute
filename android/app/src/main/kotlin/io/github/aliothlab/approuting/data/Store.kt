@@ -261,7 +261,11 @@ class Store(
 	/** Starts [next] if [old] is running, then stops [old]. If either fails, [old] remains in use. */
 	private suspend fun handOver(old: Backend, next: Backend, routes: Routes?, visit: suspend () -> Unit) {
 		val runs = running
-		if (!runs && !guarded) return
+		if (!runs && !guarded) {
+			// It may still be set to start after a reboot, or after it was terminated.
+			attempt { old.stop() }
+			return
+		}
 		val beside = routes?.let(old::meanwhile)
 		try {
 			if (runs) {
