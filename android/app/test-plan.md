@@ -80,8 +80,8 @@
 | L1 | 屏蔽关闭，普通应用 | 指定网络返回 `EPERM`。指定接口可以绕过，这是内核允许的，因此需要打开屏蔽 | 设备 |
 | L2 | 屏蔽打开，普通应用 | 三种方法都无法绕过，域名通过 VPN 解析 | 设备 |
 | L3 | 屏蔽打开，有 `CONNECTIVITY_USE_RESTRICTED_NETWORKS` 权限的系统组件 | 指定物理网络时可以绕过，这是系统的设计。未指定时仍通过 VPN | 设备 |
-| L4 | 屏蔽打开，App 关闭、被终止或正在更新 | TCP 和 UDP 返回 `EACCES`，没有包发出，root 除外。DNS 查询见 [App 的说明](README.md#vpn-未运行时的-dns-泄漏) | 设备；GrapheneOS 在真机 |
-| L5 | 更改出站或屏蔽，需要重新建立 VPN | 新的 VPN 建立之前保留原来的 VPN，走代理的流量不会直接发出 | 设备 |
+| L4 | 屏蔽打开，App 关闭、被终止或正在更新 | TCP 和 UDP 返回 `EACCES`，没有包发出，root 除外。DNS 查询见 [App 的说明](README.md#vpn-中断时的泄漏) | 设备；GrapheneOS 在真机 |
+| L5 | 更改出站或屏蔽，需要重新建立 VPN | 系统先断开原来的 VPN，然后才启用新的 VPN（`Vpn.startNewNetworkAgent()`）。期间屏蔽打开时与 L4 相同，屏蔽关闭时应用直连 | 设备 |
 | L6 | 重启手机，屏蔽打开 | 第一个应用启动之前，路由规则已设置为 `prohibit`。解锁后 VPN 自动启动 | 设备 |
 | L7 | Chrome 中的网站使用 WebRTC | 没有摄像头和麦克风权限时，手机版 Chrome 只提供 VPN 的地址，桌面版只提供随机的 mDNS 名称。有权限时得到 VPN 和物理网卡的地址，这是 Chromium 的设计（`FilteringNetworkManager`） | 设备 |
 

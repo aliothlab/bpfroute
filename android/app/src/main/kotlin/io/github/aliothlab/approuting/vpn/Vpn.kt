@@ -251,7 +251,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.setPolicy(plan.policy)) { "policy" }
 		val new = plan.shape(context.packageName to Process.myUid())
 		if (new == shape) return
-		// The previous interface remains in use until the new one is established. This blocks.
+		// This blocks. The system disconnects the previous VPN before the new one is available.
 		val tun = withContext(Dispatchers.IO) { service.establish(new) }
 		if (this.service != service) {
 			tun?.close()
