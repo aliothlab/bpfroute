@@ -223,6 +223,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		return Routes(
 			Route.of(o.getString("default")),
 			(0..<apps.length()).map(apps::getJSONObject).associate { it.getString("app") to Route.of(it.getString("route")) },
+			o.getJSONArray("lan").let { lan -> (0..<lan.length()).map(lan::getString) }.toSet(),
 		)
 	}
 

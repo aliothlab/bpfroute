@@ -20,7 +20,7 @@ interface Backend {
 	/** Whether [packages] returns the apps of all users, and not only those of the current user that are visible to this app. */
 	val seesAll: Boolean
 
-	/** Whether an app can access the local network without a direct route. Otherwise [Route.LAN] blocks it. */
+	/** Whether [Route.LAN] and [Routes.lan] are supported. Otherwise, the former blocks the app. */
 	val opensLan: Boolean
 
 	/**

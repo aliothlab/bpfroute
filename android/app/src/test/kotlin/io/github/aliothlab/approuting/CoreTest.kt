@@ -83,6 +83,16 @@ class CoreTest {
 	}
 
 	@Test
+	fun `access to the local network is independent of the route`() {
+		val open = Routes(lan = setOf("org.codeaurora.ims@0", "gone@0"))
+		assertTrue(open.opensLan(group))
+		assertEquals(setOf("org.codeaurora.ims@0", "gone@0"), open.with(listOf(group), Route.DIRECT).lan)
+		assertEquals(setOf("com.qti.phone@0", "gone@0"), open.withLan(listOf(group), true).lan)
+		assertEquals(setOf("gone@0"), open.withLan(listOf(group), false).lan)
+		assertEquals(Routes(Route.BLOCK, mapOf("a@0" to Route.BLOCK)), Routes(Route.LAN, mapOf("a@0" to Route.LAN), setOf("a@0")).withoutLan())
+	}
+
+	@Test
 	fun `blocking required system components is critical`() {
 		for (route in listOf(Route.LAN, Route.BLOCK)) {
 			val denied = Routes().with(all, route)
@@ -98,8 +108,8 @@ class CoreTest {
 	@Test
 	fun `routes are written completely`() =
 		assertEquals(
-			"default direct\nlan-only a@0\nno-network b@999\nend\n",
-			Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN)).text(),
+			"default direct\nlan-only a@0\nno-network b@999\nlan b@999\nlan c@0\nend\n",
+			Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN), setOf("c@0", "b@999")).text(),
 		)
 
 	@Test
@@ -515,7 +525,7 @@ class CoreTest {
 
 	@Test
 	fun `routes are read back`() {
-		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY))
+		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY), setOf("c@0", "e@0"))
 		assertEquals(routes, Routes.read(routes.text()))
 		assertEquals(Routes(), Routes.read(""))
 	}

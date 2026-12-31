@@ -46,6 +46,9 @@
 	<string name="route_block_system">No network access, including LAN. Blocked by the system.</string>
 	<string name="route_block_offline">No network access, including LAN. Apps see the device as offline.</string>
 	<string name="route_lan_summary">LAN access by IP address only</string>
+	<string name="route_proxy_lan">Can access LAN</string>
+	<string name="route_proxy_no_lan">Can’t access LAN</string>
+	<string name="allow_lan">Allow LAN access</string>
 	<string name="for_app">Opened for %1$s</string>
 	<string name="by_app">Opened by %1$s</string>
 	<string name="by_others">Opened by other apps</string>

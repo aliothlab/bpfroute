@@ -172,6 +172,8 @@ class Ui(
 		if (overlay == null && new != old) scope.launch { apply(old, new, uids) }
 	}
 
+	fun allowLan(uids: Set<Int>, on: Boolean) = attempt { store.setRoutes(store.routes.withLan(apps(uids), on)) }
+
 	fun set(setting: Setting, on: Boolean) {
 		scope.launch { store.set(setting, on)?.let(::refuse) }
 	}

@@ -26,6 +26,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 	val troubles = MutableStateFlow(emptyList<String>())
 	var default = "proxy"
 	var routes = sortedMapOf<String, String>()
+	var lan = emptyList<String>()
 	var host: String? = null
 	var port = 8443
 	var dns: String? = null
@@ -87,11 +88,12 @@ class FakeModule(var keyFile: File? = null) : Shell {
 		val words = input.lines().map { it.split(' ', limit = 2) }.filter { it.size == 2 }
 		return when (args) {
 			"app state" -> listOf("${state.value}", said(troubles.value))
-			"app routes" -> listOf("""{"t":"routes","default":"$default","apps":[${routes.entries.joinToString { """{"app":"${it.key}","route":"${it.value}"}""" }}]}""")
+			"app routes" -> listOf("""{"t":"routes","default":"$default","apps":[${routes.entries.joinToString { """{"app":"${it.key}","route":"${it.value}"}""" }}],"lan":[${lan.joinToString { "\"$it\"" }}]}""")
 			"app routes set" -> {
 				check(input.endsWith("\nend\n"))
 				default = words.first { it[0] == "default" }[1]
-				routes = words.filter { it[0] != "default" }.associate { it[1] to it[0] }.toSortedMap()
+				routes = words.filter { it[0] != "default" && it[0] != "lan" }.associate { it[1] to it[0] }.toSortedMap()
+				lan = words.filter { it[0] == "lan" }.map { it[1] }
 				emptyList()
 			}
 			"app server" -> listOf("""{"t":"server","host":${host?.let { "\"$it\"" }},"port":$port,"method":"2022-blake3-aes-256-gcm","key":"${if (mine) "app" else "module"}","dns":${quoted(dns)},"dns-resolver":${quoted(bootstrap)}}""")

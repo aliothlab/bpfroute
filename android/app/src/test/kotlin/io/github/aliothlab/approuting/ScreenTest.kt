@@ -1407,7 +1407,45 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `LAN only is kept for the BPF mode`() {
+	fun `proxied apps can be allowed to access the LAN`() {
+		apps()
+		val switch = screen.onNode(hasText("允许访问局域网") and isToggleable())
+		fun open() {
+			find(10_106)
+			tap("微博")
+		}
+		open()
+		switch.assertDoesNotExist()
+		tap("默认")
+		open()
+		screen.onNode(hasText("代理") and hasText("无法访问局域网")).assertIsDisplayed()
+		switch.assertIsOff().performClick()
+		screen.waitForIdle()
+		switch.assertIsOn()
+		screen.onNode(hasText("代理") and hasText("可以访问局域网")).assertIsDisplayed()
+		screen.shoot("route-lan")
+		assertEquals(listOf("com.example.a10107@0"), module.lan)
+		// not in effect, but kept
+		tap("禁止联网")
+		assertEquals(listOf("com.example.a10107@0"), module.lan)
+		open()
+		switch.assertDoesNotExist()
+		tap("默认")
+		module.errors["app routes set"] = "other"
+		open()
+		switch.performClick()
+		screen.waitForIdle()
+		switch.assertIsOn()
+		module.errors.clear()
+		switch.performClick()
+		screen.waitForIdle()
+		switch.assertIsOff()
+		assertEquals(emptyList<String>(), module.lan)
+	}
+
+	@Test
+	fun `access to the LAN is kept for the BPF mode`() {
+		module.lan = listOf("com.example.a10110@0")
 		ready()
 		button("设置").performClick()
 		tap("运行模式")
@@ -1420,11 +1458,17 @@ class ScreenTest {
 		gone("仅局域网")
 		screen.onNode(hasText("禁止联网") and hasAnyAncestor(isDialog())).assertIsSelected().performClick()
 		screen.waitForIdle()
+		find(10_109)
+		tap("GitHub")
+		screen.onNode(hasText("代理") and hasText("无法访问局域网")).assertIsDisplayed()
+		gone("允许访问局域网")
+		tap("代理")
 		back()
 		button("设置").performClick()
 		tap("运行模式")
 		tap("BPF")
 		assertEquals("lan-only", module.routes["com.example.a10108@0"])
+		assertEquals(listOf("com.example.a10110@0"), module.lan)
 	}
 
 	@Test

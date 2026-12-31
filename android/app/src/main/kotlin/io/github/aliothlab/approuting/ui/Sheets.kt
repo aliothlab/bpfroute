@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,15 +117,21 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 		stringResource(R.string.wifi_calling_note), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp),
 		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
 	)
+	val lan = apps.map(routes::opensLan).distinct().singleOrNull()
 	val options = listOf(null) + Route.entries.filter { it != Route.LAN || ui.store.opensLan }
 	options.forEachIndexed { i, route ->
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
+			Route.PROXY -> Option(stringResource(route.label), lan?.let { stringResource(if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan) })
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
 			Route.BLOCK -> Option(stringResource(route.label), stringResource(blocked(ui.store.status?.denial)))
 			else -> Option(stringResource(route.label))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { if (own != listOf(route)) ui.change(uids, route) } }
+	}
+	if (ui.store.opensLan && apps.isNotEmpty() && apps.all { routes.effective(it) == Route.PROXY }) {
+		Spacer(Modifier.height(12.dp))
+		SwitchRow(stringResource(R.string.allow_lan), lan == true, 0, 1) { ui.allowLan(uids, it) }
 	}
 }
 

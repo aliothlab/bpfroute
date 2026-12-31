@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -85,10 +84,7 @@ fun SettingsPage(ui: Ui) {
 				) { Text(stringResource(R.string.remote_dns)) }
 			}
 			itemsIndexed(switches, { _, (setting) -> setting }) { i, (setting, on) ->
-				SegmentedListItem(
-					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(first + i, count).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
-					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary(on))) },
-				) { Text(stringResource(setting.title)) }
+				SwitchRow(stringResource(setting.title), on, first + i, count, stringResource(setting.summary(on))) { ui.set(setting, it) }
 			}
 			item(key = "mode gap") { Spacer(Modifier.height(12.dp)) }
 		}
@@ -115,12 +111,6 @@ fun SettingsPage(ui: Ui) {
 			) { Text(stringResource(R.string.version)) }
 		}
 	}
-}
-
-/** The state is already indicated by the switch. */
-@Composable
-private fun switchColors() = rowColors().let {
-	it.copy(selectedContainerColor = it.containerColor, selectedContentColor = it.contentColor, selectedSupportingContentColor = it.supportingContentColor)
 }
 
 private val Setting.title

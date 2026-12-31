@@ -46,6 +46,9 @@
 	<string name="route_block_system">包括局域网，由系统阻止</string>
 	<string name="route_block_offline">包括局域网，应用会认为设备没有网络</string>
 	<string name="route_lan_summary">只能通过 IP 地址访问局域网</string>
+	<string name="route_proxy_lan">可以访问局域网</string>
+	<string name="route_proxy_no_lan">无法访问局域网</string>
+	<string name="allow_lan">允许访问局域网</string>
 	<string name="for_app">为“%1$s”发起</string>
 	<string name="by_app">由“%1$s”发起</string>
 	<string name="by_others">由其他应用发起</string>

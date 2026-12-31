@@ -21,8 +21,11 @@ const val SYSTEM_UID = 1_000
 /** Name of a package in the routes, for the user that [uid] belongs to. */
 fun key(packageName: String, uid: Int) = "$packageName@${uid / PER_USER}"
 
-/** Routes configured by the user: the default, and packages with a different route by their [key]. */
-data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route> = emptyMap()) {
+/**
+ * Routes configured by the user: the default, and packages with a different route by their [key]. Packages in [lan] can
+ * access the local network while they use the proxy.
+ */
+data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route> = emptyMap(), val lan: Set<String> = emptySet()) {
 	/** The route set for an app, or null if it uses the default. The first matching rule applies. */
 	fun own(app: App): Route? = app.keys.mapNotNull(apps::get).maxByOrNull(ORDER::indexOf)
 
@@ -37,20 +40,28 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 		return copy(apps = apps)
 	}
 
-	/** The routes in effect where [Route.LAN] is not available. */
+	fun opensLan(app: App) = app.keys.any(lan::contains)
+
+	fun withLan(chosen: Collection<App>, on: Boolean) =
+		copy(lan = lan - chosen.flatMap(App::keys).toSet() + if (on) chosen.map { it.keys.first() } else emptyList())
+
+	/** The routes in effect where [Route.LAN] and [lan] are not available. */
 	fun withoutLan(): Routes {
 		fun of(route: Route) = if (route == Route.LAN) Route.BLOCK else route
-		return copy(default = of(default), apps = apps.mapValues { of(it.value) })
+		return copy(default = of(default), apps = apps.mapValues { of(it.value) }, lan = emptySet())
 	}
 
 	/** Input of `app routes set`. */
 	fun text() = buildString {
 		append("default ${default.word}\n")
 		for ((key, route) in apps.toSortedMap()) append("${route.word} $key\n")
+		for (key in lan.sorted()) append("$LAN $key\n")
 		append("end\n")
 	}
 
 	companion object {
+		private const val LAN = "lan"
+
 		/** In reverse order of the rules. */
 		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK)
 
@@ -59,7 +70,8 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 			val words = text.lineSequence().map { it.split(' ') }.filter { it.size == 2 }.toList()
 			return Routes(
 				words.find { it[0] == "default" }?.let { Route.of(it[1]) } ?: Route.PROXY,
-				words.filter { it[0] != "default" }.associate { it[1] to Route.of(it[0]) },
+				words.filter { it[0] != "default" && it[0] != LAN }.associate { it[1] to Route.of(it[0]) },
+				words.filter { it[0] == LAN }.map { it[1] }.toSet(),
 			)
 		}
 	}

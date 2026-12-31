@@ -43,6 +43,8 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -153,6 +155,16 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier, padding: PaddingValu
 
 @Composable
 fun rowColors(): ListItemColors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceBright)
+
+/** The state is only indicated by the switch, not by the color of the row. */
+@Composable
+fun SwitchRow(title: String, on: Boolean, index: Int, count: Int, summary: String? = null, onChange: (Boolean) -> Unit) = SegmentedListItem(
+	checked = on, onCheckedChange = onChange, shapes = ListItemDefaults.segmentedShapes(index, count).let { it.copy(selectedShape = it.shape) },
+	colors = rowColors().let {
+		it.copy(selectedContainerColor = it.containerColor, selectedContentColor = it.contentColor, selectedSupportingContentColor = it.supportingContentColor)
+	},
+	trailingContent = { Switch(on, null) }, supportingContent = summary?.let { { Text(it) } },
+) { Text(title) }
 
 /** An icon within a line of text. */
 @Composable
