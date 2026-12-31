@@ -540,6 +540,17 @@ class ScreenTest {
 	private fun SemanticsNodeInteraction.bottom() = getUnclippedBoundsInRoot().bottom
 
 	@Test
+	fun `the title of a group changes if the order of the apps does not`() {
+		apps()
+		tap("美团")
+		tap("直连")
+		tap("微博")
+		tap("仅局域网")
+		text("仅局域网").assertIsDisplayed()
+		gone("拒绝")
+	}
+
+	@Test
 	fun `titles of groups are sticky`() {
 		apps()
 		head("拒绝").assert(hasText("1 个应用"))

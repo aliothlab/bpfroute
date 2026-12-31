@@ -159,7 +159,7 @@ fun AppsPage(ui: Ui) {
 	val kept = remember(store.apps, store.ready) { HashSet<Int>() }
 	// Apps that start to fail are marked in place, so that rows do not move while the page is in use.
 	val failing = remember(store.apps, store.ready, order) { store.troubles.keys }
-	val sections = remember(sorted, text, filter, failing, store.troubles) {
+	val sections = remember(sorted, routes, text, filter, failing, store.troubles) {
 		val all = sorted.orEmpty()
 		all.filter { routes.own(it) != null }.mapTo(kept, App::uid)
 		if (text.isNotEmpty()) all.filter { it.match(text) != null }.ifEmpty { null }?.let { listOf(Section(null, it)) }.orEmpty()
