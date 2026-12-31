@@ -43,7 +43,6 @@
 	<string name="private_dns_body">系统设置了私人 DNS（Private DNS），所有应用的 DNS 查询都走默认出站</string>
 	<string name="try_again">重试</string>
 	<string name="route_reject_summary">禁止联网，包括局域网</string>
-	<string name="route_reject_summary_bypass">禁止访问互联网，不限制局域网</string>
 	<string name="route_offline_summary">禁止联网，应用会认为设备没有网络</string>
 	<string name="route_offline_summary_blocking">禁止联网，应用会认为设备没有网络。关闭屏蔽时，应用可能短暂直连。</string>
 	<string name="route_offline_summary_open">目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。</string>
@@ -230,10 +229,6 @@
 	<string name="remote_dns">远程 DNS</string>
 	<string name="remote_dns_note">为走代理的应用解析域名</string>
 	<string name="remote_dns_default">默认</string>
-	<string name="bypass_lan">绕过局域网</string>
-	<string name="bypass_lan_on">走代理的应用可以访问局域网</string>
-	<string name="bypass_lan_off">走代理的应用无法访问局域网</string>
-	<string name="bypass_lan_blocked">系统已屏蔽未使用 VPN 的连接，无法访问局域网</string>
 	<string name="network_check">网络连通性检测</string>
 	<string name="network_check_on">检测需要登录的 WLAN</string>
 	<string name="network_check_off">不检测需要登录的 WLAN</string>

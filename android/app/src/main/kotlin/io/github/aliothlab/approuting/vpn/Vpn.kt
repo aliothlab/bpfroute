@@ -38,7 +38,6 @@ import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
-import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.core.failure
 import io.github.aliothlab.approuting.core.int
@@ -265,7 +264,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		val routes = routes()
 		val generation = prefs.getLong(GENERATION, 0)
 		return withContext(Dispatchers.Default) {
-			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid()), bypass, known::find)
+			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid()), known::find)
 		}
 	}
 
@@ -306,15 +305,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		if (service != null) engine.setServer(server.host, server.port.toInt(), server.key, server.dns?.address, server.dns?.bootstrap)
 	}
 
-	private val bypass get() = prefs.getBoolean(Setting.LAN.word, false)
-
-	override suspend fun options() = Options(mapOf(Setting.LAN to bypass), prefs.getString(REMOTE, null) ?: REMOTE_DNS)
-
-	/** This changes the numbers of the rules. */
-	override suspend fun set(setting: Setting, on: Boolean) {
-		prefs.edit { putBoolean(setting.word, on).putLong(GENERATION, (prefs.getLong(GENERATION, 0) + 1) and MASK) }
-		apply()
-	}
+	override suspend fun options() = Options(remoteDns = prefs.getString(REMOTE, null) ?: REMOTE_DNS)
 
 	override suspend fun setRemoteDns(address: String) {
 		prefs.edit { putString(REMOTE, address) }

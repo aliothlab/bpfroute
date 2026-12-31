@@ -147,9 +147,6 @@ class Store(
 	/** Whether some connections are not recorded. */
 	val hidesDirect get() = status?.open == true && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
-	/** Whether the local network is excluded from the VPN, which also applies to rejected apps. */
-	val lan get() = status?.open == true && options.switches[Setting.LAN] == true
-
 	/** Whether [Route.OFFLINE] can be selected. */
 	val offline get() = status?.offline != false
 
@@ -254,7 +251,6 @@ class Store(
 		val routes = if (known) routes else kept
 		routes?.let { next.setRoutes(it) }
 		options.remoteDns?.let { if (it != next.options().remoteDns) next.setRemoteDns(it) }
-		options.switches[Setting.LAN]?.let { if (it != next.options().switches[Setting.LAN]) next.set(Setting.LAN, it) }
 		return routes
 	}
 

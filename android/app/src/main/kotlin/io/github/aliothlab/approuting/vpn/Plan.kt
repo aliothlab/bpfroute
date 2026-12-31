@@ -17,8 +17,6 @@ data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String
  */
 class Plan(
 	routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int,
-	/** Whether the local network is excluded from the VPN. */
-	private val bypass: Boolean,
 	find: (String) -> Place?,
 ) {
 	private class Rule(val key: String, val route: Route, val place: Place?)
@@ -34,8 +32,6 @@ class Plan(
 	}
 
 	val lines = buildList {
-		// These addresses do not reach the VPN. The system rejects them while it blocks connections without VPN.
-		if (bypass) add(Line(1, "daddr(@lan) -> ${if (blocking) "reject" else "direct"}", "lan"))
 		for (rule in rules) add(Line(size + 1, "app(${rule.key.removeSuffix("@0")}) -> ${rule.route.out}", "app"))
 		add(Line(size + 1, "final -> ${other.out}", "final"))
 	}
@@ -44,7 +40,7 @@ class Plan(
 	val policy get() = JSONObject()
 		.put("gen", generation)
 		.put("default", verdict(other, lines.size))
-		.put("apps", JSONObject().also { all -> for ((uid, i) in first) all.put("$uid", verdict(rules[i].route, lines.size - rules.size + i)) })
+		.put("apps", JSONObject().also { all -> for ((uid, i) in first) all.put("$uid", verdict(rules[i].route, i + 1)) })
 		.toString()
 
 	/**
@@ -62,9 +58,10 @@ class Plan(
 			other == Route.DIRECT -> Shape(only = seen)
 			else -> Shape(except = seen(all(Route.DIRECT)) + self)
 		}
-		// If all apps are direct, the VPN still includes all of them, as an empty list of apps is not possible.
+		// If all apps are direct, the VPN still includes all of them, as an empty list of apps is not possible. The
+		// engine cannot connect to the local network on their behalf.
 		val direct = !blocking && other == Route.DIRECT && inside.isEmpty()
-		return shape.copy(lan = !bypass && !direct)
+		return shape.copy(lan = !direct)
 	}
 
 	private fun all(route: Route) = first.filterValues { rules[it].route == route }.keys

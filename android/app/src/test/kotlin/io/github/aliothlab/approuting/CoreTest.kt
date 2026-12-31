@@ -443,9 +443,9 @@ class CoreTest {
 	/** Packages that are not visible to this app. */
 	private var hidden = emptySet<String>()
 
-	private fun plan(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = Plan(routes, 7, blocking, 0, bypass) { name -> uids[name]?.let { Place(it, name !in hidden) } }
+	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
 
-	private fun shape(routes: Routes, blocking: Boolean = false, bypass: Boolean = false) = plan(routes, blocking, bypass).shape("self" to 10_999)
+	private fun shape(routes: Routes, blocking: Boolean = false) = plan(routes, blocking).shape("self" to 10_999)
 
 	@Test
 	fun `the first rule applies in the VPN`() {
@@ -461,23 +461,6 @@ class CoreTest {
 		assertEquals("[7,[\"proxy\",7]]", JSONArray().put(policy.getInt("gen")).put(policy.getJSONArray("default")).toString())
 		val apps = policy.getJSONObject("apps")
 		assertEquals(mapOf("10100" to """["direct",5]""", "10101" to """["reject",2]""", "10102" to """["reject",4]"""), apps.keys().asSequence().associateWith { key -> "${apps.getJSONArray(key)}" })
-	}
-
-	@Test
-	fun `the local network is part of the VPN unless bypassed`() {
-		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK))
-		val inside = shape(some)
-		assertTrue(inside.lan)
-		assertEquals(inside.copy(lan = false), shape(some, bypass = true))
-		assertTrue(shape(some, blocking = true).lan)
-		assertFalse(shape(some, blocking = true, bypass = true).lan)
-		val plan = plan(some, bypass = true)
-		assertEquals(listOf("daddr(@lan) -> direct", "app(b) -> reject", "app(a) -> direct", "final -> proxy"), plan.lines.map(Line::text))
-		assertEquals(listOf(1, 2, 3, 4), plan.lines.map(Line::n))
-		val policy = JSONObject(plan.policy)
-		assertEquals("""["reject",2]["direct",3]["proxy",4]""", "${policy.getJSONObject("apps")["10101"]}${policy.getJSONObject("apps")["10100"]}${policy["default"]}")
-		// In this case, the system rejects traffic outside of the VPN.
-		assertEquals("daddr(@lan) -> reject", plan(some, blocking = true, bypass = true).lines.first().text)
 	}
 
 	@Test

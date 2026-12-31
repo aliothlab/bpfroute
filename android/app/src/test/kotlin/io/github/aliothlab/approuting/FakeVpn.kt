@@ -15,7 +15,6 @@ import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Rules
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
-import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.vpn.Plan
 import kotlinx.coroutines.CompletableDeferred
@@ -25,7 +24,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import org.junit.Assert.assertEquals
 
 /** The VPN mode without the system API. */
 class FakeVpn : Backend {
@@ -35,7 +33,6 @@ class FakeVpn : Backend {
 	var routes = Routes()
 	var server: Server? = null
 	var remoteDns = REMOTE_DNS
-	var bypass = false
 	/** Why the server cannot be resolved or reached. */
 	var failure: BackendException? = null
 	var question: Intent? = null
@@ -68,12 +65,7 @@ class FakeVpn : Backend {
 		this.server = server
 	}
 
-	override suspend fun options() = Options(mapOf(Setting.LAN to bypass), remoteDns)
-
-	override suspend fun set(setting: Setting, on: Boolean) {
-		assertEquals(Setting.LAN, setting)
-		bypass = on
-	}
+	override suspend fun options() = Options(remoteDns = remoteDns)
 
 	override suspend fun setRemoteDns(address: String) {
 		remoteDns = address
@@ -107,7 +99,7 @@ class FakeVpn : Backend {
 
 	override suspend fun packages() = learned
 
-	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0, bypass) { null }.lines)
+	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0) { null }.lines)
 
 	/** Does not end, like in the engine. */
 	override fun flows(): Flow<String> = flow {

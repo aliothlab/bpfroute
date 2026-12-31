@@ -203,7 +203,7 @@ mod tests {
 		}
 	}
 
-	/// `LOCAL` in Tunnel.kt lists the prefixes excluded from the VPN by the option "Bypass LAN".
+	/// `LOCAL` in Tunnel.kt lists the prefixes excluded from the VPN if all apps are direct.
 	#[test]
 	fn the_local_network_matches_the_vpn() {
 		let kotlin = include_str!("../../src/main/kotlin/io/github/aliothlab/approuting/vpn/Tunnel.kt");

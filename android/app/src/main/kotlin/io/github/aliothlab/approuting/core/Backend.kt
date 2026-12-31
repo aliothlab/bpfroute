@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 enum class Mode { VPN, BPF }
 
 /** Options other than routes, with their names in the interface of the module. */
-enum class Setting(val word: String) { LAN("lan"), NETWORK_CHECK("network-check") }
+enum class Setting(val word: String) { NETWORK_CHECK("network-check") }
 
 /**
  * Only contains what can be changed: the available switches, and [remoteDns], the resolver used through the proxy,

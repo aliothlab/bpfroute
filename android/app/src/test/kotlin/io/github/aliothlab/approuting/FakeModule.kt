@@ -59,7 +59,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 
 	/** Errors returned by commands: code, or code and reason. */
 	val errors = mutableMapOf<String, String>()
-	var options = mapOf<String, Boolean?>("lan" to false, "network-check" to true)
+	var options = mapOf<String, Boolean?>("network-check" to true)
 	var rules = listOf("""{"t":"rules","gen":7}""")
 	var flows = listOf(HELLO, NOW)
 	var packages = emptyList<Installed>()
@@ -105,7 +105,7 @@ class FakeModule(var keyFile: File? = null) : Shell {
 			}
 			"app server adopt" -> emptyList<String>().also { mine = true }
 			"app server test" -> listOf("""{"t":"test","ok":true,"ms":86}""")
-			"app options" -> listOf("""{"t":"options","lan":${options["lan"]},"network-check":${options["network-check"]},"proxy-dns":"$remoteDns"}""")
+			"app options" -> listOf("""{"t":"options","network-check":${options["network-check"]},"proxy-dns":"$remoteDns"}""")
 			"app options set" -> emptyList<String>().also {
 				check(input.endsWith("\nend\n"))
 				val new = words.associate { it[0] to it[1] }

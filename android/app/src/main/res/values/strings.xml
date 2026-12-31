@@ -43,7 +43,6 @@
 	<string name="private_dns_body">Private DNS is set in the system. DNS queries from all apps use the default outbound.</string>
 	<string name="try_again">Try again</string>
 	<string name="route_reject_summary">No network access, including LAN</string>
-	<string name="route_reject_summary_bypass">No internet access. LAN isn’t restricted.</string>
 	<string name="route_offline_summary">No network access. Apps see the device as offline.</string>
 	<string name="route_offline_summary_blocking">No network access. Apps see the device as offline. They may briefly connect directly when blocking is turned off.</string>
 	<string name="route_offline_summary_open">Same as Reject until “Block connections without VPN” is turned on in Android’s VPN settings</string>
@@ -240,10 +239,6 @@
 	<string name="remote_dns">Remote DNS</string>
 	<string name="remote_dns_note">Resolves domains for proxied apps</string>
 	<string name="remote_dns_default">Default</string>
-	<string name="bypass_lan">Bypass LAN</string>
-	<string name="bypass_lan_on">Proxied apps can access LAN</string>
-	<string name="bypass_lan_off">Proxied apps can’t access LAN</string>
-	<string name="bypass_lan_blocked">LAN isn’t available because connections without VPN are blocked</string>
 	<string name="network_check">Connectivity check</string>
 	<string name="network_check_on">Detects Wi‑Fi networks that require sign-in</string>
 	<string name="network_check_off">Doesn’t detect Wi‑Fi networks that require sign-in</string>

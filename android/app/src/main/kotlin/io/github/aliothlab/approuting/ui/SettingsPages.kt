@@ -87,7 +87,7 @@ fun SettingsPage(ui: Ui) {
 			itemsIndexed(switches, { _, (setting) -> setting }) { i, (setting, on) ->
 				SegmentedListItem(
 					checked = on, onCheckedChange = { ui.set(setting, it) }, shapes = ListItemDefaults.segmentedShapes(first + i, count).let { it.copy(selectedShape = it.shape) }, colors = switchColors(),
-					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary(on, ui.store.status?.guard))) },
+					trailingContent = { Switch(on, null) }, supportingContent = { Text(stringResource(setting.summary(on))) },
 				) { Text(stringResource(setting.title)) }
 			}
 			item(key = "mode gap") { Spacer(Modifier.height(12.dp)) }
@@ -125,13 +125,11 @@ private fun switchColors() = rowColors().let {
 
 private val Setting.title
 	get() = when (this) {
-		Setting.LAN -> R.string.bypass_lan
 		Setting.NETWORK_CHECK -> R.string.network_check
 	}
 
 /** Describes the current state, not the effect of the switch. */
-private fun Setting.summary(on: Boolean, guard: Guard?) = when (this) {
-	Setting.LAN -> if (guard == Guard.BLOCKING) R.string.bypass_lan_blocked else if (on) R.string.bypass_lan_on else R.string.bypass_lan_off
+private fun Setting.summary(on: Boolean) = when (this) {
 	Setting.NETWORK_CHECK -> if (on) R.string.network_check_on else R.string.network_check_off
 }
 

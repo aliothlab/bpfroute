@@ -86,7 +86,6 @@ import io.github.aliothlab.approuting.core.Reason
 import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
-import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.Status
 import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
@@ -97,7 +96,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -1015,16 +1013,10 @@ class ScreenTest {
 		ready()
 		button("设置").performClick()
 		screen.waitForIdle()
-		val (lan, check) = listOf("绕过局域网", "网络连通性检测").map { screen.onNode(hasText(it) and isToggleable()) }
-		lan.assertIsOff()
-		text("走代理的应用无法访问局域网").assertIsDisplayed()
+		val check = screen.onNode(hasText("网络连通性检测") and isToggleable())
 		check.assertIsOn()
 		text("检测需要登录的 WLAN").assertIsDisplayed()
 		screen.shoot("settings-bpf")
-		lan.performClick()
-		screen.waitForIdle()
-		lan.assertIsOn()
-		assertEquals("lan on\nend\n", module.asked.last { it.first == "app options set" }.second)
 		module.errors["app options set"] = "other"
 		check.performClick()
 		screen.waitForIdle()
@@ -1034,12 +1026,13 @@ class ScreenTest {
 		check.performClick()
 		screen.waitForIdle()
 		text("不检测需要登录的 WLAN").assertIsDisplayed()
+		check.assertIsOff()
+		assertEquals("network-check off\nend\n", module.asked.last { it.first == "app options set" }.second)
 		// the system did not respond
 		module.errors.clear()
-		module.options = mapOf("lan" to true, "network-check" to null)
+		module.options = mapOf("network-check" to null)
 		screen.runOnIdle { app.store.retry() }
 		screen.waitForIdle()
-		lan.assertIsOn()
 		gone("网络连通性检测")
 	}
 
@@ -1406,7 +1399,6 @@ class ScreenTest {
 		button("设置").performClick()
 		screen.waitForIdle()
 		gone("始终开启的 VPN")
-		tap("绕过局域网")
 		tap("运行模式")
 		screen.shoot("modes")
 		module.asked.clear()
@@ -1418,22 +1410,12 @@ class ScreenTest {
 		assertEquals(module.routes.size, app.tunnel.routes.apps.size)
 		assertEquals(module.packages, app.tunnel.learned)
 		text("未开启").assertIsDisplayed()
-		assertTrue(app.tunnel.bypass)
-		val lan = screen.onNode(hasText("绕过局域网") and isToggleable())
-		lan.assertIsOn()
-		text("走代理的应用可以访问局域网").assertIsDisplayed()
 		gone("网络连通性检测")
 		screen.shoot("settings-vpn")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
-		text("系统已屏蔽未使用 VPN 的连接，无法访问局域网").assertIsDisplayed()
+		text("已开启，屏蔽未使用 VPN 的连接").assertIsDisplayed()
 		screen.shoot("settings-vpn-blocking")
-		lan.performClick()
-		screen.waitForIdle()
-		assertFalse(app.tunnel.bypass)
-		// the option has no effect in this case
-		text("系统已屏蔽未使用 VPN 的连接，无法访问局域网").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.ALWAYS_ON)
-		text("走代理的应用无法访问局域网").assertIsDisplayed()
 		text("已开启，允许未使用 VPN 的连接").assertIsDisplayed()
 		tap("运行模式")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
@@ -1443,7 +1425,6 @@ class ScreenTest {
 		val order = module.asked.map { it.first }
 		assertTrue("app start" in order && order.indexOf("app server set") < order.indexOf("app start"))
 		assertEquals("stop", app.tunnel.asked.last())
-		assertEquals("lan off\nend\n", module.asked.last { it.first == "app options set" }.second)
 		gone("始终开启的 VPN")
 	}
 
@@ -1546,12 +1527,7 @@ class ScreenTest {
 		text("禁止联网，包括局域网").assertIsDisplayed()
 		screen.shoot("route-vpn")
 		tap("直连")
-		// Traffic excluded from the VPN is only rejected if the system blocks it.
-		screen.runOnIdle { app.scope.launch { app.store.set(Setting.LAN, true) } }
-		screen.waitForIdle()
 		tap("微博")
-		text("禁止访问互联网，不限制局域网").assertIsDisplayed()
-		screen.shoot("route-vpn-bypass")
 		text("目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。").assertIsDisplayed()
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
 		text("禁止联网，包括局域网").assertIsDisplayed()
