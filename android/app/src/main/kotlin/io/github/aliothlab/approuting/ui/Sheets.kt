@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
 import io.github.aliothlab.approuting.core.Denial
+import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
@@ -125,7 +126,8 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 			Route.PROXY -> Option(stringResource(route.label), lan?.let { stringResource(if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan) })
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
 			Route.BLOCK -> Option(stringResource(route.label), stringResource(blocked(ui.store.status?.denial)))
-			else -> Option(stringResource(route.label))
+			// The engine only forwards connections to the internet.
+			Route.DIRECT -> Option(stringResource(route.label), stringResource(if (ui.store.status?.guard == Guard.BLOCKING) R.string.route_direct_forwarded else R.string.route_direct_summary))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { if (own != listOf(route)) ui.change(uids, route) } }
 	}
