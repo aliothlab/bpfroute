@@ -2,6 +2,8 @@
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkInfo;
@@ -11,16 +13,18 @@ import android.util.Log;
 import android.util.Range;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * NoNetwork [+UID|-UID]...: sets or removes the restriction that an app may only use a VPN. Without
- * arguments, it only checks whether this is possible. Executed by app_process, see no_network.c.
+ * NoNetwork [+RANGE|-RANGE]...: sets or removes the restriction that the apps with these UIDs may only
+ * use a VPN. RANGE is UID or UID-UID. Without arguments, it only checks whether this is possible. Executed
+ * by app_process, see no_network.c.
  *
  * <p>As there is no VPN for such an app, the system blocks its connections and DNS queries, and reports
  * that it has no network. This takes two methods, which the system uses for its own VPN settings:
@@ -37,6 +41,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class NoNetwork {
 	private static final String TAG = "bpfroute";
+	/** {@code UserHandle.PER_USER_RANGE} */
+	private static final int PER_USER = 100000;
 
 	private final Context context;
 	private final ConnectivityManager connectivity;
@@ -67,33 +73,70 @@ public final class NoNetwork {
 			setVpnDefault.invoke(connectivity, TAG, List.of());
 			return;
 		}
-		Map<Integer, Boolean> changed = new HashMap<>();
+		var changes = new ArrayList<Change>();
 		// netd stops at the first unknown range, so pass them one by one
 		for (String arg : args) {
-			int uid = Integer.parseInt(arg.substring(1));
-			boolean restrict = arg.charAt(0) == '+';
-			List<Range<Integer>> range = List.of(new Range<>(uid, uid));
-			requireVpn.invoke(connectivity, restrict, range);
+			String name = arg.substring(1);
+			var change = new Change(arg.charAt(0) == '+', parseRange(name));
+			List<Range<Integer>> range = List.of(change.uids);
+			requireVpn.invoke(connectivity, change.restrict, range);
 			// the name identifies the setting, which an empty list removes
-			setVpnDefault.invoke(connectivity, TAG + "/" + uid, restrict ? range : List.of());
-			changed.put(uid, restrict);
+			setVpnDefault.invoke(connectivity, TAG + "/" + name, change.restrict ? range : List.of());
+			changes.add(change);
 		}
 		try {
-			notifyApps(changed);
-		} catch (RuntimeException e) {
+			notifyApps(changes);
+		} catch (ReflectiveOperationException | RuntimeException e) {
 			// the restrictions have been applied nevertheless
 			Log.w(TAG, "no-network: failed to notify the apps", e);
 		}
 	}
 
+	private record Change(boolean restrict, Range<Integer> uids) {
+	}
+
+	private static Range<Integer> parseRange(String text) {
+		String[] ends = text.split("-");
+		return new Range<>(Integer.valueOf(ends[0]), Integer.valueOf(ends[ends.length - 1]));
+	}
+
+	/**
+	 * Returns whether a UID is restricted now, or null if nothing has changed for it. This includes a UID
+	 * that is added in a new range before its old range is removed.
+	 */
+	private static Boolean changeOf(int uid, List<Change> changes) {
+		Boolean restricted = null;
+		for (Change change : changes) {
+			if (change.uids.contains(uid)) {
+				restricted = change.restrict || restricted == null ? change.restrict : null;
+			}
+		}
+		return restricted;
+	}
+
+	/** Returns the installed apps of all users in these ranges. */
+	private List<ApplicationInfo> installedApps(List<Change> changes) throws ReflectiveOperationException {
+		PackageManager packages = context.getPackageManager();
+		Method installed = PackageManager.class.getMethod("getInstalledApplicationsAsUser", int.class, int.class);
+		Set<Integer> users = new HashSet<>();
+		for (Change change : changes) {
+			users.add(change.uids.getLower() / PER_USER);
+		}
+		var apps = new ArrayList<ApplicationInfo>();
+		for (int user : users) {
+			for (Object app : (List<?>) installed.invoke(packages, 0, user)) {
+				apps.add((ApplicationInfo) app);
+			}
+		}
+		return apps;
+	}
+
 	/**
 	 * Notifies running apps that use {@code CONNECTIVITY_ACTION}, such as Telegram. The system only sends it
 	 * when the network of the phone changes. Network callbacks are called by the system.
-	 *
-	 * @param changed the UIDs, and whether they are restricted now
 	 */
 	@SuppressWarnings("deprecation")
-	private void notifyApps(Map<Integer, Boolean> changed) {
+	private void notifyApps(List<Change> changes) throws ReflectiveOperationException {
 		NetworkInfo network = connectivity.getActiveNetworkInfo();
 		// without a network, the restrictions make no difference to the apps
 		if (network == null || !awaitChanges()) {
@@ -101,20 +144,22 @@ public final class NoNetwork {
 		}
 		var none = new NetworkInfo(network.getType(), network.getSubtype(), network.getTypeName(), network.getSubtypeName());
 		none.setDetailedState(NetworkInfo.DetailedState.DISCONNECTED, null, null);
-		changed.forEach((uid, restricted) -> {
+		for (ApplicationInfo app : installedApps(changes)) {
+			Boolean restricted = changeOf(app.uid, changes);
+			if (restricted == null) {
+				continue;
+			}
 			// the same content as in ConnectivityService.makeGeneralIntent()
 			var intent = new Intent(ConnectivityManager.CONNECTIVITY_ACTION)
 					.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
 					.putExtra(ConnectivityManager.EXTRA_NETWORK_INFO, restricted ? none : network)
-					.putExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, network.getType());
+					.putExtra(ConnectivityManager.EXTRA_NETWORK_TYPE, network.getType())
+					.setPackage(app.packageName);
 			if (restricted) {
 				intent.putExtra(ConnectivityManager.EXTRA_NO_CONNECTIVITY, true);
 			}
-			String[] packages = context.getPackageManager().getPackagesForUid(uid);
-			for (String name : packages != null ? packages : new String[0]) {
-				context.sendBroadcastAsUser(intent.setPackage(name), UserHandle.getUserHandleForUid(uid));
-			}
-		});
+			context.sendBroadcastAsUser(intent, UserHandle.getUserHandleForUid(app.uid));
+		}
 	}
 
 	/**

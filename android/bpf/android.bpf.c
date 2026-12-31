@@ -2022,14 +2022,48 @@ struct fib6_table___id {
 
 #define RT_TABLE_LOCAL 255
 
-/* Rule that blocks all traffic of an app without network, or RULE_MAX. The
- * system does not block the SDK sandbox.
+/* Rule because of which the system blocks this UID, or RULE_MAX. The system does
+ * not block the SDK sandbox.
  */
 static __always_inline __u32 blocks(__u32 uid)
 {
-	__u32 rule = app_of(uid) == uid ? closes(uid) : RULE_MAX;
+	__u32 id = uid % PER_USER, rule;
 
+	if (id < FIRST_SYSTEM || id >= FIRST_SANDBOX)
+		return RULE_MAX;
+	rule = closes(uid);
 	return rule < RULE_MAX && out_of(rule) == OUT_REJECT ? rule : RULE_MAX;
+}
+
+struct range_search {
+	__u32 start;
+	__u32 found; /* 0 or 1. A bool would be returned without a check */
+	struct blocked_range range;
+};
+
+static long extend_range(__u64 i, void *ctx)
+{
+	struct range_search *s = ctx;
+	__u32 uid = s->start + i;
+
+	if (blocks(uid) >= RULE_MAX)
+		return s->found ? 1 : 0;
+	if (!s->found)
+		s->range.from = uid;
+	s->range.to = uid;
+	s->found = 1;
+	return 0;
+}
+
+/* Find the first such range in a range of UIDs. Returns whether there is one. */
+SEC("syscall")
+int blocked_range(struct blocked_range *ctx)
+{
+	struct range_search s = { .start = ctx->from };
+
+	bpf_loop(ctx->to - ctx->from + 1, extend_range, &s, 0);
+	*ctx = s.range;
+	return s.found;
 }
 
 /* The system blocks an app without network with a routing rule, see

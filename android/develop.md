@@ -272,7 +272,7 @@ Android 发布新的大版本时，逐项对照源代码：
 | 已卸载的应用不在 `packages.list` 中，也不在 `cmd package list packages -u` 的输出中 | `remove.c` | `Settings.java`；`PackageManagerShellCommand.java` 的 `runListPackages()` |
 | 手机解锁后，`sys.user.0.ce_available` 变为 `true` | `unlocked.c` | `StorageManagerService.java` |
 | `cmd locale get-app-locales` 返回应用单独设置的语言 | `language.c` | `LocaleManagerShellCommand.java` |
-| 应用只能使用 VPN，而没有可用的 VPN 时，系统报告无网络。`setRequireVpnForUids()` 阻止联网，`setVpnDefaultForUids()` 使应用没有默认网络，两者仅供系统和 Connectivity 模块使用，不在 SDK 中。使用前先检测，不可用时应用仅被拒绝。前者对同一 UID 重复计数，后者按名称覆盖，`system_server` 重启后都失效 | `NoNetwork.java`、`no_network.c` | `ConnectivityManager.java`；`ConnectivityService.java` 的 `handleSetRequireVpnForUids()` 和 `handleSetVpnNetworkPreference()` |
+| 应用只能使用 VPN，而没有可用的 VPN 时，系统报告无网络。`setRequireVpnForUids()` 阻止联网，`setVpnDefaultForUids()` 使应用没有默认网络，两者仅供系统和 Connectivity 模块使用，不在 SDK 中。使用前先检测，不可用时应用仅被拒绝。两者都接受 UID 区间，不同名称的区间可以重叠。前者对重复的区间计数，后者按名称覆盖，`system_server` 重启后都失效 | `NoNetwork.java`、`no_network.c` | `ConnectivityManager.java`；`ConnectivityService.java` 的 `handleSetRequireVpnForUids()` 和 `handleSetVpnNetworkPreference()` |
 | 只有手机的网络改变时，系统才发送 `CONNECTIVITY_ACTION`。该广播只能由系统和 root 发送 | `NoNetwork.java` | `ConnectivityService.java` 的 `makeGeneralIntent()`；`BroadcastController.java` |
 | `system_server` 每次启动时增加 `sys.system_server.start_count`，然后重新写入 `packages.list` | `no_network.c` | `SystemServer.java`；`PackageManagerService.java` |
 | 系统应用“始终开启的 VPN”和屏蔽的更改后，才写入 `always_on_vpn_app` 和 `always_on_vpn_lockdown` | `app` 的 `Vpn.kt` | `Vpn.java` 的 `setAlwaysOnPackage()` |

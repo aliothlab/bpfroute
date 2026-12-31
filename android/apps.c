@@ -4,6 +4,8 @@
  * whenever a package is installed or removed, before the app can be started.
  */
 #define pr_fmt(...) "apps: " __VA_ARGS__
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -82,6 +84,20 @@ bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
 	struct installed to = { each, ctx };
 
 	return apps_listed(without_groups, &to);
+}
+
+void apps_users(void (*each)(void *ctx, int user), void *ctx)
+{
+	struct dirent *e;
+	DIR *users = opendir(USERS);
+
+	each(ctx, 0);
+	while (users && (e = readdir(users)))
+		if (isdigit((unsigned char)e->d_name[0]) &&
+		    strcmp(e->d_name, "0"))
+			each(ctx, atoi(e->d_name));
+	if (users)
+		closedir(users);
 }
 
 struct table {

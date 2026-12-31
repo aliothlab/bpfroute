@@ -3238,11 +3238,12 @@ shift 2
 echo "requested $*" >> {MARKED}
 {action}
 for change; do
-	uid=${{change#?}}
+	range=${{change#?}}
+	uids=${{range%-*}}-${{range#*-}}
 	for f in 4 6; do
 		case $change in
-		+*) ip2 -$f rule add pref 12000 fwmark 0/0x20000 iif lo uidrange $uid-$uid prohibit ;;
-		*) ip2 -$f rule del pref 12000 uidrange $uid-$uid ;;
+		+*) ip2 -$f rule add pref 12000 fwmark 0/0x20000 iif lo uidrange $uids prohibit ;;
+		*) ip2 -$f rule del pref 12000 uidrange $uids ;;
 		esac
 	done
 done 2>/dev/null
@@ -3260,14 +3261,18 @@ def marks(what="applied"):
 
 def marked_uids():
     """Counts repeated requests, like ConnectivityService.handleSetRequireVpnForUids()."""
-    uids = []
+    ranges = marked_ranges()
+    return sorted(uid for r in ranges for uid in range(int(r.split("-")[0]), int(r.split("-")[-1]) + 1))
+
+
+def marked_ranges():
+    ranges = []
     for change in (c for l in marks() for c in l):
-        uid = int(change[1:])
         if change[0] == "+":
-            uids.append(uid)
-        elif uid in uids:
-            uids.remove(uid)
-    return sorted(uids)
+            ranges.append(change[1:])
+        elif change[1:] in ranges:
+            ranges.remove(change[1:])
+    return ranges
 
 
 def restart_system_server(count, text=LIST):
@@ -3303,7 +3308,7 @@ def apps_without_network():
     time.sleep(1)
     ok("G19", "a new daemon neither checks nor marks them again", restarted and len(marks("requested")) == n and len(marks("checked")) == 1, (marks("checked"), marks("requested")))
     restart_system_server(0, LIST.replace("com.example.app 10123", "com.example.app 10199"))
-    ok("G19", "installed again with a different UID", wait_for("it", lambda: marks() == [["-10123", "+10199"]], 5), marks())
+    ok("G19", "installed again with a different UID", wait_for("it", lambda: marks() == [["+10199", "-10123"]], 5), marks())
     restart_system_server(2)
     ok("G19", "after a restart of system_server, each app is marked once", wait_for("it", are(PROXIED), 5) and marks() == [["+10123"]], marks())
     restart_system_server("")

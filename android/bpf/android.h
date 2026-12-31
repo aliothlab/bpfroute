@@ -54,6 +54,7 @@
 #define TAGS "/sys/fs/bpf/netd_shared/map_netd_cookie_tag_map"
 #define TAGS_MAX 10000
 #define FIRST_APP 10000
+#define FIRST_SYSTEM 1000 /* AID_SYSTEM */
 #define UID_RADIO 1001
 /* system resolver, for its own connections: AID_DNS */
 #define UID_DNS 1051
@@ -188,6 +189,11 @@ struct refusal {
 };
 
 #define REFUSALS_MAX 4096
+
+/* UIDs without network, both ends included. */
+struct blocked_range {
+	__u32 from, to;
+};
 
 /* A DNS lookup of an app without network, padded with null bytes. */
 struct lookup {

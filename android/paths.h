@@ -51,6 +51,10 @@
 
 /* directory of the module in KernelSU */
 #define MODULE_ID "bpfroute"
+/* Device-encrypted data of each user, which is readable before the first
+ * unlock, see Environment.getDataUserDeDirectory().
+ */
+#define USERS "/data/user_de"
 #define MODULE_DIR "/data/adb/modules/" MODULE_ID
 /* the program of KernelSU, see defs.rs */
 #define KSUD "/data/adb/ksud"

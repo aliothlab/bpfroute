@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* See managed.h. */
 #define pr_fmt(...) "config: " __VA_ARGS__
-#include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -661,37 +659,28 @@ struct importing {
 	managed_app_fn *each;
 	void *ctx;
 	int list;
+	const char *name;
 };
 
-/* Device-encrypted data of each user, which is readable before the first
- * unlock, see Environment.getDataUserDeDirectory().
- */
-#define USERS "/data/user_de"
+static void import_for(void *ctx, int user)
+{
+	const struct importing *to = ctx;
+	char path[400];
+
+	snprintf(path, sizeof(path), USERS "/%d/%s", user, to->name);
+	if (!user || !access(path, F_OK))
+		to->each(to->ctx, to->list, to->name, user);
+}
 
 static void import(void *ctx, const struct app_bits *app)
 {
-	const struct importing *to = ctx;
-	struct dirent *e;
-	char path[400];
-	DIR *users;
+	struct importing *to = ctx;
 
-	if (app->user >= 0) {
+	to->name = app->name;
+	if (app->user < 0)
+		apps_users(import_for, to);
+	else
 		to->each(to->ctx, to->list, app->name, app->user);
-		return;
-	}
-	to->each(to->ctx, to->list, app->name, 0);
-	users = opendir(USERS);
-	while (users && (e = readdir(users))) {
-		if (!isdigit((unsigned char)e->d_name[0]) ||
-		    !strcmp(e->d_name, "0"))
-			continue;
-		snprintf(path, sizeof(path), USERS "/%.16s/%s", e->d_name,
-			 app->name);
-		if (!access(path, F_OK))
-			to->each(to->ctx, to->list, app->name, atoi(e->d_name));
-	}
-	if (users)
-		closedir(users);
 }
 
 bool managed_apps_in(int list, managed_app_fn *each, void *ctx)

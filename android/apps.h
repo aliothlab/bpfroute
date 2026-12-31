@@ -29,6 +29,8 @@ bool apps_installed(void (*each)(void *ctx, const char *name, __u32 uid),
 bool apps_listed(void (*each)(void *ctx, const char *name, __u32 uid,
 			      const char *groups),
 		 void *ctx);
+/* Call each() for all users of the phone. */
+void apps_users(void (*each)(void *ctx, int user), void *ctx);
 /* Log apps that are not installed or share their UID with others. */
 void apps_check(const struct conf *c);
 /* Name of the app with this UID, valid until the next call. */
