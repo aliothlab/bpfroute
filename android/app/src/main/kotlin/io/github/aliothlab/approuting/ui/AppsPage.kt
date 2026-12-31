@@ -237,7 +237,6 @@ fun AppsPage(ui: Ui) {
 			item(key = "title") {
 				Column {
 					Spacer(Modifier.height(travel))
-					if (store.blind) ListCard(Modifier.padding(bottom = 12.dp)) { scope.launch { ui.list(settings = true) } }
 					if (text.isEmpty()) DefaultRoute(routes.default) { ui.overlay = Overlay.DefaultRoute }
 				}
 			}
@@ -347,21 +346,6 @@ fun AppsPage(ui: Ui) {
 			if (new != old) picked = null
 			old = new
 		}
-	}
-}
-
-/** Explains why apps are missing, with a button to grant the permission. */
-@Composable
-private fun ListCard(modifier: Modifier, onAllow: () -> Unit) = Row(
-	modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.large).padding(16.dp),
-	Arrangement.spacedBy(16.dp),
-) {
-	val color = MaterialTheme.colorScheme.onErrorContainer
-	Icon(painterResource(R.drawable.warning_f), null, tint = color)
-	Column {
-		Text(stringResource(R.string.list_denied), color = color, style = MaterialTheme.typography.titleMediumEmphasized)
-		Text(stringResource(R.string.list_denied_body), Modifier.padding(top = 4.dp, bottom = 12.dp), color, style = MaterialTheme.typography.bodyMedium)
-		Button(onAllow, ButtonDefaults.shapes(), colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)) { Text(stringResource(R.string.grant)) }
 	}
 }
 

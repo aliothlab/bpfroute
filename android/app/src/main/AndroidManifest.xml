@@ -6,8 +6,7 @@
 	<uses-permission
 		android:name="android.permission.QUERY_ALL_PACKAGES"
 		tools:ignore="QueryAllPackagesPermission" />
-	<!-- For the VPN mode. The first permission only exists on phones sold in China. -->
-	<uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+	<!-- For the VPN mode. -->
 	<uses-permission android:name="android.permission.INTERNET" />
 	<!-- Requested when the server is configured. -->
 	<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />

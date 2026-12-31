@@ -9,7 +9,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.pm.PermissionInfo
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
@@ -88,7 +87,6 @@ import io.github.aliothlab.approuting.core.Resolver
 import io.github.aliothlab.approuting.core.Run
 import io.github.aliothlab.approuting.core.Server
 import io.github.aliothlab.approuting.core.Status
-import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
 import io.github.aliothlab.approuting.ui.AppIcon
 import io.github.aliothlab.approuting.ui.LocalIcons
@@ -1705,8 +1703,15 @@ class ScreenTest {
 		app.tunnel.status.value = app.tunnel.status.value.copy(server = Health.LOCAL)
 		text("服务器在局域网内，需要“附近的设备”权限才能连接").assertIsDisplayed()
 		screen.shoot("server-local")
+		fun opened() = generateSequence { shadowOf(app).nextStartedActivity }.count { it.action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS }
+		tap("授权")
+		SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 2_000)
+		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, false)
+		assertEquals(0, opened())
+		// If permanently denied, the system responds immediately without a dialog.
 		tap("授权")
 		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, false)
+		assertEquals(1, opened())
 		// Also when a server is added.
 		tap("服务器")
 		screen.onNode(hasSetTextAction() and hasText("服务器地址")).performTextReplacement("192.168.1.2")
@@ -1722,50 +1727,5 @@ class ScreenTest {
 		answer(Manifest.permission.ACCESS_LOCAL_NETWORK, true)
 		assertEquals(listOf("test", "test"), app.tunnel.asked)
 		assertEquals("192.168.1.3", app.tunnel.server!!.host)
-	}
-
-	/** A phone that requires a permission for the list of apps. */
-	@Suppress("DEPRECATION")
-	private fun hyperos() = shadowOf(app.packageManager).addPermissionInfo(PermissionInfo().apply {
-		name = AppList.PERMISSION
-		packageName = "com.lbe.security.miui"
-		protectionLevel = PermissionInfo.PROTECTION_DANGEROUS
-	})
-
-	@Test
-	fun `the VPN mode requires the permission for the app list`() {
-		hyperos()
-		fun answer(yes: Boolean) = answer(AppList.PERMISSION, yes)
-		// Requested when the mode is selected.
-		app.tunnel.server = Server("203.0.113.7", "8443", FakeModule.KEY)
-		tap("VPN")
-		SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 2_000)
-		answer(false)
-		fun opened() = generateSequence { shadowOf(app).nextStartedActivity }.map { it.action }.filter { it != "android.content.pm.action.REQUEST_PERMISSIONS" }.toList()
-		assertEquals(emptyList<String>(), opened())
-		text("无法读取应用列表").assertIsDisplayed()
-		screen.shoot("list-denied-home")
-		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"begin","id":1,"ts":1798460000,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":10338,"for_uid":null,"process":null,"out":1,"rule":2,"gen":1,"name":null}""", FakeModule.NOW)
-		tap("连接")
-		await("未知应用（UID 10338）")
-		back()
-		tap("应用")
-		text("系统未授予“获取应用列表”权限。未显示的应用无法设置出站。").assertIsDisplayed()
-		screen.shoot("list-denied")
-		// If permanently denied, the system responds immediately without a dialog.
-		tap("授权")
-		answer(false)
-		assertEquals(listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), opened())
-		tap("授权")
-		answer(true)
-		screen.waitUntil(10_000) { screen.onAllNodesWithText("无法读取应用列表").fetchSemanticsNodes().isEmpty() }
-	}
-
-	@Test
-	fun `the module lists apps without a permission`() {
-		hyperos()
-		apps()
-		gone("无法读取应用列表")
-		screen.activityRule.scenario.onActivity { assertNull(shadowOf(it).lastRequestedPermission) }
 	}
 }

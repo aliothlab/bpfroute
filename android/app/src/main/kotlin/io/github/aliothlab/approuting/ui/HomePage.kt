@@ -242,10 +242,6 @@ private fun Cards(ui: Ui, modifier: Modifier = Modifier) = Column(modifier.fillM
 		supportingContent = {
 			Column {
 				Text(stringResource(if (special.isEmpty() && (store.apps != null || routes.apps.isEmpty())) R.string.all_apps_is else R.string.default_is, stringResource(routes.default.label)))
-				if (store.blind) {
-					Spacer(Modifier.height(4.dp))
-					Warning(stringResource(R.string.list_denied))
-				}
 				if (failing > 0) {
 					Spacer(Modifier.height(4.dp))
 					Warning(pluralStringResource(R.plurals.trouble_apps, failing, failing))

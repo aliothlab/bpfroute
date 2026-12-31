@@ -261,7 +261,7 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 			if (problem == null) {
 				ui.confirm()
 				onDone()
-				return@launch ui.list()
+				return@launch
 			}
 			if (declined) return@launch
 			ui.reject()

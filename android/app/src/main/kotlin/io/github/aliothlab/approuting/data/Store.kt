@@ -374,13 +374,8 @@ class Store(
 	/** Whether [apps] is complete. */
 	val seesAll get() = backend.seesAll
 
-	/** The permission for the list of apps was denied, and there is no module to provide it. */
-	var blind by mutableStateOf(false)
-		private set
-
 	/** Loads the installed apps again if they or the language have changed. */
 	suspend fun loadApps() {
-		blind = chosen && !seesAll && AppList.denied(context)
 		val now = Locale.getDefault()
 		if (withContext(Dispatchers.IO) { catalog.changed() } || apps == null || locale != now) {
 			locale = now

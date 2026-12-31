@@ -28,7 +28,6 @@ import io.github.aliothlab.approuting.core.Routes
 import io.github.aliothlab.approuting.core.Setting
 import io.github.aliothlab.approuting.core.critical
 import io.github.aliothlab.approuting.core.text
-import io.github.aliothlab.approuting.data.AppList
 import io.github.aliothlab.approuting.data.Store
 import java.io.Serializable
 import kotlinx.coroutines.CompletableDeferred
@@ -139,20 +138,13 @@ class Ui(
 	}
 
 	/**
-	 * Requests the permission for the list of apps, if it exists. After it was denied, it can only be granted in the
+	 * Requests the permission for a server in the local network. After it was denied, it can only be granted in the
 	 * system settings.
 	 */
-	suspend fun list(settings: Boolean = false) {
-		if (store.blind && request(AppList.PERMISSION, settings)) store.loadApps()
-	}
-
-	/** Requests the permission for a server in the local network. */
-	suspend fun local() = request(Manifest.permission.ACCESS_LOCAL_NETWORK, settings = true)
-
-	private suspend fun request(permission: String, settings: Boolean): Boolean {
+	suspend fun local(): Boolean {
 		val began = SystemClock.uptimeMillis()
-		if (request(permission)) return true
-		if (settings && SystemClock.uptimeMillis() - began < READING) view.context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", view.context.packageName, null)))
+		if (request(Manifest.permission.ACCESS_LOCAL_NETWORK)) return true
+		if (SystemClock.uptimeMillis() - began < READING) view.context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", view.context.packageName, null)))
 		return false
 	}
 
