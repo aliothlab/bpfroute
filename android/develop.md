@@ -201,10 +201,13 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
 
 只包含修复时增加第三位，增加功能或修改配置语法时增加第二位。
 
-1. 确认[测试矩阵](test-plan.md)中的测试全部通过。
-2. 推送 `android`，等待自动构建成功，并在手机上试用生成的 APK。
-3. 将发布说明写入一个 Markdown 文件。第一行为产品名和版本号，如 `App Routing 0.2.0`，用作 Releases 页面的标题，空一行后为正文。
-4. 在同一个提交上创建并推送标签。不指定 `--cleanup=whitespace` 时，Git 会删除以 `#` 开头的标题：
+Android 版在正式发布前先发布预发布版，在手机上试用。版本号为将要发布的版本加上 `-beta` 和编号，如 `0.2.0-beta1`，标签为 `android-v0.2.0-beta1`。发现问题时，修改后发布 `0.2.0-beta2`。没有问题，并且[测试矩阵](test-plan.md)中的测试全部通过时，在同一个提交上发布 `0.2.0`。
+
+两种版本的发布步骤相同：
+
+1. 推送 `android`。
+2. 将发布说明写入一个 Markdown 文件。第一行为产品名和版本号，如 `App Routing 0.2.0`，用作 Releases 页面的标题，空一行后为正文。
+3. 创建并推送标签。不指定 `--cleanup=whitespace` 时，Git 会删除以 `#` 开头的标题：
 
    ```bash
    git switch android
@@ -212,9 +215,17 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
    git push origin android-v0.2.0
    ```
 
-推送标签后，[`android.yml`](../.github/workflows/android.yml) 重新编译、测试和签名，并将 APK 发布到 [Releases](https://github.com/aliothlab/bpfroute/releases) 页面。页面上的 Latest 标记留给 Linux 版。
+推送标签后，[`android.yml`](../.github/workflows/android.yml) 重新编译、测试和签名，并将 APK 发布到 [Releases](https://github.com/aliothlab/bpfroute/releases) 页面。预发布版标有 Pre-release，Latest 标记留给 Linux 版。
 
 因网络问题失败时，在运行页面点击 Re-run failed jobs。需要修改代码时，使用新的版本号，不移动已推送的标签。
+
+不再需要的预发布版连同标签一起删除：
+
+```bash
+gh release delete android-v0.2.0-beta1 --cleanup-tag
+```
+
+已删除的编号不再使用，否则 Obtainium 不会向装过该版本的手机提示更新。删除后，手机上的 App 保持不变，直到安装更新的版本。
 
 ## 修改 App 接口
 

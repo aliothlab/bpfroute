@@ -6,7 +6,9 @@ name: android
 on:
   push:
     branches: [android]
-    tags: ['android-v[0-9]+.[0-9]+.[0-9]+']
+    tags:
+      - 'android-v[0-9]+.[0-9]+.[0-9]+'
+      - 'android-v[0-9]+.[0-9]+.[0-9]+-beta[0-9]+'
 
 permissions: {}
 
@@ -205,8 +207,9 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ contains(github.ref_name, '-beta') }}
         run: |
           message() { git tag --list "$GITHUB_REF_NAME" --format="%(contents:$1)"; }
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --prerelease="$PRERELEASE" \
             --title "$(message subject)" --notes "$(message body)" \
             approuting-*.apk
