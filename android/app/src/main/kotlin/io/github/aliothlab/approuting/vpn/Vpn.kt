@@ -359,7 +359,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 
 	override suspend fun learn(apps: List<Installed>) = withContext(Dispatchers.Default) { known.learn(apps) }
 
-	/** The permission for the list of apps may have been granted in the meantime. There is no event for this. */
+	/** Apps that another module hid may be visible now. There is no event for this. */
 	override suspend fun packages(): List<Installed> {
 		apply()
 		return withContext(Dispatchers.Default) { known.all() }
