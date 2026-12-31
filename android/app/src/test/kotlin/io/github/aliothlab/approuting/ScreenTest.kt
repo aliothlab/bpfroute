@@ -436,8 +436,8 @@ class ScreenTest {
 		tap("微博")
 		tap("默认")
 		text("保存失败").assertIsDisplayed()
-		assertEquals("block", module.routes["com.example.a10107@0"])
-		text("拒绝").assertIsDisplayed()
+		assertEquals("no-network", module.routes["com.example.a10107@0"])
+		text("禁止联网").assertIsDisplayed()
 	}
 
 	@Test
@@ -450,16 +450,16 @@ class ScreenTest {
 		tap("默认")
 		assertFalse("com.qti.phone@0" in module.routes)
 		tap("通话服务")
-		tap("拒绝")
+		tap("禁止联网")
 		text("更改“通话服务”的出站？").assertIsDisplayed()
 		text("通话、短信和 WLAN 通话可能无法使用。").assertIsDisplayed()
 		screen.shoot("confirm")
 		tap("取消")
 		assertFalse("com.qti.phone@0" in module.routes)
 		tap("通话服务")
-		tap("拒绝")
+		tap("禁止联网")
 		tap("继续")
-		assertEquals("block", module.routes["com.qti.phone@0"])
+		assertEquals("no-network", module.routes["com.qti.phone@0"])
 	}
 
 	@Test
@@ -478,8 +478,8 @@ class ScreenTest {
 		assertEquals("direct", module.routes["com.android.core0@0"])
 		find(1_000)
 		tap("Android 系统")
-		text("拒绝").performScrollTo()
-		tap("拒绝")
+		text("禁止联网").performScrollTo()
+		tap("禁止联网")
 		text("系统服务将无法联网，时间也无法自动同步。误差超过 30 秒后，代理将无法连接。").assertIsDisplayed()
 	}
 
@@ -513,15 +513,15 @@ class ScreenTest {
 	@Test
 	fun `a changed row moves to its group and back`() {
 		apps()
-		for (group in listOf("仅局域网", "直连")) assertTrue(top("拒绝") < screen.onAllNodesWithText(group).onLast().getUnclippedBoundsInRoot().top)
+		for (group in listOf("仅局域网", "直连")) assertTrue(top("禁止联网") < screen.onAllNodesWithText(group).onLast().getUnclippedBoundsInRoot().top)
 		assertTrue(top("微博") < top("仅局域网"))
 		tap("微博")
 		tap("仅局域网")
 		text("“微博”已改为仅局域网").assertIsDisplayed()
-		gone("拒绝")
+		gone("禁止联网")
 		assertTrue(top("仅局域网") < top("美团") && top("美团") < top("微博"))
 		tap("撤销")
-		assertTrue(top("拒绝") < top("微博") && top("微博") < top("仅局域网"))
+		assertTrue(top("禁止联网") < top("微博") && top("微博") < top("仅局域网"))
 		// A route equal to the default has its own group.
 		tap("微博")
 		screen.onAllNodes(hasText("代理") and hasAnyAncestor(isDialog())).onLast().performClick()
@@ -545,13 +545,13 @@ class ScreenTest {
 		tap("微博")
 		tap("仅局域网")
 		text("仅局域网").assertIsDisplayed()
-		gone("拒绝")
+		gone("禁止联网")
 	}
 
 	@Test
 	fun `titles of groups are sticky`() {
 		apps()
-		head("拒绝").assert(hasText("1 个应用"))
+		head("禁止联网").assert(hasText("1 个应用"))
 		list().performScrollToKey(10_104)
 		val still = head("直连").getUnclippedBoundsInRoot()
 		screen.shoot("apps-heading")
@@ -751,7 +751,7 @@ class ScreenTest {
 		assertEquals(3, module.routes.values.count { it == "proxy" })
 		text("已更改 3 个应用").assertIsDisplayed()
 		tap("撤销")
-		assertEquals("block", module.routes["com.example.a10107@0"])
+		assertEquals("no-network", module.routes["com.example.a10107@0"])
 		assertEquals(0, module.routes.values.count { it == "proxy" })
 	}
 
@@ -1073,7 +1073,7 @@ class ScreenTest {
 		tap("微博")
 		app.apps = app.apps.map { if (it.uid == 10_107) it.copy(label = "Weibo") else it }
 		phone(ActivityInfo.CONFIG_LOCALE or ActivityInfo.CONFIG_LAYOUT_DIRECTION) { setLocales(LocaleList.forLanguageTags("en")) }
-		text("No network access, including LAN").assertIsDisplayed()
+		text("No network access, including LAN. Apps see the device as offline.").assertIsDisplayed()
 		text("Weibo").assertIsDisplayed()
 	}
 
@@ -1097,36 +1097,13 @@ class ScreenTest {
 	}
 
 	@Test
-	fun `the outbound that reports no network`() {
+	fun `the summary states how apps are blocked`() {
 		apps()
 		tap("微博")
-		text("禁止联网，应用会认为设备没有网络").assertIsDisplayed()
-		screen.shoot("route-reject")
-		tap("断网")
-		assertEquals("no-network", module.routes["com.example.a10107@0"])
-		back()
-		text("断网").assertIsDisplayed()
-	}
-
-	@Test
-	fun `no network cannot be selected if the system does not support it`() {
-		apps()
+		text("包括局域网，应用会认为设备没有网络").assertIsDisplayed()
+		screen.shoot("route-block")
 		module.set("no-network" to false)
-		val note = "当前系统不支持，效果与“拒绝”相同"
-		tap("微博")
-		text(note).assertIsDisplayed()
-		text("断网").assertIsNotEnabled()
-		screen.shoot("route-unsupported")
-		tap("断网")
-		assertEquals("block", module.routes["com.example.a10107@0"])
-		// it can still be replaced where it was selected before
-		module.routes["com.example.a10107@0"] = "no-network"
-		screen.runOnIdle { app.store.retry() }
-		screen.waitForIdle()
-		text("断网").assertIsSelected()
-		text(note).assertIsDisplayed()
-		tap("代理")
-		assertEquals("proxy", module.routes["com.example.a10107@0"])
+		text("包括局域网，所有连接都会被拒绝").assertIsDisplayed()
 	}
 
 	@Test
@@ -1134,7 +1111,7 @@ class ScreenTest {
 		apps()
 		list("系统应用")
 		val note = "部分运营商会根据 IP 归属地限制 WLAN 通话。无法使用时，请尝试其他出站。"
-		for (next in listOf("代理", "拒绝", "仅局域网", "默认")) {
+		for (next in listOf("代理", "禁止联网", "仅局域网", "默认")) {
 			find(10_143)
 			tap("移动网络服务")
 			if (next == "仅局域网" || next == "默认") gone(note) else text(note).assertIsDisplayed()
@@ -1195,7 +1172,7 @@ class ScreenTest {
 		tap("微博")
 		screen.activityRule.scenario.recreate()
 		screen.waitForIdle()
-		text("禁止联网，包括局域网").assertIsDisplayed()
+		text("包括局域网，应用会认为设备没有网络").assertIsDisplayed()
 		tap("直连")
 		assertEquals("direct", module.routes["com.example.a10107@0"])
 	}
@@ -1524,16 +1501,8 @@ class ScreenTest {
 		gone("微信 (999)")
 		tap("微博")
 		gone("仅局域网")
-		text("禁止联网，包括局域网").assertIsDisplayed()
+		text("包括局域网，所有连接都会被拒绝").assertIsDisplayed()
 		screen.shoot("route-vpn")
-		tap("直连")
-		tap("微博")
-		text("目前与“拒绝”相同。在系统的 VPN 设置中开启“屏蔽未使用 VPN 的所有连接”后生效。").assertIsDisplayed()
-		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.BLOCKING)
-		text("禁止联网，包括局域网").assertIsDisplayed()
-		text("禁止联网，应用会认为设备没有网络。关闭屏蔽时，应用可能短暂直连。").assertIsDisplayed()
-		screen.shoot("route-vpn-blocking")
-		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE)
 		tap("直连")
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)

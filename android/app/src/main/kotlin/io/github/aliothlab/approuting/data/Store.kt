@@ -147,9 +147,6 @@ class Store(
 	/** Whether some connections are not recorded. */
 	val hidesDirect get() = status?.open == true && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
-	/** Whether [Route.OFFLINE] can be selected. */
-	val offline get() = status?.offline != false
-
 	/** Apps whose connections through the proxy fail. */
 	val troubles get() = status?.troubles.orEmpty()
 

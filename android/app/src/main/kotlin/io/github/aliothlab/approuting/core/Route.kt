@@ -3,16 +3,14 @@ package io.github.aliothlab.approuting.core
 
 /** Route of the traffic of an app. [word] is its name in the interface of the module. */
 enum class Route(val word: String) {
-	PROXY("proxy"), DIRECT("direct"), LAN("lan-only"), BLOCK("block"),
-
-	/** Like [BLOCK], but the system also reports to the app that there is no network. */
-	OFFLINE("no-network");
+	PROXY("proxy"), DIRECT("direct"), LAN("lan-only"), BLOCK("no-network");
 
 	/** Parts of the system do not work with these routes. */
-	val denies get() = this == LAN || this == BLOCK || this == OFFLINE
+	val denies get() = this == LAN || this == BLOCK
 
 	companion object {
-		fun of(word: String) = entries.find { it.word == word }
+		/** Unknown routes, such as "block" of version 0.1, block the app. */
+		fun of(word: String) = entries.find { it.word == word } ?: BLOCK
 	}
 }
 
@@ -48,15 +46,14 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 
 	companion object {
 		/** In reverse order of the rules. */
-		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK, Route.OFFLINE)
+		val ORDER = listOf(Route.PROXY, Route.DIRECT, Route.LAN, Route.BLOCK)
 
 		/** Parses the result of [text]. */
 		fun read(text: String): Routes {
 			val words = text.lineSequence().map { it.split(' ') }.filter { it.size == 2 }.toList()
-			fun route(word: String) = Route.of(word) ?: Route.BLOCK
 			return Routes(
-				words.find { it[0] == "default" }?.let { route(it[1]) } ?: Route.PROXY,
-				words.filter { it[0] != "default" }.associate { it[1] to route(it[0]) },
+				words.find { it[0] == "default" }?.let { Route.of(it[1]) } ?: Route.PROXY,
+				words.filter { it[0] != "default" }.associate { it[1] to Route.of(it[0]) },
 			)
 		}
 	}

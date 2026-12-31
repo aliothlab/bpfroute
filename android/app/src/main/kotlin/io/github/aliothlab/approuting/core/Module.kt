@@ -50,8 +50,8 @@ data class Status(
 	val key: Boolean = true,
 	/** By UID. */
 	val troubles: Map<Int, Trouble> = emptyMap(),
-	/** Whether the system supports [Route.OFFLINE]. Null if this is unknown, or in the other mode. */
-	val offline: Boolean? = null,
+	/** Null if it is unknown. */
+	val denial: Denial? = null,
 	/** Settings of the system for this app as a VPN. Null in the other mode. */
 	val guard: Guard? = null,
 	/** UIDs of uninstalled apps. Empty in the other mode, where the list of apps is complete. */
@@ -62,6 +62,14 @@ data class Status(
 
 	/** Whether direct connections bypass the VPN, so that they are not recorded. */
 	val open get() = guard != null && guard != Guard.BLOCKING
+}
+
+/** How apps with [Route.BLOCK] are kept from the network. */
+enum class Denial {
+	/** The system reports to them that there is no network. */
+	OFFLINE,
+	/** Their connections are rejected. */
+	REJECTED
 }
 
 /** Always-on VPN, and whether connections without VPN are blocked. */
@@ -210,9 +218,8 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 		val o = one("routes", "routes")
 		val apps = o.getJSONArray("apps")
 		return Routes(
-			Route.of(o.getString("default")) ?: Route.PROXY,
-			(0..<apps.length()).map(apps::getJSONObject)
-				.mapNotNull { a -> Route.of(a.getString("route"))?.let { a.getString("app") to it } }.toMap(),
+			Route.of(o.getString("default")),
+			(0..<apps.length()).map(apps::getJSONObject).associate { it.getString("app") to Route.of(it.getString("route")) },
 		)
 	}
 
@@ -293,7 +300,7 @@ class Module(private val shell: Shell, private val keyFile: File) : Backend {
 			word<Health>(o.text("server")),
 			Reason.of(o.text("reason")),
 			o.text("key") != "missing",
-			offline = o.opt("no-network") as? Boolean,
+			denial = (o.opt("no-network") as? Boolean)?.let { if (it) Denial.OFFLINE else Denial.REJECTED },
 		)
 	}
 }

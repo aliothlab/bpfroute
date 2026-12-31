@@ -56,7 +56,7 @@ class TestApp : App() {
 		module.server("sg.example.net")
 		val direct = listOf("a10101@0", "a10102@0", "a10103@0", "a10104@0", "a10105@0", "a10106@0", "a10101@999", "a10109@0").map { "com.example.$it" } +
 			listOf("com.qti.phone@0", "com.qualcomm.qti.cne@0", "com.android.captiveportallogin@0")
-		module.routes = (direct.associateWith { "direct" } + mapOf("com.example.a10107@0" to "block", "com.example.a10108@0" to "lan-only")).toSortedMap()
+		module.routes = (direct.associateWith { "direct" } + mapOf("com.example.a10107@0" to "no-network", "com.example.a10108@0" to "lan-only")).toSortedMap()
 		if (run != "off") module.set("run" to run, "server" to "ok", "since" to 1)
 	}
 

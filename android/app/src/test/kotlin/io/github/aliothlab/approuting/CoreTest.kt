@@ -84,7 +84,7 @@ class CoreTest {
 
 	@Test
 	fun `blocking required system components is critical`() {
-		for (route in listOf(Route.LAN, Route.BLOCK, Route.OFFLINE)) {
+		for (route in listOf(Route.LAN, Route.BLOCK)) {
 			val denied = Routes().with(all, route)
 			assertEquals(listOf(group, phone, core), all.critical(Routes(), denied))
 			assertEquals(emptyList<App>(), all.critical(denied, denied.with(all, Route.BLOCK)))
@@ -98,8 +98,8 @@ class CoreTest {
 	@Test
 	fun `routes are written completely`() =
 		assertEquals(
-			"default direct\nlan-only a@0\nblock b@999\nno-network c@0\nend\n",
-			Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN, "c@0" to Route.OFFLINE)).text(),
+			"default direct\nlan-only a@0\nno-network b@999\nend\n",
+			Routes(Route.DIRECT, mapOf("b@999" to Route.BLOCK, "a@0" to Route.LAN)).text(),
 		)
 
 	@Test
@@ -258,7 +258,7 @@ class CoreTest {
 		val fake = FakeModule()
 		assertEquals(Status("f4eca8b", Run.OFF), Module(fake, KEY_FILE).state())
 		fake.set("run" to "on", "net" to false, "server" to "silent", "key" to "missing", "no-network" to false)
-		assertEquals(Status("f4eca8b", Run.ON, net = false, server = Health.SILENT, key = false, offline = false), Module(fake, KEY_FILE).states().first())
+		assertEquals(Status("f4eca8b", Run.ON, net = false, server = Health.SILENT, key = false, denial = Denial.REJECTED), Module(fake, KEY_FILE).states().first())
 	}
 
 	/** Result of [Module.prepare], and how often the module was installed and enabled again. */
@@ -479,22 +479,6 @@ class CoreTest {
 	}
 
 	@Test
-	fun `apps without network are excluded from the VPN if other connections are blocked`() {
-		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.OFFLINE, "c@0" to Route.OFFLINE, "c2@0" to Route.BLOCK))
-		val self = Shape(except = mapOf("self" to 10_999))
-		assertEquals(Shape(except = mapOf("a" to 10_100, "self" to 10_999)), shape(some))
-		assertEquals(Shape(only = mapOf("b" to 10_101, "c" to 10_102)), shape(some.copy(default = Route.DIRECT)))
-		for (default in listOf(Route.PROXY, Route.DIRECT)) assertEquals(Shape(except = mapOf("b" to 10_101, "c" to 10_102, "self" to 10_999)), shape(some.copy(default = default), true))
-		// apps that are not visible remain included
-		hidden = setOf("b")
-		assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, true))
-		hidden = emptySet()
-		// always rejected by the engine, as the app is included before the engine receives the new policy
-		for (blocking in listOf(false, true)) assertEquals("""["reject",1]""", "${JSONObject(plan(some, blocking).policy).getJSONObject("apps")["10101"]}")
-		assertEquals(self, shape(Routes(apps = mapOf("self@0" to Route.OFFLINE)), true))
-	}
-
-	@Test
 	fun `routes apply to apps that are not visible`() {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.DIRECT, "c2@0" to Route.DIRECT))
 		val all = Shape(except = mapOf("self" to 10_999))
@@ -513,8 +497,16 @@ class CoreTest {
 
 	@Test
 	fun `routes are read back`() {
-		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY, "d@0" to Route.OFFLINE))
+		val routes = Routes(Route.DIRECT, mapOf("a@0" to Route.LAN, "b@0" to Route.BLOCK, "c@0" to Route.PROXY))
 		assertEquals(routes, Routes.read(routes.text()))
 		assertEquals(Routes(), Routes.read(""))
+	}
+
+	@Test
+	fun `routes of version 0_1 are converted`() = runBlocking {
+		val routes = Routes(apps = mapOf("a@0" to Route.BLOCK, "b@0" to Route.BLOCK))
+		assertEquals(routes, Routes.read("default proxy\nblock a@0\nno-network b@0\nend\n"))
+		val fake = FakeModule().apply { this.routes += mapOf("a@0" to "block", "b@0" to "no-network") }
+		assertEquals(routes, Module(fake, KEY_FILE).routes())
 	}
 }

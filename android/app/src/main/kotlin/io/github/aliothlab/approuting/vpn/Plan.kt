@@ -45,15 +45,14 @@ class Plan(
 
 	/**
 	 * Direct apps are excluded from the VPN. If the system blocks connections without VPN, they must be included, and
-	 * the engine connects directly on their behalf. Apps without network are only excluded in this case, as the system
-	 * then reports to them that there is no network. Otherwise the engine rejects their traffic. Apps that are not
-	 * visible to this one can neither be excluded nor be the only ones included.
+	 * the engine connects directly on their behalf. Apps that are not visible to this one can neither be excluded nor
+	 * be the only ones included.
 	 */
 	fun shape(self: Pair<String, Int>): Shape {
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
 		val shape = when {
-			blocking -> Shape(except = seen(all(Route.OFFLINE)) + self)
+			blocking -> Shape(except = mapOf(self))
 			other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
 			else -> Shape(except = seen(all(Route.DIRECT)) + self)

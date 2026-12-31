@@ -25,6 +25,7 @@ import androidx.core.content.edit
 import io.github.aliothlab.approuting.core.Backend
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Configured
+import io.github.aliothlab.approuting.core.Denial
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Installed
@@ -77,7 +78,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
 	private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 	private val known = Known(context.packageManager, prefs, Plan.user(Process.myUid()))
-	private val now = MutableStateFlow(Status(null, Run.OFF, guard = Guard.NONE))
+	private val now = MutableStateFlow(Status(null, Run.OFF, denial = Denial.REJECTED, guard = Guard.NONE))
 	private val applying = Mutex()
 
 	/** The last request of the user. */
@@ -208,7 +209,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 		service.stopForeground(VpnService.STOP_FOREGROUND_REMOVE)
 		service.stopSelf()
-		now.update { Status(null, run, key = it.key, guard = it.guard, removed = it.removed) }
+		now.update { Status(null, run, key = it.key, denial = it.denial, guard = it.guard, removed = it.removed) }
 	}
 
 	/** Applies the routes to the engine and the system. Stops the VPN if it is no longer allowed. */

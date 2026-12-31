@@ -5,6 +5,7 @@ import android.content.Intent
 import io.github.aliothlab.approuting.core.Backend
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Configured
+import io.github.aliothlab.approuting.core.Denial
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
 import io.github.aliothlab.approuting.core.Options
@@ -28,7 +29,7 @@ import kotlinx.coroutines.flow.flow
 /** The VPN mode without the system API. */
 class FakeVpn : Backend {
 	override val seesAll = false
-	val status = MutableStateFlow(Status(null, Run.OFF, guard = Guard.NONE))
+	val status = MutableStateFlow(Status(null, Run.OFF, denial = Denial.REJECTED, guard = Guard.NONE))
 	val asked = mutableListOf<String>()
 	var routes = Routes()
 	var server: Server? = null

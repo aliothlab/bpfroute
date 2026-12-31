@@ -53,7 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
-import io.github.aliothlab.approuting.core.Guard
+import io.github.aliothlab.approuting.core.Denial
 import io.github.aliothlab.approuting.core.Mode
 import io.github.aliothlab.approuting.core.Problem
 import io.github.aliothlab.approuting.core.REMOTE_DNS
@@ -81,12 +81,11 @@ fun Overlays(ui: Ui) {
 private fun SheetTitle(text: String) =
 	Text(text, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 18.dp).semantics { heading() }, style = MaterialTheme.typography.headlineSmallEmphasized)
 
-private data class Option(val title: String, val summary: String? = null, val enabled: Boolean = true)
+private data class Option(val title: String, val summary: String? = null)
 
 @Composable
 private fun OptionRow(option: Option, selected: Boolean, index: Int, count: Int, onClick: () -> Unit) = SegmentedListItem(
 	selected, onClick, ListItemDefaults.segmentedShapes(index, count),
-	enabled = option.enabled,
 	colors = rowColors(),
 	supportingContent = option.summary?.let { { Text(it) } },
 	trailingContent = if (selected) ({ Check() }) else null,
@@ -123,21 +122,11 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
-			Route.BLOCK -> Option(stringResource(route.label), stringResource(R.string.route_reject_summary))
-			Route.OFFLINE -> Option(stringResource(route.label), stringResource(offlineSummary(ui)), ui.store.offline || own == listOf(route))
+			Route.BLOCK -> Option(stringResource(route.label), stringResource(if (ui.store.status?.denial == Denial.REJECTED) R.string.route_block_rejected else R.string.route_block_offline))
 			else -> Option(stringResource(route.label))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { ui.change(uids, route) } }
 	}
-}
-
-/** The current effect of [Route.OFFLINE]. */
-private fun offlineSummary(ui: Ui) = when {
-	!ui.store.offline -> R.string.route_offline_summary_unsupported
-	// a VPN requires that connections without VPN are blocked
-	ui.store.status?.open == true -> R.string.route_offline_summary_open
-	ui.store.status?.guard == Guard.BLOCKING -> R.string.route_offline_summary_blocking
-	else -> R.string.route_offline_summary
 }
 
 private val App.about

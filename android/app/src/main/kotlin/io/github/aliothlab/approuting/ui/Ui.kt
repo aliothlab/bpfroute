@@ -212,6 +212,5 @@ val Route.label
 		Route.PROXY -> R.string.route_proxy
 		Route.DIRECT -> R.string.route_direct
 		Route.LAN -> R.string.route_lan
-		Route.BLOCK -> R.string.route_reject
-		Route.OFFLINE -> R.string.route_offline
+		Route.BLOCK -> R.string.route_block
 	}
