@@ -48,3 +48,9 @@ clang-tidy apps.c clang-analyzer-security.ArrayBound changed
 
 # False positive: conf is read before names are resolved.
 clang-tidy names.c clang-analyzer-core.NullDereference
+
+# Functions and types of the binder library.
+checkpatch lookups.c CAMELCASE
+
+# checkpatch takes the void of an empty list for an argument.
+checkpatch lookups.c FUNCTION_ARGUMENTS join_threads

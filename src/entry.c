@@ -6,7 +6,7 @@
 #include "bpf/abi.h"
 
 #define BATCH 256
-#define KEY_MAX 128
+#define KEY_MAX 512
 #define TRIES 16
 
 static bool is_there(const struct noted *n)

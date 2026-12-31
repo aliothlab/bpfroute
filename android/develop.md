@@ -259,6 +259,8 @@ Android 发布新的大版本时，逐项对照源代码：
 | --- | --- | --- |
 | `netd` 发送查询时，套接字属于发起查询的应用 | `test-plan.md` 的 D1 | `resolv` 的 `res_send.cpp` |
 | `netd` 不缓存 TTL 为 0 的响应 | `relay.c` | `resolv` 的 `res_cache.cpp` |
+| 域名解析完成或失败后，通过 `IDnsResolver.registerEventListener()` 注册的监听者收到域名和 UID。允许多个监听者，其进程结束后自动移除。系统限制应用的后台网络时可能不通知。调用者需要网络栈的权限，root 具有所有权限 | `lookups.c` | `packages/modules/DnsResolver` 的 `IDnsResolver.aidl`、`INetdEventListener.aidl`、`DnsResolverService.cpp` |
+| `libbinder_ndk.so` 中 `AServiceManager_*` 和 `ABinderProcess_*` 的函数稳定，但不在 NDK 中 | `lookups.c` 的 `system_function()` | `frameworks/native/libs/binder/ndk` 的 `libbinder_ndk.map.txt` |
 
 ### 应用和系统
 

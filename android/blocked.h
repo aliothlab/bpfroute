@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Connections of apps that the system blocks, see blocked.c. */
+/* Connections and DNS lookups of apps that the system blocks, see blocked.c. */
 #ifndef BLOCKED_H
 #define BLOCKED_H
 

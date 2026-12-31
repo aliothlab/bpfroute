@@ -47,6 +47,21 @@ static void each_refusal(void *ctx, const void *k, const void *value)
 	cell(&at[4], "%u s ago", flows->now - r->seen);
 }
 
+static void each_lookup(void *ctx, const void *k, const void *value)
+{
+	const struct refusal *r = value;
+	const struct lookup *key = k;
+	struct flows *flows = ctx;
+	char **at = lines_add(&flows->lines);
+
+	cell(&at[0], "%s", app_name(key->uid));
+	cell(&at[1], "DNS");
+	cell(&at[2], "%s", key->name);
+	cell(&at[3], "%s, %u times", out_name(flows->names, OUT_REJECT),
+	     r->count);
+	cell(&at[4], "%u s ago", flows->now - r->seen);
+}
+
 /* Recent flows. For TCP, idle is the time since the connection was established.
  */
 void show_flows(void)
@@ -61,6 +76,9 @@ void show_flows(void)
 			  sizeof(struct refusal_key), sizeof(struct refusal),
 			  each_refusal, &flows))
 		die("map refusals: %s", strerror(errno));
+	if (!entries_each(pin_open("config/lookups"), sizeof(struct lookup),
+			  sizeof(struct refusal), each_lookup, &flows))
+		die("map lookups: %s", strerror(errno));
 	lines_sort(&flows.lines);
 	lines_print(&flows.lines, "flows", 0);
 }

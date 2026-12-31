@@ -189,6 +189,14 @@ struct refusal {
 
 #define REFUSALS_MAX 4096
 
+/* A DNS lookup of an app without network, padded with null bytes. */
+struct lookup {
+	__u32 uid;
+	char name[256];
+};
+
+#define LOOKUPS_MAX 1024
+
 /* A query, identified by its addresses and, for UDP, its ID. mark: mark of the
  * socket, which identifies its network.
  */

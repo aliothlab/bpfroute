@@ -3441,6 +3441,91 @@ def attempts_without_network():
     os.unlink(MARKED)
 
 
+def lookups_helper():
+    """Emulates lookups.c, which needs the binder library and the resolver of
+    Android. The program is called for each line UID NAME of a FIFO."""
+    fifo, helper = "/run/looked-up", LIVE + "/bin/lookups"
+    if os.path.exists(fifo):
+        os.unlink(fifo)
+    os.mkfifo(fifo)
+    os.rename(helper, helper + ".real")
+    write(helper, f"""#!{sys.executable}
+import ctypes, os, platform, struct, sys
+bpf = lambda *a: ctypes.CDLL(None).syscall({{"x86_64": 321, "aarch64": 280}}[platform.machine()], *a)
+for line in os.fdopen(os.open("{fifo}", os.O_RDWR)):
+    if line.strip() == "exit":
+        sys.exit(3)
+    uid, name = line.split()
+    ctx = ctypes.create_string_buffer(struct.pack("<I256s", int(uid), name.encode()), 260)
+    # BPF_PROG_RUN: prog_fd, 9 members that are not used, ctx_size_in, ctx_size_out, ctx_in
+    attr = ctypes.create_string_buffer(struct.pack("<IIIIQQIIIIQQ", int(sys.argv[1]), 0, 0, 0, 0, 0, 0, 0, 260, 0, ctypes.addressof(ctx), 0), 80)
+    if bpf(10, attr, 80):
+        sys.exit("failed")
+""", 0o755)
+
+    def looked_up(uid, name):
+        with open(fifo, "w") as f:
+            f.write(f"{uid} {name}\n")
+    return looked_up
+
+
+@case("G24")
+def lookups_without_network():
+    runs = lambda: [p for p in pids("./lookups") if os.path.exists(f"/proc/{p}")]
+    refused = lambda: {(l["uid"], l["name"]): l for l in asked("flows", "--follow")[1] if l["t"] == "refused" and l["dst"] is None}
+    count = lambda uid, name: refused().get((uid, name), {"count": 0})["count"]
+    ok("G24", "the service", managed())
+    app_process()
+    looked_up = lookups_helper()
+    restart_system_server(7)
+    wait_for("the check", lambda: state()["no-network"] is True, 5)
+    ok("G24", "the helper is not running as long as there is no such app", not runs(), runs())
+    routes("no-network com.example.app@0", "lan-only com.example.second@0")
+    ok("G24", "it is started with the first one", wait_for("it", runs, 5))
+    began = int(time.time())
+    long = ".".join(["x" * 49] * 5)
+    for uid, name in ((PROXIED, "web.example"), (PROXIED, "web.example"), (PROXIED, "near.example"), (PROXIED, long), (SECOND, "web.example"), (WECHAT, "web.example"), (1000, "web.example"), (PROXIED + 10000, "sandbox.example")):
+        looked_up(uid, name)
+    wait_for("the last one", lambda: count(PROXIED, long), 5)
+    time.sleep(0.5)
+    seen = refused()
+    ok("G24", "only lookups of this app are recorded, with their number", {k: l["count"] for k, l in seen.items()} == {(PROXIED, "web.example"): 2, (PROXIED, "near.example"): 1, (PROXIED, long): 1}, seen)
+    n = [l["n"] for l in asked("rules")[1] if l.get("text") == "app(com.example.app) -> reject"]
+    ok("G24", "as rejected DNS queries without an address", all((l["proto"], l["dport"], l["out"], l["rule"], l["for_uid"], l["process"]) == ("udp", 53, 254, n[0], None, None) and began - 2 <= l["ts"] <= l["last"] <= time.time() + 1 for l in seen.values()), (n, seen))
+    out = subprocess.run((BPFROUTE, "flows"), capture_output=True, text=True).stdout
+    ok("G24", "also shown by bpfroute flows", re.search(r"com\.example\.app +DNS +web\.example +reject, 2 times", out), out)
+    follow = Follow("flows", "--follow")
+    first = follow.has(lambda l: l.get("name") == "web.example" and l["t"] == "refused")
+    looked_up(PROXIED, "web.example")
+    again = follow.has(lambda l: l.get("name") == "web.example" and l.get("count") == 3, 5)
+    ok("G24", "a further one is the same entry", first and again and first["id"] == again["id"] and first["ts"] == again["ts"], (first, again))
+    follow.close()
+    asked("flows", "clear")
+    ok("G24", "the records can be cleared", not refused(), refused())
+    helper = runs()[0]
+    os.kill(helper, signal.SIGKILL)
+    ok("G24", "it is restarted if it is killed", wait_for("it", lambda: runs() and runs()[0] != helper, 5))
+    looked_up(PROXIED, "web.example")
+    ok("G24", "and continues", wait_for("it", lambda: count(PROXIED, "web.example") == 1, 5), refused())
+    looked_up("exit", "")
+    ok("G24", "if it cannot run, it is not restarted immediately, and this is logged", wait_for("the message", lambda: "lookups: exited with status 3, restarting in 60 s" in log(), 5) and not runs(), log()[-600:])
+    old = parts()
+    routes("no-network com.example.app@0", default="direct")
+    wait_for("the daemon", lambda: parts()[1] != old[1] and state()["run"] == "on")
+    ok("G24", "a new daemon starts it as well", wait_for("it", runs, 5))
+    killed(parts()[1])
+    ok("G24", "it ends with the daemon", wait_for("the new daemon", lambda: state()["run"] == "on" and len(runs()) == 1, 15), runs())
+    routes()
+    ok("G24", "and with the last app", wait_for("the end", lambda: not runs(), 5) and "not restarting" not in log(), runs())
+    app_process("fails")
+    routes("no-network com.example.app@0")
+    ok("G24", "it is not used if the system cannot block apps", wait_for("it", lambda: state()["no-network"] is False, 5) and not runs())
+    routes()
+    os.rename(LIVE + "/bin/lookups.real", LIVE + "/bin/lookups")
+    os.unlink("/system/bin/app_process")
+    os.unlink(MARKED)
+
+
 @case("G9")
 def words():
     r = subprocess.run((BPFROUTE, "app", "nothing"), capture_output=True, text=True)

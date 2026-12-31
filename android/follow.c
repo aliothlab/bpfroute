@@ -35,9 +35,12 @@ struct told {
 	bool ended, again;
 };
 
-/* A rejected flow that has been printed. */
+/* A rejected flow or lookup that has been printed. For a lookup, the address in
+ * key is empty.
+ */
 struct refused {
 	struct refusal_key key;
+	char name[sizeof(((struct lookup *)0)->name)];
 	struct refusal value;
 	__u32 id;
 };
@@ -49,7 +52,7 @@ struct tolds {
 
 static struct {
 	struct in_use in_use;
-	int flows, refusals;
+	int flows, refusals, lookups;
 	struct record_maps names;
 	struct tolds told;
 	struct refused *refused;
@@ -246,16 +249,23 @@ static const char *process_of(const struct flow_choice *f)
 	return text;
 }
 
-/* Fields common to flows and rejected flows. */
+static void tell_to(const struct flow_key *key)
+{
+	printf(",\"proto\":\"%s\",\"dst\":",
+	       key->proto == IPPROTO_TCP ? "tcp" : "udp");
+	app_string(is_zero(&key->daddr) ? NULL : ip_str(&key->daddr));
+	printf(",\"dport\":%u", ntohs(key->dport));
+}
+
+/* Fields common to flows and rejected flows, except the name. */
 static void tell_rest(const struct flow_key *key, const struct flow_choice *f)
 {
 	int line = f->config == now.in_use.id ?
 			   rules_line(&now.rules, f->rule, f->uid, f->for_uid) :
 			   -1;
 
-	printf(",\"proto\":\"%s\",\"dst\":\"%s\",\"dport\":%u,\"uid\":%u,\"for_uid\":",
-	       key->proto == IPPROTO_TCP ? "tcp" : "udp", ip_str(&key->daddr),
-	       ntohs(key->dport), f->uid);
+	tell_to(key);
+	printf(",\"uid\":%u,\"for_uid\":", f->uid);
 	if (f->for_uid)
 		printf("%u", f->for_uid);
 	else
@@ -268,8 +278,6 @@ static void tell_rest(const struct flow_key *key, const struct flow_choice *f)
 	else
 		printf(",\"rule\":%d,\"gen\":%u", line + 1, now.rules.gen);
 	fputs(",\"name\":", stdout);
-	app_name_of(&now.names, f->uid, &key->daddr);
-	puts("}");
 }
 
 static void tell_begin(const struct told *t)
@@ -277,6 +285,8 @@ static void tell_begin(const struct told *t)
 	printf("{\"t\":\"begin\",\"id\":%u,\"ts\":%lld", t->id,
 	       app_clock(t->began));
 	tell_rest(&t->key, &t->choice);
+	app_name_of(&now.names, t->choice.uid, &t->key.daddr);
+	puts("}");
 }
 
 static void tell_end(const struct told *t)
@@ -398,7 +408,8 @@ static int by_refusal(const void *a, const void *b)
 {
 	const struct refused *x = a, *y = b;
 
-	return memcmp(&x->key, &y->key, sizeof(x->key));
+	return memcmp(&x->key, &y->key, sizeof(x->key)) ?:
+		       strcmp(x->name, y->name);
 }
 
 static int by_last(const void *a, const void *b)
@@ -415,17 +426,42 @@ struct refusals {
 	size_t n;
 };
 
-static void collect_refusal(void *ctx, const void *key, const void *value)
+static struct refused *add_refused(struct refusals *all, const void *value)
 {
-	struct refusals *all = ctx;
 	struct refused *r;
 
 	all->r = room(all->r, all->n, sizeof(*r));
 	r = &all->r[all->n++];
-
 	memset(r, 0, sizeof(*r));
-	memcpy(&r->key, key, sizeof(r->key));
 	memcpy(&r->value, value, sizeof(r->value));
+	return r;
+}
+
+static void collect_refusal(void *ctx, const void *key, const void *value)
+{
+	struct refused *r = add_refused(ctx, value);
+
+	memcpy(&r->key, key, sizeof(r->key));
+}
+
+static void collect_lookup(void *ctx, const void *key, const void *value)
+{
+	struct refused *r = add_refused(ctx, value);
+	const struct lookup *lookup = key;
+
+	r->key.uid = lookup->uid;
+	r->key.dport = htons(53);
+	r->key.proto = IPPROTO_UDP;
+	r->key.out = OUT_REJECT;
+	memcpy(r->name, lookup->name, sizeof(r->name));
+}
+
+static bool collect_refused(struct refusals *all)
+{
+	return entries_each(now.refusals, sizeof(struct refusal_key),
+			    sizeof(struct refusal), collect_refusal, all) &&
+	       entries_each(now.lookups, sizeof(struct lookup),
+			    sizeof(struct refusal), collect_lookup, all);
 }
 
 static void tell_refused(const struct refused *r)
@@ -445,6 +481,11 @@ static void tell_refused(const struct refused *r)
 	       r->id, app_clock(r->value.began), app_clock(r->value.seen),
 	       r->value.count);
 	tell_rest(&key, &f);
+	if (*r->name)
+		app_string(r->name);
+	else
+		app_name_of(&now.names, f.uid, &key.daddr);
+	puts("}");
 }
 
 /* Print rejected flows once, and again when the count increases. If the count
@@ -456,8 +497,7 @@ static void look_at_refusals(void)
 	struct refused *was, *r, **more;
 	size_t n = 0, i;
 
-	if (!entries_each(now.refusals, sizeof(struct refusal_key),
-			  sizeof(struct refusal), collect_refusal, &all)) {
+	if (!collect_refused(&all)) {
 		free(all.r);
 		return;
 	}
@@ -495,8 +535,11 @@ static void close_all(void)
 		close(now.flows);
 	if (now.refusals > 0)
 		close(now.refusals);
+	if (now.lookups > 0)
+		close(now.lookups);
 	now.flows = -1;
 	now.refusals = -1;
+	now.lookups = -1;
 	free(now.refused);
 	now.refused = NULL;
 	now.nrefused = 0;
@@ -539,6 +582,7 @@ static void open_all(void)
 {
 	now.flows = bpf_obj_get(CONFIG_DIR "/flows");
 	now.refusals = bpf_obj_get(CONFIG_DIR "/refusals");
+	now.lookups = bpf_obj_get(CONFIG_DIR "/lookups");
 	now.names = app_names_open();
 }
 
@@ -568,19 +612,25 @@ void show_app_flows(void)
 	} while (app_goes_on());
 }
 
+static void clear(const char *path)
+{
+	union {
+		struct refusal_key refusal;
+		struct lookup lookup;
+	} key;
+	int fd = bpf_obj_get(path);
+
+	if (fd < 0)
+		return;
+	while (!bpf_map_get_next_key(fd, NULL, &key) &&
+	       !bpf_map_delete_elem(fd, &key))
+		;
+	close(fd);
+}
+
 /* The entries are only used for display. */
 void app_refusals_clear(void)
 {
-	struct refusals all = {};
-	size_t i;
-
-	now.refusals = bpf_obj_get(CONFIG_DIR "/refusals");
-	if (now.refusals < 0)
-		return;
-	entries_each(now.refusals, sizeof(struct refusal_key),
-		     sizeof(struct refusal), collect_refusal, &all);
-	for (i = 0; i < all.n; i++)
-		bpf_map_delete_elem(now.refusals, &all.r[i].key);
-	free(all.r);
-	close(now.refusals);
+	clear(CONFIG_DIR "/refusals");
+	clear(CONFIG_DIR "/lookups");
 }

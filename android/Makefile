@@ -42,7 +42,7 @@ SHARED = address addrs answers cache child conf dest dns domain entry fault \
 	 hosts lex link map message nl parse pin publish records routing rule \
 	 shadowsocks stats table upstream value vcalloc worker
 LIB = $(wildcard $(S)/lib/*.c)
-SOURCES = $(filter-out probe.c,$(wildcard *.c)) $(LIB) \
+SOURCES = $(filter-out probe.c lookups.c,$(wildcard *.c)) $(LIB) \
 	  $(filter $(SHARED:%=$(S)/%.c),$(wildcard $(S)/*.c))
 HEADERS = $(wildcard *.h bpf/*.h $(S)/*.h $(S)/lib/*.h $(S)/bpf/*.h)
 
@@ -58,7 +58,7 @@ BPF_CFLAGS = -std=gnu23 -O2 -g -Wall -Wextra -mcpu=v3 -target bpf -include bpf/o
 	     -ffile-prefix-map=$(CURDIR)=.
 LINUX = $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include
 
-all: $(OUT)/bpfroute $(OUT)/shadowsocks $(OUT)/resolve
+all: $(OUT)/bpfroute $(OUT)/shadowsocks $(OUT)/resolve $(OUT)/lookups
 
 # only written if the version has changed, so that dependent files are not always rebuilt
 $(OUT)/version: FORCE
@@ -71,6 +71,11 @@ $(OUT)/bpfroute: $(SOURCES) $(HEADERS) $(OUT)/bpfroute.skel.h $(OUT)/version
 
 $(OUT)/shadowsocks: $(SS_SOURCES) $(SS_HEADERS) $(OUT)/version
 	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss $(SS_SOURCES) -o $@ $(ALL_LDFLAGS) -lcrypto
+
+# dynamically linked with the binder library of the phone
+$(OUT)/lookups: lookups.c $(LIB) $(HEADERS) $(OUT)/version
+	$(CC) $(ALL_CFLAGS) lookups.c $(LIB) -o $@ -Wl,--gc-sections,-z,relro,-z,now $(LDFLAGS) \
+		-lbinder_ndk
 
 # dynamically linked with the C library of the phone, which sends queries to netd
 RUST = resolver/target/$(ARCH)-linux-android/release/resolve
@@ -103,12 +108,13 @@ $(OUT)/data.o: $(S)/bpf/data.bpf.c $(wildcard bpf/*.h $(S)/bpf/*.h)
 # for clangd and check-style
 compile_commands.json: $(OUT)/bpfroute.skel.h
 	$(CC) $(ALL_CFLAGS) $(OWN_CFLAGS) -fsyntax-only -MJ $@.1 \
-		$(filter-out probe.c,$(wildcard *.c))
+		$(filter-out probe.c lookups.c,$(wildcard *.c))
 	$(CC) $(ALL_CFLAGS) -iquote $(S)/ss -fsyntax-only -MJ $@.2 probe.c
-	$(TOOLS)/clang $(BPF_CFLAGS) -fsyntax-only -MJ $@.3 \
+	$(CC) $(ALL_CFLAGS) -fsyntax-only -MJ $@.3 lookups.c
+	$(TOOLS)/clang $(BPF_CFLAGS) -fsyntax-only -MJ $@.4 \
 		$(wildcard bpf/*.bpf.c test/*.bpf.c)
-	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[123] > $@
-	rm $@.[123]
+	sed -e '1s/^/[/' -e '$$s/,$$/]/' $@.[1234] > $@
+	rm $@.[1234]
 
 # The checks of ../test/style/check.py. KERNEL: see there. Compiled for x86_64, as gcc and
 # sparse of the host do not support aarch64.
@@ -123,6 +129,7 @@ module: all $(OUT)/no-network.dex
 	$(STRIP) -s -o $(OUT)/module/bin/bpfroute $(OUT)/bpfroute
 	$(STRIP) -s -o $(OUT)/module/bin/shadowsocks $(OUT)/shadowsocks
 	$(STRIP) -s -o $(OUT)/module/bin/resolve $(OUT)/resolve
+	$(STRIP) -s -o $(OUT)/module/bin/lookups $(OUT)/lookups
 	cp $(OUT)/no-network.dex $(OUT)/module/bin/
 	sed 's/@VERSION@/$(VERSION)/; s/@CODE@/$(shell git rev-list --count HEAD)/' \
 		module/module.prop.in > $(OUT)/module/module.prop

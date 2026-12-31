@@ -495,6 +495,7 @@ void prog_attach(void (*changed)(void))
 	pin_again(skel->maps.domains);
 	pin_again(skel->maps.flows);
 	pin_again(skel->maps.refusals);
+	pin_again(skel->maps.lookups);
 	pin_again(skel->maps.health);
 	pin_again(skel->maps.troubles);
 	pin_again(skel->maps.heard);

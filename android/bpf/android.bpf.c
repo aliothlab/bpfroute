@@ -81,6 +81,13 @@ struct {
 } refusals SEC(".maps");
 
 struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, LOOKUPS_MAX);
+	__type(key, struct lookup);
+	__type(value, struct refusal);
+} lookups SEC(".maps");
+
+struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 16);
 } syns SEC(".maps");
@@ -366,16 +373,10 @@ static __always_inline bool refused(__u8 out)
 	return out == OUT_REJECT || (held && proxy(out));
 }
 
-/* For display only. */
-static __noinline void note_refusal(const struct flow_key *key,
-				    const struct flow_choice *f)
+/* For display only. to: key in the map of refusals or lookups */
+static __always_inline void add_refusal(void *map, const void *to,
+					const struct flow_choice *f)
 {
-	struct refusal_key to = { .daddr = key->daddr,
-				  .uid = f->uid,
-				  .for_uid = f->for_uid,
-				  .dport = key->dport,
-				  .proto = key->proto,
-				  .out = f->out };
 	struct refusal new = { .count = 1,
 			       .config = cfg.id,
 			       .began = f->began,
@@ -383,10 +384,10 @@ static __noinline void note_refusal(const struct flow_key *key,
 			       .pid = f->pid,
 			       .pid_since = f->pid_since,
 			       .rule = f->rule },
-		       *was = bpf_map_lookup_elem(&refusals, &to);
+		       *was = bpf_map_lookup_elem(map, to);
 
 	if (!was) {
-		if (bpf_map_update_elem(&refusals, &to, &new, BPF_ANY))
+		if (bpf_map_update_elem(map, to, &new, BPF_ANY))
 			count(STAT_INSERT_FAILED);
 		return;
 	}
@@ -396,6 +397,19 @@ static __noinline void note_refusal(const struct flow_key *key,
 	was->pid = new.pid;
 	was->pid_since = new.pid_since;
 	was->rule = new.rule;
+}
+
+static __noinline void note_refusal(const struct flow_key *key,
+				    const struct flow_choice *f)
+{
+	struct refusal_key to = { .daddr = key->daddr,
+				  .uid = f->uid,
+				  .for_uid = f->for_uid,
+				  .dport = key->dport,
+				  .proto = key->proto,
+				  .out = f->out };
+
+	add_refusal(&refusals, &to, f);
 }
 
 /* The time and the process of f are set here. */
@@ -2008,11 +2022,20 @@ struct fib6_table___id {
 
 #define RT_TABLE_LOCAL 255
 
+/* Rule that blocks all traffic of an app without network, or RULE_MAX. The
+ * system does not block the SDK sandbox.
+ */
+static __always_inline __u32 blocks(__u32 uid)
+{
+	__u32 rule = app_of(uid) == uid ? closes(uid) : RULE_MAX;
+
+	return rule < RULE_MAX && out_of(rule) == OUT_REJECT ? rule : RULE_MAX;
+}
+
 /* The system blocks an app without network with a routing rule, see
  * no_network.c. As no packet is sent, its attempts are recorded when the kernel
  * looks up the route. The hooks for connections are not available, see above.
- * The first routing rule is always that for local addresses. The SDK sandbox is
- * not blocked by the system.
+ * The first routing rule is always that for local addresses.
  */
 static __noinline void note_blocked(const struct flow_key *key, __u32 uid)
 {
@@ -2022,12 +2045,10 @@ static __noinline void note_blocked(const struct flow_key *key, __u32 uid)
 	 * addresses the phone has: have_ipv4_connectivity() in getaddrinfo.cpp.
 	 */
 	if (!key->dport ||
-	    (key->proto != IPPROTO_TCP && key->proto != IPPROTO_UDP) ||
-	    app_of(uid) != uid)
+	    (key->proto != IPPROTO_TCP && key->proto != IPPROTO_UDP))
 		return;
-	f.rule = closes(uid);
-	if (f.rule < RULE_MAX && out_of(f.rule) == OUT_REJECT &&
-	    !own(&key->daddr))
+	f.rule = blocks(uid);
+	if (f.rule < RULE_MAX && !own(&key->daddr))
 		note(key, &f);
 }
 
@@ -2065,6 +2086,21 @@ int blocked6(__u64 *ctx)
 	key.dport = to->uli.ports.dport;
 	key.proto = to->__fl_common.flowic_proto;
 	note_blocked(&key, to->__fl_common.flowic_uid.val);
+	return 0;
+}
+
+/* Called for each DNS lookup of all apps, see android/lookups.c. */
+SEC("syscall")
+int blocked_lookup(struct lookup *ctx)
+{
+	struct flow_choice f = { .began = since_start() };
+	struct lookup lookup;
+
+	f.rule = blocks(ctx->uid);
+	/* for an assignment, clang uses twice the size on the stack */
+	if (f.rule < RULE_MAX &&
+	    !bpf_probe_read_kernel(&lookup, sizeof(lookup), ctx))
+		add_refusal(&lookups, &lookup, &f);
 	return 0;
 }
 
