@@ -147,6 +147,11 @@ class Store(
 	/** Whether some connections are not recorded. */
 	val hidesDirect get() = status?.open == true && (routes.default == Route.DIRECT || Route.DIRECT in routes.apps.values)
 
+	val opensLan get() = mode?.let(backends::getValue)?.opensLan != false
+
+	/** The routes in effect. [routes] keeps [Route.LAN] for the other mode. */
+	val active by derivedStateOf { if (opensLan) routes else routes.withoutLan() }
+
 	/** Apps whose connections through the proxy fail. */
 	val troubles get() = status?.troubles.orEmpty()
 

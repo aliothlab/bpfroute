@@ -20,6 +20,9 @@ interface Backend {
 	/** Whether [packages] returns the apps of all users, and not only those of the current user that are visible to this app. */
 	val seesAll: Boolean
 
+	/** Whether an app can access the local network without a direct route. Otherwise [Route.LAN] blocks it. */
+	val opensLan: Boolean
+
 	/**
 	 * Same as [state], after ensuring that the backend is installed and matches this app. With [install], it is also
 	 * installed if the user has removed it or a previous attempt has failed. [began] is called if this takes a while.

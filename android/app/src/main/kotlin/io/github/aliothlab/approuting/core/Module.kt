@@ -146,6 +146,7 @@ interface Shell {
 /** Implements the commands in interface.md. */
 class Module(private val shell: Shell, private val keyFile: File) : Backend {
 	override val seesAll = true
+	override val opensLan = true
 
 	private val preparing = Mutex()
 

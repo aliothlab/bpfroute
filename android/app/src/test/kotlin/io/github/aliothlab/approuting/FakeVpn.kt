@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.flow
 /** The VPN mode without the system API. */
 class FakeVpn : Backend {
 	override val seesAll = false
+	override val opensLan = false
 	val status = MutableStateFlow(Status(null, Run.OFF, denial = Denial.REJECTED, guard = Guard.NONE))
 	val asked = mutableListOf<String>()
 	var routes = Routes()

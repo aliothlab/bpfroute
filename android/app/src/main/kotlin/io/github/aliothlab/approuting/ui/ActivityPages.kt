@@ -198,7 +198,7 @@ fun AppActivityPage(ui: Ui, uid: Int) {
 		}
 		ui.store.troubles[uid]?.let { item(key = "trouble") { TroubleCard(it) } }
 		if (app != null) item(key = "route") {
-			val routes = ui.store.routes
+			val routes = ui.store.active
 			val route = stringResource(routes.effective(app).label)
 			SegmentedListItem(
 				{ ui.overlay = Overlay.RouteOf(setOf(app.uid)) }, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),

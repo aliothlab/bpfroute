@@ -486,6 +486,8 @@ class CoreTest {
 			assertEquals(Shape(except = mapOf("b" to 10_101, "c" to 10_102, "self" to 10_999)), shape(some.copy(default = default), blocking = true, sealed = true))
 			assertEquals(self, shape(some.copy(default = default), blocking = true))
 		}
+		// not available in this mode
+		assertEquals(Shape(except = mapOf("a" to 10_100, "self" to 10_999)), shape(Routes(apps = mapOf("a@0" to Route.LAN)), blocking = true, sealed = true))
 		// apps that are not visible remain included
 		hidden = setOf("b")
 		assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = true))

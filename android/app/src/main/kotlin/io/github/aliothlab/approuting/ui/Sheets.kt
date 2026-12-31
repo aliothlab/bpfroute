@@ -95,7 +95,7 @@ private fun OptionRow(option: Option, selected: Boolean, index: Int, count: Int,
 @Composable
 private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { close ->
 	val apps = ui.apps(uids)
-	val routes = ui.store.routes
+	val routes = ui.store.active
 	val one = apps.singleOrNull()
 	Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 18.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
 		if (one != null) AppIcon(one)
@@ -110,14 +110,12 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 	if (one?.shared == true) Members(one)
 	one?.let { ui.store.troubles[it.uid] }?.let { TroubleCard(it) }
 	val own = apps.map(routes::own).distinct()
-	val vpn = ui.store.mode == Mode.VPN
 	// With a VPN, the routing of these calls is not determined by this app.
-	if (!vpn && one?.role == Role.NETWORK && routes.effective(one).let { it == Route.PROXY || it == Route.DIRECT }) Text(
+	if (ui.store.mode != Mode.VPN && one?.role == Role.NETWORK && routes.effective(one).let { it == Route.PROXY || it == Route.DIRECT }) Text(
 		stringResource(R.string.wifi_calling_note), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 14.dp),
 		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
 	)
-	// A VPN either includes or excludes the local network for all apps.
-	val options = listOf(null) + Route.entries.filter { it != Route.LAN || !vpn || it in own }
+	val options = listOf(null) + Route.entries.filter { it != Route.LAN || ui.store.opensLan }
 	options.forEachIndexed { i, route ->
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
@@ -125,7 +123,7 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 			Route.BLOCK -> Option(stringResource(route.label), stringResource(blocked(ui.store.status?.denial)))
 			else -> Option(stringResource(route.label))
 		}
-		OptionRow(option, own == listOf(route), i, options.size) { close { ui.change(uids, route) } }
+		OptionRow(option, own == listOf(route), i, options.size) { close { if (own != listOf(route)) ui.change(uids, route) } }
 	}
 }
 

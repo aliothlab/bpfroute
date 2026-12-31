@@ -1407,6 +1407,27 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `LAN only is kept for the BPF mode`() {
+		ready()
+		button("设置").performClick()
+		tap("运行模式")
+		tap("VPN")
+		back()
+		tap("应用")
+		gone("仅局域网")
+		head("禁止联网").assert(hasText("2 个应用"))
+		tap("美团")
+		gone("仅局域网")
+		screen.onNode(hasText("禁止联网") and hasAnyAncestor(isDialog())).assertIsSelected().performClick()
+		screen.waitForIdle()
+		back()
+		button("设置").performClick()
+		tap("运行模式")
+		tap("BPF")
+		assertEquals("lan-only", module.routes["com.example.a10108@0"])
+	}
+
+	@Test
 	fun `switching to the VPN after root access was lost`() {
 		ready("off")
 		val routes = app.store.routes

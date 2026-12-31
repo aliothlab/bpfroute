@@ -37,6 +37,12 @@ data class Routes(val default: Route = Route.PROXY, val apps: Map<String, Route>
 		return copy(apps = apps)
 	}
 
+	/** The routes in effect where [Route.LAN] is not available. */
+	fun withoutLan(): Routes {
+		fun of(route: Route) = if (route == Route.LAN) Route.BLOCK else route
+		return copy(default = of(default), apps = apps.mapValues { of(it.value) })
+	}
+
 	/** Input of `app routes set`. */
 	fun text() = buildString {
 		append("default ${default.word}\n")

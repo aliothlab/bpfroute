@@ -151,7 +151,7 @@ fun AppsPage(ui: Ui) {
 	var picked by rememberSaveable { mutableStateOf<Set<Int>?>(null) }
 
 	val text = query.text.toString().trim()
-	val routes = store.routes
+	val routes = store.active
 	// Search results are sorted by name, so that they do not move when a route is changed.
 	val order = if (text.isEmpty()) store.order else Order(Sort.NAME)
 	val sorted = remember(store.apps, routes, order, locale) { store.apps?.sorted(order, routes, locale) }

@@ -227,7 +227,7 @@ private fun AddServer(ui: Ui) = Column(Modifier.fillMaxWidth().padding(horizonta
 @Composable
 private fun Cards(ui: Ui, modifier: Modifier = Modifier) = Column(modifier.fillMaxWidth(), Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
 	val store = ui.store
-	val routes = store.routes
+	val routes = store.active
 	val locale = LocalLocale.current.platformLocale
 	val groups = remember(store.apps, routes, locale) {
 		store.apps.orEmpty().filterNot(App::disabled).sorted(Order(Sort.NAME), routes, locale).groupBy(routes::own)

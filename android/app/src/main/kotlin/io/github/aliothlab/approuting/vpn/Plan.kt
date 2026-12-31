@@ -56,10 +56,10 @@ class Plan(
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
 		val shape = when {
-			blocking -> Shape(except = (if (sealed) seen(all(Route.BLOCK)) else emptyMap()) + self)
+			blocking -> Shape(except = (if (sealed) seen(all { it.denies }) else emptyMap()) + self)
 			other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
-			else -> Shape(except = seen(all(Route.DIRECT)) + self)
+			else -> Shape(except = seen(all { it == Route.DIRECT }) + self)
 		}
 		// If all apps are direct, the VPN still includes all of them, as an empty list of apps is not possible. The
 		// engine cannot connect to the local network on their behalf.
@@ -67,7 +67,7 @@ class Plan(
 		return shape.copy(lan = !direct)
 	}
 
-	private fun all(route: Route) = first.filterValues { rules[it].route == route }.keys
+	private fun all(match: (Route) -> Boolean) = first.filterValues { match(rules[it].route) }.keys
 
 	/** One visible package for each of [uids], if there is one. */
 	private fun seen(uids: Set<Int>) = uids.mapNotNull { uid ->

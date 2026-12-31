@@ -74,6 +74,7 @@ import org.json.JSONObject
  */
 class Vpn(private val context: Context, native: Lazy<Engine>, private val vault: Vault, private val scope: CoroutineScope) : Backend {
 	override val seesAll = false
+	override val opensLan = false
 
 	private val prefs = context.getSharedPreferences("vpn", Context.MODE_PRIVATE)
 	private val connectivity = context.getSystemService(ConnectivityManager::class.java)
