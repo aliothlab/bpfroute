@@ -236,11 +236,12 @@ void prog_try(void)
 	bpfroute_bpf__destroy(skel);
 }
 
-/* Conditions that only depend on the sender. system(essential) also depends on
- * the destination.
+/* Bits of the conditions that only depend on the sender. For system(essential),
+ * this includes the network that a socket has selected.
  */
-static __u64 who_bits(const struct conf *c)
+static __u64 sender_bits(void)
 {
+	const struct conf *c = conf;
 	__u64 bits = 0;
 	size_t i;
 
@@ -252,44 +253,31 @@ static __u64 who_bits(const struct conf *c)
 		bits |= c->apps[i].bits;
 	for (i = 0; i < c->napp_sets; i++)
 		bits |= c->app_sets[i].bits;
-	return bits & ~c->essential;
+	return bits;
 }
 
-/* Number of rules at the start of route that only depend on the sender.
- * closing: number up to the last one with reject or lan-only, or 0.
- */
-static int first_rules(const struct conf *c, int *closing)
+static void fill_closings(void)
 {
-	__u64 who = who_bits(c);
+	const __u64 bits = sender_bits();
+	const struct rule *r;
+	struct closing *c;
+	bool all, closes;
+	__u32 n = 0;
 	int i;
 
-	*closing = 0;
-	for (i = 0; i < c->nroutes; i++) {
-		if (!c->routes[i].match || c->routes[i].match & ~who)
-			break;
-		if (c->routes[i].out == OUT_REJECT ||
-		    c->routes[i].out == OUT_LAN_ONLY)
-			*closing = i + 1;
+	for (i = 0; i < conf->nroutes; i++) {
+		r = &conf->routes[i];
+		all = !(r->match & ~bits);
+		closes = r->out == OUT_REJECT || r->out == OUT_LAN_ONLY;
+		if (!all && r->out == OUT_REJECT)
+			continue;
+		c = &skel->bss->closings[n++];
+		c->sender = r->match & bits;
+		c->rule = all && closes ? i : RULE_MAX;
+		/* those after the last one that closes make no difference */
+		if (c->rule < RULE_MAX)
+			skel->bss->nclosings = n;
 	}
-	return i;
-}
-
-void prog_check_rules(const struct conf *c)
-{
-	int closing, i = first_rules(c, &closing);
-
-	for (; i < c->nroutes; i++)
-		if (c->routes[i].out == OUT_LAN_ONLY)
-			die("%s: a rule with lan-only can only use app() and uid(), and must precede all other rules",
-			    c->route_text[i]);
-}
-
-static void fill_first(void)
-{
-	int closing, i;
-
-	first_rules(conf, &closing);
-	skel->bss->nfirst = closing;
 	for (i = 0; i < conf->nouts && conf->outs[i].port; i++)
 		;
 	skel->bss->to_lan = i < conf->nouts ? i : OUT_LOCAL;
@@ -433,7 +421,7 @@ void prog_load(struct conf *c, bool held)
 	memcpy(skel->bss->routes, conf->routes, sizeof(conf->routes));
 	memcpy(skel->bss->dns_rules, conf->dns, sizeof(conf->dns));
 	fill_ranges();
-	fill_first();
+	fill_closings();
 	skel->bss->held = held;
 	skel->bss->essential = conf->essential;
 	fill_outbounds();

@@ -28,10 +28,6 @@ time_t prog_since(void);
  */
 __u32 prog_cleared(void);
 void prog_clear(__u32 now);
-/* Exits with an error message if a rule with lan-only is not at the start of
- * route, among the rules that only depend on the sender.
- */
-void prog_check_rules(const struct conf *c);
 /* Reset the error counters after an update, because they belong to the previous
  * version.
  */

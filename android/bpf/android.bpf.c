@@ -34,11 +34,8 @@
 struct uid_range ranges[RANGES_MAX];
 __u32 nranges;
 
-/* Number of rules at the start of route that only depend on the sender. If one
- * of them blocks an app, it applies to all its traffic, including traffic that
- * is not routed otherwise.
- */
-__u32 nfirst;
+struct closing closings[RULE_MAX];
+__u32 nclosings;
 /* outbound of the traffic that lan-only allows */
 __u8 to_lan;
 /* The client is not running. Traffic for proxies is rejected. */
@@ -221,23 +218,22 @@ __weak __noinline __u32 for_whom(__u64 cookie, __u32 uid)
 	return whom % PER_USER < FIRST_APP || whom == uid ? 0 : whom;
 }
 
-/* rule that blocks this app, or RULE_MAX */
-__weak __noinline __u32 closes(__u32 uid)
+/* Rule with reject or lan-only that applies to all traffic of this sender,
+ * including traffic that is not routed otherwise, or RULE_MAX. more: see judge().
+ */
+__weak __noinline __u32 closes(__u32 uid, __u64 more)
 {
 	__u64 bits;
 	__u32 i;
 
-	if (!nfirst)
+	if (!nclosings)
 		return RULE_MAX;
-	bits = uid_bits(uid);
+	bits = uid_bits(uid) | more;
 	for (i = 0; i < RULE_MAX; i++) {
-		if (i >= nfirst)
+		if (i >= nclosings)
 			break;
-		if ((bits & routes[i].match) == routes[i].match)
-			return routes[i].out == OUT_REJECT ||
-					       routes[i].out == OUT_LAN_ONLY ?
-				       i :
-				       RULE_MAX;
+		if ((bits & closings[i].sender) == closings[i].sender)
+			return closings[i].rule;
 	}
 	return RULE_MAX;
 }
@@ -245,13 +241,13 @@ __weak __noinline __u32 closes(__u32 uid)
 /* As closes(), for the sender and the app it acts for. Returns the stricter
  * one.
  */
-__weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid)
+__weak __noinline __u32 closes_either(__u32 uid, __u32 for_uid, __u64 more)
 {
-	__u32 rule = closes(uid), other;
+	__u32 rule = closes(uid, more), other;
 
 	if (!for_uid || (rule < RULE_MAX && out_of(rule) == OUT_REJECT))
 		return rule;
-	other = closes(for_uid);
+	other = closes(for_uid, more);
 	return other < RULE_MAX ? other : rule;
 }
 
@@ -321,7 +317,7 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 			      __u32 for_uid, __u64 more, __u8 *out)
 {
 	static const struct program none;
-	__u32 rule = closes_either(uid, for_uid);
+	__u32 rule = closes_either(uid, for_uid, more);
 	__u64 matched;
 
 	if (rule < RULE_MAX) {
@@ -336,7 +332,7 @@ static __noinline __u32 judge(const struct flow_key *key, __u32 uid,
 		return RULE_MAX;
 	}
 	rule = rule_of(matched);
-	*out = out_of(rule);
+	*out = out_of(rule) == OUT_LAN_ONLY ? closed(rule, key) : out_of(rule);
 	if (proxy(*out) && on_link(&key->daddr))
 		*out = OUT_REJECT;
 	return rule;
@@ -535,26 +531,27 @@ static __noinline bool shut(struct __sk_buff *skb, const struct pkt *p,
 {
 	__u32 rule;
 
-	if (!nfirst)
+	if (!nclosings)
 		return false;
-	rule = closes_either(uid, for_whom(bpf_get_socket_cookie(skb), uid));
+	rule = closes_either(uid, for_whom(bpf_get_socket_cookie(skb), uid), 0);
 	return rule < RULE_MAX && closed(rule, &p->key) == OUT_REJECT;
 }
 
 /* Whether an app must not respond to an incoming connection. It may respond if
  * its own connections to the peer would be direct. Services of the system such
- * as adb are always allowed.
+ * as adb are only blocked by a rule that names them.
  */
 static __noinline bool unwelcome(const struct flow_key *key, __u32 uid,
 				 __u32 for_uid)
 {
-	__u32 rule = closes_either(uid, for_uid);
+	__u32 rule = closes_either(uid, for_uid, 0);
 	__u8 out;
 
+	if (uid % PER_USER < FIRST_APP &&
+	    (rule >= RULE_MAX || !routes[rule].match))
+		return false;
 	if (rule < RULE_MAX)
 		return closed(rule, key) == OUT_REJECT;
-	if (uid % PER_USER < FIRST_APP)
-		return false;
 	judge(key, uid, for_uid, 0, &out);
 	return way_of(out) == CHOICE_TURNS;
 }
@@ -1103,6 +1100,7 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb,
 static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 {
 	struct sender who;
+	bool kernel;
 	__u32 uid;
 	struct pkt p;
 	int kind;
@@ -1117,9 +1115,10 @@ static __always_inline int egress(struct __sk_buff *skb, __u32 l3)
 	}
 	uid = app_of(bpf_get_socket_uid(skb));
 	if (kind == PKT_OTHER) {
-		if (shut(skb, &p, uid))
+		kernel = of_kernel(skb, &p, uid);
+		if (!kernel && shut(skb, &p, uid))
 			return refuse(skb, &p, kind);
-		if (of_kernel(skb, &p, uid) || own(&p.key.daddr))
+		if (kernel || own(&p.key.daddr))
 			return tells_of_proxy(skb, &p) ? TCX_DROP : TCX_NEXT;
 		return no_flow(skb, &p, kind, uid);
 	}
@@ -2022,8 +2021,10 @@ struct fib6_table___id {
 
 #define RT_TABLE_LOCAL 255
 
-/* Rule because of which the system blocks this UID, or RULE_MAX. The system does
- * not block the SDK sandbox.
+/* Rule because of which the system blocks this UID, or RULE_MAX. This includes
+ * UIDs that are not in use yet. Components of the system can stop working if
+ * they see no network, so they have to be named by a rule. The system does not
+ * block the SDK sandbox.
  */
 static __always_inline __u32 blocks(__u32 uid)
 {
@@ -2031,8 +2032,11 @@ static __always_inline __u32 blocks(__u32 uid)
 
 	if (id < FIRST_SYSTEM || id >= FIRST_SANDBOX)
 		return RULE_MAX;
-	rule = closes(uid);
-	return rule < RULE_MAX && out_of(rule) == OUT_REJECT ? rule : RULE_MAX;
+	rule = closes(uid, 0);
+	if (rule >= RULE_MAX || out_of(rule) != OUT_REJECT ||
+	    (id < FIRST_APP && !routes[rule].match))
+		return RULE_MAX;
+	return rule;
 }
 
 struct range_search {

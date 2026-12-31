@@ -190,6 +190,16 @@ struct refusal {
 
 #define REFUSALS_MAX 4096
 
+/* A rule that can apply to a sender, regardless of the destination. The first one
+ * decides whether all traffic of the sender is rejected. sender: its conditions
+ * that only depend on the sender. rule: its index, or RULE_MAX if it allows some
+ * traffic. Rules that only reject some traffic are left out.
+ */
+struct closing {
+	__u64 sender;
+	__u32 rule;
+};
+
 /* UIDs without network, both ends included. */
 struct blocked_range {
 	__u32 from, to;

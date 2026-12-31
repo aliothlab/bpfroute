@@ -2077,11 +2077,24 @@ def closed():
     ok("B5", "the rules also apply to the app that opens the connection", attempt(SECOND, WECHAT) == "ECONNREFUSED", attempt(SECOND, WECHAT))
     apps_set()
 
-    for where, text in (("after another rule", CLOSED.replace("	app(@lan-only) -> lan-only\n", "").replace("	daddr(@near) ||", "	app(@lan-only) -> lan-only\n	daddr(@near) ||")),
-                        ("with another condition", CLOSED.replace("app(@lan-only) ->", "app(@lan-only) && dport(80) ->"))):
-        write(HOME + "/bpfroute.conf", text)
-        r = bpfroute("check")
-        ok("B6", f"lan-only {where} is rejected, with the rule", r[0] and "a rule with lan-only can only use app() and uid(), and must precede all other rules" in r[1] and "-> lan-only" in r[1], r)
+    late = CLOSED.replace("	app(@lan-only) -> lan-only\n", "").replace("	daddr(@lan) ->", "	app(@lan-only) -> lan-only\n	daddr(@lan) ->")
+    sends = lambda: (cap.packets(), app(PROXIED, multicast), cap.packets(MDNS))[2]
+    got = lambda: [app(PROXIED, tcp, to) for to in (NEAR[4], gw, WEB[4])]
+    a = reload(late), apps_set("lan-only com.example.app")
+    ok("B6", "lan-only can follow a rule for addresses", a[0][1] and a[1] == (0, ""), (a, log()[-1500:]))
+    r = got()
+    ok("B6", "after a rule for addresses, lan-only applies to all others", usable(SECOND) and direct(4, r[0], NEAR) and r[1].startswith(f"from {me(4)} ") and r[2].startswith("error E"), r)
+    ok("B6", "but not to multicast", sends())
+    a = query(PROXIED, "other.example", net=UP)
+    ok("B6", "the names are only resolved if another rule may allow the connection", a[3] & 15 == 5, a)
+    reload(CLOSED.replace("	app(@block) -> reject\n", "	dport(81) -> reject\n	app(@block) -> reject\n"))
+    apps_set("block com.example.app")
+    r = got()
+    ok("B6", "after a rule that only rejects, reject applies to all traffic", usable(SECOND) and all(g.startswith("error E") for g in r) and not sends(), r)
+    reload(CLOSED.replace("app(@lan-only) ->", "app(@lan-only) && dport(443) ->"))
+    apps_set("lan-only com.example.app")
+    r = app(PROXIED, tcp, WEB[4], 443), app(PROXIED, tcp, WEB[4], 80)
+    ok("B6", "with another condition, only to this traffic", usable(SECOND) and r[0].startswith("error E") and by_proxy(4, r[1]), r)
     reload(CONF)
     usable()
 

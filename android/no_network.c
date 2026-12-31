@@ -15,7 +15,9 @@
  * whether the interface works, the ranges of UIDs, and "end" after NoNetwork.java
  * has succeeded. Without "end", it is unknown which UIDs are marked.
  *
- * The rules decide which UIDs these are, see blocks() in the BPF programs.
+ * The rules decide which UIDs these are, see blocks() in the BPF programs. If
+ * this outbound is the default, there are only a few ranges between the other
+ * apps, and an app that is installed later is already marked.
  */
 #define pr_fmt(...) "no-network: " __VA_ARGS__
 #include <errno.h>
