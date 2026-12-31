@@ -14,6 +14,8 @@ import android.net.InetAddresses
 import android.net.IpPrefix
 import android.net.Uri
 import android.os.Looper
+import android.os.Process
+import android.provider.Settings
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Installed
@@ -37,6 +39,7 @@ import io.github.aliothlab.approuting.vpn.Tunnel
 import io.github.aliothlab.approuting.vpn.Way
 import io.github.aliothlab.approuting.vpn.isGrapheneOs
 import io.github.aliothlab.approuting.vpn.links
+import io.github.aliothlab.approuting.vpn.privileged
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -226,6 +229,36 @@ class DataTest {
 		assertFalse(packages.isGrapheneOs)
 		sign("app.grapheneos.networklocation", "system")
 		assertTrue(packages.isGrapheneOs)
+	}
+
+	@Test
+	fun `apps that may bypass a VPN are identified like in the system`() {
+		val context = RuntimeEnvironment.getApplication()
+		val packages = shadowOf(context.packageManager)
+		fun install(name: String, uid: Int, system: Boolean = false, target: Int = 37, permission: String? = null, granted: Boolean = true) =
+			packages.installPackage(PackageInfo().apply {
+				packageName = name
+				applicationInfo = ApplicationInfo().apply {
+					packageName = name
+					this.uid = uid
+					flags = if (system) ApplicationInfo.FLAG_SYSTEM else 0
+					targetSdkVersion = target
+				}
+				if (permission != null) {
+					requestedPermissions = arrayOf(permission)
+					requestedPermissionsFlags = intArrayOf(if (granted) PackageInfo.REQUESTED_PERMISSION_GRANTED else 0)
+				}
+			})
+		install("shell", 2_000, system = true)
+		install("app", 10_100)
+		install("old", 10_101, target = 28)
+		install("preinstalled", 10_102, system = true)
+		install("old.preinstalled", 10_103, system = true, target = 28)
+		install("restricted", 10_104, system = true, permission = "android.permission.CONNECTIVITY_USE_RESTRICTED_NETWORKS")
+		install("denied", 10_105, permission = "android.permission.NETWORK_STACK", granted = false)
+		install("listed", 10_106)
+		Settings.Global.putString(context.contentResolver, "uids_allowed_on_restricted_networks", "10106;10107")
+		assertEquals(setOf(2_000, 10_103, 10_104, 10_106, 10_107), privileged(context) - Process.myUid())
 	}
 
 	private fun service(name: String, action: String) = ComponentName(name, "Service").let {

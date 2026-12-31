@@ -17,10 +17,9 @@ data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String
  */
 class Plan(
 	routes: Routes, private val generation: Long, private val blocking: Boolean,
-	/** Whether the system blocks all traffic of apps outside the VPN, including their DNS queries. */
-	private val sealed: Boolean,
-	private val user: Int,
-	find: (String) -> Place?,
+	/** Whether the system blocks all traffic of a UID outside the VPN, including its DNS queries. */
+	private val sealed: (Int) -> Boolean,
+	private val user: Int, find: (String) -> Place?,
 ) {
 	private class Rule(val key: String, val route: Route, val place: Place?)
 
@@ -57,7 +56,7 @@ class Plan(
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
 		val shape = when {
-			blocking -> Shape(except = (if (sealed) seen(all { it.denies }) else emptyMap()) + self)
+			blocking -> Shape(except = seen(all { it.denies }.filter(sealed)) + self)
 			other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
 			else -> Shape(except = seen(all { it == Route.DIRECT }) + self)
@@ -71,7 +70,7 @@ class Plan(
 	private fun all(match: (Route) -> Boolean) = first.filterValues { match(rules[it].route) }.keys
 
 	/** One visible package for each of [uids], if there is one. */
-	private fun seen(uids: Set<Int>) = uids.mapNotNull { uid ->
+	private fun seen(uids: Collection<Int>) = uids.mapNotNull { uid ->
 		rules.find { it.place == Place(uid) }?.let { it.key.substringBefore('@') to uid }
 	}.toMap()
 

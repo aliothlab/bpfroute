@@ -50,12 +50,13 @@
 | 编号 | 情况 | 预期 | 位置 |
 | --- | --- | --- | --- |
 | R1 | 默认走代理时，未设置的应用、系统（UID 1000）、shell、root | TCP、UDP 和 DNS 都通过服务器 | 设备 |
-| R1a | 默认为禁止联网，部分应用设为代理或直连 | 只有这些应用可以联网。其他应用、新安装的应用、系统组件、shell 和 root 与 R4 相同，没有查询或包发出。GrapheneOS 也如此，因为系统的屏蔽不包括 root | 界面（`Shape`）、设备 |
+| R1a | 默认为禁止联网，部分应用设为代理或直连 | 只有这些应用可以联网。其他应用、新安装的应用、系统组件、shell 和 root 与 R4 相同，没有查询或包发出 | 界面（`Shape`）、设备 |
 | R1b | 默认为仅局域网时，从 BPF 模式切换到 VPN 模式 | 默认显示为禁止联网，与 R1a 相同。切换回来后恢复 | 界面、设备 |
 | R2 | 直连，屏蔽关闭 | 应用的 UID 不在 VPN 的路由规则中，包括 DNS 在内直接连接 | 设备 |
 | R3 | 直连，屏蔽打开 | 流量进入 VPN，由 App 从手机的地址转发，使用当前网络的 DNS | 设备 |
-| R4 | 禁止联网，由 App 拒绝 | 域名解析失败，TCP 和 UDP 立即返回 `ECONNREFUSED`，对端没有收到包 | 设备 |
+| R4 | 禁止联网，由 App 拒绝 | 流量进入 VPN。域名解析失败，TCP 和 UDP 立即返回 `ECONNREFUSED`，对端没有收到包 | 设备 |
 | R4a | 禁止联网，GrapheneOS，屏蔽打开 | 应用不进入 VPN，`getActiveNetwork()` 返回 `null`，需要网络的 `JobScheduler` 任务不运行，TCP 和 UDP 返回 `EACCES`，域名解析失败，没有包发出。验证域名解析时，应用必须在前台，否则系统会限制后台应用联网。App 无法查询到该应用时，与 R4 相同 | 界面（`Shape`）、真机 |
+| R4a1 | 与 R4a 相同，UID 小于 10000 的系统组件、有 `CONNECTIVITY_USE_RESTRICTED_NETWORKS`、`NETWORK_STACK` 或 `MAINLINE_NETWORK_STACK` 权限的应用、`targetSdkVersion` 小于 29 的预装应用、`uids_allowed_on_restricted_networks` 中的 UID | 与 R4 相同，因为 GrapheneOS 允许它们绕过 VPN，仍会发送它们的查询。选项中说明由 App 拒绝 | 界面（`privileged()`、`Shape`）、真机 |
 | R4b | 与 R4a 相同，当前网络使用加密 DNS | 与 R4 相同，因为系统的解析器通过自己的连接发送所有应用的 DNS over HTTPS 查询。网络或私人 DNS 设置改变时自动切换 | 设备 |
 | R4c | 与 R4a 相同，打开或关闭屏蔽 | 在 R4a 和 R4 之间切换。关闭时，系统立即取消屏蔽，VPN 重新建立之前该应用可以直连。打开时没有连接发出 | 设备 |
 | R4d | BPF 模式的禁止联网 | 见模块的 [G19 和 G20](../test-plan.md#app-接口)，选项中说明当前的处理方式 | 界面、设备 |
@@ -79,7 +80,7 @@
 | L1 | 屏蔽关闭，普通应用 | 指定网络返回 `EPERM`。指定接口可以绕过，这是内核允许的，因此需要打开屏蔽 | 设备 |
 | L2 | 屏蔽打开，普通应用 | 三种方法都无法绕过，域名通过 VPN 解析 | 设备 |
 | L3 | 屏蔽打开，有 `CONNECTIVITY_USE_RESTRICTED_NETWORKS` 权限的系统组件 | 指定物理网络时可以绕过，这是系统的设计。未指定时仍通过 VPN | 设备 |
-| L4 | 屏蔽打开，App 关闭、被终止或正在更新 | TCP 和 UDP 返回 `EACCES`，没有包发出。AOSP 仍会发送 DNS 查询，GrapheneOS 不会 | 设备；DNS 在真机 |
+| L4 | 屏蔽打开，App 关闭、被终止或正在更新 | TCP 和 UDP 返回 `EACCES`，没有包发出，root 除外。DNS 查询见 [App 的说明](README.md#vpn-未运行时的-dns-泄漏) | 设备；GrapheneOS 在真机 |
 | L5 | 更改出站或屏蔽，需要重新建立 VPN | 新的 VPN 建立之前保留原来的 VPN，走代理的流量不会直接发出 | 设备 |
 | L6 | 重启手机，屏蔽打开 | 第一个应用启动之前，路由规则已设置为 `prohibit`。解锁后 VPN 自动启动 | 设备 |
 | L7 | Chrome 中的网站使用 WebRTC | 没有摄像头和麦克风权限时，手机版 Chrome 只提供 VPN 的地址，桌面版只提供随机的 mDNS 名称。有权限时得到 VPN 和物理网卡的地址，这是 Chromium 的设计（`FilteringNetworkManager`） | 设备 |

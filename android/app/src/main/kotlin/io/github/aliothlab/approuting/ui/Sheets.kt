@@ -89,16 +89,16 @@ private fun OptionRow(option: Option, selected: Boolean, index: Int, count: Int,
 	trailingContent = if (selected) ({ Check() }) else null,
 ) { Text(option.title) }
 
-/** The effect of a route in the current mode. [proxy] describes [Route.PROXY]. */
+/** The effect of a route in the current mode on [uids], or on the default. [proxy] describes [Route.PROXY]. */
 @Composable
-private fun option(ui: Ui, route: Route, @StringRes proxy: Int?, denial: Denial? = ui.store.status?.denial) = Option(
+private fun option(ui: Ui, route: Route, @StringRes proxy: Int?, uids: Set<Int> = emptySet()) = Option(
 	stringResource(route.label),
 	when (route) {
 		Route.PROXY -> proxy
 		// The engine only forwards connections to the internet.
 		Route.DIRECT -> if (ui.store.status?.guard == Guard.BLOCKING) R.string.route_direct_forwarded else R.string.route_direct_summary
 		Route.LAN -> R.string.route_lan_summary
-		Route.BLOCK -> when (denial) {
+		Route.BLOCK -> when (ui.store.status?.denial(uids)) {
 			Denial.OFFLINE, null -> R.string.route_block_offline
 			Denial.BLOCKED -> R.string.route_block_system
 			Denial.REJECTED -> R.string.route_block_rejected
@@ -113,9 +113,8 @@ private val Ui.routes get() = Route.entries.filter { it != Route.LAN || store.op
 private fun DefaultRouteSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
 	SheetTitle(stringResource(R.string.default_route))
 	val now = ui.store.active.default
-	val denial = ui.store.status?.denial.let { if (it == Denial.BLOCKED) Denial.REJECTED else it }
 	ui.routes.forEachIndexed { i, route ->
-		val option = option(ui, route, if (ui.store.opensLan) R.string.route_proxy_default else R.string.route_proxy_no_lan, denial)
+		val option = option(ui, route, if (ui.store.opensLan) R.string.route_proxy_default else R.string.route_proxy_no_lan)
 		OptionRow(option, route == now, i, ui.routes.size) { close { if (route != now) ui.change(emptySet(), route) } }
 	}
 }
@@ -147,7 +146,7 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 	val lan = apps.map(routes::opensLan).distinct().singleOrNull()
 	val options = listOf(null) + ui.routes
 	options.forEachIndexed { i, route ->
-		val option = if (route != null) option(ui, route, lan?.let { if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan })
+		val option = if (route != null) option(ui, route, lan?.let { if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan }, uids)
 		else Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 		OptionRow(option, own == listOf(route), i, options.size) { close { if (own != listOf(route)) ui.change(uids, route) } }
 	}

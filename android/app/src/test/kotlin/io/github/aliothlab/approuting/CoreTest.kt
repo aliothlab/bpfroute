@@ -454,9 +454,12 @@ class CoreTest {
 	/** Packages that are not visible to this app. */
 	private var hidden = emptySet<String>()
 
-	private fun plan(routes: Routes, blocking: Boolean = false, sealed: Boolean = false) = Plan(routes, 7, blocking, sealed, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
+	/** UIDs whose traffic is blocked by the system. */
+	private val sealed = { uid: Int -> uid in 10_101..10_999 }
 
-	private fun shape(routes: Routes, blocking: Boolean = false, sealed: Boolean = false) = plan(routes, blocking, sealed).shape("self" to 10_999)
+	private fun plan(routes: Routes, blocking: Boolean = false, sealed: (Int) -> Boolean = { false }) = Plan(routes, 7, blocking, sealed, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
+
+	private fun shape(routes: Routes, blocking: Boolean = false, sealed: (Int) -> Boolean = { false }) = plan(routes, blocking, sealed).shape("self" to 10_999)
 
 	@Test
 	fun `the first rule applies in the VPN`() {
@@ -494,17 +497,19 @@ class CoreTest {
 		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.BLOCK, "c2@0" to Route.PROXY))
 		val self = Shape(except = mapOf("self" to 10_999))
 		for (default in listOf(Route.PROXY, Route.DIRECT)) {
-			assertEquals(Shape(except = mapOf("b" to 10_101, "c" to 10_102, "self" to 10_999)), shape(some.copy(default = default), blocking = true, sealed = true))
+			assertEquals(Shape(except = mapOf("b" to 10_101, "c" to 10_102, "self" to 10_999)), shape(some.copy(default = default), blocking = true, sealed = sealed))
 			assertEquals(self, shape(some.copy(default = default), blocking = true))
 		}
+		// the system does not block all of its traffic
+		assertEquals(self, shape(Routes(apps = mapOf("a@0" to Route.BLOCK)), blocking = true, sealed = sealed))
 		// not available in this mode
-		assertEquals(Shape(except = mapOf("a" to 10_100, "self" to 10_999)), shape(Routes(apps = mapOf("a@0" to Route.LAN)), blocking = true, sealed = true))
+		assertEquals(Shape(except = mapOf("b" to 10_101, "self" to 10_999)), shape(Routes(apps = mapOf("b@0" to Route.LAN)), blocking = true, sealed = sealed))
 		// apps that are not visible remain included
 		hidden = setOf("b")
-		assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = true))
+		assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = sealed))
 		// always rejected by the engine, as an app is included before the engine receives the new policy
-		assertEquals("""["reject",1]""", "${JSONObject(plan(some, blocking = true, sealed = true).policy).getJSONObject("apps")["10101"]}")
-		assertEquals(self, shape(Routes(apps = mapOf("self@0" to Route.BLOCK)), blocking = true, sealed = true))
+		assertEquals("""["reject",1]""", "${JSONObject(plan(some, blocking = true, sealed = sealed).policy).getJSONObject("apps")["10101"]}")
+		assertEquals(self, shape(Routes(apps = mapOf("self@0" to Route.BLOCK)), blocking = true, sealed = sealed))
 	}
 
 	@Test
@@ -517,7 +522,7 @@ class CoreTest {
 			// includes everything that uses the default, as the system does not block root
 			assertEquals(Shape(except = mapOf("a" to 10_100, "self" to 10_999)), shape(some))
 			assertEquals(self, shape(some, blocking = true))
-			assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = true))
+			assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = sealed))
 		}
 	}
 

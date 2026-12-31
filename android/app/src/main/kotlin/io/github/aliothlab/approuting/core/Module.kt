@@ -52,6 +52,8 @@ data class Status(
 	val troubles: Map<Int, Trouble> = emptyMap(),
 	/** Null if it is unknown. */
 	val denial: Denial? = null,
+	/** With [Denial.BLOCKED], UIDs whose traffic the system does not block completely. */
+	val privileged: Set<Int> = emptySet(),
 	/** Settings of the system for this app as a VPN. Null in the other mode. */
 	val guard: Guard? = null,
 	/** UIDs of uninstalled apps. Empty in the other mode, where the list of apps is complete. */
@@ -59,6 +61,9 @@ data class Status(
 ) {
 	/** Whether the system keeps the VPN running, so that this app cannot stop it. */
 	val guarded get() = guard != null && guard != Guard.NONE
+
+	/** How [Route.BLOCK] applies to [uids], or to everything without a route of its own if they are empty. */
+	fun denial(uids: Set<Int>) = if (denial == Denial.BLOCKED && (uids.isEmpty() || uids.any(privileged::contains))) Denial.REJECTED else denial
 
 	/** Whether direct connections bypass the VPN, so that they are not recorded. */
 	val open get() = guard != null && guard != Guard.BLOCKING
@@ -68,7 +73,7 @@ data class Status(
 enum class Denial {
 	/** The system reports to them that there is no network. */
 	OFFLINE,
-	/** The system blocks them. If [Route.BLOCK] is the default, all others are [REJECTED]. */
+	/** The system blocks them. This is not possible for all apps, see [Status.denial]. */
 	BLOCKED,
 	/** Their connections are rejected. */
 	REJECTED

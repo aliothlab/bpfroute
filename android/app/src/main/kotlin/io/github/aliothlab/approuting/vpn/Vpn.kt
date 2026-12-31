@@ -101,8 +101,9 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	/**
 	 * How the system treats apps that are excluded from the VPN while it blocks connections without VPN. On AOSP, their
 	 * DNS queries are still sent, see `getNetworkForDnsLocked()` in `NetworkController.cpp`. Once this is fixed, all
-	 * systems can be treated like GrapheneOS, see develop.md. Even there, the queries are sent with DNS over HTTPS, as
-	 * those of all apps share a connection of the system, see `res_doh_send()` in `res_send.cpp`.
+	 * systems can be treated like GrapheneOS, see develop.md. Even there, the queries of [privileged] apps are sent, and
+	 * those of all apps with DNS over HTTPS, as they share a connection of the system, see `res_doh_send()` in
+	 * `res_send.cpp`.
 	 */
 	private fun denial(guard: Guard) = if (guard == Guard.BLOCKING && grapheneOs && !encrypted) Denial.BLOCKED else Denial.REJECTED
 
@@ -228,7 +229,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		}
 		service.stopForeground(VpnService.STOP_FOREGROUND_REMOVE)
 		service.stopSelf()
-		now.update { Status(null, run, key = it.key, denial = it.denial, guard = it.guard, removed = it.removed) }
+		now.update { Status(null, run, key = it.key, denial = it.denial, privileged = it.privileged, guard = it.guard, removed = it.removed) }
 	}
 
 	/** Applies the routes to the engine and the system. Stops the VPN if it is no longer allowed. */
@@ -239,7 +240,9 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			tell(active, connectivity.getLinkProperties(active))
 			now.update { it.copy(net = active != null) }
 		}
-		now.update { it.copy(guard = guard, denial = denial(guard)) }
+		val denial = denial(guard)
+		val privileged = if (denial == Denial.BLOCKED) withContext(Dispatchers.Default) { privileged(context) } else emptySet()
+		now.update { it.copy(guard = guard, denial = denial, privileged = privileged) }
 		val service = service ?: return
 		if (shape == null && !ready()) return end(Run.OFF)
 		val plan = plan(guard)
@@ -283,8 +286,9 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	private suspend fun plan(guard: Guard): Plan {
 		val routes = routes()
 		val generation = prefs.getLong(GENERATION, 0)
+		val status = now.value
 		return withContext(Dispatchers.Default) {
-			Plan(routes, generation, guard == Guard.BLOCKING, denial(guard) == Denial.BLOCKED, Plan.user(Process.myUid()), known::find)
+			Plan(routes, generation, guard == Guard.BLOCKING, { status.denial(setOf(it)) == Denial.BLOCKED }, Plan.user(Process.myUid()), known::find)
 		}
 	}
 
