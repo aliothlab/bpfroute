@@ -54,7 +54,7 @@ class FakeVpn : Backend {
 	}
 
 	override fun meanwhile(routes: Routes) =
-		if (status.value.guarded) routes.copy(apps = routes.apps + ("io.github.aliothlab.approuting@0" to Route.DIRECT)) else routes
+		if (status.value.run == Run.ON) routes.copy(apps = routes.apps + ("io.github.aliothlab.approuting@0" to Route.DIRECT)) else routes
 
 	override suspend fun server() = server?.let { Configured(it.host, it.port.toInt(), dns = it.dns) }
 
@@ -87,7 +87,11 @@ class FakeVpn : Backend {
 		status.value = status.value.copy(run = Run.ON)
 	}
 
+	/** Called before the VPN stops. */
+	var stops = {}
+
 	override suspend fun stop() {
+		stops()
 		asked += "stop"
 		status.value = status.value.copy(run = Run.OFF)
 	}

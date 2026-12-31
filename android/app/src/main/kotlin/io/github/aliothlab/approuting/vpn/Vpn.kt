@@ -314,9 +314,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		apply()
 	}
 
-	/** Direct connections of the engine belong to this app. */
+	/**
+	 * The connections of the engine belong to this app. The other mode must not proxy them, as its own connections still
+	 * go through the engine.
+	 */
 	override fun meanwhile(routes: Routes) =
-		if (shape == null || !now.value.guarded) routes else routes.copy(apps = routes.apps + (key(context.packageName, Process.myUid()) to Route.DIRECT))
+		if (shape == null) routes else routes.copy(apps = routes.apps + (key(context.packageName, Process.myUid()) to Route.DIRECT))
 
 	override suspend fun server() = prefs.getString(HOST, null)?.let { Configured(it, prefs.getInt(PORT, 0), dns = prefs.getString(DNS, null)?.let { dns -> Resolver(dns, prefs.getString(BOOTSTRAP, null)) }) }
 

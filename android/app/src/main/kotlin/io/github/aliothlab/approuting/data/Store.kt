@@ -272,13 +272,14 @@ class Store(
 				next.start()
 			}
 			if (guarded) leave(old, visit)
-			if (runs && beside != routes) next.setRoutes(routes!!)
 			old.stop()
 		} catch (e: Throwable) {
 			// It may still be starting, and both must not run at the same time.
 			withContext(NonCancellable) { halt(next) }
 			throw e
 		}
+		// Only [next] is running now, so it must not be stopped if this fails.
+		if (runs && beside != routes) attempt { next.setRoutes(routes!!) }
 	}
 
 	/** The last known routes, in case the module is not available. */

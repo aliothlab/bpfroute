@@ -1507,6 +1507,19 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `the VPN connects directly until the BPF mode has replaced it`() {
+		vpn()
+		button("设置").performClick()
+		tap("运行模式")
+		var route: String? = null
+		app.tunnel.stops = { route = module.routes["io.github.aliothlab.approuting@0"] }
+		tap("BPF")
+		assertEquals(Mode.BPF, app.store.mode)
+		assertEquals("direct", route)
+		assertNull(module.routes["io.github.aliothlab.approuting@0"])
+	}
+
+	@Test
 	fun `the default route is kept for the BPF mode`() {
 		module.default = "lan-only"
 		ready()
