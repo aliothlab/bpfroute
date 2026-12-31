@@ -1146,20 +1146,6 @@ int uplink_ip(struct __sk_buff *skb)
 
 /* ---- local addresses ---- */
 
-/* An address that identifies this phone on the internet, unlike the addresses
- * for local use in RFC 6890.
- */
-static __always_inline bool is_public(const struct ip *ip)
-{
-	__u32 top;
-
-	if (!is_v4(ip))
-		return bpf_ntohl(ip->a[0]) >> 29 == 1;
-	top = bpf_ntohl(ip->a[3]);
-	return top && !in_lan(ip) && top >> 24 != 127 && top >> 22 != 0x191 &&
-	       top >> 16 != 0xa9fe && top >> 8 != 0xc00000;
-}
-
 /* Whether the socket of an app is connected to a peer that does not see the
  * address of this phone. A decision only exists after the first packet.
  */
@@ -1199,19 +1185,29 @@ static __noinline bool leaves_elsewhere(struct bpf_sock_addr *ctx,
 	return way_of(out) == CHOICE_TURNS;
 }
 
-/* Browsers connect a socket to find the default address, and WebRTC passes it on
- * to websites and peers. For proxied traffic, getsockname() returns the
- * unspecified address, like for a socket that is not connected. WebRTC does not
- * pass on this address, and a socket can be bound to it.
+/* Browsers connect a UDP socket to find the default address, and WebRTC passes
+ * it on to websites and peers. For proxied traffic, getsockname() returns the
+ * unspecified address, which WebRTC does not pass on.
+ *
+ * Browsers then bind another socket to the result. In Firefox, this includes the
+ * port, which is still in use for all addresses. So the port is 0 for UDP.
  */
+static __always_inline void hide_port(struct bpf_sock_addr *ctx)
+{
+	if (ctx->protocol == IPPROTO_UDP)
+		ctx->user_port = 0;
+}
+
 SEC("cgroup/getsockname4")
 int own_address4(struct bpf_sock_addr *ctx)
 {
 	struct ip local;
 
 	map4(&local, ctx->user_ip4);
-	if (is_public(&local) && leaves_elsewhere(ctx, &local))
-		ctx->user_ip4 = 0;
+	if (!leaves_elsewhere(ctx, &local))
+		return 1;
+	ctx->user_ip4 = 0;
+	hide_port(ctx);
 	return 1;
 }
 
@@ -1221,7 +1217,7 @@ int own_address6(struct bpf_sock_addr *ctx)
 	struct ip local;
 
 	ctx_load_ip6(local.a, ctx->user_ip6);
-	if (!is_public(&local) || !leaves_elsewhere(ctx, &local))
+	if (!leaves_elsewhere(ctx, &local))
 		return 1;
 	/* an IPv4 address remains one */
 	if (!is_v4(&local)) {
@@ -1230,6 +1226,7 @@ int own_address6(struct bpf_sock_addr *ctx)
 		ctx->user_ip6[2] = 0;
 	}
 	ctx->user_ip6[3] = 0;
+	hide_port(ctx);
 	return 1;
 }
 
