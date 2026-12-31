@@ -3544,6 +3544,78 @@ def lookups_without_network():
     os.unlink(MARKED)
 
 
+@case("G25")
+def default_outbounds():
+    gw = NETS[UP]["gw"][4]
+    to = lambda uid, *where: [app(uid, tcp, w) for w in where or (WEB[4], WEB[6])]
+    fails = lambda *got: all(g.startswith("error E") for g in got)
+    clean()
+    app_there()
+    r = routes("proxy com.example.app@0", default="no-network")
+    ok("G25", "it can be configured before a server", r == (0, []) and asked("routes")[1][0]["default"] == "no-network", (r, asked("routes")))
+    r = asked("server", "set", input=server_is()), asked("start")
+    ok("G25", "and applies with the server, whose name can be resolved", r == ((0, []),) * 2 and usable() and fails(*to(SECOND)), (r, log()[-2000:]))
+    app_process()
+    restart_system_server(8)
+    mine = lambda *ranges: lambda: sorted(marked_ranges()) == sorted(ranges)
+    ok("G25", "the system blocks all other apps, including those of other users and future ones", wait_for("them", mine("10000-10089", "10091-10122", "10124-19999", "1010000-1010089", "1010091-1019999"), 5), marks())
+    pids_ = [listens(uid) for uid in (2000,)]
+    ok("G25", "services of the system can be reached from the LAN", app(0, pids_[0][1]) == "echo ")
+    os.kill(pids_[0][0], signal.SIGKILL)
+
+    held = Held(PROXIED, WEB[4])
+    r = routes("proxy com.example.app@0", "direct com.tencent.mm@0", "lan com.example.second@0", "lan com.example.app@0", default="no-network")
+    ok("G25", "another app can be added", r == (0, []) and wait_for("the marks", mine("10000-10089", "10091-10122", "10125-19999", "1010000-1010089", "1010091-1019999"), 5), (r, marks()))
+    ok("G25", "with one request that adds the new range first", marks()[-1] == ["+10125-19999", "-10124-19999"], marks())
+    ok("G25", "without interrupting others", held.alive())
+    cap.packets(), heard()
+    others = {uid: to(uid, WEB[4], WEB[6], gw) + [query(uid, "near.example", net=UP)] for uid in (SECOND, 10150, 1010123, 20125, ITSELF, 2000, 0)}
+    ok("G25", "all other apps, components of the system and UIDs without an app are rejected, also in the LAN", all(fails(*g[:3]) and isinstance(g[3], OSError) for g in others.values()), others)
+    app(SECOND, multicast), app(ITSELF, multicast)
+    left_ = [p for p in cap.packets(WEB[4], WEB[6], gw, MDNS, ROUTER) if p[:2] != (17, 53)], [l for l in heard() if "ss.example" not in l]
+    ok("G25", "no packets are sent, except to resolve the name of the server", left_ == ([], []), left_)
+    got = to(PROXIED), to(WECHAT)
+    ok("G25", "apps with their own outbound work", by_proxy(4, got[0][0]) and by_proxy(6, got[0][1]) and direct(4, got[1][0]) and direct(6, got[1][1]), got)
+    ok("G25", "with DNS", all(query(uid, "near.example", net=UP)[3] & 15 == 0 for uid in (PROXIED, WECHAT)))
+    ok("G25", "access to the LAN only applies to them", to(PROXIED, gw)[0].startswith(f"from {me(4)} "), to(PROXIED, gw))
+    got = to(NETWORK, WEB[4]) + to(10090, WEB[4])
+    ok("G25", "the connectivity check and the login page work", all(direct(4, g) for g in got), got)
+    n = [l["n"] for l in asked("rules")[1] if (l.get("text"), l.get("kind")) == ("final -> reject", "final")]
+    seen = [(l["uid"], l["dst"], l["rule"]) for l in asked("flows", "--follow")[1] if l["t"] == "refused" and l["proto"] == "tcp" and l["dst"] == WEB[4]]
+    ok("G25", "the attempts are recorded once with the default rule", sorted(seen) == sorted((uid, WEB[4], n[0]) for uid in (SECOND, 10150, 1010123, ITSELF, 2000, 0)), (n, seen))
+
+    old = parts()
+    killed(old[1])
+    ok("G25", "a new daemon does not mark them again", wait_for("it", lambda: parts()[1] != old[1] and state()["run"] == "on", 15) and usable() and len(marks("requested")) == 2, marks("requested"))
+    r = routes("proxy com.example.app@0", "lan com.example.second@0", default="lan-only")
+    ok("G25", "lan-only as default: the marks are removed", r == (0, []) and usable() and wait_for("the marks", mine(), 5), (r, marks()))
+    got = {uid: to(uid, gw, WEB[4], WEB[6]) + [query(uid, "near.example", net=UP)] for uid in (SECOND, 10150, ITSELF)}
+    ok("G25", "all other apps only reach the LAN, without DNS", all(g[0].startswith(f"from {me(4)} ") and fails(g[1], g[2]) and isinstance(g[3], OSError) for g in got.values()), got)
+    cap.packets()
+    app(SECOND, multicast)
+    ok("G25", "including discovery", cap.packets(MDNS))
+    r = asked("server", "set", input=server_is(SERVER[4]))
+    ok("G25", "the default is kept when the server is changed", r == (0, []) and asked("routes")[1][0]["default"] == "lan-only" and usable(), r)
+    routes(default="no-network")
+    wait_for("the marks", marked_ranges, 5)
+    asked("stop")
+    ok("G25", "after stop, all apps have a network", not marked_ranges() and direct(4, app(SECOND, tcp, WEB[4])), marks())
+    routes()
+    asked("start")
+    ok("G25", "back to the proxy", usable(SECOND) and not marked_ranges() and asked("routes")[1][0]["default"] == "proxy")
+    os.unlink("/system/bin/app_process")
+    os.unlink(MARKED)
+
+    for out, name in (("reject", "no-network"), ("lan-only", "lan-only"), ("direct", "direct")):
+        clean(re.sub(r"(\tfinal +-> )vps", r"\1" + out, PHONE))
+        app_there()
+        write(HOME + "/mine.list", "com.example.app\n")
+        was = asked("routes")[1][0]
+        r = asked("server", "adopt")
+        now = asked("routes")[1][0]
+        ok("G25", f"a file written by the user with final -> {out} can be adopted", was["default"] == now["default"] == name and r == (0, []) and f"\tfinal -> {out}\n" in open(HOME + "/bpfroute.conf").read(), (was, r, now, log()[-500:]))
+
+
 @case("G9")
 def words():
     r = subprocess.run((BPFROUTE, "app", "nothing"), capture_output=True, text=True)

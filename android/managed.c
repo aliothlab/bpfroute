@@ -20,6 +20,9 @@
 
 const char *const list_words[LISTS] = { "no-network", "lan-only", "direct",
 					"proxy", "lan" };
+/* targets of their rules, and of final if the list is the default */
+static const char *const targets[LIST_LAN] = { "reject", "lan-only", OUT_DIRECT,
+					       OUT_PROXY };
 
 /* In automatic mode, the system tries encrypted DNS first, see configuration.md.
  * With a host name in Private DNS, its queries are routed like other system
@@ -27,7 +30,11 @@ const char *const list_words[LISTS] = { "no-network", "lan-only", "direct",
  */
 #define DNS_REJECT_TEXT "private-dns(automatic) && dport(853, 443) -> reject"
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
+/* If the default outbound is not the proxy, it only applies to apps with their
+ * own setting.
+ */
 #define LAN_TEXT "app(@lan) && daddr(@lan) -> " OUT_DIRECT
+#define LAN_PROXY_TEXT "app(@lan) && app(@proxy) && daddr(@lan) -> " OUT_DIRECT
 
 #define NO_NETWORK_TEXT "app(@no-network) -> reject"
 #define LAN_ONLY_TEXT "app(@lan-only) -> lan-only"
@@ -47,6 +54,7 @@ static const struct {
 	{ DNS_REJECT_TEXT, RULE_DNS },
 	{ EXEMPT_TEXT, RULE_EXEMPT },
 	{ LAN_TEXT, RULE_LAN },
+	{ LAN_PROXY_TEXT, RULE_LAN },
 };
 
 const char *managed_list(int list)
@@ -111,7 +119,9 @@ int managed_kind(const struct conf *c, int route, int *set)
 	if (!route && c->client_uid)
 		return RULE_OWN;
 	for (i = 0; i < c->napp_sets; i++)
-		if (c->app_sets[i].bits & match)
+		if (c->app_sets[i].bits & match &&
+		    (*set < 0 ||
+		     !strcmp(c->app_sets[i].name, list_words[LIST_LAN])))
 			*set = i;
 	if (*set >= 0 && !(match & (match - 1)))
 		return RULE_APP;
@@ -120,6 +130,21 @@ int managed_kind(const struct conf *c, int route, int *set)
 			return kinds[i].kind;
 	*set = -1;
 	return RULE_CONF;
+}
+
+static bool is_lan_rule(const char *text)
+{
+	return same(text, LAN_TEXT) || same(text, LAN_PROXY_TEXT);
+}
+
+int managed_default(const struct conf *c)
+{
+	const __u8 last = c->routes[c->nroutes - 1].out;
+
+	return last == OUT_REJECT	 ? LIST_NO_NETWORK :
+	       last == OUT_LAN_ONLY	 ? LIST_LAN_ONLY :
+	       c->outs[last].shadowsocks ? LIST_PROXY :
+					   LIST_DIRECT;
 }
 
 bool managed(const struct conf *c)
@@ -131,10 +156,12 @@ bool managed(const struct conf *c)
 	int i;
 
 	for (i = 0; i < c->nroutes && *text; i++)
-		text += same(c->route_text[i], *text);
+		text += is_lan_rule(*text) ? is_lan_rule(c->route_text[i]) :
+					     same(c->route_text[i], *text);
 	return !*text && proxy >= 0 && c->outs[proxy].shadowsocks &&
 	       direct >= 0 && !c->outs[direct].port &&
-	       (last == proxy || last == direct);
+	       (last == proxy || last == direct || last == OUT_REJECT ||
+		last == OUT_LAN_ONLY);
 }
 
 /* Iterate over the lines of a text, without leading whitespace. Returns false
@@ -199,13 +226,6 @@ int managed_server(const struct conf *c)
 		found = i;
 	}
 	return found;
-}
-
-bool managed_default_proxy(const struct conf *c)
-{
-	const __u8 last = c->routes[c->nroutes - 1].out;
-
-	return last < OUT_MAX && c->outs[last].shadowsocks;
 }
 
 /* Index of the outbound that resolves the name of the server, or -1. */
@@ -300,10 +320,7 @@ bool managed_can(const struct conf *c)
 		return false;
 	for (i = 0; i < c->nroutes; i++) {
 		kind = managed_kind(c, i, &set);
-		if (kind == RULE_FINAL ?
-			    c->routes[i].out == OUT_REJECT :
-			    kind == RULE_CONF &&
-				    !only_apps(c, c->routes[i].match))
+		if (kind == RULE_CONF && !only_apps(c, c->routes[i].match))
 			return false;
 	}
 	return true;
@@ -390,15 +407,22 @@ static void put_global(FILE *f, const struct conf *was)
 	fputs("}\n", f);
 }
 
+/* rule for the LAN with this default */
+static const char *lan_rule(int list)
+{
+	return list == LIST_PROXY ? LAN_TEXT : LAN_PROXY_TEXT;
+}
+
 static void put_routes(FILE *f, const struct common *common)
 {
 	size_t i;
 
 	fputs("route {\n", f);
 	for (i = 0; shape[i]; i++)
-		fprintf(f, "\t%s\n", shape[i]);
-	fprintf(f, "\tfinal -> %s\n}\n",
-		common->proxy ? OUT_PROXY : OUT_DIRECT);
+		fprintf(f, "\t%s\n",
+			is_lan_rule(shape[i]) ? lan_rule(common->list) :
+						shape[i]);
+	fprintf(f, "\tfinal -> %s\n}\n", targets[common->list]);
 }
 
 char *managed_new(const struct conf *was, const struct server *server,
@@ -550,8 +574,29 @@ static char *with_resolver(char *text, const struct server *server,
 	return with;
 }
 
+/* Replace the rule for the LAN with that for this default. */
+static char *with_lan_rule(char *text, int list)
+{
+	const char *rest = text, *from;
+	char *with = NULL, *line = NULL;
+	size_t size;
+	FILE *f = open_memstream(&with, &size);
+
+	if (!f)
+		die("out of memory");
+	while (each_line(&rest, &from, &line))
+		if (is_lan_rule(line + strspn(line, " \t")))
+			fprintf(f, "\t%s\n", lan_rule(list));
+		else
+			fwrite(from, 1, rest - from, f);
+	if (fclose(f))
+		die("out of memory");
+	free(text);
+	return with;
+}
+
 char *managed_edit(char *text, const struct conf *c,
-		   const struct server *server, bool proxy)
+		   const struct server *server, int list)
 {
 	const struct conf_out *d;
 	char *host = NULL;
@@ -577,8 +622,8 @@ char *managed_edit(char *text, const struct conf *c,
 		text = put(text, "outbound", OUT_PROXY, "key", server->key);
 		text = put(text, "outbound", OUT_PROXY, "port", a_port());
 	}
-	return put(text, "route", NULL, "final",
-		   proxy ? OUT_PROXY : OUT_DIRECT);
+	return put(with_lan_rule(text, list), "route", NULL, "final",
+		   targets[list]);
 }
 
 /* Whether the text contains the set of LAN_SET, possibly with other addresses. */

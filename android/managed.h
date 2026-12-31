@@ -12,9 +12,10 @@
 
 struct conf;
 
-/* App sets. Those of the outbounds are in the order of their rules. Apps in
- * LIST_LAN can also access the LAN if they use the proxy, regardless of whether
- * they are in another list.
+/* App sets. Those of the outbounds are in the order of their rules, and one of
+ * them is the default for apps that are in none. Apps in LIST_LAN can also
+ * access the LAN if they use the proxy, regardless of whether they are in
+ * another list.
  */
 enum {
 	LIST_NO_NETWORK,
@@ -26,7 +27,7 @@ enum {
 };
 
 extern const char *const list_words[LISTS];
-/* outbounds used by final and by the lists */
+/* outbounds of the server and for direct traffic */
 #define OUT_DIRECT "direct"
 #define OUT_PROXY "proxy"
 /* outbound that resolves the server name, if it is not resolved through
@@ -58,8 +59,8 @@ int managed_server(const struct conf *c);
  * meaning.
  */
 bool managed_can(const struct conf *c);
-/* Whether apps that are not in a list use the proxy. */
-bool managed_default_proxy(const struct conf *c);
+/* List whose outbound applies to apps that are in none. */
+int managed_default(const struct conf *c);
 /* First resolver for proxied apps, or NULL if there is none. */
 const char *managed_proxy_dns(const struct conf *c);
 /* Change the resolver for proxied apps in a managed file. text is freed. Returns
@@ -80,7 +81,7 @@ bool managed_apps_in(int list, managed_app_fn *each, void *ctx);
 #define DEFAULT_PATH CONF_DIR "/default"
 
 struct common {
-	bool proxy;
+	int list; /* see managed_default() */
 	char dns[INET6_ADDRSTRLEN]; /* empty if there is none */
 };
 
@@ -108,7 +109,7 @@ char *managed_new(const struct conf *was, const struct server *server,
  * the managed configuration c.
  */
 char *managed_edit(char *text, const struct conf *c,
-		   const struct server *server, bool proxy);
+		   const struct server *server, int list);
 /* Like managed_apps_in() for all apps in the rules of a configuration that can
  * be converted. An app may be in several lists, of which the first one applies.
  * If was is NULL, the existing list files are read.

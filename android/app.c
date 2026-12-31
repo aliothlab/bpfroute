@@ -219,15 +219,25 @@ static char *text_now(void)
 	return text;
 }
 
+/* Returns LISTS if there is none with this name. */
+static int find_list(const char *word)
+{
+	int list = 0;
+
+	while (list < LISTS && strcmp(word, list_words[list]))
+		list++;
+	return list;
+}
+
 static struct common common_now(void)
 {
-	struct common c = { .proxy = true, .dns = PROXY_DNS };
+	struct common c = { .list = LIST_PROXY, .dns = PROXY_DNS };
 	char word[64];
 	struct ip ip;
 	FILE *f;
 
 	if (read_now()) {
-		c.proxy = managed_default_proxy(&now);
+		c.list = managed_default(&now);
 		snprintf(c.dns, sizeof(c.dns), "%s",
 			 managed_proxy_dns(&now) ?: "");
 		return c;
@@ -235,10 +245,10 @@ static struct common common_now(void)
 	f = fopen(DEFAULT_PATH, "re");
 	while (f && fgets(word, sizeof(word), f)) {
 		word[strcspn(word, "\n")] = '\0';
-		if (!strcmp(word, OUT_DIRECT))
-			c.proxy = false;
-		else if (ip_parse(word, &ip))
+		if (ip_parse(word, &ip))
 			snprintf(c.dns, sizeof(c.dns), "%s", ip_str(&ip));
+		else if (find_list(word) < LIST_LAN)
+			c.list = find_list(word);
 	}
 	if (f)
 		fclose(f);
@@ -249,8 +259,7 @@ static void write_common(const struct common *c)
 {
 	char text[32 + sizeof(c->dns)];
 
-	snprintf(text, sizeof(text), "%s\n%s\n",
-		 c->proxy ? OUT_PROXY : OUT_DIRECT, c->dns);
+	snprintf(text, sizeof(text), "%s\n%s\n", list_words[c->list], c->dns);
 	replace_write(DEFAULT_PATH, text, strlen(text));
 }
 
@@ -352,7 +361,7 @@ static void show_routes(void)
 
 	managed_import(read_now() ? &now : NULL, add_entry, &all);
 	printf("{\"t\":\"routes\",\"default\":\"%s\",\"apps\":[",
-	       common_now().proxy ? "proxy" : "direct");
+	       list_words[common_now().list]);
 	for (i = 0; i < all.n; i++) {
 		if (all.e[i].list == NO_LIST)
 			continue;
@@ -394,26 +403,24 @@ static bool next_line(const char **word, char **value)
 	return true;
 }
 
-/* Returns whether apps that are not in a list use the proxy. */
-static bool read_routes(struct entries *all)
+/* Returns the list whose outbound is the default. */
+static int read_routes(struct entries *all)
 {
 	const char *word;
 	struct app_bits app;
-	int proxy = -1, list;
+	int common = LISTS, list;
 	struct entry *e;
 	char *value;
 
 	while (next_line(&word, &value)) {
 		if (!strcmp(word, "default")) {
-			if (proxy >= 0 ||
-			    (strcmp(value, "proxy") && strcmp(value, "direct")))
+			list = find_list(value);
+			if (common != LISTS || list >= LIST_LAN)
 				fail_with(SYNTAX);
-			proxy = !strcmp(value, "proxy");
+			common = list;
 			continue;
 		}
-		for (list = 0; list < LISTS && strcmp(word, list_words[list]);
-		     list++)
-			;
+		list = find_list(word);
 		if (list == LISTS || !parse_app(value, &app) || app.user < 0)
 			fail_with(SYNTAX);
 		e = find_entry(all, value);
@@ -424,9 +431,9 @@ static bool read_routes(struct entries *all)
 		if (all->n > APPS_MAX)
 			fail_with(TOO_MANY);
 	}
-	if (proxy < 0)
+	if (common == LISTS)
 		fail_with(SYNTAX);
-	return proxy;
+	return common;
 }
 
 /* Apply new files, unless the service was stopped in the meantime. */
@@ -454,15 +461,16 @@ static void write_conf(char *text)
 static void set_routes(void)
 {
 	struct entries all = {};
-	bool proxy = read_routes(&all), other;
+	int list = read_routes(&all);
 	struct common common;
+	bool other;
 
 	replace_alone();
 	if (!read_now()) {
 		/* used by put_server() */
 		write_lists(&all);
 		common = common_now();
-		common.proxy = proxy;
+		common.list = list;
 		write_common(&common);
 		lists_done();
 		replace_done(DEFAULT_PATH);
@@ -470,10 +478,10 @@ static void set_routes(void)
 	}
 	if (!managed(&now))
 		fail_with(CUSTOM);
-	other = proxy != managed_default_proxy(&now);
+	other = list != managed_default(&now);
 	write_lists(&all);
 	if (other)
-		write_conf(managed_edit(text_now(), &now, NULL, proxy));
+		write_conf(managed_edit(text_now(), &now, NULL, list));
 	lists_done();
 	if (other) {
 		replace_done(CONF_PATH);
@@ -736,7 +744,7 @@ static void put_server(const struct server *server, const char *key)
 		fail_with(CUSTOM);
 	need_app();
 	if (edit) {
-		text = managed_edit(text_now(), &now, server, common.proxy);
+		text = managed_edit(text_now(), &now, server, common.list);
 		write_conf(text);
 	} else {
 		write_conf(managed_new(was ? &now : NULL, server, &common));
