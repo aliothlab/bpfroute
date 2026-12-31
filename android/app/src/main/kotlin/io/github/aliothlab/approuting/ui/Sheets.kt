@@ -122,11 +122,17 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 		val option = when (route) {
 			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
-			Route.BLOCK -> Option(stringResource(route.label), stringResource(if (ui.store.status?.denial == Denial.REJECTED) R.string.route_block_rejected else R.string.route_block_offline))
+			Route.BLOCK -> Option(stringResource(route.label), stringResource(blocked(ui.store.status?.denial)))
 			else -> Option(stringResource(route.label))
 		}
 		OptionRow(option, own == listOf(route), i, options.size) { close { ui.change(uids, route) } }
 	}
+}
+
+private fun blocked(denial: Denial?) = when (denial) {
+	Denial.OFFLINE, null -> R.string.route_block_offline
+	Denial.BLOCKED -> R.string.route_block_system
+	Denial.REJECTED -> R.string.route_block_rejected
 }
 
 private val App.about

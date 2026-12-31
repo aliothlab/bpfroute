@@ -43,6 +43,7 @@
 	<string name="private_dns_body">系统设置了私人 DNS（Private DNS），所有应用的 DNS 查询都走默认出站</string>
 	<string name="try_again">重试</string>
 	<string name="route_block_rejected">包括局域网，所有连接都会被拒绝</string>
+	<string name="route_block_system">包括局域网，由系统阻止</string>
 	<string name="route_block_offline">包括局域网，应用会认为设备没有网络</string>
 	<string name="route_lan_summary">只能通过 IP 地址访问局域网</string>
 	<string name="for_app">为“%1$s”发起</string>

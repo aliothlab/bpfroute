@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.InetAddresses
 import android.net.IpPrefix
 import android.net.Uri
@@ -34,6 +35,7 @@ import io.github.aliothlab.approuting.vpn.Place
 import io.github.aliothlab.approuting.vpn.Removals
 import io.github.aliothlab.approuting.vpn.Tunnel
 import io.github.aliothlab.approuting.vpn.Way
+import io.github.aliothlab.approuting.vpn.isGrapheneOs
 import io.github.aliothlab.approuting.vpn.links
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -208,6 +210,22 @@ class DataTest {
 			pm.addActivityIfNotPresent(it)
 			pm.addIntentFilterForActivity(it, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
 		}
+	}
+
+	@Test
+	fun `GrapheneOS is identified by an app signed with the key of the system`() {
+		val packages = RuntimeEnvironment.getApplication().packageManager
+		@Suppress("DEPRECATION")
+		fun sign(name: String, key: String) = shadowOf(packages).installPackage(PackageInfo().apply {
+			packageName = name
+			signatures = arrayOf(Signature(key.toByteArray()))
+		})
+		sign("android", "system")
+		assertFalse(packages.isGrapheneOs)
+		sign("app.grapheneos.networklocation", "other")
+		assertFalse(packages.isGrapheneOs)
+		sign("app.grapheneos.networklocation", "system")
+		assertTrue(packages.isGrapheneOs)
 	}
 
 	private fun service(name: String, action: String) = ComponentName(name, "Service").let {

@@ -92,6 +92,19 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	private var service: Tunnel? = null
 	private var shape: Shape? = null
 
+	private val grapheneOs by lazy { context.packageManager.isGrapheneOs }
+
+	/** Whether the system uses encrypted DNS in the current network. */
+	private var encrypted = false
+
+	/**
+	 * How the system treats apps that are excluded from the VPN while it blocks connections without VPN. On AOSP, their
+	 * DNS queries are still sent, see `getNetworkForDnsLocked()` in `NetworkController.cpp`. Once this is fixed, all
+	 * systems can be treated like GrapheneOS, see develop.md. Even there, the queries are sent with DNS over HTTPS, as
+	 * those of all apps share a connection of the system, see `res_doh_send()` in `res_send.cpp`.
+	 */
+	private fun denial(guard: Guard) = if (guard == Guard.BLOCKING && grapheneOs && !encrypted) Denial.BLOCKED else Denial.REJECTED
+
 	private val host = object : Engine.Host {
 		override fun owner(tcp: Boolean, from: ByteArray, fromPort: Int, to: ByteArray, toPort: Int) = connectivity.getConnectionOwnerUid(
 			if (tcp) OsConstants.IPPROTO_TCP else OsConstants.IPPROTO_UDP,
@@ -113,12 +126,17 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 			now.update { it.copy(net = true) }
 		}
 
-		override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = tell(network, properties)
+		override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+			val before = encrypted
+			tell(network, properties)
+			if (encrypted != before) scope.launch { apply() }
+		}
 
 		override fun onLost(network: Network) = now.update { it.copy(net = false) }
 	}
 
 	private fun tell(network: Network?, properties: LinkProperties?) {
+		encrypted = properties?.isPrivateDnsActive == true
 		val cellular = connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
 		check(engine.setLinks(properties?.links(cellular).orEmpty().joinToString(" "))) { "links" }
 	}
@@ -215,7 +233,12 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 	/** Applies the routes to the engine and the system. Stops the VPN if it is no longer allowed. */
 	private suspend fun apply(): Unit = applying.withLock {
 		val guard = guard
-		now.update { it.copy(guard = guard) }
+		if (service != null && shape == null) {
+			val active = connectivity.activeNetwork
+			tell(active, connectivity.getLinkProperties(active))
+			now.update { it.copy(net = active != null) }
+		}
+		now.update { it.copy(guard = guard, denial = denial(guard)) }
 		val service = service ?: return
 		if (shape == null && !ready()) return end(Run.OFF)
 		val plan = plan(guard)
@@ -224,11 +247,6 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		check(engine.setPolicy(plan.policy)) { "policy" }
 		val new = plan.shape(context.packageName to Process.myUid())
 		if (new == shape) return
-		if (shape == null) {
-			val active = connectivity.activeNetwork
-			tell(active, connectivity.getLinkProperties(active))
-			now.update { it.copy(net = active != null) }
-		}
 		// The previous interface remains in use until the new one is established. This blocks.
 		val tun = withContext(Dispatchers.IO) { service.establish(new) }
 		if (this.service != service) {
@@ -265,7 +283,7 @@ class Vpn(private val context: Context, native: Lazy<Engine>, private val vault:
 		val routes = routes()
 		val generation = prefs.getLong(GENERATION, 0)
 		return withContext(Dispatchers.Default) {
-			Plan(routes, generation, guard == Guard.BLOCKING, Plan.user(Process.myUid()), known::find)
+			Plan(routes, generation, guard == Guard.BLOCKING, denial(guard) == Denial.BLOCKED, Plan.user(Process.myUid()), known::find)
 		}
 	}
 

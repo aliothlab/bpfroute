@@ -68,6 +68,8 @@ data class Status(
 enum class Denial {
 	/** The system reports to them that there is no network. */
 	OFFLINE,
+	/** The system blocks them. */
+	BLOCKED,
 	/** Their connections are rejected. */
 	REJECTED
 }

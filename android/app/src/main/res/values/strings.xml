@@ -43,6 +43,7 @@
 	<string name="private_dns_body">Private DNS is set in the system. DNS queries from all apps use the default outbound.</string>
 	<string name="try_again">Try again</string>
 	<string name="route_block_rejected">No network access, including LAN. Connections are rejected.</string>
+	<string name="route_block_system">No network access, including LAN. Blocked by the system.</string>
 	<string name="route_block_offline">No network access, including LAN. Apps see the device as offline.</string>
 	<string name="route_lan_summary">LAN access by IP address only</string>
 	<string name="for_app">Opened for %1$s</string>

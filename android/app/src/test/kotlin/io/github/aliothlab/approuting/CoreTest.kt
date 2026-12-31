@@ -443,9 +443,9 @@ class CoreTest {
 	/** Packages that are not visible to this app. */
 	private var hidden = emptySet<String>()
 
-	private fun plan(routes: Routes, blocking: Boolean = false) = Plan(routes, 7, blocking, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
+	private fun plan(routes: Routes, blocking: Boolean = false, sealed: Boolean = false) = Plan(routes, 7, blocking, sealed, 0) { name -> uids[name]?.let { Place(it, name !in hidden) } }
 
-	private fun shape(routes: Routes, blocking: Boolean = false) = plan(routes, blocking).shape("self" to 10_999)
+	private fun shape(routes: Routes, blocking: Boolean = false, sealed: Boolean = false) = plan(routes, blocking, sealed).shape("self" to 10_999)
 
 	@Test
 	fun `the first rule applies in the VPN`() {
@@ -476,6 +476,22 @@ class CoreTest {
 		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT)))
 		assertEquals(Shape(except = mapOf("self" to 10_999), lan = false), shape(Routes(Route.DIRECT, mapOf("self@0" to Route.PROXY))))
 		assertEquals(Shape(except = mapOf("self" to 10_999)), shape(Routes(Route.DIRECT), true))
+	}
+
+	@Test
+	fun `blocked apps are excluded from the VPN if the system blocks all of their traffic`() {
+		val some = Routes(apps = mapOf("a@0" to Route.DIRECT, "b@0" to Route.BLOCK, "c@0" to Route.BLOCK, "c2@0" to Route.PROXY))
+		val self = Shape(except = mapOf("self" to 10_999))
+		for (default in listOf(Route.PROXY, Route.DIRECT)) {
+			assertEquals(Shape(except = mapOf("b" to 10_101, "c" to 10_102, "self" to 10_999)), shape(some.copy(default = default), blocking = true, sealed = true))
+			assertEquals(self, shape(some.copy(default = default), blocking = true))
+		}
+		// apps that are not visible remain included
+		hidden = setOf("b")
+		assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = true))
+		// always rejected by the engine, as an app is included before the engine receives the new policy
+		assertEquals("""["reject",1]""", "${JSONObject(plan(some, blocking = true, sealed = true).policy).getJSONObject("apps")["10101"]}")
+		assertEquals(self, shape(Routes(apps = mapOf("self@0" to Route.BLOCK)), blocking = true, sealed = true))
 	}
 
 	@Test

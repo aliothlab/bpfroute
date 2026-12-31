@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import io.github.aliothlab.approuting.core.BackendException
 import io.github.aliothlab.approuting.core.Cause
+import io.github.aliothlab.approuting.core.Denial
 import io.github.aliothlab.approuting.core.Guard
 import io.github.aliothlab.approuting.core.Health
 import io.github.aliothlab.approuting.core.Installed
@@ -1503,6 +1504,9 @@ class ScreenTest {
 		gone("仅局域网")
 		text("包括局域网，所有连接都会被拒绝").assertIsDisplayed()
 		screen.shoot("route-vpn")
+		app.tunnel.status.value = app.tunnel.status.value.copy(denial = Denial.BLOCKED)
+		text("包括局域网，由系统阻止").assertIsDisplayed()
+		app.tunnel.status.value = app.tunnel.status.value.copy(denial = Denial.REJECTED)
 		tap("直连")
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)

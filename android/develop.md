@@ -261,6 +261,14 @@ Android 发布新的大版本时，逐项对照源代码：
 | `netd` 不缓存 TTL 为 0 的响应 | `relay.c` | `resolv` 的 `res_cache.cpp` |
 | 域名解析完成或失败后，通过 `IDnsResolver.registerEventListener()` 注册的监听者收到域名和 UID。允许多个监听者，其进程结束后自动移除。系统限制应用的后台网络时可能不通知。调用者需要网络栈的权限，root 具有所有权限 | `lookups.c` | `packages/modules/DnsResolver` 的 `IDnsResolver.aidl`、`INetdEventListener.aidl`、`DnsResolverService.cpp` |
 | `libbinder_ndk.so` 中 `AServiceManager_*` 和 `ABinderProcess_*` 的函数稳定，但不在 NDK 中 | `lookups.c` 的 `system_function()` | `frameworks/native/libs/binder/ndk` 的 `libbinder_ndk.map.txt` |
+| 在 AOSP 中，屏蔽打开时仍会发送 VPN 之外的应用的查询，因为 `getNetworkForDnsLocked()` 总是设置 `protectedFromVpn`。小米 15 的 HyperOS 相同。GrapheneOS 已改为由 `canProtectLocked()` 决定 | `app` 的 `Vpn.kt` 的 `denial()` | `system/netd` 的 `NetworkController.cpp` |
+| 使用 DNS over HTTPS 时，所有应用的查询共用系统的连接，不受屏蔽限制，GrapheneOS 相同 | `app` 的 `Vpn.kt` 的 `denial()` | `resolv` 的 `ResolverController.cpp`、`res_send.cpp` 的 `res_doh_send()` |
+
+AOSP 修复 `getNetworkForDnsLocked()`，并且 HyperOS 等系统也包含该修复后，VPN 模式的禁止联网可以统一由系统阻止，不再判断 `isGrapheneOs`。确认方法：打开屏蔽，强行停止 App，将另一个应用保持在前台，以它的 UID 查询从未用过的域名。输出中没有 `1.2.3.4` 时，表示已修复：
+
+```bash
+adb shell 'su -g 3003 <UID> -c "ping -c 1 -W 2 -I 127.0.0.1 <随机名称>.1-2-3-4.sslip.io"'
+```
 
 ### 应用和系统
 

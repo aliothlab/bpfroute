@@ -16,7 +16,10 @@ data class Shape(val only: Map<String, Int> = emptyMap(), val except: Map<String
  * rule for a package applies to all packages with the same UID.
  */
 class Plan(
-	routes: Routes, private val generation: Long, private val blocking: Boolean, private val user: Int,
+	routes: Routes, private val generation: Long, private val blocking: Boolean,
+	/** Whether the system blocks all traffic of apps outside the VPN, including their DNS queries. */
+	private val sealed: Boolean,
+	private val user: Int,
 	find: (String) -> Place?,
 ) {
 	private class Rule(val key: String, val route: Route, val place: Place?)
@@ -45,14 +48,15 @@ class Plan(
 
 	/**
 	 * Direct apps are excluded from the VPN. If the system blocks connections without VPN, they must be included, and
-	 * the engine connects directly on their behalf. Apps that are not visible to this one can neither be excluded nor
-	 * be the only ones included.
+	 * the engine connects directly on their behalf. Apps without network access are excluded if the system then blocks
+	 * them, as they notice this and do not try to connect again and again. Apps that are not visible to this one can
+	 * neither be excluded nor be the only ones included.
 	 */
 	fun shape(self: Pair<String, Int>): Shape {
 		val inside = first.filter { (uid, i) -> uid != self.second && rules[i].route != Route.DIRECT }.keys
 		val seen = seen(inside)
 		val shape = when {
-			blocking -> Shape(except = mapOf(self))
+			blocking -> Shape(except = (if (sealed) seen(all(Route.BLOCK)) else emptyMap()) + self)
 			other == Route.DIRECT && (inside.isEmpty() || seen.size < inside.size) -> Shape(except = mapOf(self))
 			other == Route.DIRECT -> Shape(only = seen)
 			else -> Shape(except = seen(all(Route.DIRECT)) + self)

@@ -100,7 +100,7 @@ class FakeVpn : Backend {
 
 	override suspend fun packages() = learned
 
-	override suspend fun rules() = Rules(1, Plan(routes, 1, false, 0) { null }.lines)
+	override suspend fun rules() = Rules(1, Plan(routes, 1, blocking = false, sealed = false, 0) { null }.lines)
 
 	/** Does not end, like in the engine. */
 	override fun flows(): Flow<String> = flow {
