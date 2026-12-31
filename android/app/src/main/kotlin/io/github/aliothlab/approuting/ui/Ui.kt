@@ -40,8 +40,9 @@ sealed interface Overlay : Serializable {
 	data object Language : Overlay
 	data object Modes : Overlay
 	data object RemoteDns : Overlay
+	data object DefaultRoute : Overlay
 	data class RouteOf(val uids: Set<Int>) : Overlay
-	/** The components in [critical] would no longer connect directly. An empty [uids] means the default route. */
+	/** The components in [critical] would lose network access. An empty [uids] means the default route. */
 	data class Confirm(val uids: Set<Int>, val route: Route?, val critical: Set<Int>) : Overlay
 }
 
@@ -160,15 +161,15 @@ class Ui(
 	fun apps(uids: Set<Int>) = store.apps.orEmpty().filter { it.uid in uids }
 
 	/**
-	 * Sets [route] for [uids], or the default route if there are none. Asks for confirmation if calls could be
-	 * affected.
+	 * Sets [route] for [uids], or the default route if there are none. Asks for confirmation before changing the
+	 * default route, and if calls could be affected.
 	 */
 	fun change(uids: Set<Int>, route: Route?, sure: Boolean = false) {
 		val old = store.routes
 		val chosen = apps(uids)
 		val new = if (uids.isEmpty()) old.copy(default = route ?: return) else old.with(chosen, route)
 		val critical = store.apps.orEmpty().critical(old, new)
-		overlay = if (critical.isNotEmpty() && !sure) Overlay.Confirm(uids, route, critical.mapTo(HashSet(), App::uid)) else null
+		overlay = if (!sure && (critical.isNotEmpty() || uids.isEmpty())) Overlay.Confirm(uids, route, critical.mapTo(HashSet(), App::uid)) else null
 		if (overlay == null && new != old) scope.launch { apply(old, new, uids) }
 	}
 

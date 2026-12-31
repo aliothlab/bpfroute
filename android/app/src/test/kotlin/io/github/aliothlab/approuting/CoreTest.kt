@@ -403,6 +403,7 @@ class CoreTest {
 		assertEquals(Triple(Look.OFF, R.string.status_off, null), look(off))
 		val blocked = Routes(apps = mapOf("a@0" to Route.BLOCK))
 		assertEquals(R.string.off_rules_body, home(null, off, null, null, blocked).body)
+		assertEquals(R.string.off_rules_body, home(null, off, null, null, Routes(Route.BLOCK)).body)
 		assertNull(home(null, on, null, null, blocked).body)
 		assertEquals(Triple(Look.OFF, R.string.setup_ready_title, null), look(off, fresh = true))
 		assertEquals(R.string.setup_ready_body, home(null, off, null, null, Routes(), true).body)
@@ -504,6 +505,20 @@ class CoreTest {
 		// always rejected by the engine, as an app is included before the engine receives the new policy
 		assertEquals("""["reject",1]""", "${JSONObject(plan(some, blocking = true, sealed = true).policy).getJSONObject("apps")["10101"]}")
 		assertEquals(self, shape(Routes(apps = mapOf("self@0" to Route.BLOCK)), blocking = true, sealed = true))
+	}
+
+	@Test
+	fun `all other apps can be blocked`() {
+		val self = Shape(except = mapOf("self" to 10_999))
+		for (default in listOf(Route.LAN, Route.BLOCK)) {
+			val some = Routes(default, mapOf("a@0" to Route.DIRECT, "b@0" to Route.PROXY, "c@0" to Route.BLOCK))
+			assertEquals("final -> reject", plan(some).lines.last().text)
+			assertEquals("""["reject",4]""", "${JSONObject(plan(some).policy).getJSONArray("default")}")
+			// includes everything that uses the default, as the system does not block root
+			assertEquals(Shape(except = mapOf("a" to 10_100, "self" to 10_999)), shape(some))
+			assertEquals(self, shape(some, blocking = true))
+			assertEquals(Shape(except = mapOf("c" to 10_102, "self" to 10_999)), shape(some, blocking = true, sealed = true))
+		}
 	}
 
 	@Test

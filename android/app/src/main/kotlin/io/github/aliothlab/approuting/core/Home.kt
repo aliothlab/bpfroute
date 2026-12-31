@@ -24,7 +24,7 @@ data class Home(val look: Look, @param:StringRes val title: Int, @param:StringRe
  */
 fun home(step: Step?, status: Status?, problem: Problem?, asked: Boolean?, routes: Routes, fresh: Boolean = false, changing: Boolean = false, installing: Boolean = false, dns: Resolver? = null, privateDns: Boolean = false): Home {
 	val off = if (fresh) Home(Look.OFF, R.string.setup_ready_title, if (routes == Routes()) R.string.setup_ready_body else null)
-	else Home(Look.OFF, R.string.status_off, if (status?.guard == Guard.BLOCKING) R.string.off_blocked_body else if (routes.apps.values.any(Route::denies)) R.string.off_rules_body else null)
+	else Home(Look.OFF, R.string.status_off, if (status?.guard == Guard.BLOCKING) R.string.off_blocked_body else if ((routes.apps.values + routes.default).any(Route::denies)) R.string.off_rules_body else null)
 	return when {
 		changing -> Home(Look.WAIT, R.string.status_switching)
 		step == Step.MODE -> Home(Look.OFF, R.string.setup_mode_title)

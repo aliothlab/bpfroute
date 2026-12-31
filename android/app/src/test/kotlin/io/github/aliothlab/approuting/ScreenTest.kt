@@ -138,6 +138,12 @@ class ScreenTest {
 	private fun gone(s: String) = screen.onAllNodesWithText(s).assertCountEquals(0)
 	private fun asked(what: String) = module.asked.count { it.first == what }
 
+	private fun changeDefault(route: String) {
+		tap("默认出站")
+		tap(route)
+		tap("继续")
+	}
+
 	/** A phone with a configured server and routes. */
 	private fun ready(run: String = "on") {
 		app.sample(run)
@@ -214,8 +220,7 @@ class ScreenTest {
 		tap("微博")
 		tap("直连")
 		assertEquals(mapOf("com.example.a10107@0" to "direct"), module.routes.toMap())
-		screen.onAllNodesWithText("直连").onFirst().performClick()
-		screen.waitForIdle()
+		changeDefault("直连")
 		assertEquals("direct", module.default)
 		back()
 		text("添加服务器").assertIsDisplayed()
@@ -779,8 +784,18 @@ class ScreenTest {
 	@Test
 	fun `changing the default route`() {
 		apps()
-		screen.onAllNodesWithText("直连").onFirst().performClick()
-		screen.waitForIdle()
+		tap("默认出站")
+		text("可以按应用允许访问局域网").assertIsDisplayed()
+		screen.shoot("default")
+		tap("代理")
+		gone("继续")
+		tap("默认出站")
+		tap("直连")
+		text("将默认出站改为直连？").assertIsDisplayed()
+		gone("推送通知和系统更新可能无法使用。")
+		tap("取消")
+		assertEquals(0, asked("app routes set"))
+		changeDefault("直连")
 		assertEquals("direct", module.default)
 		text("默认出站已改为直连").assertIsDisplayed()
 		tap("撤销")
@@ -788,10 +803,33 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `blocking all other apps`() {
+		apps()
+		for ((name, route) in listOf("仅局域网" to "lan-only", "禁止联网" to "no-network")) {
+			tap("默认出站")
+			tap(name)
+			text("将默认出站改为$name？").assertIsDisplayed()
+			text("适用于所有没有单独设置的应用，包括系统组件和以后安装的应用。").assertIsDisplayed()
+			text("推送通知和系统更新可能无法使用。").assertIsDisplayed()
+			if (route == "lan-only") {
+				// components for calls are included in the same question
+				text("通话、短信和 WLAN 通话可能无法使用。").assertIsDisplayed()
+				screen.shoot("default-confirm")
+			}
+			tap("继续")
+			gone("继续")
+			assertEquals(route, module.default)
+		}
+		screen.onNode(hasText("默认出站") and hasText("禁止联网")).assertIsDisplayed()
+	}
+
+	@Test
 	fun `changes are confirmed for ten seconds`() {
 		apps()
+		tap("默认出站")
+		tap("直连")
 		screen.mainClock.autoAdvance = false
-		screen.onAllNodesWithText("直连").onFirst().performClick()
+		text("继续").performClick()
 		screen.mainClock.advanceTimeBy(9_000)
 		text("撤销").assertIsDisplayed()
 		screen.mainClock.advanceTimeBy(3_000)
@@ -803,8 +841,7 @@ class ScreenTest {
 	fun `confirmations can be swiped away in both directions`() {
 		apps()
 		for ((route, swipe) in listOf<Pair<String, TouchInjectionScope.() -> Unit>>("直连" to { swipeRight() }, "代理" to { swipeLeft() })) {
-			screen.onAllNodesWithText(route).onFirst().performClick()
-			screen.waitForIdle()
+			changeDefault(route)
 			text("默认出站已改为$route").performTouchInput(swipe)
 			screen.waitForIdle()
 			gone("撤销")
@@ -1472,6 +1509,29 @@ class ScreenTest {
 	}
 
 	@Test
+	fun `the default route is kept for the BPF mode`() {
+		module.default = "lan-only"
+		ready()
+		button("设置").performClick()
+		tap("运行模式")
+		tap("VPN")
+		back()
+		text("默认：禁止联网").assertIsDisplayed()
+		tap("应用")
+		tap("默认出站")
+		text("无法访问局域网").assertIsDisplayed()
+		gone("仅局域网")
+		screen.onNode(hasText("禁止联网") and hasAnyAncestor(isDialog())).assertIsSelected().performClick()
+		screen.waitForIdle()
+		gone("继续")
+		back()
+		button("设置").performClick()
+		tap("运行模式")
+		tap("BPF")
+		assertEquals("lan-only", module.default)
+	}
+
+	@Test
 	fun `switching to the VPN after root access was lost`() {
 		ready("off")
 		val routes = app.store.routes
@@ -1574,7 +1634,13 @@ class ScreenTest {
 		text("不使用代理，由“分流”转发，不支持局域网和 ping").assertIsDisplayed()
 		text("包括局域网，由系统阻止").assertIsDisplayed()
 		screen.shoot("route-vpn-blocking")
+		tap("默认")
+		// the system does not block root
+		tap("默认出站")
+		text("包括局域网，所有连接都会被拒绝").assertIsDisplayed()
+		tap("代理")
 		app.tunnel.status.value = app.tunnel.status.value.copy(guard = Guard.NONE, denial = Denial.REJECTED)
+		tap("微博")
 		tap("直连")
 		back()
 		app.tunnel.lines = listOf(FakeModule.HELLO, """{"t":"refused","id":1,"ts":1798460000,"last":1798460000,"count":1,"proto":"tcp","dst":"203.0.113.9","dport":443,"uid":-1,"for_uid":null,"process":null,"out":2,"rule":null,"gen":1,"name":null}""", FakeModule.NOW)

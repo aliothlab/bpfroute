@@ -48,6 +48,7 @@
 	<string name="route_lan_summary">只能通过 IP 地址或 .local 名称访问局域网</string>
 	<string name="route_proxy_lan">可以访问局域网</string>
 	<string name="route_proxy_no_lan">无法访问局域网</string>
+	<string name="route_proxy_default">可以按应用允许访问局域网</string>
 	<string name="route_direct_summary">不使用代理，可以访问局域网</string>
 	<string name="route_direct_forwarded">不使用代理，由“分流”转发，不支持局域网和 ping</string>
 	<string name="allow_lan">允许访问局域网</string>
@@ -58,6 +59,9 @@
 	<string name="default_is">默认：%1$s</string>
 	<string name="all_apps_is">所有应用：%1$s</string>
 	<string name="default_route">默认出站</string>
+	<string name="default_change">将默认出站改为%1$s？</string>
+	<string name="default_scope">适用于所有没有单独设置的应用，包括系统组件和以后安装的应用。</string>
+	<string name="default_denies">推送通知和系统更新可能无法使用。</string>
 	<string name="default_changed">默认出站已改为%1$s</string>
 	<string name="route">出站</string>
 	<string name="route_default">默认</string>

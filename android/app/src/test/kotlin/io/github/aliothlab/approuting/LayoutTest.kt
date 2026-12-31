@@ -81,6 +81,7 @@ class LayoutTest {
 		}
 		for ((name, overlay) in listOf(
 			"route" to Overlay.RouteOf(setOf(10_207)), "trouble" to Overlay.RouteOf(setOf(10_109)), "routes" to Overlay.RouteOf(setOf(10_100, 10_101)), "core" to Overlay.RouteOf(setOf(1_000)),
+			"default" to Overlay.DefaultRoute, "default-confirm" to Overlay.Confirm(emptySet(), Route.BLOCK, setOf(10_207, 10_144, 1_000)),
 			"confirm" to Overlay.Confirm(setOf(10_207, 10_144, 1_000), Route.BLOCK, setOf(10_207, 10_144, 1_000)), "language" to Overlay.Language,
 		)) {
 			screen.runOnIdle { ui.overlay = overlay }

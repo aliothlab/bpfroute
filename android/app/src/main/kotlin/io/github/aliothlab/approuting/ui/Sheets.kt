@@ -68,6 +68,7 @@ fun Overlays(ui: Ui) {
 		Overlay.Language -> LanguageSheet(ui)
 		Overlay.Modes -> ModeSheet(ui)
 		Overlay.RemoteDns -> RemoteDnsSheet(ui)
+		Overlay.DefaultRoute -> DefaultRouteSheet(ui)
 		is Overlay.RouteOf -> RouteSheet(ui, overlay.uids)
 		is Overlay.Confirm -> Confirm(ui, overlay)
 	}
@@ -87,6 +88,37 @@ private fun OptionRow(option: Option, selected: Boolean, index: Int, count: Int,
 	supportingContent = option.summary?.let { { Text(it) } },
 	trailingContent = if (selected) ({ Check() }) else null,
 ) { Text(option.title) }
+
+/** The effect of a route in the current mode. [proxy] describes [Route.PROXY]. */
+@Composable
+private fun option(ui: Ui, route: Route, @StringRes proxy: Int?, denial: Denial? = ui.store.status?.denial) = Option(
+	stringResource(route.label),
+	when (route) {
+		Route.PROXY -> proxy
+		// The engine only forwards connections to the internet.
+		Route.DIRECT -> if (ui.store.status?.guard == Guard.BLOCKING) R.string.route_direct_forwarded else R.string.route_direct_summary
+		Route.LAN -> R.string.route_lan_summary
+		Route.BLOCK -> when (denial) {
+			Denial.OFFLINE, null -> R.string.route_block_offline
+			Denial.BLOCKED -> R.string.route_block_system
+			Denial.REJECTED -> R.string.route_block_rejected
+		}
+	}?.let { stringResource(it) },
+)
+
+private val Ui.routes get() = Route.entries.filter { it != Route.LAN || store.opensLan }
+
+/** Selects the route of everything without a route of its own. */
+@Composable
+private fun DefaultRouteSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
+	SheetTitle(stringResource(R.string.default_route))
+	val now = ui.store.active.default
+	val denial = ui.store.status?.denial.let { if (it == Denial.BLOCKED) Denial.REJECTED else it }
+	ui.routes.forEachIndexed { i, route ->
+		val option = option(ui, route, if (ui.store.opensLan) R.string.route_proxy_default else R.string.route_proxy_no_lan, denial)
+		OptionRow(option, route == now, i, ui.routes.size) { close { if (route != now) ui.change(emptySet(), route) } }
+	}
+}
 
 /** Selects the route of an app, of components that share a UID, or of several apps. */
 @Composable
@@ -113,28 +145,16 @@ private fun RouteSheet(ui: Ui, uids: Set<Int>) = Sheet({ ui.overlay = null }) { 
 		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
 	)
 	val lan = apps.map(routes::opensLan).distinct().singleOrNull()
-	val options = listOf(null) + Route.entries.filter { it != Route.LAN || ui.store.opensLan }
+	val options = listOf(null) + ui.routes
 	options.forEachIndexed { i, route ->
-		val option = when (route) {
-			null -> Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
-			Route.PROXY -> Option(stringResource(route.label), lan?.let { stringResource(if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan) })
-			Route.LAN -> Option(stringResource(route.label), stringResource(R.string.route_lan_summary))
-			Route.BLOCK -> Option(stringResource(route.label), stringResource(blocked(ui.store.status?.denial)))
-			// The engine only forwards connections to the internet.
-			Route.DIRECT -> Option(stringResource(route.label), stringResource(if (ui.store.status?.guard == Guard.BLOCKING) R.string.route_direct_forwarded else R.string.route_direct_summary))
-		}
+		val option = if (route != null) option(ui, route, lan?.let { if (it) R.string.route_proxy_lan else R.string.route_proxy_no_lan })
+		else Option(stringResource(R.string.route_default), stringResource(R.string.route_default_now, stringResource(routes.default.label)))
 		OptionRow(option, own == listOf(route), i, options.size) { close { if (own != listOf(route)) ui.change(uids, route) } }
 	}
 	if (ui.store.opensLan && apps.isNotEmpty() && apps.all { routes.effective(it) == Route.PROXY }) {
 		Spacer(Modifier.height(12.dp))
 		SwitchRow(stringResource(R.string.allow_lan), lan == true, 0, 1) { ui.allowLan(uids, it) }
 	}
-}
-
-private fun blocked(denial: Denial?) = when (denial) {
-	Denial.OFFLINE, null -> R.string.route_block_offline
-	Denial.BLOCKED -> R.string.route_block_system
-	Denial.REJECTED -> R.string.route_block_rejected
 }
 
 private val App.about
@@ -191,12 +211,19 @@ private const val MEMBERS = 8
 @Composable
 private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 	val critical = ui.apps(overlay.critical)
+	val default = overlay.route?.takeIf { overlay.uids.isEmpty() }
 	val text = listOfNotNull(
+		R.string.default_scope.takeIf { default != null },
+		R.string.default_denies.takeIf { default?.denies == true },
 		R.string.critical_core.takeIf { critical.any(App::core) },
 		R.string.critical_call.takeIf { critical.any { it.role == Role.PHONE || it.role == Role.NETWORK } },
 		R.string.critical_portal.takeIf { critical.any { it.role == Role.PORTAL } },
 	).map { stringResource(it) }
-	val title = critical.singleOrNull()?.let { stringResource(R.string.critical_title, it.label) } ?: stringResource(R.string.critical_title_many)
+	val title = when {
+		default != null -> stringResource(R.string.default_change, stringResource(default.label))
+		critical.size == 1 -> stringResource(R.string.critical_title, critical.single().label)
+		else -> stringResource(R.string.critical_title_many)
+	}
 	AlertDialog(
 		{ ui.overlay = null },
 		confirmButton = { TextButton({ ui.change(overlay.uids, overlay.route, sure = true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.go_on)) } },

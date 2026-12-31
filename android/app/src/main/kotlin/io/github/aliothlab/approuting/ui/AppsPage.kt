@@ -19,11 +19,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,7 +42,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
@@ -61,8 +58,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,7 +104,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
@@ -244,7 +238,7 @@ fun AppsPage(ui: Ui) {
 				Column {
 					Spacer(Modifier.height(travel))
 					if (store.blind) ListCard(Modifier.padding(bottom = 12.dp)) { scope.launch { ui.list(settings = true) } }
-					if (text.isEmpty()) DefaultRoute(routes.default) { ui.change(emptySet(), it) }
+					if (text.isEmpty()) DefaultRoute(routes.default) { ui.overlay = Overlay.DefaultRoute }
 				}
 			}
 			if (text.isEmpty() && !sorted.isNullOrEmpty()) item("sort") {
@@ -451,19 +445,15 @@ private val Sort.label
 	}
 
 @Composable
-private fun DefaultRoute(chosen: Route, onChoose: (Route) -> Unit) = Column {
-	Text(
-		stringResource(R.string.default_route), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-		MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
-	)
-	Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-		for (route in listOf(Route.PROXY, Route.DIRECT)) ToggleButton(
-			chosen == route, { onChoose(route) }, Modifier.weight(1f).fillMaxHeight().semantics { role = Role.RadioButton },
-			shapes = if (route == Route.PROXY) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes(),
-			colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-		) { Text(stringResource(route.label), textAlign = TextAlign.Center) }
-	}
-}
+private fun DefaultRoute(route: Route, onClick: () -> Unit) = SegmentedListItem(
+	onClick, ListItemDefaults.segmentedShapes(0, 1), colors = rowColors(),
+	trailingContent = {
+		Row(verticalAlignment = Alignment.CenterVertically) {
+			Text(stringResource(route.label), style = MaterialTheme.typography.bodyMediumEmphasized)
+			Icon(painterResource(R.drawable.keyboard_arrow_right), null, Modifier.padding(start = 4.dp).size(20.dp))
+		}
+	},
+) { Text(stringResource(R.string.default_route)) }
 
 /** [told]: the route is contained in the title of the group and not repeated in the row. */
 @Composable

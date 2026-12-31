@@ -68,7 +68,7 @@ data class Status(
 enum class Denial {
 	/** The system reports to them that there is no network. */
 	OFFLINE,
-	/** The system blocks them. */
+	/** The system blocks them. If [Route.BLOCK] is the default, all others are [REJECTED]. */
 	BLOCKED,
 	/** Their connections are rejected. */
 	REJECTED

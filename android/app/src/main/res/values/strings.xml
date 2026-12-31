@@ -48,6 +48,7 @@
 	<string name="route_lan_summary">Can only access LAN, by IP address or .local name</string>
 	<string name="route_proxy_lan">Can access LAN</string>
 	<string name="route_proxy_no_lan">Can’t access LAN</string>
+	<string name="route_proxy_default">LAN access can be allowed per app</string>
 	<string name="route_direct_summary">Connects without proxy. Can access LAN.</string>
 	<string name="route_direct_forwarded">Connects without proxy through this app. Can’t access LAN or ping.</string>
 	<string name="allow_lan">Allow LAN access</string>
@@ -58,6 +59,9 @@
 	<string name="default_is">Default: %1$s</string>
 	<string name="all_apps_is">All apps: %1$s</string>
 	<string name="default_route">Default outbound</string>
+	<string name="default_change">Change the default outbound to %1$s?</string>
+	<string name="default_scope">Applies to all apps without an outbound of their own, including system components and apps installed later.</string>
+	<string name="default_denies">Push notifications and system updates may stop working.</string>
 	<string name="default_changed">Default outbound changed to %1$s</string>
 	<string name="route">Outbound</string>
 	<string name="route_default">Default</string>
