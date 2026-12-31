@@ -3228,7 +3228,8 @@ MARKED = "/run/marked"
 
 def app_process(result="succeeds"):
     """Emulates NoNetwork.java. Records the checks, the requests and, on success,
-    that they were applied."""
+    that they were applied. netd blocks the apps like RouteController's
+    modifyRejectNonSecureNetworkRule()."""
     action = {"succeeds": "", "missing": "", "slow": "sleep 3", "times out": "kill -ALRM $$", "fails": "exit 1"}[result]
     write("/system/bin/app_process", f"""#!/bin/busybox sh
 [ "$1 $2" = "/ NoNetwork" ] && [ -r "$CLASSPATH" ] || exit 2
@@ -3236,6 +3237,15 @@ shift 2
 [ $# -gt 0 ] || {{ echo checked >> {MARKED}; exit {int(result == "missing")}; }}
 echo "requested $*" >> {MARKED}
 {action}
+for change; do
+	uid=${{change#?}}
+	for f in 4 6; do
+		case $change in
+		+*) ip2 -$f rule add pref 12000 fwmark 0/0x20000 iif lo uidrange $uid-$uid prohibit ;;
+		*) ip2 -$f rule del pref 12000 uidrange $uid-$uid ;;
+		esac
+	done
+done 2>/dev/null
 echo "applied $*" >> {MARKED}
 """, 0o755)
 
@@ -3357,6 +3367,78 @@ def apps_without_network():
     world.phone.set(START_COUNT, "1")
     clean(CONF)
     start()
+
+
+@case("G23")
+def attempts_without_network():
+    """The system blocks these apps before the programs at the uplinks see their
+    traffic."""
+    port = 4433
+    gw = NETS[UP]["gw"][4]
+    talks = lambda f, to, **options: lambda: f(to, port, timeout=2, **options)
+    both = {("tcp", to): talks(tcp, to) for to in (WEB[4], WEB[6], gw)} | {("udp", to): talks(udp, to, connected=True) for to in (WEB[4], WEB[6], gw)}
+
+    def links():
+        """Programs that the daemon has attached to the route lookup."""
+        r = subprocess.run(f"cat /proc/{parts()[1]}/fdinfo/*", shell=True, capture_output=True, text=True)
+        return len(re.findall(r"tp_name:\tfib6?_table_lookup", r.stdout))
+
+    def refused(uid=PROXIED):
+        return {(l["proto"], l["dst"]): l for l in asked("flows", "--follow")[1] if l["t"] == "refused" and l["uid"] == uid}
+    counts = lambda uid=PROXIED: {k: l["count"] for k, l in refused(uid).items()}
+    ok("G23", "the service", managed())
+    app_process()
+    restart_system_server(0)
+    wait_for("the check", lambda: state()["no-network"] is True, 5)
+    ok("G23", "nothing is attached as long as there is no such app", links() == 0, links())
+    routes("no-network com.example.app@0")
+    ok("G23", "with the first one, the programs are attached", wait_for("them", lambda: links() == 2, 5), links())
+    cap.packets()
+    got = {k: app(PROXIED, f) for k, f in both.items()}
+    ok("G23", "the system blocks all connections", set(got.values()) == {"error EACCES"}, got)
+    seen = refused()
+    ok("G23", "each of them is recorded once", {k: l["count"] for k, l in seen.items()} == {k: 1 for k in both}, seen)
+    n = [l["n"] for l in asked("rules")[1] if l.get("text", "").startswith("app(com.example.app)")]
+    ok("G23", "with the outbound and the rule", all((l["out"], l["rule"], l["dport"], l["for_uid"], l["name"]) == (254, n[0], port, None, None) for l in seen.values()), (n, seen))
+    got = [app(PROXIED, talks(udp, WEB[f])) for f in (4, 6)], [app(PROXIED, tcp, WEB[4], port) for _ in range(20)]
+    c = counts()
+    ok("G23", "datagrams without a connection as well, and repeated attempts are counted", [c[k] for k in (("udp", WEB[4]), ("udp", WEB[6]), ("tcp", WEB[4]), ("tcp", WEB[6]))] == [2, 2, 21, 1], (got, c))
+
+    def bound():
+        s = socket.socket(socket.AF_INET6)
+        s.bind((me(6), 0))
+        s.connect((WEB[6], port))
+    got = app(PROXIED, bound)
+    ok("G23", "also once if the app has selected its address", got == "error EACCES" and counts()[("tcp", WEB[6])] == 2, (got, counts()))
+    # the router also responds to DNS queries of the phone
+    ok("G23", "no packets were sent", not cap.packets(WEB[4], WEB[6]))
+    was = counts()
+    here = socket.create_server(("", 0))
+    inside = [app(PROXIED, lambda to=to: socket.create_connection((to, here.getsockname()[1]), 2) and "connected") for to in ("127.0.0.1", me(4))]
+    got = app(PROXIED, ping, gw)
+    ok("G23", "connections within the phone are possible and not recorded, nor is ping", inside == ["connected"] * 2 and got == "error EACCES" and counts() == was, (inside, got, counts()))
+    got = [app(PROXIED, lambda to=WEB[f]: socket.socket(family(to), socket.SOCK_DGRAM).connect((to, 0))) for f in (4, 6)]
+    ok("G23", "nor are UDP sockets connected to port 0, with which the system looks for addresses", got == ["error EACCES"] * 2 and counts() == was, (got, counts()))
+    here.close()
+    ok("G23", "nothing is recorded for other apps", by_proxy(4, app(SECOND, tcp, WEB[4])) and not refused(SECOND), refused(SECOND))
+    asked("flows", "clear")
+    ok("G23", "the records can be cleared", not refused(), refused())
+    old = parts()
+    routes("no-network com.example.app@0", "no-network com.example.second@10", default="direct")
+    wait_for("the daemon", lambda: parts()[1] != old[1] and state()["run"] == "on")
+    ok("G23", "attached again by a new daemon", wait_for("them", lambda: links() == 2, 5), links())
+    got = wait_for("the marks", lambda: 1010125 in marked_uids(), 5) and app(1010125, tcp, WEB[4], port)
+    ok("G23", "also for another user", got == "error EACCES" and counts(1010125) == {("tcp", WEB[4]): 1}, (got, counts(1010125)))
+    routes()
+    ok("G23", "detached with the last app", wait_for("it", lambda: links() == 0, 5), links())
+    app_process("fails")
+    routes("no-network com.example.app@0")
+    ok("G23", "a system that cannot block apps", wait_for("it", lambda: state()["no-network"] is False, 5) and links() == 0, (state(), links()))
+    got = app(PROXIED, tcp, WEB[4], port), app(PROXIED, talks(udp, WEB[6], connected=True))
+    ok("G23", "the traffic is rejected, and recorded once as well", got == ("error ECONNREFUSED",) * 2 and counts() == {("tcp", WEB[4]): 1, ("udp", WEB[6]): 1}, (got, counts()))
+    routes()
+    os.unlink("/system/bin/app_process")
+    os.unlink(MARKED)
 
 
 @case("G9")

@@ -27,6 +27,7 @@
 #include <sys/system_properties.h>
 #include <sys/wait.h>
 #include "apps.h"
+#include "blocked.h"
 #include "child.h"
 #include "managed.h"
 #include "no_network.h"
@@ -273,6 +274,12 @@ static void marks_read_current(struct marks *marks, const char *instance)
 	strscpy(marks->instance, instance, sizeof(marks->instance));
 }
 
+/* Marked apps are blocked by the system. */
+static void record_blocked(const struct marks *marks)
+{
+	blocked_record(marks->supported == YES && marks->apps.n);
+}
+
 static void on_child_exit(struct child *c, int status)
 {
 	char instance[sizeof(requested.instance)], reason[CHILD_STATUS];
@@ -291,6 +298,7 @@ static void on_child_exit(struct child *c, int status)
 		outdated |= marks.supported != NO;
 		marks.supported = NO;
 		marks_write(&marks);
+		record_blocked(&marks);
 	} else if (!status && read_instance(instance, sizeof(instance))) {
 		/* If system_server restarted in the meantime, it is unknown
 		 * which instance received the request.
@@ -300,6 +308,7 @@ static void on_child_exit(struct child *c, int status)
 			sizeof(requested.instance));
 		outdated |= !requested.confirmed || marks.supported == UNKNOWN;
 		marks_write(&requested);
+		record_blocked(&requested);
 	}
 	uid_set_clear(&marks.apps);
 	if (outdated)
@@ -349,6 +358,8 @@ void no_network_update(void)
 		child.exited = on_child_exit;
 		if (!child_fork(&child))
 			exec_app_process(argv, UPDATE_TIMEOUT);
+	} else {
+		record_blocked(&marks);
 	}
 	arguments_free(argv);
 clear_marks:

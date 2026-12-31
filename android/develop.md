@@ -249,6 +249,9 @@ Android 发布新的大版本时，逐项对照源代码：
 | 小于 10000 的 UID 使用回环接口不需要权限。源代码中的 `USE_LOOPBACK_INTERFACE` 预计从 27Q2 开始生效，届时客户端也需要该权限 | `CLIENT_USER` | `netd.c` 的 `uids_have_loopback_permissions()` |
 | 目的 MAC 地址不是本接口的包被忽略，不通知发送方 | `bpf/android.bpf.c` 的 `lose()` | 内核 `net/ethernet/eth.c` 的 `eth_type_trans()`、`net/ipv4/ip_input.c` 的 `ip_rcv_core()` |
 | FIN 计入 `bytes_received`，且在状态改变之前更新。`SOCK_DONE` 只在收到 FIN 时设置 | `bpf/android.bpf.c` 的 `answered()` | 内核 `net/ipv4/tcp_input.c` 的 `tcp_data_queue()`、`tcp_fin()` |
+| `netd` 占用 cgroup 的 `connect`、`sendmsg` 等挂载点，且不允许附加其他程序 | `bpf/android.bpf.c` | `Connectivity` 的 `BpfHandler.cpp` |
+| 应用只能使用 VPN 时，由优先级 12000 的策略路由规则阻止。内核先匹配优先级 0 的规则，查询本机地址的路由表 | `bpf/android.bpf.c` 的 `note_blocked()` | `RouteController.cpp` 的 `modifyRejectNonSecureNetworkRule()`；内核的跟踪点 `fib_table_lookup` 和 `fib6_table_lookup` |
+| 解析域名时，用到端口 0 的 UDP 连接检测本机有没有 IPv4 和 IPv6 地址，不发送包 | `bpf/android.bpf.c` 的 `note_blocked()` | `DnsResolver` 的 `getaddrinfo.cpp` 中的 `have_ipv4_connectivity()` |
 
 ### DNS
 

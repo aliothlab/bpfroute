@@ -1971,6 +1971,103 @@ int open_now(struct bpf_iter__tcp___seq *ctx)
 	return 0;
 }
 
+/* ---- connections blocked by the system ---- */
+
+#pragma clang attribute push(__attribute__((preserve_access_index)), \
+			     apply_to = record)
+struct flowi_common___sender {
+	__u8 flowic_proto;
+	struct {
+		__u32 val;
+	} flowic_uid;
+};
+
+struct flowi_uli___to {
+	struct {
+		__be16 dport;
+	} ports;
+};
+
+struct flowi4___lookup {
+	struct flowi_common___sender __fl_common;
+	__be32 daddr;
+	struct flowi_uli___to uli;
+};
+
+struct flowi6___lookup {
+	struct flowi_common___sender __fl_common;
+	struct in6_addr daddr, saddr;
+	struct flowi_uli___to uli;
+};
+
+struct fib6_table___id {
+	__u32 tb6_id;
+};
+
+#pragma clang attribute pop
+
+#define RT_TABLE_LOCAL 255
+
+/* The system blocks an app without network with a routing rule, see
+ * no_network.c. As no packet is sent, its attempts are recorded when the kernel
+ * looks up the route. The hooks for connections are not available, see above.
+ * The first routing rule is always that for local addresses. The SDK sandbox is
+ * not blocked by the system.
+ */
+static __noinline void note_blocked(const struct flow_key *key, __u32 uid)
+{
+	struct flow_choice f = { .uid = uid, .out = OUT_REJECT };
+
+	/* The resolver of Android connects UDP sockets to port 0 to find out which
+	 * addresses the phone has: have_ipv4_connectivity() in getaddrinfo.cpp.
+	 */
+	if (!key->dport ||
+	    (key->proto != IPPROTO_TCP && key->proto != IPPROTO_UDP) ||
+	    app_of(uid) != uid)
+		return;
+	f.rule = closes(uid);
+	if (f.rule < RULE_MAX && out_of(f.rule) == OUT_REJECT &&
+	    !own(&key->daddr))
+		note(key, &f);
+}
+
+SEC("tp_btf/fib_table_lookup")
+int blocked4(__u64 *ctx)
+{
+	const struct flowi4___lookup *to = (void *)ctx[1];
+	struct flow_key key = {};
+
+	if (ctx[0] != RT_TABLE_LOCAL)
+		return 0;
+	map4(&key.daddr, to->daddr);
+	key.dport = to->uli.ports.dport;
+	key.proto = to->__fl_common.flowic_proto;
+	note_blocked(&key, to->__fl_common.flowic_uid.val);
+	return 0;
+}
+
+/* If the socket has no address and the lookup fails, the kernel selects one and
+ * looks up again, see ip6_dst_lookup_tail(). The first lookup is ignored.
+ */
+SEC("tp_btf/fib6_table_lookup")
+int blocked6(__u64 *ctx)
+{
+	const struct fib6_table___id *table = (void *)ctx[2];
+	const struct flowi6___lookup *to = (void *)ctx[3];
+	struct flow_key key = {};
+	struct in6_addr at = to->saddr;
+
+	__builtin_memcpy(&key.saddr, &at, sizeof(at));
+	if (table->tb6_id != RT_TABLE_LOCAL || is_zero(&key.saddr))
+		return 0;
+	at = to->daddr;
+	__builtin_memcpy(&key.daddr, &at, sizeof(at));
+	key.dport = to->uli.ports.dport;
+	key.proto = to->__fl_common.flowic_proto;
+	note_blocked(&key, to->__fl_common.flowic_uid.val);
+	return 0;
+}
+
 /* ---- termination by signals ---- */
 
 #pragma clang attribute push(__attribute__((preserve_access_index)), \

@@ -111,6 +111,7 @@ KernelSU 模块列表中的说明显示当前状态：
 | `warning` | `apps: app(…): not installed` | 配置中的应用未安装，安装后生效 |
 | `warning` | `apps: app(…): has the same UID as …, the rule applies to them as well` | 规则对共用同一 UID 的应用同时生效 |
 | `warning` | `no-network: app_process …: the apps are rejected, but still see a network` | 系统不支持或暂时无法使应用检测到无网络，应用仍被拒绝联网 |
+| `warning` | `no-network: blocked…: …, blocked connections are not shown` | 内核不支持记录，禁止联网的应用发起的连接不显示 |
 | `warning` | `shadowsocks: client …: failed to connect to …: …` | 无法连接服务器，包含原因。`Connection timed out` 表示服务器没有响应 |
 | `warning` | `handshake: failed to …` | 无法通知客户端或发送 SYN，应用重传 SYN 时重试 |
 | `warning` | `server: no response, the key or the time does not match` | 服务器没有响应，密钥或手机时间不正确 |
