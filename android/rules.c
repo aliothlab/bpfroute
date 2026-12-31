@@ -81,14 +81,14 @@ static struct rule_line *add(struct reading *r)
 static void add_app(void *ctx, const struct app_bits *app)
 {
 	struct reading *r = ctx;
-	const char *arrow = strstr(r->of->s, "->");
+	const char *rest = strchr(r->of->s, ')');
 	struct rule_line *line = add(r);
 	char user[16] = "";
 
 	if (app->user > 0)
 		snprintf(user, sizeof(user), "@%d", app->user);
-	if (asprintf(&line->text, "app(%s%s) %s", app->name, user,
-		     arrow ? arrow : "") < 0)
+	if (asprintf(&line->text, "app(%s%s%s", app->name, user, rest ?: ")") <
+	    0)
 		die("out of memory");
 	line->app = true;
 	line->all = app->user < 0;

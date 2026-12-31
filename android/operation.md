@@ -47,7 +47,7 @@ EOF
 
 “分流”App 的 BPF 模式通过 [`bpfroute app`](interface.md) 命令管理模块。退出 App 不影响分流。
 
-App 只能管理以下配置：一个服务器及其 DNS、各应用的出站、默认出站、局域网直连。其他规则（如域名、IP）需要手动编辑，App 不会修改包含这些规则的配置。
+App 只能管理以下配置：一个服务器及其 DNS、各应用的出站和局域网访问、默认出站。其他规则（如域名、IP）需要手动编辑，App 不会修改包含这些规则的配置。
 
 首次选择 BPF 模式时，App 接管符合条件的已有配置：
 
@@ -86,6 +86,8 @@ KernelSU 模块列表中的说明显示当前状态：
 | `info` | `service: updated, replacing the daemon, programs still attached` | 模块已更新，正在切换到新版本 |
 | `info` | `load: counters of the previous version: …` | 更新前的错误统计，更新后重新计数 |
 | — | `service: command stop, process … of … (user …)` | 执行启动、停止或重新加载命令的进程及其各级父进程 |
+| — | `service: converted the configuration to the format of this version, …` | 更新后，由旧版 App 写入的配置已转换为新的格式，原配置保存为 `bpfroute.conf.old` |
+| — | `service: … was changed by hand and cannot be converted …` | 旧版 App 写入的配置缺少必要的规则，仍按原内容运行，但 App 不能修改 |
 | — | `service: stopped, all apps connect directly` | 停止完成 |
 | — | `service: the app has been uninstalled, removing the module` | App 已卸载，停止分流并移除模块 |
 

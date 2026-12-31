@@ -12,10 +12,21 @@
 
 struct conf;
 
-/* App sets, in the order of their rules. The first one has no rule, because its
- * apps are also in LIST_BLOCK, see no_network.c.
+/* App sets. Those of the outbounds are in the order of their rules. The first
+ * one has no rule, because its apps are also in LIST_BLOCK, see no_network.c.
+ * Apps in LIST_LAN can also access the LAN if they use the proxy, regardless of
+ * whether they are in another list.
  */
-enum { LIST_NO_NETWORK, LIST_BLOCK, LIST_LAN, LIST_DIRECT, LIST_PROXY, LISTS };
+enum {
+	LIST_NO_NETWORK,
+	LIST_BLOCK,
+	LIST_LAN_ONLY,
+	LIST_DIRECT,
+	LIST_PROXY,
+	LIST_LAN,
+	LISTS,
+};
+
 extern const char *const list_words[LISTS];
 /* outbounds used by final and by the lists */
 #define OUT_DIRECT "direct"
@@ -27,8 +38,8 @@ extern const char *const list_words[LISTS];
 /* outbound that resolves the host name of an encrypted resolver */
 #define OUT_BOOTSTRAP "server-dns-resolver"
 
-/* Type of a rule, RULE_* in bpf/android.h. set: index of the app set if that is
- * the only condition of the rule, or -1.
+/* Type of a rule, RULE_* in bpf/android.h. set: index of the app set of rules of
+ * the types RULE_APP and RULE_LAN, or -1.
  */
 int managed_kind(const struct conf *c, int route, int *set);
 
@@ -36,6 +47,11 @@ int managed_kind(const struct conf *c, int route, int *set);
 bool managed(const struct conf *c);
 /* Whether the file was written for the app, even if it has been modified. */
 bool managed_written(const char *path);
+/* Convert the text of a file written by an older version to the current format.
+ * Rules added by the user are kept. text is freed. Returns NULL if it was not
+ * written by an older version.
+ */
+char *managed_renewed(char *text);
 /* Index of the outbound for the server, or -1. */
 int managed_server(const struct conf *c);
 /* Whether a file that is not managed can be converted without changing its
@@ -44,14 +60,11 @@ int managed_server(const struct conf *c);
 bool managed_can(const struct conf *c);
 /* Whether apps that are not in a list use the proxy. */
 bool managed_default_proxy(const struct conf *c);
-/* Whether proxied apps can access the LAN. */
-bool managed_lan(const struct conf *c);
 /* First resolver for proxied apps, or NULL if there is none. */
 const char *managed_proxy_dns(const struct conf *c);
-/* Change LAN access or the resolver for proxied apps in a managed file. text is
- * freed. Returns the new text.
+/* Change the resolver for proxied apps in a managed file. text is freed. Returns
+ * the new text.
  */
-char *managed_with_lan(char *text, bool lan);
 char *managed_with_proxy_dns(char *text, const char *address);
 
 /* Path of the file of a list. */
@@ -62,13 +75,12 @@ const char *managed_list(int list);
 typedef void managed_app_fn(void *ctx, int list, const char *name, int user);
 bool managed_apps_in(int list, managed_app_fn *each, void *ctx);
 /* Global settings. They are kept in a file until a configuration exists, one
- * per line: the default outbound, "lan" if LAN access is allowed, and the
- * resolver for proxied apps.
+ * per line: the default outbound and the resolver for proxied apps.
  */
 #define DEFAULT_PATH CONF_DIR "/default"
 
 struct common {
-	bool proxy, lan;
+	bool proxy;
 	char dns[INET6_ADDRSTRLEN]; /* empty if there is none */
 };
 

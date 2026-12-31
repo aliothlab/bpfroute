@@ -21,7 +21,7 @@
 #include "lib/strscpy.h"
 
 const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
-					"direct", "proxy" };
+					"direct",     "proxy", "lan" };
 
 /* In automatic mode, the system tries encrypted DNS first, see configuration.md.
  * With a host name in Private DNS, its queries are routed like other system
@@ -29,8 +29,9 @@ const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
  */
 #define DNS_REJECT_TEXT "private-dns(automatic) && dport(853, 443) -> reject"
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
-/* optional */
-#define LAN_TEXT "daddr(@lan) -> " OUT_DIRECT
+#define LAN_TEXT "app(@lan) && daddr(@lan) -> " OUT_DIRECT
+/* up to version 0.1.0, optional, for all apps */
+#define LAN_BEFORE_TEXT "daddr(@lan) -> " OUT_DIRECT
 
 #define BLOCK_TEXT "app(@block) -> reject"
 #define LAN_ONLY_TEXT "app(@lan-only) -> lan-only"
@@ -38,10 +39,10 @@ const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
 #define PROXY_TEXT "app(@proxy) -> " OUT_PROXY
 
 /* rules in the required order, followed by final */
-static const char *const shape[] = {
-	BLOCK_TEXT, LAN_ONLY_TEXT, DNS_REJECT_TEXT, EXEMPT_TEXT, DIRECT_TEXT,
-	PROXY_TEXT, NULL
-};
+static const char *const shape[] = { BLOCK_TEXT,      LAN_ONLY_TEXT,
+				     DNS_REJECT_TEXT, EXEMPT_TEXT,
+				     LAN_TEXT,	      DIRECT_TEXT,
+				     PROXY_TEXT,      NULL };
 
 static const struct {
 	const char *text;
@@ -60,9 +61,12 @@ const char *managed_list(int list)
 	return path;
 }
 
-/* First lines of the file. */
-#define FORMAT \
-	"# Format 2, by the app of the phone. It can be changed by hand: it needs"
+/* First lines of the file. Version 0.1.0 wrote format 2. */
+#define FORMAT_OF(n)  \
+	"# Format " n \
+	", by the app of the phone. It can be changed by hand: it needs"
+#define FORMAT FORMAT_OF("3")
+#define FORMAT_BEFORE FORMAT_OF("2")
 #define FORMAT_REST \
 	"# the rules that are here, in this order, and others may stand between them."
 
@@ -75,6 +79,9 @@ const char *managed_list(int list)
 	"10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 " \
 	"fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8"
 #define LAN_SET "ipset lan { " LAN " }"
+/* app sets as written by managed_new() */
+#define PROXY_SET "app proxy { file(proxy.list) }"
+#define LAN_APPS "app lan { file(lan.list) }"
 #define CACHE 4096
 
 /* compare without spaces */
@@ -102,15 +109,15 @@ int managed_kind(const struct conf *c, int route, int *set)
 		return RULE_FINAL;
 	if (!route && c->client_uid)
 		return RULE_OWN;
-	for (i = 0; i < c->napp_sets; i++) {
-		if (match & (match - 1) || !(c->app_sets[i].bits & match))
-			continue;
-		*set = i;
+	for (i = 0; i < c->napp_sets; i++)
+		if (c->app_sets[i].bits & match)
+			*set = i;
+	if (*set >= 0 && !(match & (match - 1)))
 		return RULE_APP;
-	}
 	for (i = 0; i < ARRAY_SIZE(kinds); i++)
 		if (same(c->route_text[route], kinds[i].text))
 			return kinds[i].kind;
+	*set = -1;
 	return RULE_CONF;
 }
 
@@ -160,21 +167,12 @@ bool managed_written(const char *path)
 	char line[256];
 	FILE *f = fopen(path, "re");
 	bool written = f && fgets(line, sizeof(line), f) &&
-		       is_line(line, FORMAT "\n");
+		       (is_line(line, FORMAT "\n") ||
+			is_line(line, FORMAT_BEFORE "\n"));
 
 	if (f)
 		fclose(f);
 	return written;
-}
-
-bool managed_lan(const struct conf *c)
-{
-	int i, set;
-
-	for (i = 0; i < c->nroutes; i++)
-		if (managed_kind(c, i, &set) == RULE_LAN)
-			return true;
-	return false;
 }
 
 const char *managed_proxy_dns(const struct conf *c)
@@ -310,19 +308,6 @@ bool managed_can(const struct conf *c)
 	return true;
 }
 
-/* Additional addresses that the user has added to the set. */
-static void put_others(FILE *f, const struct conf *was)
-{
-	const char *ip;
-	size_t i;
-
-	for (i = 0; was && i < was->nnets; i++) {
-		ip = ip_str(&was->nets[i].net.ip);
-		if (!strstr(LAN, ip))
-			fprintf(f, " %s/%u", ip, was->nets[i].net.len);
-	}
-}
-
 static void put_resolvers(FILE *f, const struct conf_out *o, const char *other)
 {
 	int i;
@@ -410,10 +395,7 @@ static void put_routes(FILE *f, const struct common *common)
 
 	fputs("route {\n", f);
 	for (i = 0; shape[i]; i++)
-		fprintf(f, "\t%s\n%s", shape[i],
-			common->lan && !strcmp(shape[i], EXEMPT_TEXT) ?
-				"\t" LAN_TEXT "\n" :
-				"");
+		fprintf(f, "\t%s\n", shape[i]);
 	fprintf(f, "\tfinal -> %s\n}\n",
 		common->proxy ? OUT_PROXY : OUT_DIRECT);
 }
@@ -447,12 +429,7 @@ char *managed_new(const struct conf *was, const struct server *server,
 	fputs("\t}\n", f);
 	if (needs_resolver(server, d))
 		put_resolver(f, server, d);
-	fputs("}\n\nset {\n", f);
-	if (common->lan) {
-		fputs("\tipset lan { " LAN, f);
-		put_others(f, was);
-		fputs(" }\n", f);
-	}
+	fputs("}\n\nset {\n\t" LAN_SET "\n", f);
 	for (i = LIST_BLOCK; i < LISTS; i++)
 		fprintf(f, "\tapp %s { file(%s.list) }\n", list_words[i],
 			list_words[i]);
@@ -603,47 +580,47 @@ char *managed_edit(char *text, const struct conf *c,
 		   proxy ? OUT_PROXY : OUT_DIRECT);
 }
 
-/* Whether the line defines the set of LAN_SET. */
-static bool is_lan_set(const char *line)
+/* Whether the text contains the set of LAN_SET, possibly with other addresses. */
+static bool has_lan_set(const char *text)
 {
 	static const char start[] = "ipset lan ";
-
-	return !strncmp(line + strspn(line, " \t"), start, strlen(start));
-}
-
-/* Whether a rule added by the user contains that set. */
-static bool lan_used(const char *text)
-{
 	const char *from;
 	char *line = NULL;
-	bool used = false;
+	bool found = false;
 
 	while (each_line(&text, &from, &line))
-		used |= !is_line(line, LAN_TEXT) && strstr(line, "(@lan)");
-	return used;
+		found |= !strncmp(line + strspn(line, " \t"), start,
+				  strlen(start));
+	return found;
 }
 
-/* Lines added by the user are kept. An unused set is removed, because it is an
- * error.
- */
-char *managed_with_lan(char *text, bool lan)
+char *managed_renewed(char *text)
 {
-	const bool has_set = strstr(text, "ipset lan "),
-		   needs_set = lan || lan_used(text);
+	const bool has_set = has_lan_set(text);
 	const char *rest = text, *from;
 	char *with = NULL, *line = NULL;
 	size_t size;
-	FILE *f = open_memstream(&with, &size);
+	FILE *f;
 
+	if (strncmp(text, FORMAT_BEFORE "\n", strlen(FORMAT_BEFORE "\n"))) {
+		free(text);
+		return NULL;
+	}
+	f = open_memstream(&with, &size);
 	if (!f)
 		die("out of memory");
 	while (each_line(&rest, &from, &line)) {
-		if (is_line(line, LAN_TEXT) || (is_lan_set(line) && !needs_set))
+		if (is_line(line, LAN_BEFORE_TEXT))
 			continue;
-		fwrite(from, 1, rest - from, f);
-		if (is_line(line, "set {") && needs_set && !has_set)
+		if (is_line(line, FORMAT_BEFORE))
+			fputs(FORMAT "\n", f);
+		else
+			fwrite(from, 1, rest - from, f);
+		if (is_line(line, "set {") && !has_set)
 			fputs("\t" LAN_SET "\n", f);
-		if (is_line(line, EXEMPT_TEXT) && lan)
+		else if (is_line(line, PROXY_SET))
+			fputs("\t" LAN_APPS "\n", f);
+		else if (is_line(line, EXEMPT_TEXT))
 			fputs("\t" LAN_TEXT "\n", f);
 	}
 	if (fclose(f))
@@ -726,7 +703,8 @@ void managed_import(const struct conf *was, managed_app_fn *each, void *ctx)
 	int list;
 
 	managed_apps_in(LIST_NO_NETWORK, each, ctx);
-	for (list = LIST_BLOCK; !was && list < LISTS; list++)
+	managed_apps_in(LIST_LAN, each, ctx);
+	for (list = LIST_BLOCK; !was && list < LIST_LAN; list++)
 		managed_apps_in(list, each, ctx);
 	if (!was)
 		return;
@@ -734,7 +712,7 @@ void managed_import(const struct conf *was, managed_app_fn *each, void *ctx)
 		if (!only_apps(was, r->match))
 			continue;
 		to.list = r->out == OUT_REJECT	 ? LIST_BLOCK :
-			  r->out == OUT_LAN_ONLY ? LIST_LAN :
+			  r->out == OUT_LAN_ONLY ? LIST_LAN_ONLY :
 			  was->outs[r->out].port ? LIST_PROXY :
 						   LIST_DIRECT;
 		for (i = 0; i < was->napps; i++)

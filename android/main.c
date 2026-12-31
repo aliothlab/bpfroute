@@ -316,6 +316,7 @@ static void run_boot(char **args)
 {
 	(void)args;
 	note_command("boot");
+	app_renew();
 	if (service_wanted() != WANT_OFF)
 		start();
 	else
@@ -360,6 +361,7 @@ static void run_renew(char **args)
 {
 	(void)args;
 	note_command("renew");
+	app_renew();
 	if (!service_renew())
 		not_yet();
 }

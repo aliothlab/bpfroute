@@ -218,8 +218,8 @@ struct before {
 	__u32 pad;
 };
 
-/* Text of a rule for display. file: file of its app set, if that is the only
- * condition.
+/* Text of a rule for display. file: file of its app set, for RULE_APP and
+ * RULE_LAN.
  */
 #define ROUTE_TEXT 120
 #define SET_FILE 128

@@ -220,6 +220,8 @@ Android 版和 Linux 版使用不同的标签，版本号互不相关：
 
 模块由 App 安装和更新，两者版本始终相同，因此可以同时修改 [App 接口](interface.md)的两端，不保留旧格式。
 
+修改 App 写入的配置时，增加 `managed.c` 中的格式编号，并在 `managed_renewed()` 中转换上一个版本写入的文件。
+
 模块更新失败时，新版 App 通过 `bpfroute app state` 识别旧版模块，因此不能改变字段 `v`、`version`、`run` 和 `module` 的含义。
 
 ## 界面文字

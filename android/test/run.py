@@ -1172,7 +1172,7 @@ def first_module():
     r = ksud_install()
     s = state()
     ok("K16", "installed, requires a reboot", r == (True, [], True) and (s["module"], s["run"]) == ("restart", "down"), (r, s))
-    r = asked("server", "set", input=server_is()), routes("direct com.tencent.mm@0"), asked("options", "set", input=lines_of("lan on"))
+    r = asked("server", "set", input=server_is()), routes("direct com.tencent.mm@0", "lan com.example.app@0"), asked("options", "set", input=lines_of(f"proxy-dns {OWN[4]}"))
     ok("K16", "the server, apps and options can already be configured", r == ((0, []),) * 3, r)
     r = asked("start")
     ok("K16", "start is rejected, as init would not monitor the service", code(r) == "down" and not left() and state()["module"] == "restart", (r, left()))
@@ -1181,7 +1181,7 @@ def first_module():
     new_log()
     r = restarted()
     ok("K16", "it starts after the reboot", r.returncode == 0 and usable() and (state()["module"], state()["run"]) == ("ok", "on"), (r, state()))
-    ok("K16", "with the configured settings", direct(4, app(WECHAT, tcp, WEB[4])) and asked("options")[1][0]["lan"] is True)
+    ok("K16", "with the configured settings", direct(4, app(WECHAT, tcp, WEB[4])) and asked("routes")[1][0]["lan"] == ["com.example.app@0"] and asked("options")[1][0]["proxy-dns"] == OWN[4])
     for mark, want in (("disable", "disabled"), ("remove", "removed")):
         write(f"{LIVE}/{mark}", "")
         s = state()
@@ -2117,7 +2117,6 @@ outbound {
 	}
 }
 set {
-	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 }
 	app mine { file(mine.list) }
 }
 dns {
@@ -2131,7 +2130,6 @@ route {
 	app(com.example.refused@0)          -> reject
 	app(@mine)                          -> vps
 	app(com.tencent.mm@10)              -> vps
-	daddr(@lan)                         -> direct
 	final                               -> vps
 }
 """
@@ -2140,8 +2138,7 @@ APP_DIR = "/data/user/0/io.github.aliothlab.approuting/no_backup"
 APP_KEY = APP_DIR + "/server.key"
 LABEL = b"u:object_r:app_data_file:s0:c140,c256,c512,c768\0"
 FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "private-dns(automatic) && dport(853, 443) -> reject", "system(essential) -> direct",
-         "app(@direct) -> direct", "app(@proxy) -> proxy"]
-LAN_OPEN = "daddr(@lan) -> direct"
+         "app(@lan) && daddr(@lan) -> direct", "app(@direct) -> direct", "app(@proxy) -> proxy"]
 LAN_SET = "	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }\n"
 
 
@@ -2249,14 +2246,14 @@ def first_time():
     s = state()
     ok("G1", "without a server, the state is off and nothing else is known", [s[k] for k in ("t", "v", "module", "run", "net", "server", "key", "since")] == ["state", 1, "ok", "off", None, None, None, None], s)
     ok("G1", "no server, rules or apps are shown", asked("server") == (0, [{"t": "server", "host": None, "dns": None, "dns-resolver": None}]) and asked("rules") == (0, [{"t": "rules", "gen": None}])
-       and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": []}]))
+       and asked("routes") == (0, [{"t": "routes", "default": "proxy", "apps": [], "lan": []}]))
     ok("G1", "it cannot be started", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(asked("server", "adopt")) == "no-server")
     ok("G1", "and no file is written", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
     for default_ in ("direct", "proxy"):
         r = routes("block com.example.refused@0", "direct com.tencent.mm@0", "proxy com.example.second@0", default=default_)
         got = asked("routes")[1][0]
         ok("G1", f"apps can be configured before a server, default: {default_}", r == (0, []) and got == {"t": "routes", "default": default_, "apps": [
-            {"app": "com.example.refused@0", "route": "block"}, {"app": "com.tencent.mm@0", "route": "direct"}, {"app": "com.example.second@0", "route": "proxy"}]}, (r, got))
+            {"app": "com.example.refused@0", "route": "block"}, {"app": "com.tencent.mm@0", "route": "direct"}, {"app": "com.example.second@0", "route": "proxy"}], "lan": []}, (r, got))
     ok("G1", "incomplete input is rejected as a whole", code(asked("routes", "set", input=lines_of("default direct", end=False))) == "syntax" and asked("routes")[1][0] == got and state()["run"] == "off")
     r = asked("server", "set", input=server_is())
     ok("G1", "a server is accepted", r == (0, []), r)
@@ -2280,7 +2277,7 @@ def first_time():
     routes(default="direct")
     asked("server", "set", input=server_is())
     asked("start")
-    ok("G1", "or direct, if this is the default", asked("routes")[1][0] == {"t": "routes", "default": "direct", "apps": []} and wait_for("it", lambda: direct(4, app(PROXIED, tcp, WEB[4])), 10), asked("routes"))
+    ok("G1", "or direct, if this is the default", asked("routes")[1][0] == {"t": "routes", "default": "direct", "apps": [], "lan": []} and wait_for("it", lambda: direct(4, app(PROXIED, tcp, WEB[4])), 10), asked("routes"))
 
 
 def told(address, port, what=b"hello", timeout=5):
@@ -2500,8 +2497,9 @@ def adopted():
     ok("G2", "direct connections are not closed", stays.alive())
     was = parts(), os.stat(HOME + "/bpfroute.conf").st_ino
     ok("G2", "a second time has no effect", asked("server", "adopt") == (0, []) and (parts(), os.stat(HOME + "/bpfroute.conf").st_ino) == was)
-    for what, text in (("a rule with a domain", PHONE.replace("	daddr(@lan) ", "	domain(cn.example) -> direct\n	daddr(@lan) ")),
-                       ("a rule with a port", PHONE.replace("	daddr(@lan) ", "	dport(123) -> direct\n	daddr(@lan) ")),
+    for what, text in (("a rule with a domain", PHONE.replace("	final ", "	domain(cn.example) -> direct\n	final ")),
+                       ("a rule with a port", PHONE.replace("	final ", "	dport(123) -> direct\n	final ")),
+                       ("a rule with an address", PHONE.replace("	final ", "	daddr(192.168.0.0/16) -> direct\n	final ")),
                        ("two servers", PHONE.replace("	vps {", "	other {\n		type = shadowsocks\n		server = 192.0.2.1\n		server_port = 1\n		key = vps.key\n		port = 34686\n		dns = 1.1.1.1\n	}\n	vps {").replace("	app(@mine) ", "	app(com.example.other) -> other\n	app(@mine) "))):
         clean(text)
         app_there()
@@ -2519,7 +2517,7 @@ def routes_set():
     ok("G3", "it applies immediately", direct(4, app(PROXIED, tcp, WEB[4])) and app(10126, tcp, WEB[4]) == "error ECONNREFUSED" and direct(4, app(1010124, tcp, WEB[4])))
     ok("G3", "only connections that are routed differently are closed", stays.alive() and mine.alive() and not turns.alive() and parts() == old, (stays.alive(), mine.alive(), old, parts()))
     got = asked("routes")[1][0]
-    ok("G3", "it is shown", got == {"t": "routes", "default": "proxy", "apps": [{"app": a, "route": r} for a, r in (("com.example.refused@0", "block"), ("com.example.later@0", "lan-only"), ("com.example.app@0", "direct"), ("com.tencent.mm@10", "direct"), ("com.tencent.mm@0", "proxy"))]}, got)
+    ok("G3", "it is shown", got == {"t": "routes", "default": "proxy", "apps": [{"app": a, "route": r} for a, r in (("com.example.refused@0", "block"), ("com.example.later@0", "lan-only"), ("com.example.app@0", "direct"), ("com.tencent.mm@10", "direct"), ("com.tencent.mm@0", "proxy"))], "lan": []}, got)
     was = got, open(HOME + "/bpfroute.conf").read()
     for what, text, says in (("incomplete input", lines_of("default direct", end=False), "syntax"), ("nothing", "", "syntax"), ("no default", lines_of(), "syntax"),
                              ("two defaults", lines_of("default proxy", "default direct"), "syntax"), ("an unknown word", lines_of("default proxy", "allow com.example.app@0"), "syntax"),
@@ -2697,11 +2695,11 @@ def rules_shown():
 
 @case("G14")
 def options():
-    """Global options. The connectivity check is a setting of Android,
-    represented by a file here."""
+    """The connectivity check is a setting of Android, represented by a file
+    here."""
     clean()
     app_there()
-    ok("G14", "without the system, the state of the connectivity check is unknown", asked("options") == (0, [{"t": "options", "lan": False, "network-check": None, "proxy-dns": "1.1.1.1"}]), asked("options"))
+    ok("G14", "without the system, the state of the connectivity check is unknown", asked("options") == (0, [{"t": "options", "network-check": None, "proxy-dns": "1.1.1.1"}]), asked("options"))
     write("/system/bin/cmd", """#!/bin/busybox sh
 f=/run/captive_portal_mode
 case "$*" in
@@ -2710,43 +2708,125 @@ case "$*" in
 "settings delete global captive_portal_mode") rm -f $f; echo "Deleted 1 rows" ;;
 esac
 """, 0o755)
-    shown = lambda: {k: v for k, v in asked("options")[1][0].items() if k not in ("t", "proxy-dns")}
+    shown = lambda: asked("options")[1][0]["network-check"]
     put = lambda *lines: asked("options", "set", input=lines_of(*lines))
-    ok("G14", "default: connectivity check enabled, LAN access blocked", shown() == {"lan": False, "network-check": True}, shown())
-    r = put("lan on")
-    ok("G14", "it can be allowed before a server is configured", r == (0, []) and shown() == {"lan": True, "network-check": True}, (r, shown()))
-    routes("direct com.tencent.mm@0", default="direct")
-    ok("G14", "the routes of apps are independent of it", shown()["lan"] and asked("routes")[1][0]["default"] == "direct")
-    routes("direct com.tencent.mm@0")
-    asked("server", "set", input=server_is())
-    text = open(HOME + "/bpfroute.conf").read()
-    ok("G14", "the configuration for the server contains both", f"	{FIXED[3]}\n	{LAN_OPEN}\n	{FIXED[4]}\n" in text and shown()["lan"] and not os.path.exists(HOME + "/default"), text)
-    gw = NETS[UP]["gw"][4]
-    r = asked("start")
-    ok("G14", "LAN access works", r == (0, []) and usable() and app(PROXIED, tcp, gw).startswith(f"from {me(4)} "), r)
-    stays = Held(WECHAT, WEB[4])
-    r = put("lan off", "network-check off")
-    ok("G14", "both options changed at once", r == (0, []) and shown() == {"lan": False, "network-check": False} and open(HOME + "/bpfroute.conf").read() == text.replace(f"	{LAN_OPEN}\n", "").replace(LAN_SET, ""), (r, shown()))
-    ok("G14", "applies when the command returns, and direct connections are not closed", usable() and app(PROXIED, tcp, gw).startswith(f"from {gw} ") and stays.alive())
+    ok("G14", "the check is enabled by default", shown() is True, shown())
+    r = put("network-check off")
+    ok("G14", "it can be disabled before a server is configured", r == (0, []) and shown() is False, (r, shown()))
+    asked("server", "set", input=server_is()), asked("start")
+    ok("G14", "the server does not change it", usable() and shown() is False)
     old = parts()
-    ok("G14", "setting the same value has no effect", put("lan off", "network-check off") == (0, []) and parts() == old)
     r = put("network-check on")
-    ok("G14", "other options are not changed, and the default of Android removes the setting", r == (0, []) and shown() == {"lan": False, "network-check": True} and not os.path.exists("/run/captive_portal_mode") and parts() == old, (r, shown()))
-    r = put("lan on")
-    ok("G14", "the rule is shown", r == (0, []) and [l["text"] for l in asked("rules")[1] if l.get("kind") == "lan"] == [LAN_OPEN], asked("rules"))
-    mine = "	daddr(@lan) && dport(9999) -> reject\n"
-    own = open(HOME + "/bpfroute.conf").read().replace(f"	{LAN_OPEN}\n", mine + f"	{LAN_OPEN}\n")
-    write(HOME + "/bpfroute.conf", own)
-    r = put("lan off"), open(HOME + "/bpfroute.conf").read(), put("lan on"), open(HOME + "/bpfroute.conf").read()
-    ok("G14", "a rule added by the user is kept with the set that it contains", r == ((0, []), own.replace(f"	{LAN_OPEN}\n", ""), (0, []), own.replace(mine, "").replace(f"	{LAN_OPEN}\n", f"	{LAN_OPEN}\n" + mine)), r)
+    ok("G14", "the default of Android removes the setting", r == (0, []) and shown() is True and not os.path.exists("/run/captive_portal_mode") and parts() == old, (r, shown()))
     was = open(HOME + "/bpfroute.conf").read()
-    for what, given in (("incomplete input", lines_of("lan off", end=False)), ("an unknown word", lines_of("wan off")), ("an invalid value", lines_of("lan maybe")), ("twice", lines_of("lan off", "lan off"))):
+    for what, given in (("incomplete input", lines_of("network-check off", end=False)), ("an unknown word", lines_of("wan off")), ("an option of version 0.1.0", lines_of("lan on")), ("an invalid value", lines_of("network-check maybe")),
+                        ("twice", lines_of("network-check off", "network-check off"))):
         r = asked("options", "set", input=given)
-        ok("G14", f"{what}: syntax", code(r) == "syntax" and open(HOME + "/bpfroute.conf").read() == was, r)
+        ok("G14", f"{what}: syntax", code(r) == "syntax" and shown() is True, r)
     write("/system/bin/cmd", "#!/bin/busybox sh\n", 0o755)
-    r = put("network-check off", "lan off")
+    r = put("network-check off", f"proxy-dns {OWN[4]}")
     ok("G14", "a failure of the system is reported, and nothing is changed", code(r) == "failed" and open(HOME + "/bpfroute.conf").read() == was, r)
     os.unlink("/system/bin/cmd")
+
+
+@case("G21")
+def lan_of_an_app():
+    gw = NETS[UP]["gw"][4]
+    near = lambda uid=PROXIED: app(uid, tcp, gw).startswith(f"from {me(4)} ")
+    lan = lambda: asked("routes")[1][0]["lan"]
+    clean()
+    app_there()
+    r = routes("direct com.tencent.mm@0", "lan com.example.app@0")
+    ok("G21", "it can be configured before a server", r == (0, []) and lan() == ["com.example.app@0"] and [a["app"] for a in asked("routes")[1][0]["apps"]] == ["com.tencent.mm@0"], (r, asked("routes")))
+    r = asked("server", "set", input=server_is()), asked("start")
+    ok("G21", "and applies with the server", r == ((0, []),) * 2 and usable() and near() and lan() == ["com.example.app@0"], r)
+    old = parts()
+    routes()
+    ok("G21", "by default, the LAN is only reached through the proxy", app(PROXIED, tcp, gw).startswith(f"from {gw} ") and app(PROXIED, ping, gw).startswith("error"), app(PROXIED, tcp, gw))
+    pid, visit = listens(PROXIED)
+    ok("G21", "and its devices cannot connect to the app", app(0, visit).startswith("error"))
+    far, other, there = Held(PROXIED, WEB[4]), Held(SECOND, WEB[4]), Held(PROXIED, gw)
+    r = routes("lan com.example.app@0")
+    ok("G21", "allowed for one app when the command returns", r == (0, []) and near() and app(PROXIED, ping, gw).startswith("answered"), r)
+    cap.packets()
+    app(PROXIED, multicast)
+    ok("G21", "including discovery", cap.packets(MDNS))
+    ok("G21", "and connections from its devices", app(0, visit) == "echo ")
+    os.kill(pid, signal.SIGKILL)
+    ok("G21", "its other traffic still uses the proxy", by_proxy(4, app(PROXIED, tcp, WEB[4])) and by_proxy(6, app(PROXIED, tcp, WEB[6])))
+    ok("G21", "another app cannot access the LAN", app(SECOND, tcp, gw).startswith(f"from {gw} "))
+    ok("G21", "only connections that are routed differently are closed", far.alive() and other.alive() and not there.alive() and parts() == old, (far.alive(), other.alive(), there.alive()))
+    shown = asked("rules")[1]
+    n = [l["n"] for l in shown if (l.get("text"), l.get("kind")) == ("app(com.example.app) && daddr(@lan) -> direct", "lan")]
+    flow = [l for l in asked("flows", "--follow")[1] if l["t"] == "begin" and l["dst"] == gw and l["out"] == 0]
+    ok("G21", "the rule is shown for the app, and referenced by its connections", len(n) == 1 and flow and {f["rule"] for f in flow} == set(n), (shown, flow))
+    r = routes("proxy com.example.app@0", "lan com.example.app@0", "lan com.example.app@10", "lan com.android.phone@0", default="direct")
+    ok("G21", "also if the app uses the proxy because of its own outbound", r == (0, []) and wait_for("the proxy", lambda: by_proxy(4, app(PROXIED, tcp, WEB[4], 80, 5, 2))) and near(), r)
+    r = routes("lan com.example.app@10", "lan com.android.phone@0")
+    ok("G21", "for another user and for system apps", r == (0, []) and usable(SECOND) and near(1010123) and near(RADIO) and not near(), r)
+    for route, inside, outside in (("block", "error ECONNREFUSED", "error ECONNREFUSED"), ("lan-only", f"from {me(4)} ", "error ECONNREFUSED"), ("direct", f"from {me(4)} ", f"from {me(4)} ")):
+        r = routes(f"{route} com.example.app@0", "lan com.example.app@0")
+        got = app(PROXIED, tcp, gw), app(PROXIED, tcp, WEB[4])
+        ok("G21", f"{route}: kept, but without effect", r == (0, []) and lan() == ["com.example.app@0"] and got[0].startswith(inside) and got[1].startswith(outside), (r, got))
+    was = asked("routes")
+    r = asked("routes", "set", input=lines_of("default proxy", "lan com.example.app@0", "lan com.example.app@0"))
+    ok("G21", "the same app twice: syntax", code(r) == "syntax" and asked("routes") == was, r)
+
+
+def of_version_0_1_0(text):
+    """The same configuration as version 0.1.0 wrote it."""
+    for new, old in (("# Format 3,", "# Format 2,"), (f"	{FIXED[4]}\n", ""), (LAN_SET, ""), ("	app lan { file(lan.list) }\n", "")):
+        assert new in text, new
+        text = text.replace(new, old)
+    return text
+
+
+@case("G22")
+def update_from_0_1_0():
+    every = "	daddr(@lan) -> direct\n"
+    gw = NETS[UP]["gw"][4]
+    ok("G22", "the service", managed())
+    routes("direct com.tencent.mm@0", "lan-only com.example.second@0")
+    text = open(HOME + "/bpfroute.conf").read()
+    old = of_version_0_1_0(text)
+    lists = {name: open(HOME + "/" + name).read() for name in os.listdir(HOME) if name.endswith(".list") and name != "lan.list"}
+    mine = "	# mine\n	daddr(@lan) && dport(9999) -> reject\n"
+    more = LAN_SET.replace(" }", " 198.18.0.0/15 }")
+    exempt = f"	{FIXED[3]}\n"
+    into = lambda text, rules, set_="": text.replace(exempt, exempt + rules).replace("set {\n", "set {\n" + set_)
+
+    def update(given, by="renew"):
+        clean(given)
+        for name, content in lists.items():
+            write(HOME + "/" + name, content)
+        app_there()
+        write(APP_KEY, KEY + "\n")
+        new_log()
+        r = bpfroute(by)
+        return r, open(HOME + "/bpfroute.conf").read()
+    for what, given, want in (("without LAN access", old, text),
+                              ("with LAN access for all apps, which is removed", into(old, every, LAN_SET), text),
+                              ("with a rule and an address added by the user, which are kept", into(old, every + mine, more), text.replace(f"	{FIXED[4]}\n", f"	{FIXED[4]}\n" + mine).replace(LAN_SET, more))):
+        r, now = update(given)
+        ok("G22", f"a configuration {what}", r[0] == 0 and now == want and open(HOME + "/bpfroute.conf.old").read() == given, (r, now))
+        got = asked("routes")[1][0]
+        ok("G22", "with the same outbounds, and no app has LAN access", [(a["app"], a["route"]) for a in got["apps"]] == [("com.example.second@0", "lan-only"), ("com.tencent.mm@0", "direct")] and got["lan"] == [], got)
+    ok("G22", "the conversion is logged", "converted the configuration to the format of this version" in log(), log())
+    was = open(HOME + "/bpfroute.conf").read(), os.stat(HOME + "/bpfroute.conf").st_ino
+    r = bpfroute("renew")
+    ok("G22", "it is only converted once", (open(HOME + "/bpfroute.conf").read(), os.stat(HOME + "/bpfroute.conf").st_ino) == was, r)
+    broken = old.replace(f"	{FIXED[2]}\n", "")
+    r, now = update(broken)
+    ok("G22", "a file without the required rules is not changed, which is logged", now == broken and "was changed by hand and cannot be converted" in log() and not os.path.exists(HOME + "/bpfroute.conf.new") and code(routes()) == "custom", (r, now, log()))
+    r, now = update(PHONE)
+    ok("G22", "a file written by the user is not changed", now == PHONE and "convert" not in log(), (r, log()))
+    clean()
+    write(HOME + "/default", "direct\nlan\n1.1.1.1\n")
+    r = bpfroute("renew")
+    got = asked("routes")[1][0]
+    ok("G22", "settings without a server are kept", (got["default"], got["lan"]) == ("direct", []) and asked("options")[1][0]["proxy-dns"] == PUBLIC, (r, got))
+    r, now = update(old, by="boot")
+    ok("G22", "it is also converted at boot, if the phone was restarted after the update", now == text and usable() and app(PROXIED, tcp, gw).startswith(f"from {gw} ") and direct(4, app(WECHAT, tcp, WEB[4])), (r, now, log()[-1500:]))
 
 
 @case("G16")
@@ -2762,10 +2842,8 @@ def who_knows_the_names():
     r = put(f"proxy-dns {OWN[4]}")
     ok("G16", "it can be configured before a server", r == (0, []) and shown() == OWN[4], (r, shown()))
     routes("direct com.tencent.mm@0", default="direct")
-    put("lan on")
-    ok("G16", "it is kept when another option is changed", shown() == OWN[4] and asked("options")[1][0]["lan"] and asked("routes")[1][0]["default"] == "direct", open(HOME + "/default").read())
+    ok("G16", "it is kept when the outbounds are changed", shown() == OWN[4] and asked("routes")[1][0]["default"] == "direct", open(HOME + "/default").read())
     routes("direct com.tencent.mm@0")
-    put("lan off")
     r = asked("server", "set", input=server_is()), asked("start")
     text = open(HOME + "/bpfroute.conf").read()
     ok("G16", "the configuration for the server contains it", r == ((0, []),) * 2 and f"		dns = {OWN[4]}\n" in text and shown() == OWN[4] and usable(), (r, text))
@@ -2789,8 +2867,8 @@ def who_knows_the_names():
     r = asked("server", "set", input=server_is(SERVER[4]))
     ok("G16", "it is kept with another server", r == (0, []) and shown() == OWN[6], (r, shown()))
     asked("server", "set", input=server_is())
-    r = put("lan on", f"proxy-dns {MUTE}")
-    ok("G16", "both changed at once", r == (0, []) and shown() == MUTE and asked("options")[1][0]["lan"] and usable(), (r, shown()))
+    r = put(f"proxy-dns {MUTE}")
+    ok("G16", "a resolver that does not respond", r == (0, []) and shown() == MUTE and usable(), (r, shown()))
     heard()
     r = query(PROXIED, "video.example", net=UP)
     what = [l for l in heard() if "video.example" in l]
@@ -2802,7 +2880,7 @@ def who_knows_the_names():
     ok("G16", "it replaces all of them, and the comment is kept", r == (0, []) and open(HOME + "/bpfroute.conf").read() == was.replace(f"dns = {MUTE}", f"dns = {PUBLIC}  # mine"), open(HOME + "/bpfroute.conf").read())
     was = open(HOME + "/bpfroute.conf").read()
     for what, dns in (("a name", "dns.example"), ("a port", OWN[4] + ":53"), ("an address of this phone", "127.0.0.1"), ("a group", "ff02::fb"), ("an invalid address", "::"), ("a link-local address", ROUTER)):
-        r = put("lan off", f"proxy-dns {dns}")
+        r = put(f"proxy-dns {dns}")
         ok("G16", f"{what} is rejected", code(r) == "syntax" and open(HOME + "/bpfroute.conf").read() == was, r)
     r = put(f"proxy-dns {OWN[4]}", f"proxy-dns {OWN[6]}")
     ok("G16", "two are rejected", code(r) == "syntax" and open(HOME + "/bpfroute.conf").read() == was, r)
@@ -3016,7 +3094,7 @@ def asked_by_tls():
             ("a server_resolver that needs one itself", "	other {\n" + direct + "		dns = tls://a.example\n		server_resolver = direct\n	}\n	names {\n" + direct + "		dns = tls://dns.example\n		server_resolver = other\n	}\n", "has a dns to resolve itself")):
         r = names(outs)
         ok("G17", f"in a file: {what}", r[0] and says in r[1], r)
-    r = checked(PHONE.replace("	vps {", f"	names {{\n{direct}		dns = tls://{OWN[4]}\n	}}\n	vps {{").replace("daddr(@lan)                         -> direct", "daddr(@lan)                         -> names"))
+    r = checked(PHONE.replace("	vps {", f"	names {{\n{direct}		dns = tls://{OWN[4]}\n	}}\n	vps {{").replace("app(@mine)                          -> vps", "app(@mine)                          -> names"))
     ok("G17", "in a file: for the names of apps", r[0] and "is for a server_resolver alone" in r[1], r)
 
 

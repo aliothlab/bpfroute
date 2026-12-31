@@ -11,8 +11,8 @@ App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1�
 | --- | --- |
 | [`app state [--follow]`](#状态) | 运行状态 |
 | [`app start`、`stop`、`hold`](#启动与停止) | 启动、停止、仅拦截 |
-| [`app routes [set]`](#出站) | 各应用的出站 |
-| [`app options [set]`](#选项) | 局域网、网络连接检查、代理的 DNS |
+| [`app routes [set]`](#出站) | 各应用的出站和局域网访问 |
+| [`app options [set]`](#选项) | 网络连接检查、代理的 DNS |
 | [`app server [set]`](#服务器) | 服务器 |
 | [`app server test`](#app-server-test) | 测试服务器 |
 | [`app server adopt`](#app-server-adopt) | 接管已有的配置 |
@@ -161,11 +161,12 @@ App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1�
 `app routes`：
 
 ```json
-{"t":"routes","default":"proxy","apps":[{"app":"com.tencent.mm@0","route":"direct"},{"app":"com.foo@0","route":"lan-only"}]}
+{"t":"routes","default":"proxy","apps":[{"app":"com.tencent.mm@0","route":"direct"},{"app":"com.foo@0","route":"lan-only"}],"lan":["com.bar@0"]}
 ```
 
-- `app` 总是包含用户编号，如 `@0`。
-- 手动编写的配置中，`app()` 规则同样列出。没有配置时 `default` 为 `proxy`，`apps` 为空。
+- `lan` 为可以访问局域网的应用，与出站无关，不一定在 `apps` 中。
+- 应用名总是包含用户编号，如 `@0`。
+- 手动编写的配置中，`app()` 规则同样列出。没有配置时 `default` 为 `proxy`，`apps` 和 `lan` 为空。
 
 `app routes set` 从标准输入读取全部内容：
 
@@ -176,11 +177,13 @@ block com.sina.weibo@0
 no-network com.game@0
 lan-only com.foo@0
 proxy com.bar@0
+lan com.bar@0
 end
 ```
 
 - 缺少 `end` 时不做修改。最多 4096 个应用，超过时 `code` 为 `too-many`。
 - 可以包含系统应用和尚未安装的应用。多个应用共用 UID 时，指定其中一个即对全部生效。
+- `lan` 允许应用直连访问局域网，包括组播和广播，只在应用走代理时有作用。应用的出站可以单独指定，也可以使用默认出站。
 - 没有服务器时也可以写入，设置服务器后生效。
 - `no-network` 与 `block` 一样拒绝联网，并在约 1 秒后使应用检测到无网络。状态中的 `no-network` 为 `false` 时，仅拒绝联网。
 - 只断开出站改变的应用的连接。改变 `default` 需要重新加载，约 1 秒，走代理的连接会断开。
@@ -190,13 +193,12 @@ end
 `app options`：
 
 ```json
-{"t":"options","lan":false,"network-check":true,"proxy-dns":"1.1.1.1"}
+{"t":"options","network-check":true,"proxy-dns":"1.1.1.1"}
 ```
 
 `app options set` 从标准输入读取，每行一项，省略的选项不变：
 
 ```
-lan on
 network-check off
 proxy-dns 1.1.1.1
 end
@@ -204,7 +206,6 @@ end
 
 | 选项 | 说明 | 默认 |
 | --- | --- | --- |
-| `lan` | 走代理的应用能否访问局域网，包括组播和广播 | `off` |
 | `network-check` | 系统是否检查网络连接和 Wi‑Fi 登录页，对应系统设置 `captive_portal_mode`，下次连接网络时生效。系统没有响应时为 `null` | `on` |
 | `proxy-dns` | 走代理的应用使用的 DNS 服务器，格式同 [`server`](#服务器) 的 `dns`，不支持加密 DNS。修改后清空 DNS 缓存，走代理的连接会断开 | `1.1.1.1` |
 
@@ -308,7 +309,7 @@ end
 | --- | --- |
 | `gen` | 根据全部规则计算，任意一条规则改变时随之改变 |
 | `n` | 显示的序号 |
-| `text` | 规则的内容。单独设置出站的应用各占一行 |
+| `text` | 规则的内容。单独设置出站或局域网访问的应用各占一行 |
 | `kind` | 规则的来源，见下表 |
 
 | `kind` | 规则 |
@@ -316,7 +317,7 @@ end
 | `app` | 各应用的出站 |
 | `dns` | `private-dns(automatic) && dport(853, 443) -> reject` |
 | `exempt` | `system(essential) -> direct`，见[必须直连的系统流量](configuration.md#必须直连的系统流量) |
-| `lan` | 选项 `lan` 为 `on` 时添加的规则 |
+| `lan` | 各应用的局域网访问，如 `app(com.bar) && daddr(@lan) -> direct` |
 | `final` | 默认出站 |
 | `conf` | 手动编写的其他规则 |
 

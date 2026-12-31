@@ -228,7 +228,6 @@ static struct common common_now(void)
 
 	if (read_now()) {
 		c.proxy = managed_default_proxy(&now);
-		c.lan = managed_lan(&now);
 		snprintf(c.dns, sizeof(c.dns), "%s",
 			 managed_proxy_dns(&now) ?: "");
 		return c;
@@ -238,8 +237,6 @@ static struct common common_now(void)
 		word[strcspn(word, "\n")] = '\0';
 		if (!strcmp(word, OUT_DIRECT))
 			c.proxy = false;
-		else if (!strcmp(word, "lan"))
-			c.lan = true;
 		else if (ip_parse(word, &ip))
 			snprintf(c.dns, sizeof(c.dns), "%s", ip_str(&ip));
 	}
@@ -252,17 +249,19 @@ static void write_common(const struct common *c)
 {
 	char text[32 + sizeof(c->dns)];
 
-	snprintf(text, sizeof(text), "%s\n%s%s\n",
-		 c->proxy ? OUT_PROXY : OUT_DIRECT, c->lan ? "lan\n" : "",
-		 c->dns);
+	snprintf(text, sizeof(text), "%s\n%s\n",
+		 c->proxy ? OUT_PROXY : OUT_DIRECT, c->dns);
 	replace_write(DEFAULT_PATH, text, strlen(text));
 }
 
 /* ---- outbounds of apps ---- */
 
+#define NO_LIST -1
+
 struct entry {
 	char name[256]; /* as in the lists, including the user */
-	int list;
+	int list; /* of the outbound, or NO_LIST */
+	bool lan; /* in LIST_LAN */
 };
 
 struct entries {
@@ -270,8 +269,7 @@ struct entries {
 	size_t n;
 };
 
-static const struct entry *find_entry(const struct entries *all,
-				      const char *name)
+static struct entry *find_entry(const struct entries *all, const char *name)
 {
 	size_t i;
 
@@ -281,25 +279,45 @@ static const struct entry *find_entry(const struct entries *all,
 	return NULL;
 }
 
-/* If an app is in several lists, the first rule applies. */
-static void add_entry(void *ctx, int list, const char *name, int user)
+static struct entry *new_entry(struct entries *all, const char *name)
 {
-	struct entries *all = ctx;
-	char full[sizeof(all->e->name)];
+	struct entry *e;
 
-	if (snprintf(full, sizeof(full), "%s@%d", name, user) >=
-	    (int)sizeof(full))
-		return;
-	if (find_entry(all, full))
-		return;
 	if (!(all->n & (all->n - 1))) {
 		all->e = reallocarray(all->e, all->n ? 2 * all->n : 1,
 				      sizeof(*all->e));
 		if (!all->e)
 			die("out of memory");
 	}
-	all->e[all->n].list = list;
-	strscpy(all->e[all->n++].name, full, sizeof(all->e->name));
+	e = &all->e[all->n++];
+	*e = (struct entry){ .list = NO_LIST };
+	strscpy(e->name, name, sizeof(e->name));
+	return e;
+}
+
+/* If an app is in the lists of several outbounds, the first rule applies. */
+static void add_entry(void *ctx, int list, const char *name, int user)
+{
+	struct entries *all = ctx;
+	char full[sizeof(all->e->name)];
+	struct entry *e;
+
+	if (snprintf(full, sizeof(full), "%s@%d", name, user) >=
+	    (int)sizeof(full))
+		return;
+	e = find_entry(all, full) ?: new_entry(all, full);
+	if (list == LIST_LAN)
+		e->lan = true;
+	else if (e->list == NO_LIST)
+		e->list = list;
+}
+
+static bool in_list(const struct entry *e, int list)
+{
+	if (list == LIST_LAN)
+		return e->lan;
+	return e->list == list ||
+	       (list == LIST_BLOCK && e->list == LIST_NO_NETWORK);
 }
 
 static void write_lists(const struct entries *all)
@@ -312,9 +330,7 @@ static void write_lists(const struct entries *all)
 	for (list = 0; list < LISTS; list++) {
 		f = open_memstream(&text, &len);
 		for (i = 0; f && i < all->n; i++)
-			if (all->e[i].list == list ||
-			    (list == LIST_BLOCK &&
-			     all->e[i].list == LIST_NO_NETWORK))
+			if (in_list(&all->e[i], list))
 				fprintf(f, "%s\n", all->e[i].name);
 		if (!f || fclose(f))
 			die("out of memory");
@@ -334,14 +350,27 @@ static void lists_done(void)
 static void show_routes(void)
 {
 	struct entries all = {};
+	const char *comma = "";
 	size_t i;
 
 	managed_import(read_now() ? &now : NULL, add_entry, &all);
 	printf("{\"t\":\"routes\",\"default\":\"%s\",\"apps\":[",
 	       common_now().proxy ? "proxy" : "direct");
-	for (i = 0; i < all.n; i++)
-		printf("%s{\"app\":\"%s\",\"route\":\"%s\"}", i ? "," : "",
+	for (i = 0; i < all.n; i++) {
+		if (all.e[i].list == NO_LIST)
+			continue;
+		printf("%s{\"app\":\"%s\",\"route\":\"%s\"}", comma,
 		       all.e[i].name, list_words[all.e[i].list]);
+		comma = ",";
+	}
+	fputs("],\"lan\":[", stdout);
+	comma = "";
+	for (i = 0; i < all.n; i++) {
+		if (!all.e[i].lan)
+			continue;
+		printf("%s\"%s\"", comma, all.e[i].name);
+		comma = ",";
+	}
 	puts("]}");
 }
 
@@ -374,6 +403,7 @@ static bool read_routes(struct entries *all)
 	const char *word;
 	struct app_bits app;
 	int proxy = -1, list;
+	struct entry *e;
 	char *value;
 
 	while (next_line(&word, &value)) {
@@ -387,8 +417,10 @@ static bool read_routes(struct entries *all)
 		for (list = 0; list < LISTS && strcmp(word, list_words[list]);
 		     list++)
 			;
-		if (list == LISTS || !parse_app(value, &app) || app.user < 0 ||
-		    find_entry(all, value))
+		if (list == LISTS || !parse_app(value, &app) || app.user < 0)
+			fail_with(SYNTAX);
+		e = find_entry(all, value);
+		if (e && (list == LIST_LAN ? e->lan : e->list != NO_LIST))
 			fail_with(SYNTAX);
 		add_entry(all, list, app.name, app.user);
 		free(app.name);
@@ -487,38 +519,31 @@ static void set_network_check(bool on)
 static void show_options(void)
 {
 	static const char *const words[] = { "null", "false", "true" };
-
 	const struct common c = common_now();
 
-	printf("{\"t\":\"options\",\"lan\":%s,\"network-check\":%s,\"proxy-dns\":",
-	       words[c.lan + 1], words[network_check() + 1]);
+	printf("{\"t\":\"options\",\"network-check\":%s,\"proxy-dns\":",
+	       words[network_check() + 1]);
 	if (*c.dns)
 		printf("\"%s\"}\n", c.dns);
 	else
 		puts("null}");
 }
 
-static void set_common(const struct common *c)
+static void set_proxy_dns(const char *dns)
 {
-	const struct common was = common_now();
-	const bool other_dns = strcmp(c->dns, was.dns);
-	char *text;
+	struct common common = common_now();
 
-	if (c->lan == was.lan && !other_dns)
+	if (!strcmp(dns, common.dns))
 		return;
 	if (!read_now()) {
-		write_common(c);
+		strscpy(common.dns, dns, sizeof(common.dns));
+		write_common(&common);
 		replace_done(DEFAULT_PATH);
 		return;
 	}
 	if (!managed(&now))
 		fail_with(CUSTOM);
-	text = text_now();
-	if (c->lan != was.lan)
-		text = managed_with_lan(text, c->lan);
-	if (other_dns)
-		text = managed_with_proxy_dns(text, c->dns);
-	write_conf(text);
+	write_conf(managed_with_proxy_dns(text_now(), dns));
 	replace_done(CONF_PATH);
 	exchange();
 }
@@ -564,33 +589,25 @@ static void read_resolver(const char *value, char *dns, size_t size)
 /* Options that are not specified are not changed. */
 static void set_options(void)
 {
-	int lan = -1, check = -1, *which;
 	char dns[INET6_ADDRSTRLEN] = "", *value;
-	struct common common;
 	const char *word;
+	int check = -1;
 
 	while (next_line(&word, &value)) {
 		if (!strcmp(word, "proxy-dns") && !*dns) {
 			read_dns(value, dns);
 			continue;
 		}
-		which = !strcmp(word, "lan")	       ? &lan :
-			!strcmp(word, "network-check") ? &check :
-							 NULL;
-		if (!which || *which >= 0 ||
+		if (strcmp(word, "network-check") || check >= 0 ||
 		    (strcmp(value, "on") && strcmp(value, "off")))
 			fail_with(SYNTAX);
-		*which = !strcmp(value, "on");
+		check = !strcmp(value, "on");
 	}
 	replace_alone();
 	if (check >= 0)
 		set_network_check(check);
-	common = common_now();
-	if (lan >= 0)
-		common.lan = lan;
 	if (*dns)
-		strscpy(common.dns, dns, sizeof(common.dns));
-	set_common(&common);
+		set_proxy_dns(dns);
 }
 
 /* ---- server ---- */
@@ -790,6 +807,44 @@ static void test_server(void)
 	if (came != TRIAL_OK)
 		fail_with(UNRESOLVED + (came - TRIAL_UNRESOLVED));
 	printf("{\"t\":\"test\",\"ok\":true,\"ms\":%d}\n", ms);
+}
+
+/* ---- settings of older versions ---- */
+
+/* Whether a new file is valid and can be changed by the app. */
+static bool good_and_managed(const char *path)
+{
+	static struct conf c;
+
+	if (!check_good(path))
+		return false;
+	check_read(path, &c);
+	return managed(&c);
+}
+
+void app_renew(void)
+{
+	char *text;
+
+	replace_alone();
+	if (!there(CONF_PATH))
+		return;
+	text = managed_renewed(text_now());
+	if (!text)
+		return;
+	replace_write(CONF_PATH, text, strlen(text));
+	free(text);
+	/* the user may have removed parts that it needs */
+	if (!good_and_managed(CONF_PATH ".new")) {
+		unlink(CONF_PATH ".new");
+		note("%s was changed by hand and cannot be converted to the format of this version",
+		     CONF_PATH);
+		return;
+	}
+	keep_old();
+	replace_done(CONF_PATH);
+	note("converted the configuration to the format of this version, the previous one is %s",
+	     CONF_PATH ".old");
 }
 
 /* ---- start and stop ---- */
