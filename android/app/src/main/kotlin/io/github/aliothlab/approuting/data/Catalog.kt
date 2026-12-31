@@ -2,7 +2,6 @@
 package io.github.aliothlab.approuting.data
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -12,7 +11,6 @@ import android.graphics.drawable.Drawable
 import android.icu.text.Transliterator
 import android.net.ConnectivityManager
 import android.os.Process
-import android.os.UserHandle
 import android.os.UserManager
 import io.github.aliothlab.approuting.R
 import io.github.aliothlab.approuting.core.App
