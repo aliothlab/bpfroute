@@ -20,8 +20,8 @@
 #include "lib/log.h"
 #include "lib/strscpy.h"
 
-const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
-					"direct",     "proxy", "lan" };
+const char *const list_words[LISTS] = { "no-network", "lan-only", "direct",
+					"proxy", "lan" };
 
 /* In automatic mode, the system tries encrypted DNS first, see configuration.md.
  * With a host name in Private DNS, its queries are routed like other system
@@ -30,16 +30,14 @@ const char *const list_words[LISTS] = { "no-network", "block", "lan-only",
 #define DNS_REJECT_TEXT "private-dns(automatic) && dport(853, 443) -> reject"
 #define EXEMPT_TEXT "system(essential) -> " OUT_DIRECT
 #define LAN_TEXT "app(@lan) && daddr(@lan) -> " OUT_DIRECT
-/* up to version 0.1.0, optional, for all apps */
-#define LAN_BEFORE_TEXT "daddr(@lan) -> " OUT_DIRECT
 
-#define BLOCK_TEXT "app(@block) -> reject"
+#define NO_NETWORK_TEXT "app(@no-network) -> reject"
 #define LAN_ONLY_TEXT "app(@lan-only) -> lan-only"
 #define DIRECT_TEXT "app(@direct) -> " OUT_DIRECT
 #define PROXY_TEXT "app(@proxy) -> " OUT_PROXY
 
 /* rules in the required order, followed by final */
-static const char *const shape[] = { BLOCK_TEXT,      LAN_ONLY_TEXT,
+static const char *const shape[] = { NO_NETWORK_TEXT, LAN_ONLY_TEXT,
 				     DNS_REJECT_TEXT, EXEMPT_TEXT,
 				     LAN_TEXT,	      DIRECT_TEXT,
 				     PROXY_TEXT,      NULL };
@@ -67,6 +65,10 @@ const char *managed_list(int list)
 	", by the app of the phone. It can be changed by hand: it needs"
 #define FORMAT FORMAT_OF("3")
 #define FORMAT_BEFORE FORMAT_OF("2")
+/* its rule for apps without network, and the optional one for the LAN */
+#define BLOCK_TEXT "app(@block) -> reject"
+#define BLOCK_SET "app block { file(block.list) }"
+#define LAN_BEFORE_TEXT "daddr(@lan) -> " OUT_DIRECT
 #define FORMAT_REST \
 	"# the rules that are here, in this order, and others may stand between them."
 
@@ -80,6 +82,7 @@ const char *managed_list(int list)
 	"fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8"
 #define LAN_SET "ipset lan { " LAN " }"
 /* app sets as written by managed_new() */
+#define NO_NETWORK_SET "app no-network { file(no-network.list) }"
 #define PROXY_SET "app proxy { file(proxy.list) }"
 #define LAN_APPS "app lan { file(lan.list) }"
 #define CACHE 4096
@@ -430,7 +433,7 @@ char *managed_new(const struct conf *was, const struct server *server,
 	if (needs_resolver(server, d))
 		put_resolver(f, server, d);
 	fputs("}\n\nset {\n\t" LAN_SET "\n", f);
-	for (i = LIST_BLOCK; i < LISTS; i++)
+	for (i = 0; i < LISTS; i++)
 		fprintf(f, "\tapp %s { file(%s.list) }\n", list_words[i],
 			list_words[i]);
 	fputs("}\n\ndns {\n\tdport(53) -> hijack\n}\n\n", f);
@@ -614,6 +617,10 @@ char *managed_renewed(char *text)
 			continue;
 		if (is_line(line, FORMAT_BEFORE))
 			fputs(FORMAT "\n", f);
+		else if (is_line(line, BLOCK_SET))
+			fputs("\t" NO_NETWORK_SET "\n", f);
+		else if (is_line(line, BLOCK_TEXT))
+			fputs("\t" NO_NETWORK_TEXT "\n", f);
 		else
 			fwrite(from, 1, rest - from, f);
 		if (is_line(line, "set {") && !has_set)
@@ -702,16 +709,15 @@ void managed_import(const struct conf *was, managed_app_fn *each, void *ctx)
 	size_t i;
 	int list;
 
-	managed_apps_in(LIST_NO_NETWORK, each, ctx);
 	managed_apps_in(LIST_LAN, each, ctx);
-	for (list = LIST_BLOCK; !was && list < LIST_LAN; list++)
+	for (list = 0; !was && list < LIST_LAN; list++)
 		managed_apps_in(list, each, ctx);
 	if (!was)
 		return;
 	for (r = was->routes; r < was->routes + was->nroutes; r++) {
 		if (!only_apps(was, r->match))
 			continue;
-		to.list = r->out == OUT_REJECT	 ? LIST_BLOCK :
+		to.list = r->out == OUT_REJECT	 ? LIST_NO_NETWORK :
 			  r->out == OUT_LAN_ONLY ? LIST_LAN_ONLY :
 			  was->outs[r->out].port ? LIST_PROXY :
 						   LIST_DIRECT;

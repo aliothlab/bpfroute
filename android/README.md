@@ -1,6 +1,6 @@
 # 分流（App Routing）
 
-Android App，按应用为每条连接选择出站：代理、直连、仅局域网、拒绝或断网。代理使用内置的 Shadowsocks 2022 客户端。
+Android App，按应用为每条连接选择出站：代理、直连、仅局域网或禁止联网。代理使用内置的 Shadowsocks 2022 客户端。
 
 ## 运行模式
 

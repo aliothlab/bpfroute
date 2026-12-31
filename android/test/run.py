@@ -2137,7 +2137,7 @@ APP_UID = 10140
 APP_DIR = "/data/user/0/io.github.aliothlab.approuting/no_backup"
 APP_KEY = APP_DIR + "/server.key"
 LABEL = b"u:object_r:app_data_file:s0:c140,c256,c512,c768\0"
-FIXED = ["app(@block) -> reject", "app(@lan-only) -> lan-only", "private-dns(automatic) && dport(853, 443) -> reject", "system(essential) -> direct",
+FIXED = ["app(@no-network) -> reject", "app(@lan-only) -> lan-only", "private-dns(automatic) && dport(853, 443) -> reject", "system(essential) -> direct",
          "app(@lan) && daddr(@lan) -> direct", "app(@direct) -> direct", "app(@proxy) -> proxy"]
 LAN_SET = "	ipset lan { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7 169.254.0.0/16 fe80::/10 224.0.0.0/4 255.255.255.255 ff00::/8 }\n"
 
@@ -2250,10 +2250,10 @@ def first_time():
     ok("G1", "it cannot be started", [code(asked(w)) for w in ("start", "hold")] == ["no-server"] * 2 and code(asked("server", "adopt")) == "no-server")
     ok("G1", "and no file is written", sorted(os.listdir(HOME)) == ["run", "vps.key"], os.listdir(HOME))
     for default_ in ("direct", "proxy"):
-        r = routes("block com.example.refused@0", "direct com.tencent.mm@0", "proxy com.example.second@0", default=default_)
+        r = routes("no-network com.example.refused@0", "direct com.tencent.mm@0", "proxy com.example.second@0", default=default_)
         got = asked("routes")[1][0]
         ok("G1", f"apps can be configured before a server, default: {default_}", r == (0, []) and got == {"t": "routes", "default": default_, "apps": [
-            {"app": "com.example.refused@0", "route": "block"}, {"app": "com.tencent.mm@0", "route": "direct"}, {"app": "com.example.second@0", "route": "proxy"}], "lan": []}, (r, got))
+            {"app": "com.example.refused@0", "route": "no-network"}, {"app": "com.tencent.mm@0", "route": "direct"}, {"app": "com.example.second@0", "route": "proxy"}], "lan": []}, (r, got))
     ok("G1", "incomplete input is rejected as a whole", code(asked("routes", "set", input=lines_of("default direct", end=False))) == "syntax" and asked("routes")[1][0] == got and state()["run"] == "off")
     r = asked("server", "set", input=server_is())
     ok("G1", "a server is accepted", r == (0, []), r)
@@ -2469,10 +2469,10 @@ def adopted():
     usable()
     before = asked("routes")[1][0]
     want = [("com.android.captiveportallogin@0", "direct"), ("com.example.absent@0", "direct"), ("com.tencent.mm@0", "direct"), ("com.tencent.mm@10", "direct"),
-            ("com.example.refused@0", "block"), ("com.example.second@0", "proxy"), ("com.example.app@0", "proxy")]
+            ("com.example.refused@0", "no-network"), ("com.example.second@0", "proxy"), ("com.example.app@0", "proxy")]
     ok("G2", "a file written by the user is shown, each app with the first matching rule", before["default"] == "proxy" and [(a["app"], a["route"]) for a in before["apps"]] == want, before)
     ok("G2", "with its server, whose key is not managed by the app", asked("server")[1][0]["key"] == "module")
-    ok("G2", "it can only be changed after it was adopted", code(routes("block com.example.app@0")) == "custom")
+    ok("G2", "it can only be changed after it was adopted", code(routes("no-network com.example.app@0")) == "custom")
     shutil.rmtree("/data/user/0")
     r = asked("server", "adopt")
     ok("G2", "not without the directory of the app", code(r) == "no-app", r)
@@ -2512,22 +2512,22 @@ def routes_set():
     ok("G3", "the service", managed())
     old = parts()
     stays, turns, mine = Held(WECHAT, WEB[4]), Held(PROXIED, WEB[4]), Held(SECOND, WEB[4])
-    r = routes("direct com.example.app@0", "block com.example.refused@0", "lan-only com.example.later@0", "proxy com.tencent.mm@0", "direct com.tencent.mm@10")
+    r = routes("direct com.example.app@0", "no-network com.example.refused@0", "lan-only com.example.later@0", "proxy com.tencent.mm@0", "direct com.tencent.mm@10")
     ok("G3", "taken", r == (0, []), r)
     ok("G3", "it applies immediately", direct(4, app(PROXIED, tcp, WEB[4])) and app(10126, tcp, WEB[4]) == "error ECONNREFUSED" and direct(4, app(1010124, tcp, WEB[4])))
     ok("G3", "only connections that are routed differently are closed", stays.alive() and mine.alive() and not turns.alive() and parts() == old, (stays.alive(), mine.alive(), old, parts()))
     got = asked("routes")[1][0]
-    ok("G3", "it is shown", got == {"t": "routes", "default": "proxy", "apps": [{"app": a, "route": r} for a, r in (("com.example.refused@0", "block"), ("com.example.later@0", "lan-only"), ("com.example.app@0", "direct"), ("com.tencent.mm@10", "direct"), ("com.tencent.mm@0", "proxy"))], "lan": []}, got)
+    ok("G3", "it is shown", got == {"t": "routes", "default": "proxy", "apps": [{"app": a, "route": r} for a, r in (("com.example.refused@0", "no-network"), ("com.example.later@0", "lan-only"), ("com.example.app@0", "direct"), ("com.tencent.mm@10", "direct"), ("com.tencent.mm@0", "proxy"))], "lan": []}, got)
     was = got, open(HOME + "/bpfroute.conf").read()
     for what, text, says in (("incomplete input", lines_of("default direct", end=False), "syntax"), ("nothing", "", "syntax"), ("no default", lines_of(), "syntax"),
                              ("two defaults", lines_of("default proxy", "default direct"), "syntax"), ("an unknown word", lines_of("default proxy", "allow com.example.app@0"), "syntax"),
-                             ("an invalid package name", lines_of("default proxy", "block com/x@0"), "syntax"), ("an invalid user", lines_of("default proxy", "block com.example.app"), "syntax"),
-                             ("a duplicate app", lines_of("default proxy", "block com.example.app@0", "direct com.example.app@0"), "syntax"),
-                             ("too many apps", lines_of("default proxy", *(f"block com.example.n{i}@0" for i in range(4097))), "too-many")):
+                             ("an invalid package name", lines_of("default proxy", "no-network com/x@0"), "syntax"), ("an invalid user", lines_of("default proxy", "no-network com.example.app"), "syntax"),
+                             ("a duplicate app", lines_of("default proxy", "no-network com.example.app@0", "direct com.example.app@0"), "syntax"),
+                             ("too many apps", lines_of("default proxy", *(f"no-network com.example.n{i}@0" for i in range(4097))), "too-many")):
         r = asked("routes", "set", input=text)
         ok("G3", f"{what}: {says}", code(r) == says, r)
     ok("G3", "none of these has changed anything", (asked("routes")[1][0], open(HOME + "/bpfroute.conf").read()) == was and parts() == old)
-    for route, holds in (("block", lambda g: g == "error ECONNREFUSED"), ("direct", lambda g: direct(4, g)), ("lan-only", lambda g: g == "error ECONNREFUSED"), ("proxy", lambda g: by_proxy(4, g))):
+    for route, holds in (("no-network", lambda g: g == "error ECONNREFUSED"), ("direct", lambda g: direct(4, g)), ("lan-only", lambda g: g == "error ECONNREFUSED"), ("proxy", lambda g: by_proxy(4, g))):
         r = routes("direct com.example.app@0", f"{route} com.android.phone@0")
         got = app(RADIO, tcp, WEB[4])
         ok("G3", f"also for system apps: {route}", r == (0, []) and holds(got), (r, got))
@@ -2537,7 +2537,7 @@ def routes_set():
     ok("G3", "and applies when the command returns", direct(4, app(10130, tcp, WEB[4])) and direct_one.alive() and wait_for("the proxy", lambda: by_proxy(4, app(SECOND, tcp, WEB[4], 80, 5, 2))), log()[-1500:])
     ok("G3", "it is shown as well", asked("routes")[1][0]["default"] == "direct")
     asked("stop")
-    ok("G3", "it can be changed while the service is stopped", routes("block com.example.app@0") == (0, []) and asked("start")[0] == 0 and usable(SECOND) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED")
+    ok("G3", "it can be changed while the service is stopped", routes("no-network com.example.app@0") == (0, []) and asked("start")[0] == 0 and usable(SECOND) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED")
 
 
 @case("G4")
@@ -2677,16 +2677,16 @@ def locked():
 @case("G7")
 def rules_shown():
     ok("G7", "the service", managed())
-    routes("block com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
+    routes("no-network com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
     r, lines = asked("rules")
     texts = [(l["text"], l["kind"]) for l in lines[1:]]
     want = [("app(com.example.refused) -> reject", "app"), (FIXED[2], "dns"), (FIXED[3], "exempt"), ("app(com.tencent.mm) -> direct", "app"), ("app(com.tencent.mm@10) -> direct", "app"), ("final -> proxy", "final")]
     ok("G7", "all rules in order, with a separate entry for each app", r == 0 and texts == want and [l["n"] for l in lines[1:]] == list(range(1, 7)), lines)
     gen = lines[0]["gen"]
     ok("G7", "the ID only depends on the rules", asked("rules")[1][0]["gen"] == gen)
-    routes("block com.example.refused@0", "direct com.tencent.mm@10", "direct com.tencent.mm@0")
+    routes("no-network com.example.refused@0", "direct com.tencent.mm@10", "direct com.tencent.mm@0")
     ok("G7", "it changes with their order", asked("rules")[1][0]["gen"] != gen)
-    routes("block com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
+    routes("no-network com.example.refused@0", "direct com.tencent.mm@0", "direct com.tencent.mm@10")
     ok("G7", "the same rules have the same ID", asked("rules")[1][0]["gen"] == gen)
     write(HOME + "/bpfroute.conf", open(HOME + "/bpfroute.conf").read().replace(f"	{FIXED[3]}\n", f"	{FIXED[3]}\n	dport(123) -> direct\n"))
     bpfroute("reload")
@@ -2764,7 +2764,7 @@ def lan_of_an_app():
     ok("G21", "also if the app uses the proxy because of its own outbound", r == (0, []) and wait_for("the proxy", lambda: by_proxy(4, app(PROXIED, tcp, WEB[4], 80, 5, 2))) and near(), r)
     r = routes("lan com.example.app@10", "lan com.android.phone@0")
     ok("G21", "for another user and for system apps", r == (0, []) and usable(SECOND) and near(1010123) and near(RADIO) and not near(), r)
-    for route, inside, outside in (("block", "error ECONNREFUSED", "error ECONNREFUSED"), ("lan-only", f"from {me(4)} ", "error ECONNREFUSED"), ("direct", f"from {me(4)} ", f"from {me(4)} ")):
+    for route, inside, outside in (("no-network", "error ECONNREFUSED", "error ECONNREFUSED"), ("lan-only", f"from {me(4)} ", "error ECONNREFUSED"), ("direct", f"from {me(4)} ", f"from {me(4)} ")):
         r = routes(f"{route} com.example.app@0", "lan com.example.app@0")
         got = app(PROXIED, tcp, gw), app(PROXIED, tcp, WEB[4])
         ok("G21", f"{route}: kept, but without effect", r == (0, []) and lan() == ["com.example.app@0"] and got[0].startswith(inside) and got[1].startswith(outside), (r, got))
@@ -2775,7 +2775,8 @@ def lan_of_an_app():
 
 def of_version_0_1_0(text):
     """The same configuration as version 0.1.0 wrote it."""
-    for new, old in (("# Format 3,", "# Format 2,"), (f"	{FIXED[4]}\n", ""), (LAN_SET, ""), ("	app lan { file(lan.list) }\n", "")):
+    for new, old in (("# Format 3,", "# Format 2,"), (f"	{FIXED[0]}\n", "	app(@block) -> reject\n"), ("	app no-network { file(no-network.list) }\n", "	app block { file(block.list) }\n"),
+                     (f"	{FIXED[4]}\n", ""), (LAN_SET, ""), ("	app lan { file(lan.list) }\n", "")):
         assert new in text, new
         text = text.replace(new, old)
     return text
@@ -2786,10 +2787,13 @@ def update_from_0_1_0():
     every = "	daddr(@lan) -> direct\n"
     gw = NETS[UP]["gw"][4]
     ok("G22", "the service", managed())
-    routes("direct com.tencent.mm@0", "lan-only com.example.second@0")
+    routes("direct com.tencent.mm@0", "lan-only com.example.second@0", "no-network com.example.app@0", "no-network com.example.refused@0")
     text = open(HOME + "/bpfroute.conf").read()
     old = of_version_0_1_0(text)
     lists = {name: open(HOME + "/" + name).read() for name in os.listdir(HOME) if name.endswith(".list") and name != "lan.list"}
+    # rejected apps, and those that also see no network
+    lists["block.list"] = lists["no-network.list"]
+    lists["no-network.list"] = "com.example.refused@0\n"
     mine = "	# mine\n	daddr(@lan) && dport(9999) -> reject\n"
     more = LAN_SET.replace(" }", " 198.18.0.0/15 }")
     exempt = f"	{FIXED[3]}\n"
@@ -2810,23 +2814,24 @@ def update_from_0_1_0():
         r, now = update(given)
         ok("G22", f"a configuration {what}", r[0] == 0 and now == want and open(HOME + "/bpfroute.conf.old").read() == given, (r, now))
         got = asked("routes")[1][0]
-        ok("G22", "with the same outbounds, and no app has LAN access", [(a["app"], a["route"]) for a in got["apps"]] == [("com.example.second@0", "lan-only"), ("com.tencent.mm@0", "direct")] and got["lan"] == [], got)
+        ok("G22", "with the same outbounds, rejected apps without network, and no app with LAN access", [(a["app"], a["route"]) for a in got["apps"]] == [("com.example.app@0", "no-network"), ("com.example.refused@0", "no-network"), ("com.example.second@0", "lan-only"), ("com.tencent.mm@0", "direct")] and got["lan"] == [], got)
     ok("G22", "the conversion is logged", "converted the configuration to the format of this version" in log(), log())
     was = open(HOME + "/bpfroute.conf").read(), os.stat(HOME + "/bpfroute.conf").st_ino
     r = bpfroute("renew")
     ok("G22", "it is only converted once", (open(HOME + "/bpfroute.conf").read(), os.stat(HOME + "/bpfroute.conf").st_ino) == was, r)
     broken = old.replace(f"	{FIXED[2]}\n", "")
     r, now = update(broken)
-    ok("G22", "a file without the required rules is not changed, which is logged", now == broken and "was changed by hand and cannot be converted" in log() and not os.path.exists(HOME + "/bpfroute.conf.new") and code(routes()) == "custom", (r, now, log()))
+    ok("G22", "a file without the required rules is not changed, which is logged", now == broken and "was changed by hand and cannot be converted" in log() and not os.path.exists(HOME + "/bpfroute.conf.new") and code(routes()) == "custom" and os.path.exists(HOME + "/block.list"), (r, now, log()))
     r, now = update(PHONE)
     ok("G22", "a file written by the user is not changed", now == PHONE and "convert" not in log(), (r, log()))
     clean()
     write(HOME + "/default", "direct\nlan\n1.1.1.1\n")
+    write(HOME + "/block.list", "com.example.app@0\n")
     r = bpfroute("renew")
     got = asked("routes")[1][0]
-    ok("G22", "settings without a server are kept", (got["default"], got["lan"]) == ("direct", []) and asked("options")[1][0]["proxy-dns"] == PUBLIC, (r, got))
+    ok("G22", "settings without a server are kept", (got["default"], got["apps"], got["lan"]) == ("direct", [{"app": "com.example.app@0", "route": "no-network"}], []) and asked("options")[1][0]["proxy-dns"] == PUBLIC, (r, got))
     r, now = update(old, by="boot")
-    ok("G22", "it is also converted at boot, if the phone was restarted after the update", now == text and usable() and app(PROXIED, tcp, gw).startswith(f"from {gw} ") and direct(4, app(WECHAT, tcp, WEB[4])), (r, now, log()[-1500:]))
+    ok("G22", "it is also converted at boot, if the phone was restarted after the update", now == text and usable(10130) and app(10130, tcp, gw).startswith(f"from {gw} ") and direct(4, app(WECHAT, tcp, WEB[4])) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED", (r, now, log()[-1500:]))
 
 
 @case("G16")
@@ -3101,7 +3106,7 @@ def asked_by_tls():
 @case("G8")
 def activity():
     ok("G8", "the service", managed())
-    routes("block com.example.refused@0", "direct com.tencent.mm@0")
+    routes("no-network com.example.refused@0", "direct com.tencent.mm@0")
     isinstance(query(PROXIED, "web.example", net=UP), bytes)
     app(PROXIED, tcp, WEB[4])
     app(WECHAT, asks, WEB[6])
@@ -3157,7 +3162,7 @@ def activity():
     held = Held(SECOND, WEB[4], whom=PROXIED)
     l = new(uid=SECOND)
     ok("G8", "the app on whose behalf another app connects", l and l["for_uid"] == PROXIED and l["process"] is None and l["out"] == 1, l)
-    routes("block com.example.second@0", "direct com.tencent.mm@0")
+    routes("no-network com.example.second@0", "direct com.tencent.mm@0")
     ok("G8", "a connection closed by a change has ended", ended(l), l)
     app(SECOND, tcp, NEAR[4])
     l = of_refused(uid=SECOND, dst=NEAR[4])
@@ -3272,15 +3277,11 @@ def apps_without_network():
     old = parts()
     are = lambda *uids: lambda: marked_uids() == sorted(uids)
     ok("G19", "the interface is checked without changes", wait_for("the result", lambda: state()["no-network"] is True, 5) and len(marks("checked")) == 1 and not marks("requested"), (state(), marks("checked"), marks("requested")))
-    routes("block com.tencent.mm@0")
-    time.sleep(1)
-    ok("G19", "rejected apps are not marked", not marks("requested"), marks("requested"))
     held = Held(PROXIED, WEB[4])
-    r = routes("no-network com.example.app@0", "no-network com.example.refused@10", "block com.tencent.mm@0")
+    r = routes("no-network com.example.app@0", "no-network com.example.refused@10")
     ok("G19", "rejected when the command returns", r == (0, []) and app(PROXIED, tcp, WEB[4]) == "error ECONNREFUSED" and not held.alive() and app(1010126, tcp, WEB[4]) == "error ECONNREFUSED", r)
     ok("G19", "both apps are marked, with one request", wait_for("both", are(PROXIED, 1010126), 5) and len(marks()) == 1, marks())
-    ok("G19", "listed with their outbound", [(a["app"], a["route"]) for a in asked("routes")[1][0]["apps"]] == [("com.example.app@0", "no-network"), ("com.example.refused@10", "no-network"), ("com.tencent.mm@0", "block")], asked("routes"))
-    ok("G19", "no additional rule in the configuration", "no-network" not in open(HOME + "/bpfroute.conf").read() and "com.example.app@0\n" in open(HOME + "/block.list").read())
+    ok("G19", "listed with their outbound", [(a["app"], a["route"]) for a in asked("routes")[1][0]["apps"]] == [("com.example.app@0", "no-network"), ("com.example.refused@10", "no-network")], asked("routes"))
     ok("G19", "no process was restarted", parts() == old, (old, parts()))
     routes("no-network com.example.app@0", "proxy com.example.refused@10")
     ok("G19", "a changed app: only its mark is removed", wait_for("one", are(PROXIED), 5) and marks()[-1] == ["-1010126"], marks())
@@ -3368,12 +3369,12 @@ def words():
     results_of = []
 
     def one(i):
-        results_of.append(routes(f"direct com.example.n{i}@0", *(f"block com.example.m{i}x{k}@0" for k in range(300))))
+        results_of.append(routes(f"direct com.example.n{i}@0", *(f"no-network com.example.m{i}x{k}@0" for k in range(300))))
     threads = [threading.Thread(target=one, args=(i,)) for i in range(6)]
     [t.start() for t in threads], [t.join() for t in threads]
     got = asked("routes")[1][0]["apps"]
     whose = [a["app"].split(".n")[1].split("@")[0] for a in got if a["route"] == "direct"]
-    ok("G9", "of concurrent commands, one takes effect completely", all(r == (0, []) for r in results_of) and len(got) == 301 and len(whose) == 1 and all(f".m{whose[0]}x" in a["app"] for a in got if a["route"] == "block"), (len(got), whose))
+    ok("G9", "of concurrent commands, one takes effect completely", all(r == (0, []) for r in results_of) and len(got) == 301 and len(whose) == 1 and all(f".m{whose[0]}x" in a["app"] for a in got if a["route"] == "no-network"), (len(got), whose))
     clean()
     start(CONF)
     usable()

@@ -12,14 +12,12 @@
 
 struct conf;
 
-/* App sets. Those of the outbounds are in the order of their rules. The first
- * one has no rule, because its apps are also in LIST_BLOCK, see no_network.c.
- * Apps in LIST_LAN can also access the LAN if they use the proxy, regardless of
- * whether they are in another list.
+/* App sets. Those of the outbounds are in the order of their rules. Apps in
+ * LIST_LAN can also access the LAN if they use the proxy, regardless of whether
+ * they are in another list.
  */
 enum {
 	LIST_NO_NETWORK,
-	LIST_BLOCK,
 	LIST_LAN_ONLY,
 	LIST_DIRECT,
 	LIST_PROXY,
@@ -47,6 +45,8 @@ int managed_kind(const struct conf *c, int route, int *set);
 bool managed(const struct conf *c);
 /* Whether the file was written for the app, even if it has been modified. */
 bool managed_written(const char *path);
+/* List of version 0.1.0 with the apps that are in LIST_NO_NETWORK now. */
+#define BLOCK_LIST CONF_DIR "/block.list"
 /* Convert the text of a file written by an older version to the current format.
  * Rules added by the user are kept. text is freed. Returns NULL if it was not
  * written by an older version.

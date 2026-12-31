@@ -66,7 +66,7 @@ App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1�
 | `server` | 服务器的状态，见下表 |
 | `reason` | `server` 为 `unresolved` 时的[原因](#解析失败的原因)，否则为 `null` |
 | `key` | `ok`；`locked`：首次解锁前无法读取；`missing`：文件不存在。没有服务器时为 `null` |
-| `no-network` | 系统是否支持出站 `no-network`。守护进程启动后检测，结果在 `system_server` 重启前有效，尚未检测时为 `null` |
+| `no-network` | 系统能否使应用检测到无网络，用于出站 `no-network`。守护进程启动后检测，结果在 `system_server` 重启前有效，尚未检测时为 `null` |
 | `since` | 用户启动的时间，Unix 时间戳，单位为秒。进程重启和重新加载时不变，停止时为 `null` |
 
 `key` 不为 `ok` 时，`run` 仍为 `on`：直连的应用不受影响，走代理的应用不能联网，密钥可以读取后自动恢复。
@@ -173,7 +173,6 @@ App 通过 `su -c` 执行 `bpfroute app` 命令管理模块。当前版本为 1�
 ```
 default proxy
 direct com.tencent.mm@0
-block com.sina.weibo@0
 no-network com.game@0
 lan-only com.foo@0
 proxy com.bar@0
@@ -185,7 +184,7 @@ end
 - 可以包含系统应用和尚未安装的应用。多个应用共用 UID 时，指定其中一个即对全部生效。
 - `lan` 允许应用直连访问局域网，包括组播和广播，只在应用走代理时有作用。应用的出站可以单独指定，也可以使用默认出站。
 - 没有服务器时也可以写入，设置服务器后生效。
-- `no-network` 与 `block` 一样拒绝联网，并在约 1 秒后使应用检测到无网络。状态中的 `no-network` 为 `false` 时，仅拒绝联网。
+- `no-network` 立即拒绝所有流量，约 1 秒后应用检测到无网络。状态中的 `no-network` 为 `false` 时，仅拒绝流量。
 - 只断开出站改变的应用的连接。改变 `default` 需要重新加载，约 1 秒，走代理的连接会断开。
 
 ## 选项

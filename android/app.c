@@ -314,10 +314,7 @@ static void add_entry(void *ctx, int list, const char *name, int user)
 
 static bool in_list(const struct entry *e, int list)
 {
-	if (list == LIST_LAN)
-		return e->lan;
-	return e->list == list ||
-	       (list == LIST_BLOCK && e->list == LIST_NO_NETWORK);
+	return list == LIST_LAN ? e->lan : e->list == list;
 }
 
 static void write_lists(const struct entries *all)
@@ -822,13 +819,25 @@ static bool good_and_managed(const char *path)
 	return managed(&c);
 }
 
+/* Before, an app could be rejected without being marked in the system, see
+ * no_network.c.
+ */
+static void renew_lists(void)
+{
+	if (rename(BLOCK_LIST, managed_list(LIST_NO_NETWORK)) &&
+	    errno != ENOENT)
+		die(BLOCK_LIST ": %s", strerror(errno));
+}
+
 void app_renew(void)
 {
 	char *text;
 
 	replace_alone();
-	if (!there(CONF_PATH))
+	if (!there(CONF_PATH)) {
+		renew_lists();
 		return;
+	}
 	text = managed_renewed(text_now());
 	if (!text)
 		return;
@@ -842,6 +851,7 @@ void app_renew(void)
 		return;
 	}
 	keep_old();
+	renew_lists();
 	replace_done(CONF_PATH);
 	note("converted the configuration to the format of this version, the previous one is %s",
 	     CONF_PATH ".old");
