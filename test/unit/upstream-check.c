@@ -113,7 +113,7 @@ static int resolver_at(int at, int type)
 	struct sockaddr_in a = { .sin_family = AF_INET,
 				 .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
 	socklen_t len = sizeof(a);
-	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0);
+	int fd = socket(AF_INET, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 
 	if (fd < 0 || bind(fd, (void *)&a, len) ||
 	    getsockname(fd, (void *)&a, &len) ||
@@ -270,37 +270,53 @@ static void test_same(void)
 	close(fd);
 }
 
-static struct outcome told[4];
-static int ntold;
-
-static void tell(const struct outcome *o)
+/* accept a connection, and return the query received on it as a response */
+static bool answer_stream(int fd)
 {
-	told[ntold++] = *o;
+	__u8 got[512];
+	int client;
+	ssize_t n;
+
+	loop_once(100);
+	client = accept(fd, NULL, NULL);
+	n = client < 0 ? 0 : recv(client, got, sizeof(got), MSG_DONTWAIT);
+	if (n < 2 + MESSAGE_HEAD || n != 2 + (got[0] << 8 | got[1]))
+		return false;
+	got[2 + 2] |= 0x80;
+	/* in two parts */
+	return send(client, got, 7, 0) == 7 &&
+	       (loop_once(100), send(client, got + 7, n - 7, 0) == n - 7) &&
+	       !close(client);
 }
 
 static void test_tcp(void)
 {
-	struct outcome o;
-	int good, fd;
+	static struct frame frame;
+	struct question q = { .done = on_done, .frame = &frame };
+	size_t n = ends(bytes(12, "\3www\7example\3com", 16));
+	int good;
 
 	begin(2);
 	close(resolver_at(0, SOCK_STREAM));
 	good = resolver_at(1, SOCK_STREAM);
-	fd = upstream_connect(0, &o, tell);
-	check("over TCP the second resolver is connected immediately",
-	      fd >= 0 && o.at == 1);
-	check("and the failure of the first is reported",
-	      ntold == 1 && !told[0].at && told[0].error == ECONNREFUSED);
-	check("report of a child process is accepted", upstream_told(&told[0]));
+	unanswered.ms = 2000;
+	ndone = 0;
+	nanswers = 0;
+	memcpy(frame.m, m, n);
+	check("asked", upstream_ask(&q, 0, frame.m, n, n));
+	loop_once(100);
+	check("the second resolver receives the same query",
+	      answer_stream(good));
+	wait_for(1);
+	check("and is answered", nanswers == 1 && frame_length(&frame) == n);
 	check("the next query starts with the second resolver",
 	      next[0] == 1 && health[0][0].lost);
-	told[0].at = 2;
-	check("report with an invalid resolver is rejected",
-	      !upstream_told(&told[0]));
-	told[0] = (struct outcome){ .out = 1, .error = 5 };
-	check("report with an invalid outbound is rejected",
-	      !upstream_told(&told[0]));
-	close(fd);
+	frame.m[2] &= 0x7f;
+	check("asked", upstream_ask(&q, 0, frame.m, n, n));
+	loop_once(100);
+	close(accept(good, NULL, NULL));
+	wait_for(2);
+	check("connection closed without a response: fails", nanswers == 1);
 	close(good);
 }
 
@@ -321,6 +337,10 @@ int main(void)
 	ok &= report("[DNS-30] matching of responses to queries");
 	test_own_caches();
 	ok &= report("[CACHE-08] resolvers with their own cache");
+	if (access("/proc/net/if_inet6", F_OK)) {
+		printf("ok # SKIP no IPv6 in the kernel, the relay requires it\n");
+		return !ok;
+	}
 	loop_init();
 	upstream_init(-1);
 	test_silent();

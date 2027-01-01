@@ -97,13 +97,13 @@ check: $(UNIT:%=test/unit/%) shadowsocks test/ss/unit
 	test/ss/conf.sh ./shadowsocks
 
 CONF = $(addprefix src/,conf.c parse.c lex.c value.c rule.c domain.c address.c)
-test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check test/unit/rule-check: $(CONF) src/lib/log.c
+test/unit/conf-check test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check test/unit/rule-check: $(CONF) test/unit/users.c src/lib/log.c
 test/unit/conf-fuzz test/unit/domain-check test/unit/ifname-check test/unit/rule-check: src/hosts.c
 test/unit/hosts-check: src/hosts.c src/address.c
 test/unit/table-check: src/table.c src/lib/log.c
 test/unit/cache-check: src/cache.c src/message.c src/address.c
 test/unit/message-check: src/message.c src/address.c
-test/unit/upstream-check: src/address.c src/fault.c src/message.c src/publish.c src/stats.c \
+test/unit/upstream-check: src/address.c src/fault.c src/frame.c src/message.c src/publish.c src/stats.c \
 			  src/lib/log.c src/lib/loop.c
 test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
 			 src/records.c src/stats.c src/lib/log.c

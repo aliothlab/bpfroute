@@ -252,16 +252,16 @@ def tests_domain():
         check(f"another program of the unit, without queries, tcp {LEARNED[v]}:80 -> main", via(got, "main", LEARNED[v], 80), got)
     first.close(); second.close()
     case("DOM-12")
-    daemon = int(sh(f"systemctl show -P MainPID {rig.daemon}"))
+    pid = relay()
     for proto in ("udp", "tcp"):
         for then, now, out_then, out_now in ((ruled, plain, "proton", "main"), (plain, ruled, "main", "proton")):
             sh(rig.flush); next_ = Process(b)
-            os.kill(daemon, signal.SIGSTOP)
+            os.kill(pid, signal.SIGSTOP)
             try:
                 got = [at(a, from_port, proto, "127.0.0.1", unique(then), False)]
                 next_.calls.send((from_port, (proto, "127.0.0.1", unique(now), True))); time.sleep(0.5)
             finally:
-                os.kill(daemon, signal.SIGCONT)
+                os.kill(pid, signal.SIGCONT)
             got.append(next_.calls.recv()); next_.close()
             check(f"{proto}: two cgroups send queries from one port in succession, before the first response", got == ["sent", "answered"], got)
             time.sleep(1)

@@ -2066,6 +2066,7 @@ def bpfroute():
     if not program:
         print("# BR skipped: no BPFROUTE")
         return
+    sh(f"systemd-sysusers {REPO}/systemd/bpfroute.sysusers")
     unredirect()
     stop(ours)
     # ip netns exec would hide the cgroups and pinned objects

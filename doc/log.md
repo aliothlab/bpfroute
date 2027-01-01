@@ -145,9 +145,7 @@ config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tprox
 | `warning` | `dns: outbound main: resolver 1.1.1.1:53 not responding` | DNS 服务器 5 秒内未响应，后续查询使用下一个服务器 |
 | `warning` | `dns: outbound main: failed to reach resolver 1.1.1.1:53: no proxy is listening on TCP and UDP port 1080` | 无法连接 DNS 服务器，原因可能是代理未运行、指定的网卡不可用或连接被拒绝 |
 | `info` | `dns: outbound main: resolver 1.1.1.1:53 responding again` | DNS 服务器已恢复 |
-| `warning` | `dns: failed to fork TCP worker: Resource temporarily unavailable` | 无法处理 TCP 查询 |
 | `warning` | `failed to watch descriptor: No space left on device` | 无法处理 DNS 查询，epoll 监视数量达到上限 |
-| `warning` | `dns: TCP worker terminated by signal SIGSYS` | TCP 查询的处理进程异常退出 |
 
 ### 子进程
 
@@ -155,6 +153,7 @@ config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tprox
 | --- | --- | --- |
 | `warning` | `monitor: terminated by signal SIGKILL, restarting in 5 s` | 监控进程异常退出，不影响分流 |
 | `err` | `monitor: exited with status 1, not restarting` | 监控进程启动后 10 秒内退出，不再重启 |
+| `warning` | `dns: terminated by signal SIGKILL, restarting in 1 s` | DNS 转发进程异常退出，恢复前 DNS 查询没有响应 |
 | `warning` | `shadowsocks: server: terminated by signal SIGKILL, restarting in 1 s` | Shadowsocks 进程异常退出。客户端退出期间，使用该出站的连接失败 |
 | `warning` | `shadowsocks: client: exited with status 1, restarting in 5 s` | Shadowsocks 进程启动后 10 秒内退出，原因见上一条日志 |
 | `warning` | `shadowsocks: client: failed to start: Resource temporarily unavailable, retrying in 5 s` | 无法启动子进程 |

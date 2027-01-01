@@ -7,7 +7,8 @@
 | 部分 | 源代码 | 运行身份 | 职责 |
 | --- | --- | --- | --- |
 | eBPF 程序 | `src/bpf/` | 内核 | 为每条连接匹配规则。守护进程未运行时继续工作 |
-| 守护进程 | `src/*.c` | root | 读取配置，加载 eBPF 程序，维护 BPF map，转发 DNS 查询 |
+| 守护进程 | `src/*.c` | root | 读取配置，加载 eBPF 程序，维护 BPF map，启动其他进程 |
+| DNS 转发 `bpfroute-dns` | `src/relay.c` | 单独的用户，没有特权 | 将 DNS 查询转发给所选出站的 DNS 服务器，记录域名对应的地址 |
 | 监控 `bpfroute-monitor` | `src/monitor.c` | 单独的用户，没有特权 | 将内核事件转换为[监控接口](monitor.md)的格式。停止后不影响分流 |
 | `bpfroute-server`、`bpfroute-client` | `src/ss/` | 各有单独的用户，没有特权 | 内置的 Shadowsocks 服务端和客户端，不链接 libbpf 和 libsystemd |
 
@@ -31,12 +32,12 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
-| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `handshake` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `relay` `dns` `shadowsocks` `handshake` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`relay` → `answers` `records` `upstream`；`dns` → `relay`；`monitor` → `answers` `records` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `netstate` `rawip` `stats` `fault` `child` `privileges` | 访问 BPF map、固定的对象、挂载点、netlink、接口和地址、原始套接字、错误统计、出站状态、子进程及其用户和权限 | `link` → `map` `pin`；`netstate` → `nl` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
 | 2 | `conf` | 解析后的配置 | |
-| 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 数据处理，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
+| 2 | `address` `entry` `hosts` `message` `frame` `cache` `publish` `vcalloc` | 数据处理，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
 | 1 | `lib/` | 日志、事件循环、定时器、沙箱，由守护进程和 Shadowsocks 共用 | 互相 |
 
 其他目录的依赖：
@@ -57,7 +58,7 @@
 | `state.c` | 跨重启保存的状态：固定的表、修改过的系统设置 |
 | `sweep.c` | 清理过期记录，表满时淘汰记录 |
 | `conntrack.c` | 删除连接跟踪记录 |
-| `dns.c`、`upstream.c`、`worker.c` | DNS 转发；向 DNS 服务器查询；处理 TCP 查询的子进程 |
+| `dns.c`、`relay.c`、`upstream.c` | DNS 转发的套接字；转发进程；向 DNS 服务器查询 |
 | `answers.c`、`records.c` | 处理 DNS 响应；域名映射 |
 | `shadowsocks.c` | 启动内置服务端和客户端 |
 | `handshake.c` | 等待客户端连上服务器的连接 |
@@ -117,7 +118,7 @@
 | 域名解析失败的原因 | `src/ss/dns_error_list.h` 的 `DNS_ERROR()` | [日志参考](log.md) |
 | 日志 | `pr_*()`、`outbound_log()`、`server_log()` 等 | [日志参考](log.md) |
 | 常驻子进程 | `struct supervised`：名称、启动函数和重启间隔 | |
-| 向 DNS 服务器查询的方式 | `upstream.c` 的 `upstream_ask()` 和 `upstream_connect()` | |
+| 向 DNS 服务器查询的方式 | `upstream.c` 的 `upstream_ask()` | |
 | 监听描述符或定时执行 | 模块自己的 `struct watch` 或 `struct timer` | |
 | 监控字段 | `event.h` 和 `monitor.c` | [监控接口](monitor.md)和 `test/events.py` |
 | 源文件 | `src/` | 上文的分层表 |

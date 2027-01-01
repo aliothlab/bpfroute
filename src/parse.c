@@ -946,6 +946,8 @@ static void finish(unsigned int seen)
 		}
 		alone |= into->outs[o].oifname[0];
 	}
+	if (into->hijacks)
+		into->dns_uid = user_id(DNS_USER);
 	if (into->rule_priority && !into->rule_table && !alone) {
 		lex_at(lex.path, numbers_line);
 		lex_fail("missing table in rule");

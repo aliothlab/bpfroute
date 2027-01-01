@@ -42,6 +42,9 @@ void loop_init(void)
 	if (epoll < 0)
 		die("epoll_create1: %s", strerror(errno));
 	loop_tick();
+	queues = NULL;
+	trims = (struct timers){ .ms = trims.ms, .fire = trims.fire };
+	trimming = (struct timer){};
 	timers_add(&trims);
 }
 

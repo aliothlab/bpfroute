@@ -1,4 +1,6 @@
 """DNS: selection of the resolver and outbound, and the cache."""
+import pwd
+
 from lib import *
 
 
@@ -111,8 +113,8 @@ def tests_cache():
         check(f"{who} name in upper case: response from the cache", n == 1 and SITE[4] in got, f"{got} | asked {n}")
         got = at(src, dns, server, qname, 28); n = len(asked(qname))
         check(f"{who} other record type: queried", n == 2 and SITE[6] in got, f"{got} | asked {n}")
-        at(src, dns, server, qname, 1, "tcp"); n = len(asked(qname))
-        check(f"{who} query over TCP: queried", n == 3, f"asked {n}")
+        got = at(src, dns, server, qname, 1, "tcp"); n = len(asked(qname))
+        check(f"{who} query over TCP: response from the cache", n == 2 and SITE[4] in got, f"{got} | asked {n}")
 
     case("CACHE-02")
     qname = unique("example.com")
@@ -213,7 +215,7 @@ def ids(server, names):
 
 def tests_hostile():
     section("hostile: forged responses and query floods")
-    pid = sh("systemctl show -p MainPID --value bpfroute")
+    pid = relay()
     for who, src, server in (("host", HOST_DEFAULT, "127.0.0.1"), ("c1", C1, rig.gateway["c1"][4])):
         case("DNS-20")
         got = at(src, dns, server, "forged." + unique("example.com"))
@@ -255,8 +257,38 @@ def tests_hostile():
         at(src, flood, FOREIGN[4], 3000, lambda n: struct.pack("!HHHHHH", n, 0x100, 1, 0, 0, n % 3) + os.urandom(n % 300))
         got = wait_for(lambda: (lambda g: g if SITE[4] in g else "ERR " + g)(at(src, dns, FOREIGN[4], unique("example.com"))), 8)
         check(f"{who} query after 6000 random datagrams: answered", SITE[4] in got, got)
-    got = sh("systemctl show -p MainPID --value bpfroute")
-    check("the daemon was not restarted", got == pid, (pid, got))
+    got = relay()
+    check("the relay was not restarted", got == pid, (pid, got))
+
+
+def tests_relay():
+    section("relay: privileges and restart")
+    case("DNS-31")
+    pid = relay(); got, may = status(pid); who = pwd.getpwnam("bpfroute-dns")
+    check("runs as its user, without other groups", (got["Uid"].split(), got["Gid"].split(), got["Groups"].split()) == ([str(who.pw_uid)] * 4, [str(who.pw_gid)] * 4, []),
+          {k: got[k] for k in ("Uid", "Gid", "Groups")})
+    check("no capabilities", not any(may[k] for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), may)
+    check("no_new_privs and a seccomp filter", (got["NoNewPrivs"], got["Seccomp"]) == ("1", "2"), (got["NoNewPrivs"], got["Seccomp"]))
+    fds = {f: re.sub(r":\[.*", "", os.readlink(f"/proc/{pid}/fd/{f}")) for f in os.listdir(f"/proc/{pid}/fd")}
+    check("open files: only sockets, maps and epoll", set(fds.values()) <= {"socket", "anon_inode", "anon_inode:bpf-map", "/dev/null"}, fds)
+    flags = [int(re.search(r"^flags:\s+(\d+)", open(f"/proc/{pid}/fdinfo/{f}").read(), re.M).group(1), 8) & os.O_ACCMODE for f, what in fds.items() if "bpf" in what]
+    check("seven maps are writable, four read-only", sorted(flags) == [os.O_RDONLY] * 4 + [os.O_RDWR] * 7, flags)
+    case("DNS-32")
+    ruled = unique("reddit.com")
+    for src in (HOST_DEFAULT, C1):
+        at(src, dns, FOREIGN[4], ruled)
+    was, started, log = daemon(), pid, Journal()
+    time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {pid}"))))
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        for proto in ("udp", "tcp"):
+            os.kill(started, signal.SIGKILL); until(relay, 0, 2); began = time.time()
+            got = at(src, dns, FOREIGN[4], unique("example.com"), 1, proto)
+            check(f"{who} query over {proto} while the relay is down: answered", SITE[4] in got, got)
+            in_time("within", time.time() - began, 3); started = relay(); time.sleep(11)
+        reach(f"{who} names resolved before still apply:", src, LEARNED[4], 80, "proton", ("tcp",))
+    got = [g for g in log.new() if "conflict" not in g[1]]
+    check("each restart is logged", got == [("warning", "dns: terminated by signal SIGKILL, restarting in 1 s"), ("info", "dns: relay started, cache size 4096")] * 4, got)
+    check("the daemon was not restarted", daemon() == was, (was, daemon()))
 
 
 @contextlib.contextmanager

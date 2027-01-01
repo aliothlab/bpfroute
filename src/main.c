@@ -11,12 +11,13 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/signalfd.h>
+#include <sys/socket.h>
 #include <sys/utsname.h>
 #include <systemd/sd-daemon.h>
-#include "answers.h"
 #include "child.h"
 #include "conf.h"
 #include "disconnect.h"
+#include "dns.h"
 #include "handshake.h"
 #include "load.h"
 #include "map.h"
@@ -52,12 +53,15 @@ static int __printf(2, 0)
 	return 0;
 }
 
+/* The relay reports responses to the monitor through this socket pair. */
+static int notes[2] = { -1, -1 };
+
 static bool start_monitor(struct supervised *s)
 {
 	static bool before;
 
 	if (!monitor_start(&s->child, bpf_map__fd(skel->maps.flow_events),
-			   prog_release))
+			   notes[1], prog_release))
 		return false;
 	/* the first monitor receives them when the programs are attached */
 	if (before)
@@ -66,16 +70,9 @@ static bool start_monitor(struct supervised *s)
 	return true;
 }
 
-static void monitor_ended(struct supervised *s)
-{
-	(void)s;
-	answers_notes(-1);
-}
-
 /* The monitor is not essential, so it is not restarted if it exits early. */
 static struct supervised monitor = { .name = "monitor",
 				     .start = start_monitor,
-				     .ended = monitor_ended,
 				     .again = 5,
 				     .early = 0 };
 
@@ -117,6 +114,16 @@ static void watch_signals(void)
 		die("signalfd: %s", strerror(errno));
 }
 
+static void start_relay(void)
+{
+	if (conf->monitor.port &&
+	    socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,
+		       0, notes))
+		die("socketpair: %s", strerror(errno));
+	if (conf->hijacks)
+		dns_start(notes[0], prog_release);
+}
+
 static void __noreturn run(const char *config)
 {
 	static struct conf c;
@@ -137,6 +144,7 @@ static void __noreturn run(const char *config)
 	log_set_level(conf->log_level);
 	shadowsocks_init();
 	prog_load(&c, config);
+	start_relay();
 	if (conf->client_uid)
 		handshake_init();
 	loop_tick();
@@ -148,7 +156,7 @@ static void __noreturn run(const char *config)
 	loop_tick();
 	shadowsocks_run();
 	privileges_keep(shadowsocks_caps() |
-			(conf->monitor.port ? CAPS_USER : 0));
+			(conf->monitor.port || conf->hijacks ? CAPS_USER : 0));
 	malloc_trim(0);
 	starting = false;
 	pr_info("ready");

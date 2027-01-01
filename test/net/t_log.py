@@ -90,11 +90,11 @@ def tests_log():
     links = len(os.listdir(LINKS))
     said("first start, all messages", log,
          [begins(), ("info", "load: rejecting outgoing connections until startup is finished"), *config(OUTS),
-          ("info", "load: loaded \\d+ programs"), taken(),
-          ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None,
+          ("info", "load: loaded \\d+ programs"),
+          ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1"), None, taken(), None,
           ("info", "load: startup finished, accepting outgoing connections"),
           ("info", f"load: attached {links} links, 0 reused"), ("info", "ready"), PAGE],
-         [routing("added") + attached()], beside=BESIDE)
+         [routing("added"), attached()], beside=BESIDE)
 
     case("LOG-03")
     # an LSM link does not support BPF_LINK_UPDATE and is attached again

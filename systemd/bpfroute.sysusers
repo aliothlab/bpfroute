@@ -1,3 +1,4 @@
 u! bpfroute-monitor - "bpfroute Monitor"
+u! bpfroute-dns - "bpfroute DNS Relay"
 u! bpfroute-server - "bpfroute Proxy Server"
 u! bpfroute-client - "bpfroute Proxy Client"

@@ -13,19 +13,14 @@
 /* timeout of a query in seconds */
 #define UPSTREAM_TIMEOUT 5
 
-/* Result of a query. at is the index of the resolver in the configuration.
- * error is 0 if it responded, ETIMEDOUT if it did not.
+/* A pending query, embedded in a structure of the caller, which sets frame and
+ * done.
  */
-struct outcome {
-	__u8 out;
-	__u8 at;
-	int error;
-};
-
-/* A pending query, embedded in a structure of the caller. */
 struct question {
 	struct watch src;
 	struct timer timer;
+	/* The query and its response, if sent over TCP. Otherwise NULL. */
+	struct frame *frame;
 	/* Called on completion. m is the response with the original ID, n is 0
 	 * on failure.
 	 */
@@ -35,12 +30,12 @@ struct question {
 	__u8 id[2]; /* ID used by the client */
 	__u8 asked[2]; /* random ID used for the query, RFC 5452 9.2 */
 	__u8 out;
-	__u8 at;
+	__u8 at; /* index of the resolver in the configuration */
+	__u8 left; /* number of resolvers to try */
+	bool sent;
 };
 
 void upstream_init(int sock_info);
-/* set the new descriptor in a child process */
-void upstream_moved(int sock_info);
 /* whether the outbound has resolvers; required by all functions below */
 bool upstream_any(__u8 out);
 /* A resolver on this host, such as systemd-resolved, has its own cache and
@@ -48,17 +43,7 @@ bool upstream_any(__u8 out);
  */
 bool upstream_caches(__u8 out);
 /* Send a query whose question ends at end. Its ID is replaced. Returns false
- * and updates the counters on failure.
+ * and updates the counters on failure; done() is not called in that case.
  */
 bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end);
-/* Connect to a resolver over TCP, for the child processes that serve a single
- * connection. o is set to the resolver used. tell is called for each resolver
- * that could not be reached. Returns -1 if there is none.
- */
-int upstream_connect(__u8 out, struct outcome *o,
-		     void (*tell)(const struct outcome *o));
-/* Process a result reported by a child process. Returns false if it is invalid.
- */
-bool upstream_told(const struct outcome *o);
-
 #endif

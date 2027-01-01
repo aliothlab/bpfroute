@@ -28,6 +28,7 @@ struct timers {
 	struct timers *more;
 };
 
+/* A child process can call this again to start with an empty loop. */
 void loop_init(void);
 void __noreturn loop_run(void);
 /* Run a single iteration, for tests. */

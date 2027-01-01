@@ -63,7 +63,6 @@ gcc src/main.c suggest-attribute=format libbpf_set_print
 clang-tidy * clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
 
 # Single instances, whose members are ordered for readability.
-clang-tidy src/conf.h clang-analyzer-optin.performance.Padding
 clang-tidy src/exits.c clang-analyzer-optin.performance.Padding
 clang-tidy test/bpf/prog.c clang-analyzer-optin.performance.Padding
 clang-tidy test/unit/sweep-check.c clang-analyzer-optin.performance.Padding

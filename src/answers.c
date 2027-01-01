@@ -77,14 +77,8 @@ static void tell_monitor(const struct ip *client,
 	qsort(ips, a->n, sizeof(ips[0]), by_address);
 	memcpy(note.ips, ips, note.nips * sizeof(ips[0]));
 	memcpy(note.name, a->name, sizeof(note.name));
-	if (write(notes_fd, &note, sizeof(note)) == sizeof(note))
-		return;
-	if (errno == EAGAIN) {
+	if (write(notes_fd, &note, sizeof(note)) != sizeof(note))
 		stats_count(STAT_ANSWER_LOST);
-	} else {
-		close(notes_fd);
-		notes_fd = -1;
-	}
 }
 
 /* `bpfroute route` resolves names to show the result for other programs. It
@@ -155,14 +149,8 @@ void answer_record(const struct ip *client, const struct dns_query_src *query,
 		tell_monitor(client, query, a);
 }
 
-void answers_notes(int fd)
+void answers_init(int notes)
 {
-	if (notes_fd >= 0)
-		close(notes_fd);
-	notes_fd = fd;
-}
-
-void answers_init(void)
-{
+	notes_fd = notes;
 	own_proc();
 }

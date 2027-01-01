@@ -32,6 +32,7 @@ SECTIONS = {
     "unix": t_dns.tests_unix,
     "cache": t_dns.tests_cache,
     "hostile": t_dns.tests_hostile,
+    "relay": t_dns.tests_relay,
     "socket": t_socket.tests_socket,
     "uring": t_socket.tests_uring,
     "paths": t_socket.tests_paths,

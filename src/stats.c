@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Error counters. Those of the programs are per CPU. The daemon and the child
- * processes of the relay share an mmapable array map, so that their counters
- * also survive a restart.
+/* Error counters. Those of the programs are per CPU. Those of the relay are in
+ * an mmapable array map, so that they also survive a restart.
  */
 #include <errno.h>
 #include <stdlib.h>

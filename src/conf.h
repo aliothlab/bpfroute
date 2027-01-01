@@ -16,6 +16,7 @@
 /* users of the child processes, created by systemd/bpfroute.sysusers */
 #define MONITOR_USER "bpfroute-monitor"
 #define SERVER_USER "bpfroute-server"
+#define DNS_USER "bpfroute-dns"
 #define CLIENT_USER "bpfroute-client"
 /* length of a 32-byte key in Base64 */
 #define KEY_TEXT 44
@@ -139,6 +140,7 @@ struct conf {
 	struct conf_in *ins;
 	size_t nins;
 	/* users of the servers and clients, 0 if there are none */
+	__u32 dns_uid;
 	__u32 server_uid;
 	__u32 client_uid;
 	/* whether a client has to resolve the name of its server */

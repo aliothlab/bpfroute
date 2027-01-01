@@ -353,16 +353,6 @@ def tests_listen():
         reconfigured(kept)
 
 
-CAPS = {"SETGID": 6, "SETUID": 7, "NET_BIND_SERVICE": 10, "NET_ADMIN": 12, "NET_RAW": 13, "PERFMON": 38, "BPF": 39}
-
-
-def status(pid):
-    got = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
-    may = {k: {n for n, bit in CAPS.items() if int(got[k], 16) >> bit & 1} | ({"others"} if int(got[k], 16) & ~sum(1 << b for b in CAPS.values()) else set())
-           for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")}
-    return got, may
-
-
 def main_caps():
     return status(sh(f"systemctl show -P MainPID {rig.daemon}"))[1]["CapPrm"]
 
@@ -410,7 +400,7 @@ def shut_in(key):
               if not re.match("bpfroute-", open(f"/proc/{p}/cmdline").read())}
     check("the key is found in the memory of the server", remembers(pid_of(SERVER_USER), base64.b64decode(key)), "")
     found = {p: remembers(p, key.encode(), base64.b64decode(key)) for p in others}
-    check("but not in that of the daemon or the monitor", len(others) == 2 and not any(found.values()), (others, found))
+    check("but not in that of the daemon, the monitor or the relay", len(others) == 3 and not any(found.values()), (others, found))
     check("the key is not in the journal", key not in sh("journalctl -o cat -u bpfroute"), "")
     got = main_caps()
     check("bpfroute has the four capabilities that they need and its own three", got == set(CAPS), got)
@@ -517,10 +507,13 @@ def tests_services():
     reconfigured(foreign(without))
     ok, pids = settled([]); got = main_caps()
     check("no inbound and external clients: no processes", ok, pids)
-    check("bpfroute has its own capabilities and those for starting the monitor", got == {"BPF", "PERFMON", "NET_ADMIN", "SETUID", "SETGID"}, got)
-    reconfigured(re.sub(r"\tmonitor \{.*?\n\t\}\n", "", foreign(without), flags=re.S))
+    check("bpfroute has its own capabilities and those for starting the monitor and the relay", got == {"BPF", "PERFMON", "NET_ADMIN", "SETUID", "SETGID"}, got)
+    least = foreign(without).replace("-> hijack", "-> pass")
+    for unused in r"monitor \{.*?\n\t\}", r"domain \w+ \{.*?\n\t\}", r"domain\([^\n]*", r"dns-cache [^\n]*":
+        least = re.sub(rf"\t{unused}\n", "", least, flags=re.S)
+    reconfigured(least)
     got = until(main_caps, {"BPF", "PERFMON", "NET_ADMIN"}, 20)
-    check("no monitor either: only its own capabilities", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
+    check("no monitor and no relay either: only its own capabilities", got == {"BPF", "PERFMON", "NET_ADMIN"}, got)
     reconfigured(kept)
     ok, pids = settled()
     check("original configuration: both are running", ok, pids)

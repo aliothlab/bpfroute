@@ -36,8 +36,8 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <rect class="box" x="110" y="46" width="290" height="54" rx="6"/>
 <text class="title" x="255" y="78">本机程序</text>
 <rect class="box" x="440" y="46" width="210" height="54" rx="6"/>
-<text class="title" x="545" y="68">bpfroute 守护进程</text>
-<text class="small" x="545" y="88">转发 DNS 查询</text>
+<text class="title" x="545" y="68">DNS 转发</text>
+<text class="small" x="545" y="88">单独的进程，没有特权</text>
 <rect class="box" x="690" y="46" width="290" height="54" rx="6"/>
 <text class="title" x="835" y="68">代理</text>
 <text class="small" x="835" y="88">Shadowsocks 客户端</text>

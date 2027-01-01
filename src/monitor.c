@@ -1893,10 +1893,13 @@ static void take_notes(void)
 static void serve(int seen, void (*release)(void))
 {
 	struct pollfd pf[3 + NCLIENTS] = {};
+	struct dns_note stale;
 	int ls;
 
 	child_detach((int *const[]){ &seen, &notes }, 2, release);
 	malloc_trim(0);
+	while (recv(notes, &stale, sizeof(stale), MSG_DONTWAIT) > 0)
+		;
 	open_maps();
 	init_tables();
 	ls = start_listening(seen);
@@ -1925,26 +1928,13 @@ static void serve(int seen, void (*release)(void))
 	}
 }
 
-/* The relay reports responses through a socket pair. */
-bool monitor_start(struct child *c, int seen, void (*release)(void))
+bool monitor_start(struct child *c, int seen, int from, void (*release)(void))
 {
-	int pair[2];
-	pid_t pid;
+	pid_t pid = child_fork(c);
 
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,
-		       0, pair))
-		return false;
-	pid = child_fork(c);
 	if (!pid) {
-		close(pair[0]);
-		notes = pair[1];
+		notes = from;
 		serve(seen, release);
 	}
-	close(pair[1]);
-	if (pid < 0) {
-		close(pair[0]);
-		return false;
-	}
-	answers_notes(pair[0]);
-	return true;
+	return pid > 0;
 }

@@ -35,7 +35,8 @@ struct dns_note {
 	char name[DNS_NAME];
 };
 
-void answers_init(void);
+/* notes: descriptor for reports to the monitor, or -1 */
+void answers_init(int notes);
 /* Returns false if the message does not contain exactly one question. out is
  * the outbound whose resolver responded.
  */
@@ -46,7 +47,4 @@ bool answer_read(const __u8 *m, size_t n, __u8 out, bool cached,
  */
 void answer_record(const struct ip *client, const struct dns_query_src *query,
 		   const struct answer *a);
-/* descriptor for reports to the monitor, negative to disable them */
-void answers_notes(int fd);
-
 #endif

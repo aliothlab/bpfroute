@@ -23,8 +23,8 @@ OOMPolicy=continue
 MemoryTHP=disable
 
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN
-# Used to start the monitor and the Shadowsocks server and client as their own
-# users, and by the latter two. Dropped at startup if not needed.
+# Used to start the monitor, the DNS relay and the Shadowsocks server and client
+# as their own users, and by the latter two. Dropped at startup if not needed.
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict

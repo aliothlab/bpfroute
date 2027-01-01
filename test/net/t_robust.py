@@ -738,7 +738,7 @@ def tests_full():
     policy = open("/sys/kernel/mm/transparent_hugepage/enabled").read().strip()
     huge = {pid: int(re.search(r"AnonHugePages: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
             for pid in sh(f"cat /sys/fs/cgroup/system.slice/{rig.daemon}.service/cgroup.procs").split()}
-    check("the service uses no huge pages, even if the kernel enables them for all processes", "[always]" in policy and len(huge) == (5 if OWN else 2) and not any(huge.values()), (policy, huge))
+    check("the service uses no huge pages, even if the kernel enables them for all processes", "[always]" in policy and len(huge) == (6 if OWN else 3) and not any(huge.values()), (policy, huge))
     case("MEM-02")
     stop(); start(); time.sleep(5)
     now, most = (int(sh(f"systemctl show -P {what} {rig.daemon}")) / 2**20 for what in ("MemoryCurrent", "MemoryPeak"))

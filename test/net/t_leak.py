@@ -44,18 +44,16 @@ def datagrams_by(port, n):
     return "sent"
 
 
-def anonymous(what):
-    """Anonymous memory in kB of each process whose command line starts with
-    this."""
-    return [int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
-            for pid in map(int, sh(f"pgrep -f '^{what}'").split())]
+def anonymous(pid):
+    """Anonymous memory of a process in kB"""
+    return int(re.search(r"Anonymous: +(\d+)", open(f"/proc/{pid}/smaps_rollup").read()).group(1))
 
 
 def held():
-    """Anonymous memory of the daemon and the monitor, and kernel memory of the
-    service, in kB."""
+    """Anonymous memory of the daemon, the monitor and the relay, and kernel
+    memory of the service, in kB."""
     group = f"/sys/fs/cgroup/system.slice/{rig.daemon}.service"
-    return *anonymous(f"/usr/bin/{rig.daemon}$"), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
+    return *map(anonymous, (daemon(), *monitors(), relay())), int(re.search(r"^kernel (\d+)", open(f"{group}/memory.stat").read(), re.M).group(1)) >> 10
 
 
 def sizes():
@@ -92,7 +90,7 @@ def tests_leak(fill=6000, warm=3, rounds=6):
     for n in range(warm + rounds):
         one_round(askers, n * 800); watching.read(3); seen.append(held())
     case("LEAK-01")
-    for who, kb in zip(("the daemon", "the monitor"), zip(*[s[:2] for s in seen])):
+    for who, kb in zip(("the daemon", "the monitor", "the relay"), zip(*[s[:3] for s in seen])):
         first, last = max(kb[warm:warm + rounds // 2]), max(kb[-(rounds // 2):])
         check(f"{who} uses no more memory after {rounds} rounds than after {rounds // 2}", last <= first + 128, kb)
     case("LEAK-02")
@@ -122,7 +120,7 @@ def tunnelled(rounds=5):
                 far.ask(t); far.ask(t, "udp")
             at(HOST_DEFAULT, burst, FOREIGN[4], 443, 300); at(HOST_DEFAULT, datagrams, n * 400, 400)
             if n % rounds == rounds - 1:
-                time.sleep(200); left.append([sum(anonymous(u + " ")) for u in USERS])
+                time.sleep(200); left.append([sum(map(anonymous, sh(f"pgrep -f '^{u} '").split())) for u in USERS])
     for who, (first, last) in zip(USERS, zip(*left)):
         check(f"{who}: memory after {2 * rounds} rounds is not higher than after {rounds}, and below 4 MiB",
               last <= first + 128 and last < 4096, (first, last))

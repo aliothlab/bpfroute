@@ -18,8 +18,6 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "conf.h"
-#include "dns.h"
-#include "fault.h"
 #include "fill.h"
 #include "link.h"
 #include "load.h"
@@ -28,10 +26,8 @@
 #include "parse.h"
 #include "pin.h"
 #include "place.h"
-#include "records.h"
 #include "sockets.h"
 #include "state.h"
-#include "stats.h"
 #include "sweep.h"
 #include "units.h"
 #include "lib/compiler.h"
@@ -300,32 +296,9 @@ void prog_load(struct conf *c, const char *config)
 	drop_stale_pins();
 	place_outbounds(c, &state.now, outs);
 	fill_load(c);
-	records_init(&(struct record_maps){
-		.domains = bpf_map__fd(skel->maps.domains),
-		.records = bpf_map__fd(skel->maps.records),
-		.strings = bpf_map__fd(skel->maps.strings),
-		.programs = bpf_map__fd(skel->maps.programs),
-		.numbered = bpf_map__fd(skel->maps.numbered),
-		.flushes = bpf_map__fd(skel->maps.flushes) });
-
 	cfg = &skel->bss->cfg;
 	fill_config(cfg);
 	fill_outbounds(cfg);
-	stats_map(bpf_map__fd(skel->maps.relay_stats));
-	fault_maps(bpf_map__fd(skel->maps.outbounds),
-		   bpf_map__fd(skel->maps.proxy_socks),
-		   bpf_map__fd(skel->maps.exits));
-	if (conf->hijacks)
-		dns_start(
-			&(struct dns_maps){
-				.sock_info = bpf_map__fd(skel->maps.sock_info),
-				.dns_query_src =
-					bpf_map__fd(skel->maps.dns_query_src),
-				.flushes = bpf_map__fd(skel->maps.flushes),
-				.proxy_socks =
-					bpf_map__fd(skel->maps.proxy_socks),
-			},
-			prog_release);
 	note_state(config);
 	exchange_maps();
 	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs),

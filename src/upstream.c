@@ -10,11 +10,11 @@
 #include <netinet/in.h>
 #include <sys/random.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <bpf/bpf.h>
 #include "address.h"
 #include "conf.h"
 #include "fault.h"
+#include "frame.h"
 #include "message.h"
 #include "stats.h"
 #include "upstream.h"
@@ -66,45 +66,39 @@ bool upstream_caches(__u8 out)
 	return on_this_host(&resolver(out)->ip);
 }
 
+/* IPv4 addresses are mapped. TCP connections are not complete on return. */
 static int connect_to(const struct endpoint *e, __u8 out, int type)
 {
-	const struct timeval tv = { .tv_sec = UPSTREAM_TIMEOUT };
 	struct sock_info info = { .kind = SOCK_NETNS_SELF, .forced = out + 1 };
-	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
-				   .sin6_port = e->port };
-	struct sockaddr_in a4 = { .sin_family = AF_INET,
-				  .sin_port = e->port,
-				  .sin_addr.s_addr = e->ip.a[3] };
-	bool v4 = is_v4(&e->ip);
-	int fd = socket(v4 ? AF_INET : AF_INET6, type | SOCK_CLOEXEC, 0);
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6,
+				  .sin6_port = e->port };
+	int fd = socket(AF_INET6, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	int error;
 
 	if (fd < 0)
 		return -1;
-	memcpy(&a6.sin6_addr, &e->ip, sizeof(a6.sin6_addr));
-	if (bpf_map_update_elem(sock_info_fd, &fd, &info, BPF_ANY) ||
-	    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) ||
-	    connect(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
-		    v4 ? sizeof(a4) : sizeof(a6))) {
-		error = errno;
-		close(fd);
-		errno = error;
-		return -1;
-	}
-	return fd;
+	memcpy(&a.sin6_addr, &e->ip, sizeof(a.sin6_addr));
+	if (!bpf_map_update_elem(sock_info_fd, &fd, &info, BPF_ANY) &&
+	    (!connect(fd, (struct sockaddr *)&a, sizeof(a)) ||
+	     errno == EINPROGRESS))
+		return fd;
+	error = errno;
+	close(fd);
+	errno = error;
+	return -1;
 }
 
 /* Log once when a resolver fails and once when it recovers. After a failure,
  * switch to the next resolver, unless that has already happened.
  */
-static void take_note(const struct outcome *o)
+static void take_note(const struct question *q, int error)
 {
-	const struct conf_out *c = &conf->outs[o->out];
-	const struct endpoint *e = &c->dns[o->at];
-	struct health *h = &health[o->out][o->at];
+	const struct conf_out *c = &conf->outs[q->out];
+	const struct endpoint *e = &c->dns[q->at];
+	struct health *h = &health[q->out][q->at];
 	char text[ENDPOINT_TEXT], why[FAULT_TEXT];
 
-	if (!o->error) {
+	if (!error) {
 		h->answered = loop_now();
 		if (h->lost)
 			outbound_log(LOG_INFO, c->name,
@@ -113,76 +107,89 @@ static void take_note(const struct outcome *o)
 		h->lost = false;
 		return;
 	}
-	if (next[o->out] == o->at)
-		next[o->out] = (o->at + 1) % c->ndns;
+	if (next[q->out] == q->at)
+		next[q->out] = (q->at + 1) % c->ndns;
 	/* it is working if it has answered other queries in the meantime */
-	if (h->lost || (o->error == ETIMEDOUT && h->answered &&
+	if (h->lost || (error == ETIMEDOUT && h->answered &&
 			loop_now() - h->answered < unanswered.ms))
 		return;
 	h->lost = true;
 	endpoint_text(text, &e->ip, e->port);
-	if (fault_find(why, o->out, is_v4(&e->ip), c->oifname))
+	if (fault_find(why, q->out, is_v4(&e->ip), c->oifname))
 		outbound_log(LOG_WARNING, c->name,
 			     "failed to reach resolver %s: %s", text, why);
-	else if (o->error == ETIMEDOUT)
+	else if (error == ETIMEDOUT)
 		outbound_log(LOG_WARNING, c->name, "resolver %s not responding",
 			     text);
 	else
 		outbound_log(LOG_WARNING, c->name,
 			     "failed to reach resolver %s: %s", text,
-			     strerror(o->error));
-}
-
-bool upstream_told(const struct outcome *o)
-{
-	if (!upstream_any(o->out) || o->at >= conf->outs[o->out].ndns ||
-	    o->error < 0)
-		return false;
-	take_note(o);
-	return true;
-}
-
-/* connect to the first reachable resolver */
-static int connect_any(struct outcome *o, int type,
-		       void (*tell)(const struct outcome *o))
-{
-	const struct conf_out *c = &conf->outs[o->out];
-	int left = c->ndns, fd;
-
-	for (o->at = next[o->out]; left--; o->at = (o->at + 1) % c->ndns) {
-		fd = connect_to(&c->dns[o->at], o->out, type);
-		if (fd >= 0)
-			return fd;
-		/* connect(2) returns EINPROGRESS when SO_SNDTIMEO expires */
-		o->error = errno == EINPROGRESS ? ETIMEDOUT : errno;
-		tell(o);
-	}
-	stats_count(o->error == ETIMEDOUT ? STAT_RELAY_TIMEOUT :
-					    STAT_RELAY_FAILED);
-	return -1;
-}
-
-int upstream_connect(__u8 out, struct outcome *o,
-		     void (*tell)(const struct outcome *o))
-{
-	*o = (struct outcome){ .out = out };
-	return connect_any(o, SOCK_STREAM, tell);
+			     strerror(error));
 }
 
 static void finish(struct question *q, int error, __u8 *m, size_t n)
 {
-	take_note(&(struct outcome){ q->out, q->at, error });
+	take_note(q, error);
+	if (error)
+		stats_count(error == ETIMEDOUT ? STAT_RELAY_TIMEOUT :
+						 STAT_RELAY_FAILED);
 	timer_stop(&unanswered, &q->timer);
 	watch_close(&q->src);
 	q->done(q, m, n);
+}
+
+static void on_ready(struct watch *src, uint32_t events);
+
+/* Connect to the first reachable resolver, starting with the current one.
+ * Returns false and sets error if there is none.
+ */
+static bool open_any(struct question *q, int *error)
+{
+	const struct conf_out *c = &conf->outs[q->out];
+	const int type = q->frame ? SOCK_STREAM : SOCK_DGRAM;
+	int fd;
+
+	for (; q->left; q->left--, q->at = (q->at + 1) % c->ndns) {
+		fd = connect_to(&c->dns[q->at], q->out, type);
+		q->src = (struct watch){ .fd = fd, .ready = on_ready };
+		if (fd >= 0 &&
+		    watch_set(&q->src, q->frame ? EPOLLOUT : EPOLLIN))
+			return true;
+		*error = errno;
+		watch_close(&q->src);
+		take_note(q, *error);
+	}
+	return false;
+}
+
+/* The resolver could not be reached over TCP. Nothing has been sent, so the
+ * next one is tried for the same query.
+ */
+static void skip_resolver(struct question *q, int error)
+{
+	take_note(q, error);
+	watch_close(&q->src);
+	q->left--;
+	q->at = (q->at + 1) % conf->outs[q->out].ndns;
+	if (open_any(q, &error))
+		timer_set(&unanswered, &q->timer);
+	else
+		finish(q, error, NULL, 0);
+}
+
+static bool connecting(const struct question *q)
+{
+	return q->frame && !q->sent && !q->frame->done;
 }
 
 static void expire(struct timer *t)
 {
 	struct question *q = container_of(t, struct question, timer);
 
-	stats_count(STAT_RELAY_TIMEOUT);
-	finish(q, ETIMEDOUT, NULL, 0);
+	if (connecting(q))
+		skip_resolver(q, ETIMEDOUT);
+	else
+		finish(q, ETIMEDOUT, NULL, 0);
 }
 
 /* A response must match the ID and question of the query, RFC 5452 section 9.1.
@@ -203,15 +210,12 @@ static bool answers_to(const struct question *q, const __u8 *m, size_t n)
 	       !memcmp(m + end - sizeof(q->type), q->type, sizeof(q->type));
 }
 
-static void on_reply(struct watch *src, uint32_t events)
+static void on_datagram(struct question *q)
 {
-	struct question *q = container_of(src, struct question, src);
 	static __u8 m[65535];
-	ssize_t n = recv(src->fd, m, sizeof(m), MSG_DONTWAIT);
+	ssize_t n = recv(q->src.fd, m, sizeof(m), MSG_DONTWAIT);
 
-	(void)events;
 	if (n < 0 && errno != EAGAIN) {
-		stats_count(STAT_RELAY_FAILED);
 		finish(q, errno, NULL, 0);
 		return;
 	}
@@ -221,6 +225,42 @@ static void on_reply(struct watch *src, uint32_t events)
 	finish(q, 0, m, n);
 }
 
+static void on_stream(struct question *q)
+{
+	struct frame *f = q->frame;
+	enum frame_result got = q->sent ? frame_receive(q->src.fd, f) :
+					  frame_send(q->src.fd, f);
+
+	if (got == FRAME_PARTIAL)
+		return;
+	if (got == FRAME_FAILED && connecting(q)) {
+		skip_resolver(q, errno);
+	} else if (got == FRAME_FAILED) {
+		finish(q, errno, NULL, 0);
+	} else if (!q->sent) {
+		q->sent = true;
+		f->done = 0;
+		watch_set(&q->src, EPOLLIN);
+	} else if (!answers_to(q, f->m, frame_length(f))) {
+		finish(q, EBADMSG, NULL, 0);
+	} else {
+		memcpy(f->m, q->id, sizeof(q->id));
+		finish(q, 0, f->m, frame_length(f));
+	}
+}
+
+static void on_ready(struct watch *src, uint32_t events)
+{
+	struct question *q = container_of(src, struct question, src);
+
+	(void)events;
+	if (q->frame)
+		on_stream(q);
+	else
+		on_datagram(q);
+}
+
+/* Responses over TCP cannot be forged. */
 static bool too_many(const struct question *q)
 {
 	const struct question *other;
@@ -229,45 +269,50 @@ static bool too_many(const struct question *q)
 
 	for (t = unanswered.first; t; t = t->next) {
 		other = container_of(t, struct question, timer);
-		same += other->out == q->out && !strcmp(other->name, q->name) &&
+		same += !other->frame && other->out == q->out &&
+			!strcmp(other->name, q->name) &&
 			!memcmp(other->type, q->type, sizeof(q->type));
 	}
 	return same >= SAME_QUESTION;
 }
 
-bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end)
+/* Save the parts that identify the question, and replace the ID. */
+static void prepare(struct question *q, __u8 *m, size_t n, size_t end)
 {
-	struct outcome o = { .out = out };
-	int fd;
-
-	q->out = out;
 	message_question(m, n, q->name);
 	memcpy(q->type, m + end - sizeof(q->type), sizeof(q->type));
-	if (too_many(q)) {
-		stats_count(STAT_RELAY_BUSY);
-		return false;
-	}
-	fd = connect_any(&o, SOCK_DGRAM | SOCK_NONBLOCK, take_note);
-	if (fd < 0)
-		return false;
-	q->at = o.at;
 	memcpy(q->id, m, sizeof(q->id));
 	if (getrandom(q->asked, sizeof(q->asked), 0) != sizeof(q->asked))
 		die("getrandom: %s", strerror(errno));
 	memcpy(m, q->asked, sizeof(q->asked));
-	q->src = (struct watch){ .fd = fd, .ready = on_reply };
-	if (send(fd, m, n, 0) != (ssize_t)n || !watch_set(&q->src, EPOLLIN)) {
+}
+
+bool upstream_ask(struct question *q, __u8 out, __u8 *m, size_t n, size_t end)
+{
+	int error = 0;
+
+	q->out = out;
+	q->at = next[out];
+	q->left = conf->outs[out].ndns;
+	q->sent = false;
+	prepare(q, m, n, end);
+	if (!q->frame && too_many(q)) {
+		stats_count(STAT_RELAY_BUSY);
+		return false;
+	}
+	if (q->frame)
+		frame_set(q->frame, n);
+	if (!open_any(q, &error)) {
+		stats_count(STAT_RELAY_FAILED);
+		return false;
+	}
+	if (!q->frame && send(q->src.fd, m, n, 0) != (ssize_t)n) {
 		watch_close(&q->src);
 		stats_count(STAT_RELAY_FAILED);
 		return false;
 	}
 	timer_set(&unanswered, &q->timer);
 	return true;
-}
-
-void upstream_moved(int sock_info)
-{
-	sock_info_fd = sock_info;
 }
 
 void upstream_init(int sock_info)
