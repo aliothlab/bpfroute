@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.TouchInjectionScope
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -64,6 +65,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -1566,34 +1568,41 @@ class ScreenTest {
 		tap("运行模式")
 		fun last() = module.asked.last { it.first == "app start" || it.first == "app stop" }.first
 		fun opened() = generateSequence { shadowOf(app).nextStartedActivity }.map { it.action }.filter { it == Settings.ACTION_VPN_SETTINGS }.count()
+		fun collapse() = screen.onNodeWithContentDescription("收起").performSemanticsAction(SemanticsActions.OnClick).also { screen.waitForIdle() }
 		opened()
+		// The question appears even if the sheet was closed in the meantime.
+		module.connected = CompletableDeferred()
 		tap("BPF")
+		collapse()
+		gone("BPF")
+		module.connected.complete(Unit)
+		screen.waitForIdle()
 		text("请在系统设置中关闭“始终开启的 VPN”，关闭后自动完成切换").assertIsDisplayed()
 		screen.shoot("leave-vpn")
-		// Everything that takes time is complete before the dialog appears.
+		// Everything that takes time is complete before the question appears.
 		assertEquals("app start", last())
-		tap("取消")
+		collapse()
 		gone("切换到 BPF 模式")
 		gone("请先在系统设置中关闭“始终开启的 VPN”")
 		assertEquals("app stop", last())
 		assertEquals(0, opened())
 		// Return without changing the setting.
+		tap("运行模式")
 		tap("BPF")
 		tap("打开设置")
 		assertEquals(1, opened())
-		// The dialog remains below the system settings until the user returns.
-		text("请在系统设置中关闭“始终开启的 VPN”，关闭后自动完成切换").assertIsDisplayed()
+		screen.onNode(isDialog()).assertDoesNotExist()
 		// Until then, direct connections of the VPN originate from this app.
 		assertEquals("direct", module.routes["io.github.aliothlab.approuting@0"])
 		screen.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
 		screen.waitForIdle()
 		screen.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
 		screen.waitForIdle()
-		gone("切换到 BPF 模式")
 		text("请先在系统设置中关闭“始终开启的 VPN”").assertIsDisplayed()
 		assertEquals("app stop", last())
 		assertEquals(listOf("start"), app.tunnel.asked)
 		// The system stops the VPN when always-on is disabled, before the user returns.
+		tap("运行模式")
 		tap("BPF")
 		tap("打开设置")
 		assertEquals("app start", last())

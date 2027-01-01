@@ -325,16 +325,18 @@ private fun Latency(test: Test, onRetry: () -> Unit) = AnimatedContent(test, Mod
 }
 
 @Composable
-fun Save(enabled: Boolean, saving: Boolean = false, anyway: Boolean = false, onClick: () -> Unit) = Column(Modifier.padding(top = 18.dp)) {
+fun Save(enabled: Boolean, saving: Boolean = false, anyway: Boolean = false, onClick: () -> Unit) =
+	WideButton(stringResource(if (saving) R.string.server_testing else if (anyway) R.string.save_anyway else R.string.save), enabled, saving, onClick)
+
+/** The main action of a page or sheet. */
+@Composable
+fun WideButton(text: String, enabled: Boolean = true, waiting: Boolean = false, onClick: () -> Unit) = Column(Modifier.padding(top = 18.dp)) {
 	val size = ButtonDefaults.MediumContainerHeight
 	Button(
 		onClick, ButtonDefaults.shapesFor(size), Modifier.fillMaxWidth().heightIn(size), enabled, contentPadding = ButtonDefaults.contentPaddingFor(size),
 	) {
-		if (saving) Waiting(Modifier.padding(end = 8.dp))
-		Text(
-			stringResource(if (saving) R.string.server_testing else if (anyway) R.string.save_anyway else R.string.save),
-			style = ButtonDefaults.textStyleFor(size),
-		)
+		if (waiting) Waiting(Modifier.padding(end = 8.dp))
+		Text(text, style = ButtonDefaults.textStyleFor(size))
 	}
 }
 

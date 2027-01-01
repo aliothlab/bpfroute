@@ -59,14 +59,14 @@ class Ui(
 	private val ask: suspend (Intent) -> Boolean,
 	/** Same as [ask], for a permission. */
 	private val request: suspend (String) -> Boolean,
-	/** Opens a system page and returns when the user is back. */
+	/** Opens a system page after all sheets are closed, and returns when the user is back. */
 	private val visit: suspend (Intent) -> Unit,
 ) {
 	var stack by stack
 		private set
 	var overlay by overlay
 
-	/** Receives whether the user agrees to turn off always-on VPN. Also displayed after the sheet was closed. */
+	/** Receives whether the user agrees to turn off always-on VPN. The sheet with the modes displays the question. */
 	var leaving by leaving
 		private set
 
@@ -128,9 +128,10 @@ class Ui(
 	suspend fun leaveVpn(): Boolean {
 		val answer = CompletableDeferred<Boolean>()
 		leaving = answer
+		// The user may have closed it in the meantime.
+		overlay = Overlay.Modes
 		try {
 			if (!answer.await()) return false
-			// Closing the dialog now would interfere with the animation that opens the system settings.
 			visit(Intent(Settings.ACTION_VPN_SETTINGS))
 			return true
 		} finally {

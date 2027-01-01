@@ -58,7 +58,6 @@ import io.github.aliothlab.approuting.core.Role
 import io.github.aliothlab.approuting.core.Route
 import io.github.aliothlab.approuting.core.Trouble
 import io.github.aliothlab.approuting.core.text
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
 @Composable
@@ -72,7 +71,6 @@ fun Overlays(ui: Ui) {
 		is Overlay.RouteOf -> RouteSheet(ui, overlay.uids)
 		is Overlay.Confirm -> Confirm(ui, overlay)
 	}
-	ui.leaving?.let { LeaveVpn(it) }
 }
 
 @Composable
@@ -232,24 +230,6 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 	)
 }
 
-/** Everything else is ready at this point, so the system settings open immediately. */
-@Composable
-private fun LeaveVpn(answer: CompletableDeferred<Boolean>) = AlertDialog(
-	{ answer.complete(false) },
-	confirmButton = {
-		val window = dialogWindow()
-		fun open() {
-			// The dialog is closed when the user returns, without an animation of its own.
-			window?.setWindowAnimations(0)
-			answer.complete(true)
-		}
-		TextButton(::open, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) }
-	},
-	dismissButton = { TextButton({ answer.complete(false) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) } },
-	title = { Text(stringResource(R.string.leave_vpn_title)) },
-	text = { Text(stringResource(R.string.leave_vpn_body)) },
-)
-
 /** Root access, or stopping the VPN of another app, is only requested after a mode that requires it was selected. */
 @Composable
 fun ModeRows(ui: Ui, onDone: () -> Unit) {
@@ -261,9 +241,13 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 		ui.scope.launch {
 			checking = mode
 			failed = null
+			var question = false
 			var declined = false
 			// If routing is not active, the VPN permission is not required yet.
-			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) { declined = !ui.leaveVpn() } else Problem.CONSENT
+			val problem = if (!ui.store.running || ui.allowed(mode)) ui.store.choose(mode) {
+				question = true
+				declined = !ui.leaveVpn()
+			} else Problem.CONSENT
 			checking = null
 			if (problem == null) {
 				ui.confirm()
@@ -271,6 +255,8 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 				return@launch
 			}
 			if (declined) return@launch
+			// These rows are no longer displayed after the question.
+			if (question) return@launch ui.refuse(problem)
 			ui.reject()
 			if (problem != Problem.CONSENT) failed = mode to problem
 		}
@@ -294,9 +280,25 @@ fun ModeRows(ui: Ui, onDone: () -> Unit) {
 }
 
 @Composable
-private fun ModeSheet(ui: Ui) = Sheet({ ui.overlay = null }) { close ->
-	SheetTitle(stringResource(R.string.mode_title))
-	ModeRows(ui) { close {} }
+private fun ModeSheet(ui: Ui) {
+	val leaving = ui.leaving
+	Sheet({
+		ui.leaving?.complete(false)
+		ui.overlay = null
+	}) { close ->
+		SheetTitle(stringResource(if (leaving == null) R.string.mode_title else R.string.leave_vpn_title))
+		if (leaving == null) ModeRows(ui) { close {} } else LeaveVpn {
+			leaving.complete(true)
+			close {}
+		}
+	}
+}
+
+/** Everything else is ready at this point, so the system settings open as soon as the sheet is closed. */
+@Composable
+private fun LeaveVpn(onOpen: () -> Unit) {
+	Text(stringResource(R.string.leave_vpn_body), Modifier.padding(horizontal = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+	WideButton(stringResource(R.string.open_settings), onClick = onOpen)
 }
 
 /** Selects the resolver used through the proxy. */

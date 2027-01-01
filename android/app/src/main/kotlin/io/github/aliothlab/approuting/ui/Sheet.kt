@@ -58,10 +58,6 @@ import io.github.aliothlab.approuting.R
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** The window of the dialog or sheet that contains this. */
-@Composable
-fun dialogWindow() = (LocalView.current.parent as? DialogWindowProvider)?.window
-
 /**
  * A modal bottom sheet, as that of Material is still experimental. [content] receives a function that closes the sheet
  * and then runs an action.
@@ -94,7 +90,7 @@ fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.((then: () -> 
 	fun release(velocity: Float) = if (away.value > .3f || velocity > 1500f) close() else scope.launch { away.animateTo(0f, enter) }.let {}
 
 	Dialog({ close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-		val window = dialogWindow()
+		val window = (LocalView.current.parent as? DialogWindowProvider)?.window
 		SideEffect {
 			window?.setDimAmount(0f)
 			window?.setWindowAnimations(0)

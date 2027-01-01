@@ -25,11 +25,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -47,6 +49,7 @@ fun rememberUi(store: Store): Ui {
 	val overlay = rememberSaveable { mutableStateOf<Overlay?>(null) }
 	val leaving = remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
 	val lifecycle = LocalLifecycleOwner.current.lifecycle
+	val window = LocalWindowInfo.current
 	val answers = remember { Channel<Boolean>(Channel.CONFLATED) }
 	val question = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { answers.trySend(it.resultCode == Activity.RESULT_OK) }
 	val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { answers.trySend(it) }
@@ -62,6 +65,8 @@ fun rememberUi(store: Store): Ui {
 				answers.receive()
 			},
 			visit = {
+				// Until then, the animation of the system would include the window of a sheet.
+				snapshotFlow { window.isWindowFocused }.first { focused -> focused }
 				view.context.startActivity(it)
 				lifecycle.currentStateFlow.first { state -> state != Lifecycle.State.RESUMED }
 				lifecycle.currentStateFlow.first { state -> state == Lifecycle.State.RESUMED }
