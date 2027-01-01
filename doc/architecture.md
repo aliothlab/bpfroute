@@ -32,12 +32,12 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
-| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `relay` `dns` `shadowsocks` `handshake` `conntrack` `pages` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`relay` → `answers` `records` `upstream`；`dns` → `relay`；`monitor` → `answers` `pages` `records` `units` |
-| 4 | `map` `pin` `link` `hooks` `nl` `netstate` `rawip` `stats` `fault` `child` `privileges` | 访问 BPF map、固定的对象、挂载点、netlink、接口和地址、原始套接字、错误统计、出站状态、子进程及其用户和权限 | `link` → `map` `pin`；`netstate` → `nl` |
+| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `relay` `dns` `shadowsocks` `handshake` `conntrack` `services` `pages` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`relay` → `answers` `records` `upstream`；`dns` → `relay`；`services` → `units`；`monitor` → `answers` `pages` `records` `services` `units` |
+| 4 | `map` `pin` `link` `hooks` `nl` `netstate` `rawip` `stats` `fault` `child` `privileges` `machines` | 访问 BPF map、固定的对象、挂载点、netlink、接口和地址、原始套接字、错误统计、出站状态、子进程及其用户和权限、容器名称 | `link` → `map` `pin`；`netstate` → `nl` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
 | 2 | `conf` | 解析后的配置 | |
-| 2 | `address` `entry` `hosts` `message` `frame` `cache` `publish` `vcalloc` | 数据处理，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
+| 2 | `address` `entry` `hosts` `message` `frame` `cache` `publish` `vcalloc` `tab` `json` `geoip` | 数据处理，不写日志 | `geoip` → `address`；`tab` → `vcalloc`；`hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
 | 1 | `lib/` | 日志、事件循环、定时器、沙箱，由守护进程和 Shadowsocks 共用 | 互相 |
 
 其他目录的依赖：
@@ -64,6 +64,7 @@
 | `handshake.c` | 等待客户端连上服务器的连接 |
 | `monitor.c` | 监控进程 |
 | `pages.c`、`monitor.html` | HTTP 服务和页面 |
+| `services.c` | cgroup 所属的 systemd 服务 |
 
 各层的约定：
 

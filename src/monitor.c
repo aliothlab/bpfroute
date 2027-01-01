@@ -6,47 +6,41 @@
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "monitor: " __VA_ARGS__
-#include <arpa/inet.h>
-#include <bpf/bpf.h>
-#include <bpf/libbpf.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <linux/landlock.h>
 #include <malloc.h>
-#include <net/if.h>
-#include <netinet/in.h>
 #include <signal.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <systemd/sd-bus.h>
 #include <time.h>
 #include <unistd.h>
-
+#include <arpa/inet.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <linux/landlock.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include "address.h"
 #include "answers.h"
 #include "child.h"
 #include "conf.h"
 #include "domain.h"
 #include "entry.h"
+#include "geoip.h"
+#include "json.h"
+#include "machines.h"
 #include "monitor.h"
 #include "pages.h"
 #include "pin.h"
 #include "privileges.h"
 #include "publish.h"
 #include "records.h"
+#include "services.h"
 #include "stats.h"
+#include "tab.h"
 #include "units.h"
-#include "vcalloc.h"
 #include "bpf/event.h"
 #include "bpf/stats.h"
 #include "lib/compiler.h"
@@ -65,545 +59,6 @@ static double now_s(void)
 
 	clock_gettime(CLOCK_REALTIME, &t);
 	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
-/* head and next are offset by one, 0 marks the end */
-struct tab {
-	unsigned int nb, cap, clock;
-	size_t ks, vs;
-	int *head, *next;
-	uint8_t *used, *keys, *vals;
-};
-
-static void *tab_key(const struct tab *t, unsigned int i)
-{
-	return t->keys + (size_t)i * t->ks;
-}
-
-static void *tab_val(const struct tab *t, unsigned int i)
-{
-	return t->vals + (size_t)i * t->vs;
-}
-
-static void tab_init(struct tab *t, unsigned int cap, size_t ks, size_t vs)
-{
-	t->nb = cap * 2;
-	t->cap = cap;
-	t->ks = ks;
-	t->vs = vs;
-	t->head = vcalloc(t->nb, sizeof(*t->head));
-	t->next = vcalloc(cap, sizeof(*t->next));
-	t->used = vcalloc(cap, 1);
-	t->keys = vcalloc(cap, ks);
-	t->vals = vcalloc(cap, vs ? vs : 1);
-	if (!t->head || !t->next || !t->used || !t->keys || !t->vals)
-		exit(1);
-}
-
-static unsigned int tab_hash(const struct tab *t, const void *k)
-{
-	unsigned int h = 2166136261u;
-	const uint8_t *p = k;
-
-	for (size_t i = 0; i < t->ks; i++)
-		h = (h ^ p[i]) * 16777619u;
-	return h % t->nb;
-}
-
-static int tab_find(const struct tab *t, const void *k)
-{
-	for (int i = t->head[tab_hash(t, k)]; i; i = t->next[i - 1]) {
-		if (!memcmp(tab_key(t, (unsigned int)i - 1), k, t->ks))
-			return i - 1;
-	}
-	return -1;
-}
-
-static void tab_unlink(struct tab *t, int i)
-{
-	int *p = &t->head[tab_hash(t, tab_key(t, (unsigned int)i))];
-
-	while (*p && *p != i + 1)
-		p = &t->next[*p - 1];
-	if (*p)
-		*p = t->next[i];
-	t->used[i] = 0;
-}
-
-static void *tab_get(const struct tab *t, const void *k)
-{
-	int i = tab_find(t, k);
-
-	return i < 0 ? NULL : tab_val(t, (unsigned int)i);
-}
-
-static void *tab_put(struct tab *t, const void *k)
-{
-	int i = tab_find(t, k);
-	unsigned int h;
-
-	if (i < 0) {
-		for (h = 0; h < 64 && t->used[(t->clock + h) % t->cap]; h++)
-			;
-		i = (int)((t->clock + (h < 64 ? h : 0)) % t->cap);
-		t->clock = ((unsigned int)i + 1) % t->cap;
-		if (t->used[i])
-			tab_unlink(t, i);
-		h = tab_hash(t, k);
-		memcpy(tab_key(t, (unsigned int)i), k, t->ks);
-		t->next[i] = t->head[h];
-		t->head[h] = i + 1;
-		t->used[i] = 1;
-	}
-	memset(tab_val(t, (unsigned int)i), 0, t->vs);
-	return tab_val(t, (unsigned int)i);
-}
-
-/* entry that tab_put() would replace for a new key, or -1 */
-static int tab_victim(const struct tab *t)
-{
-	unsigned int h;
-
-	for (h = 0; h < 64; h++) {
-		if (!t->used[(t->clock + h) % t->cap])
-			return -1;
-	}
-	return (int)(t->clock % t->cap);
-}
-
-static void tab_del(struct tab *t, const void *k)
-{
-	int i = tab_find(t, k);
-
-	if (i >= 0)
-		tab_unlink(t, i);
-}
-
-struct machine {
-	struct ip ip;
-	char name[64];
-};
-
-static struct machine machines[64];
-static int nmachines;
-static int64_t last_machines;
-
-static int machined_call(sd_bus *bus, sd_bus_message **reply,
-			 const char *method, const char *name)
-{
-	sd_bus_message *m = NULL;
-	int r;
-
-	r = sd_bus_message_new_method_call(bus, &m, "org.freedesktop.machine1",
-					   "/org/freedesktop/machine1",
-					   "org.freedesktop.machine1.Manager",
-					   method);
-	if (r >= 0)
-		r = sd_bus_message_set_auto_start(m, 0);
-	if (r >= 0 && name)
-		r = sd_bus_message_append(m, "s", name);
-	if (r >= 0)
-		r = sd_bus_call(bus, m, 2000000, NULL, reply);
-	sd_bus_message_unref(m);
-	return r;
-}
-
-static void add_machine(const char *name, int fam, const void *b, size_t sz)
-{
-	struct machine *m = &machines[nmachines];
-
-	if (nmachines >= 64)
-		return;
-	if (fam == AF_INET && sz == 4)
-		m->ip = (struct ip){ { 0, 0, MAPPED, 0 } };
-	else if (fam != AF_INET6 || sz != 16)
-		return;
-	memcpy((char *)&m->ip + sizeof(m->ip) - sz, b, sz);
-	snprintf(m->name, sizeof(m->name), "%s", name);
-	nmachines++;
-}
-
-static void machine_addresses(sd_bus *bus, const char *name)
-{
-	sd_bus_message *m = NULL;
-	const void *b;
-	size_t sz;
-	int fam;
-
-	if (machined_call(bus, &m, "GetMachineAddresses", name) < 0 ||
-	    sd_bus_message_enter_container(m, 'a', "(iay)") < 0)
-		goto out;
-	while (sd_bus_message_enter_container(m, 'r', "iay") > 0) {
-		if (sd_bus_message_read(m, "i", &fam) < 0 ||
-		    sd_bus_message_read_array(m, 'y', &b, &sz) < 0 ||
-		    sd_bus_message_exit_container(m) < 0)
-			break;
-		add_machine(name, fam, b, sz);
-	}
-out:
-	sd_bus_message_unref(m);
-}
-
-static void machines_refresh(void)
-{
-	const char *name, *class, *service, *path;
-	sd_bus_message *list = NULL;
-	sd_bus *bus = NULL;
-
-	last_machines = loop_now();
-	if (sd_bus_open_system(&bus) < 0)
-		return;
-	nmachines = 0;
-	if (machined_call(bus, &list, "ListMachines", NULL) < 0 ||
-	    sd_bus_message_enter_container(list, 'a', "(ssso)") < 0)
-		goto out;
-	while (sd_bus_message_read(list, "(ssso)", &name, &class, &service,
-				   &path) > 0)
-		machine_addresses(bus, name);
-out:
-	sd_bus_message_unref(list);
-	sd_bus_flush_close_unref(bus);
-}
-
-static const char *find_machine(const struct ip *ip)
-{
-	int i;
-
-	for (i = 0; i < nmachines; i++)
-		if (!memcmp(&machines[i].ip, ip, sizeof(*ip)))
-			return machines[i].name;
-	return NULL;
-}
-
-/* If a container is unknown, query again later, as it may just have started. */
-static const char *machine_of(const struct ip *ip)
-{
-	const char *name = find_machine(ip);
-
-	if (last_machines &&
-	    loop_now() - last_machines <= (name ? 20000 : 5000))
-		return name;
-	machines_refresh();
-	return find_machine(ip);
-}
-
-/* ---- services ---- */
-/* Limits for a search. A service with a delegated cgroup may create any number
- * of cgroups at any depth.
- */
-#define CGROUP_DEPTH 24
-#define CGROUPS_SEEN 8192
-#define CGROUP_OPEN (O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-
-struct service {
-	char name[UNIT_NAME];
-};
-
-static struct tab services;
-
-/* Search for a cgroup below a directory, by inode number, which is the cgroup
- * ID. The innermost service on the path is used. Closes fd.
- */
-static bool find_cgroup(int fd, uint64_t cgroup, struct service *s, int depth,
-			int *left)
-{
-	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
-	const struct dirent *e;
-	bool found = false;
-	size_t len;
-	int below;
-
-	while (dir && !found && *left > 0 && (e = readdir(dir))) {
-		if (e->d_type != DT_DIR || !strcmp(e->d_name, ".") ||
-		    !strcmp(e->d_name, ".."))
-			continue;
-		--*left;
-		found = e->d_ino == cgroup;
-		if (!found && depth) {
-			below = openat(dirfd(dir), e->d_name, CGROUP_OPEN);
-			found = find_cgroup(below, cgroup, s, depth - 1, left);
-		}
-		len = strlen(e->d_name);
-		if (found && !s->name[0] && len > strlen(".service") &&
-		    !strcmp(e->d_name + len - strlen(".service"), ".service"))
-			snprintf(s->name, sizeof(s->name), "%s", e->d_name);
-	}
-	if (dir)
-		closedir(dir);
-	return found;
-}
-
-/* Cgroup IDs are not reused and cgroups cannot be moved, so results are cached
- * and remain valid after the cgroup is gone.
- */
-static const char *service_of(uint64_t cgroup)
-{
-	int left = CGROUPS_SEEN;
-	struct service *s;
-
-	if (!cgroup)
-		return NULL;
-	s = tab_get(&services, &cgroup);
-	if (!s) {
-		s = tab_put(&services, &cgroup);
-		find_cgroup(open(CGROUP, CGROUP_OPEN), cgroup, s, CGROUP_DEPTH,
-			    &left);
-	}
-	return s->name;
-}
-
-/* ---- MaxMind DB ---- */
-enum {
-	MM_POINTER = 1,
-	MM_STRING = 2,
-	MM_UINT16 = 5,
-	MM_UINT32 = 6,
-	MM_MAP = 7,
-	MM_UINT64 = 9,
-	MM_ARRAY = 11,
-	MM_BOOL = 14,
-};
-
-struct mmdb {
-	const uint8_t *p;
-	size_t n, tree, data;
-	uint32_t nodes, rec;
-	int v6;
-	time_t mt;
-	ino_t ino;
-};
-
-struct mmv {
-	int type, ptr;
-	uint32_t size;
-	size_t at, next;
-};
-
-static uint32_t be_bytes(const uint8_t *p, size_t n, uint32_t x)
-{
-	for (size_t i = 0; i < n; i++)
-		x = x << 8 | p[i];
-	return x;
-}
-
-static int mm_head(const struct mmdb *m, size_t o, struct mmv *v, int depth);
-
-static int mm_pointer(const struct mmdb *m, size_t o, uint8_t c, struct mmv *v,
-		      int depth)
-{
-	static const uint32_t base[] = { 0, 0, 2048, 526336, 0 };
-	size_t extra = ((c >> 3) & 3u) + 1;
-	uint32_t ptr;
-
-	if (o + extra > m->n || depth)
-		return 0;
-	ptr = be_bytes(m->p + o, extra, extra == 4 ? 0 : c & 7u) + base[extra];
-	if (!mm_head(m, m->data + ptr, v, 1))
-		return 0;
-	v->ptr = 1;
-	v->next = o + extra;
-	return 1;
-}
-
-static int mm_head(const struct mmdb *m, size_t o, struct mmv *v, int depth)
-{
-	static const uint32_t base[] = { 0, 29, 285, 65821 };
-	int type, inl;
-	uint32_t size;
-	size_t extra;
-	uint8_t c;
-
-	if (o >= m->n)
-		return 0;
-	c = m->p[o++];
-	type = c >> 5;
-	if (type == MM_POINTER)
-		return mm_pointer(m, o, c, v, depth);
-	if (!type) {
-		if (o >= m->n)
-			return 0;
-		type = 7 + m->p[o++];
-	}
-	size = c & 31;
-	if (size >= 29) {
-		extra = size - 28;
-		if (o + extra > m->n)
-			return 0;
-		size = be_bytes(m->p + o, extra, 0) + base[extra];
-		o += extra;
-	}
-	inl = type != MM_MAP && type != MM_ARRAY && type != MM_BOOL;
-	if (inl && (size > m->n || o + size > m->n))
-		return 0;
-	*v = (struct mmv){ type, 0, size, o, inl ? o + size : o };
-	return 1;
-}
-
-static size_t mm_skip(const struct mmdb *m, size_t o, int depth)
-{
-	struct mmv v;
-	uint32_t n;
-
-	if (depth > 16 || !mm_head(m, o, &v, 0))
-		return 0;
-	if (v.ptr || (v.type != MM_MAP && v.type != MM_ARRAY))
-		return v.next;
-	n = v.type == MM_MAP ? v.size * 2 : v.size;
-	o = v.at;
-	for (uint32_t i = 0; i < n && o; i++)
-		o = mm_skip(m, o, depth + 1);
-	return o;
-}
-
-static size_t mm_get(const struct mmdb *m, size_t o, const char *key)
-{
-	size_t q, kl = strlen(key);
-	struct mmv v, k;
-
-	if (!o || !mm_head(m, o, &v, 0) || v.type != MM_MAP)
-		return 0;
-	q = v.at;
-	for (uint32_t i = 0; i < v.size && q; i++) {
-		if (!mm_head(m, q, &k, 0))
-			return 0;
-		if (k.type == MM_STRING && k.size == kl &&
-		    !memcmp(m->p + k.at, key, kl))
-			return k.next;
-		q = mm_skip(m, k.next, 0);
-	}
-	return 0;
-}
-
-static int mm_str(const struct mmdb *m, size_t o, char *out, size_t n)
-{
-	struct mmv v;
-	size_t l;
-
-	out[0] = 0;
-	if (!o || !mm_head(m, o, &v, 0) || v.type != MM_STRING)
-		return 0;
-	l = v.size < n - 1 ? v.size : n - 1;
-	memcpy(out, m->p + v.at, l);
-	out[l] = 0;
-	return l > 0;
-}
-
-static uint32_t mm_uint(const struct mmdb *m, size_t o)
-{
-	struct mmv v;
-
-	if (!o || !mm_head(m, o, &v, 0) || v.size > 8)
-		return 0;
-	if (v.type != MM_UINT16 && v.type != MM_UINT32 && v.type != MM_UINT64)
-		return 0;
-	return be_bytes(m->p + v.at, v.size, 0);
-}
-
-static void mm_close(struct mmdb *m)
-{
-	if (m->p)
-		munmap((void *)m->p, m->n);
-	memset(m, 0, sizeof(*m));
-}
-
-static size_t mm_meta(const struct mmdb *m)
-{
-	static const char mark[] = "\xab\xcd\xefMaxMind.com";
-	size_t from = m->n > (128 << 10) ? m->n - (128 << 10) : 0;
-
-	for (size_t i = m->n - 14; i > from; i--) {
-		if (!memcmp(m->p + i, mark, 14))
-			return i + 14;
-	}
-	return 0;
-}
-
-static void mm_open(struct mmdb *m, const char *path)
-{
-	void *p = MAP_FAILED;
-	struct mmdb md;
-	struct stat st;
-	size_t meta;
-	int fd;
-
-	if (stat(path, &st)) {
-		mm_close(m);
-		return;
-	}
-	if (m->p && st.st_mtime == m->mt && st.st_ino == m->ino)
-		return;
-	mm_close(m);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return;
-	errno = EBADMSG;
-	if (st.st_size > 64)
-		p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd,
-			 0);
-	close(fd);
-	if (p == MAP_FAILED)
-		return;
-	madvise(p, (size_t)st.st_size, MADV_RANDOM);
-	m->p = p;
-	m->n = (size_t)st.st_size;
-	m->mt = st.st_mtime;
-	m->ino = st.st_ino;
-	meta = mm_meta(m);
-	md = *m;
-	md.data = meta;
-	m->nodes = mm_uint(&md, mm_get(&md, meta, "node_count"));
-	m->rec = mm_uint(&md, mm_get(&md, meta, "record_size"));
-	m->v6 = mm_uint(&md, mm_get(&md, meta, "ip_version")) == 6;
-	m->tree = (size_t)m->nodes * m->rec / 4;
-	m->data = m->tree + 16;
-	if (!meta || !m->nodes ||
-	    (m->rec != 24 && m->rec != 28 && m->rec != 32) || m->data >= meta) {
-		mm_close(m);
-		errno = EBADMSG;
-	}
-}
-
-static uint32_t be24(const uint8_t *r)
-{
-	return (uint32_t)r[0] << 16 | (uint32_t)r[1] << 8 | r[2];
-}
-
-static uint32_t mm_child(const struct mmdb *m, uint32_t node,
-			 unsigned int right)
-{
-	const uint8_t *r = m->p + (size_t)node * m->rec / 4;
-
-	if (m->rec == 24)
-		return be24(r + right * 3);
-	if (m->rec == 32)
-		return (uint32_t)r[right * 4] << 24 | be24(r + right * 4 + 1);
-	if (right)
-		return (uint32_t)(r[3] & 15) << 24 | be24(r + 4);
-	return (uint32_t)(r[3] >> 4) << 24 | be24(r);
-}
-
-static size_t mm_lookup(const struct mmdb *m, const struct ip *ip)
-{
-	unsigned int bits = m->v6 ? 128 : 32, right;
-	struct ip key = { { ip->a[3] } };
-	const uint8_t *b = (const uint8_t *)&key;
-	uint32_t node = 0;
-	size_t at;
-
-	if (!m->p || (!is_v4(ip) && !m->v6))
-		return 0;
-	if (m->v6) {
-		key = *ip;
-		/* IPv4 addresses are stored as ::/96 */
-		if (is_v4(ip))
-			key.a[2] = 0;
-	}
-	for (unsigned int i = 0; i < bits && node < m->nodes; i++) {
-		right = (unsigned int)b[i / 8] >> (7 - i % 8) & 1;
-		node = mm_child(m, node, right);
-	}
-	at = m->tree + node - m->nodes;
-	return node > m->nodes && at < m->n ? at : 0;
 }
 
 struct row {
@@ -629,52 +84,6 @@ struct past {
 static struct past past[PAST_MAX];
 static int oldest, npast;
 static size_t past_bytes;
-/* ---- JSON out ---- */
-struct js {
-	char b[4096];
-	size_t n;
-	bool cut;
-};
-
-static void __printf(2, 3) jraw(struct js *j, const char *fmt, ...)
-{
-	size_t room = sizeof(j->b) - j->n;
-	va_list ap;
-	int r;
-
-	va_start(ap, fmt);
-	r = vsnprintf(j->b + j->n, room, fmt, ap);
-	va_end(ap);
-	if (r < 0 || (size_t)r >= room)
-		j->cut = true;
-	if (r > 0)
-		j->n += (size_t)r < room ? (size_t)r : room - 1;
-}
-
-static void jstr(struct js *j, const char *s)
-{
-	unsigned char c;
-
-	if (!s || !*s) {
-		jraw(j, "null");
-		return;
-	}
-	jraw(j, "\"");
-	for (; *s && j->n + 8 < sizeof(j->b); s++) {
-		c = (unsigned char)*s;
-		if (c == '"' || c == '\\')
-			jraw(j, "\\%c", c);
-		else if (c < 0x20)
-			jraw(j, "\\u%04x", c);
-		else
-			j->b[j->n++] = *s;
-	}
-	j->b[j->n] = 0;
-	if (*s)
-		j->cut = true;
-	jraw(j, "\"");
-}
-
 static void forget_oldest(void)
 {
 	struct past *p = &past[oldest];
@@ -816,25 +225,6 @@ static void jbegin(struct js *j, const char *type)
 	jraw(j, "{\"t\":\"%s\"", type);
 }
 
-static void jtext(struct js *j, const char *key, const char *s)
-{
-	jraw(j, ",\"%s\":", key);
-	jstr(j, s);
-}
-
-static void jnum(struct js *j, const char *key, bool known, unsigned int n)
-{
-	if (known)
-		jraw(j, ",\"%s\":%u", key, n);
-	else
-		jraw(j, ",\"%s\":null", key);
-}
-
-static void jbool(struct js *j, const char *key, bool v)
-{
-	jraw(j, ",\"%s\":%s", key, v ? "true" : "false");
-}
-
 static void jnow(struct js *j)
 {
 	jraw(j, ",\"ts\":%.3f", now_s());
@@ -847,26 +237,18 @@ static void jaddr(struct js *j, const char *key, const struct ip *ip)
 	jtext(j, key, unset ? NULL : ip_str(ip));
 }
 
-static struct mmdb geo;
-
 static void jgeo(struct js *j, const char *key, const struct ip *ip)
 {
-	char org[80], asn[16], cc[8];
-	size_t rec = mm_lookup(&geo, ip);
+	struct geo geo;
 
-	if (!rec) {
-		jraw(j, ",\"%s\":null", key);
+	if (!geoip_find(ip, &geo)) {
+		jtext(j, key, NULL);
 		return;
 	}
-	mm_str(&geo, mm_get(&geo, rec, "as_name"), org, sizeof(org));
-	mm_str(&geo, mm_get(&geo, rec, "asn"), asn, sizeof(asn));
-	mm_str(&geo, mm_get(&geo, rec, "country_code"), cc, sizeof(cc));
 	jraw(j, ",\"%s\":{\"org\":", key);
-	jstr(j, org);
-	jraw(j, ",\"asn\":");
-	jstr(j, asn);
-	jraw(j, ",\"cc\":");
-	jstr(j, cc);
+	jstr(j, geo.org);
+	jtext(j, "asn", geo.asn);
+	jtext(j, "cc", geo.cc);
 	jraw(j, "}");
 }
 
@@ -1532,7 +914,6 @@ static void init_tables(void)
 	tab_init(&listeners, 1024, sizeof(struct endpoint),
 		 sizeof(struct listener));
 	tab_init(&listening, 4096, sizeof(uint64_t), sizeof(struct endpoint));
-	tab_init(&services, 1024, sizeof(uint64_t), sizeof(struct service));
 }
 
 static void consume(void)
@@ -1582,7 +963,7 @@ static struct timers minutes = { .ms = 60000, .fire = on_minute };
 
 static void on_minute(struct timer *t)
 {
-	mm_open(&geo, conf->geoip);
+	geoip_open(conf->geoip);
 	timer_set(&minutes, t);
 }
 
@@ -1616,12 +997,9 @@ static void start(int seen)
 	    !watch_set(&from_relay, EPOLLIN))
 		die("failed to watch descriptors");
 	become_user();
-	if (conf->geoip[0]) {
-		mm_open(&geo, conf->geoip);
-		if (!geo.p)
-			pr_warn("failed to open %s: %s, GeoIP data unavailable",
-				conf->geoip, strerror(errno));
-	}
+	if (conf->geoip[0] && !geoip_open(conf->geoip))
+		pr_warn("failed to open %s: %s, GeoIP data unavailable",
+			conf->geoip, strerror(errno));
 	confine();
 	pr_info("listening on http://%s",
 		endpoint_text(at, &conf->monitor.ip, conf->monitor.port));
