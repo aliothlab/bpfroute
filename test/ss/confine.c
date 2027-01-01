@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include "../../src/lib/sandbox.h"
 #include "../../src/ss/confine.h"
 
 enum { SERVER, CLIENT, HELPER };

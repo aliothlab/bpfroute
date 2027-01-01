@@ -23,7 +23,7 @@ checkpatch src/bpf/kernel.h PREFER_DEFINED_ATTRIBUTE_MACRO ^#define
 checkpatch src/bpf/kernel.h VOLATILE READ_ONCE
 
 # The seccomp filter reports system calls that are not on its list as missing.
-checkpatch src/ss/confine.h ENOSYS
+checkpatch src/lib/sandbox.h ENOSYS
 
 # Name required by libFuzzer.
 checkpatch test/ss/fuzz.c CAMELCASE LLVMFuzzerTestOneInput

@@ -13,7 +13,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
-#include <linux/capability.h>
 #include <linux/landlock.h>
 #include <malloc.h>
 #include <net/if.h>
@@ -53,6 +52,7 @@
 #include "bpf/stats.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
+#include "lib/sandbox.h"
 
 #define VERSION_OF_EVENTS 2
 
@@ -1803,21 +1803,6 @@ static int read_only(const char *name)
 	return fd;
 }
 
-static void allow(int ruleset, const char *path, __u64 access)
-{
-	struct landlock_path_beneath_attr rule = {
-		.allowed_access = access,
-		.parent_fd = open(path, O_PATH | O_CLOEXEC),
-	};
-
-	if (rule.parent_fd < 0)
-		return;
-	if (syscall(SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH,
-		    &rule, 0))
-		die("landlock: %s: %s", path, strerror(errno));
-	close(rule.parent_fd);
-}
-
 /* The system bus grants root all requests, including starting services, without
  * requiring any capability.
  */
@@ -1843,39 +1828,29 @@ static void become_user(void)
  */
 static void confine(void)
 {
-	struct __user_cap_header_struct hdr = { _LINUX_CAPABILITY_VERSION_3,
-						0 };
-	struct __user_cap_data_struct none[2] = {};
-	struct landlock_ruleset_attr attr = {
-		.handled_access_fs = (LANDLOCK_ACCESS_FS_RESOLVE_UNIX << 1) - 1,
-		.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP |
-				      LANDLOCK_ACCESS_NET_CONNECT_TCP |
-				      LANDLOCK_ACCESS_NET_BIND_UDP |
-				      LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP,
-		.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET |
-			  LANDLOCK_SCOPE_SIGNAL,
-	};
-	__u64 read = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+	const __u64 read = LANDLOCK_ACCESS_FS_READ_FILE |
+			   LANDLOCK_ACCESS_FS_READ_DIR;
 	char dir[sizeof(conf->geoip)], *slash;
-	int ruleset;
+	struct sandbox_path paths[] = {
+		{ "/run/dbus", read | LANDLOCK_ACCESS_FS_RESOLVE_UNIX },
+		{ CGROUP, LANDLOCK_ACCESS_FS_READ_DIR },
+		{ dir, read },
+	};
+	size_t n = ARRAY_SIZE(paths) - 1;
 
-	ruleset = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr),
-			       0);
-	if (ruleset < 0)
-		die("landlock: %s", strerror(errno));
-	allow(ruleset, "/run/dbus", read | LANDLOCK_ACCESS_FS_RESOLVE_UNIX);
-	allow(ruleset, CGROUP, LANDLOCK_ACCESS_FS_READ_DIR);
 	snprintf(dir, sizeof(dir), "%s", conf->geoip);
 	slash = strrchr(dir, '/');
 	if (slash && slash > dir) {
 		*slash = '\0';
-		allow(ruleset, dir, read);
+		n++;
 	}
-	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
-	    syscall(SYS_landlock_restrict_self, ruleset, 0) ||
-	    syscall(SYS_capset, &hdr, none))
-		die("%s", strerror(errno));
-	close(ruleset);
+	sandbox_no_new_privs();
+	sandbox_files(paths, n,
+		      LANDLOCK_ACCESS_NET_BIND_TCP |
+			      LANDLOCK_ACCESS_NET_CONNECT_TCP |
+			      LANDLOCK_ACCESS_NET_BIND_UDP |
+			      LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP);
+	sandbox_no_capabilities();
 }
 
 /* descriptors of the monitor */

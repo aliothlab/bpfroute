@@ -37,7 +37,7 @@
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
 | 2 | `conf` | 解析后的配置 | |
 | 2 | `address` `entry` `hosts` `message` `cache` `publish` `vcalloc` | 数据处理，不写日志 | `hosts` → `address`；`message` → `address`；`cache` → `message` `vcalloc` |
-| 1 | `lib/` | 日志、事件循环、定时器，由守护进程和 Shadowsocks 共用 | 互相 |
+| 1 | `lib/` | 日志、事件循环、定时器、沙箱，由守护进程和 Shadowsocks 共用 | 互相 |
 
 其他目录的依赖：
 

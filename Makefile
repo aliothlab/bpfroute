@@ -139,7 +139,7 @@ test/ss/unit: test/ss/unit.c $(SS_PARTS) $(SS_HEADERS)
 	$(CC) $(ALL_CFLAGS) $(SANITIZE:%=-fsanitize=%) \
 		$< $(SS_PARTS) -o $@ $(LDFLAGS) -lcrypto
 
-test/ss/confine: test/ss/confine.c src/ss/confine.c src/lib/log.c $(SS_HEADERS)
+test/ss/confine: test/ss/confine.c src/ss/confine.c src/lib/sandbox.c src/lib/log.c $(SS_HEADERS)
 	$(CC) $(ALL_CFLAGS) $(filter %.c,$^) -o $@ $(LDFLAGS)
 
 test/ss/fuzz: test/ss/fuzz.c $(SS_PARTS) $(SS_HEADERS)
