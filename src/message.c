@@ -45,6 +45,13 @@ size_t message_refuse(__u8 *m, size_t end)
 	return end;
 }
 
+size_t message_truncate(__u8 *m, size_t end)
+{
+	m[2] |= 0x02;
+	memset(m + 6, 0, 6);
+	return end;
+}
+
 size_t message_skip_name(const __u8 *m, size_t n, size_t at)
 {
 	while (at < n) {

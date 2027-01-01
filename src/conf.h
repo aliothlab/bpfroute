@@ -124,7 +124,6 @@ struct conf {
 	bool hijacks;
 	__u32 mark_tproxy;
 	__u32 mark_direct;
-	__u32 mark_hijack;
 	__u32 rule_priority;
 	__u32 rule_table;
 	__u32 dns_cache;

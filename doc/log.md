@@ -67,7 +67,7 @@ net: eth9: failed to attach: Numerical result out of range, retrying every 5 s
 | `notice` | `load: failed to reuse pinned maps: layout changed, flushing flows and addresses` | 升级后内核表的结构改变，已清空连接记录和域名映射 |
 | `info` | `load: outbound hk: changed, resetting forwarded connections` | 出站被删除，或其端口、所有者、网卡、标记、路由表改变，局域网设备的相关连接将断开 |
 | `info` | `load: loaded 28 programs` | 内核程序加载完成 |
-| `info` | `dns: listening on port 42306, UDP and TCP, cache size 4096` | DNS 转发已启动 |
+| `info` | `dns: relay started, cache size 4096` | DNS 转发已启动 |
 | `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 已修改系统设置，停止时还原 |
 | `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 已添加策略路由规则或路由。删除时为 `removed` |
 | `debug` | `net: IPv4 route default dev wg0 table 101: added` | 已添加指定网卡出站的路由 |

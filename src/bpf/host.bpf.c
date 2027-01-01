@@ -63,59 +63,108 @@ static __noinline void as_asked(const struct sock_info *info __arg_nonnull,
 	nf->rule = held.rule;
 }
 
-static __always_inline __u8 datagram_out(struct __sk_buff *skb,
-					 struct sock_info *info,
-					 const struct pkt *p,
-					 struct flow *entry, __u32 now)
+/* a datagram of this host and its context. here: it is sent to an address of this
+ * host.
+ */
+struct departure {
+	const struct pkt *p;
+	struct sock_info *info;
+	__u64 cookie;
+	__u64 bits;
+	__u32 now;
+	bool here;
+};
+
+/* Decide a new flow. */
+static __always_inline void decide(struct __sk_buff *skb,
+				   const struct departure *d, struct flow *nf)
 {
-	__u64 cookie = bpf_get_socket_cookie(skb), bits;
+	const struct sock_info *info = d->info;
+	__u64 matched = d->bits | dst_bits(&d->p->key.daddr, d->p->key.dport,
+					   IPPROTO_UDP, info->process,
+					   asking_program(info));
+
+	if (!info->forced && hijacks(matched)) {
+		nf->out = OUT_RELAY;
+	} else if (d->here) {
+		nf->out = OUT_LOCAL;
+	} else if (info->forced) {
+		nf->out = info->forced - 1;
+	} else {
+		nf->rule = rule_of(matched | content_bits(skb, d->p));
+		nf->out = out_of(nf->rule);
+	}
+	if (cfg.exits && !d->here)
+		as_asked(info, d->p, nf);
+}
+
+static __always_inline bool
+number_query(struct __sk_buff *skb, const struct departure *d, struct flow *nf)
+{
+	struct bpf_sock *sk = skb->sk;
+	struct asker asker = {
+		.bits = d->bits,
+		.who = d->info->process,
+		.info = d->info,
+	};
+
+	sk = sk ? bpf_sk_fullsock(sk) : NULL;
+	asker.bound = sk ? sk->bound_dev_if : 0;
+	return flow_number(nf, &asker);
+}
+
+static __always_inline void tell_host_flow(const struct departure *d,
+					   const struct flow *nf)
+{
+	struct flow_event *event = event_reserve(EVENT_HOST);
+
+	if (!event)
+		return;
+	event_set_sock(event, d->info, d->bits);
+	event->cookie = d->cookie;
+	event->key = d->p->key;
+	event->rule = nf->rule;
+	event->out = nf->out;
+	event_submit(event);
+}
+
+static __always_inline __u8 datagram_out(struct __sk_buff *skb,
+					 struct departure *d,
+					 struct flow *entry)
+{
 	struct flow nf = { .rule = RULE_MAX };
-	struct flow_event *event;
 	int noted;
 
-	if (entry && entry->kind == FLOW_DECIDED &&
-	    entry->noted.source == cookie && !flow_idle(entry, now) &&
-	    flow_valid(entry->out, entry->gen)) {
-		noted_change(&entry->noted, now, 0);
+	d->cookie = bpf_get_socket_cookie(skb);
+	if (entry && entry->kind == FLOW_DECIDED && !flow_idle(entry, d->now) &&
+	    flow_stands(entry, d->cookie, d->now)) {
+		noted_change(&entry->noted, d->now, 0);
 		return entry->out;
 	}
-	bits = identity_bits(info);
-	if (info->forced) {
-		nf.out = info->forced - 1;
-	} else {
-		nf.rule = rule_of(bits | content_bits(skb, p) |
-				  dst_bits(&p->key.daddr, p->key.dport,
-					   IPPROTO_UDP, info->process,
-					   asking_program(info)));
-		nf.out = out_of(nf.rule);
-	}
-	nf.noted.source = cookie;
-	if (cfg.exits)
-		as_asked(info, p, &nf);
+	d->bits = identity_bits(d->info);
+	nf.noted.source = d->cookie;
+	decide(skb, d, &nf);
 	nf.gen = gen_of(nf.out);
-	noted = flow_write(&host_flows, &p->key, &nf, now, entry);
-	if (noted == FLOW_LOST)
+	if (nf.out == OUT_RELAY && !number_query(skb, d, &nf))
 		return OUT_LOST;
-	event = noted == FLOW_BEGUN ? event_reserve(EVENT_HOST) : NULL;
-	if (event) {
-		event_set_sock(event, info, bits);
-		event->cookie = cookie;
-		event->key = p->key;
-		event->rule = nf.rule;
-		event->out = nf.out;
-		event_submit(event);
-	}
+	noted = flow_write(&host_flows, &d->p->key, &nf, d->now, entry);
+	if (noted == FLOW_LOST)
+		return nf.out == OUT_LOCAL ? OUT_LOCAL : OUT_LOST;
+	if (noted == FLOW_BEGUN && nf.out != OUT_RELAY && !d->here)
+		tell_host_flow(d, &nf);
 	return nf.out;
 }
 
-/* Replies of a proxy are only meant for this host and LAN hosts. If the
- * recipient no longer exists, the route may lead to an uplink.
+/* Replies of a proxy or the relay are only meant for this host and LAN hosts. If
+ * the recipient no longer exists, the route may lead to an uplink.
  */
-static __always_inline bool answer_astray(struct __sk_buff *skb)
+static __always_inline bool answer_astray(struct __sk_buff *skb,
+					  const struct sock_info *info)
 {
 	__u32 ifindex = skb->ifindex;
 
-	return is_proxy(bpf_get_socket_uid(skb)) &&
+	return info->remote &&
+	       (info->relay || is_proxy(bpf_get_socket_uid(skb))) &&
 	       !bpf_map_lookup_elem(&by_iif, &ifindex);
 }
 
@@ -183,7 +232,7 @@ static __noinline bool tells_of_proxy(struct __sk_buff *skb)
 		if (flow_find(&host_flows, &about.key))
 			return true;
 		entry = flow_find(&host_flows, &key);
-		return entry && proxy(entry->out);
+		return entry && ends_here(entry->out);
 	}
 	if (key.proto != IPPROTO_TCP)
 		return false;
@@ -220,44 +269,36 @@ static __always_inline bool goes_to_peer(struct __sk_buff *skb,
 	return same_ip(&to, &peer);
 }
 
-/* Record a query before the relay receives it. */
-static __always_inline int
-query_egress(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
-{
-	struct asker asker = {
-		.bits = identity_bits(info),
-		.who = info->process,
-		.info = info,
-	};
-
-	return note_query(skb, p, &p->key.daddr, &asker) ? SENT : LOST;
-}
-
 static __always_inline int datagram_egress(struct __sk_buff *skb,
 					   const struct pkt *p,
 					   struct sock_info *info)
 {
-	__u32 ifindex = skb->ifindex, now = seconds();
+	struct departure d = { .p = p, .info = info, .now = seconds() };
+	__u32 ifindex = skb->ifindex;
 	bool inside = ifindex == LOOPBACK_IFINDEX;
 	struct flow *entry;
 	__u8 out;
 
 	if (inside && info->remote)
-		return awaited(skb, p, now) ? SENT : REFUSED;
+		return awaited(skb, p, d.now) ? SENT : REFUSED;
 	entry = flow_find(&host_flows, &p->key);
-	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
-		noted_change(&entry->noted, now, 0);
+	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, d.now)) {
+		noted_change(&entry->noted, d.now, 0);
 		return SENT;
 	}
-	/* only flows that leave this host are recorded */
-	if ((inside || !entry) && addr_is_local(&p->key.daddr))
+	d.here = (inside || !entry) && addr_is_local(&p->key.daddr);
+	/* Only queries may be hijacked there. */
+	if (d.here && (!cfg.ndns || is_multicast(&p->key.daddr)))
 		return SENT;
-	out = datagram_out(skb, info, p, entry, now);
+	out = datagram_out(skb, &d, entry);
 	if (out == OUT_LOST)
 		return LOST;
+	/* queries to a neighbour's link-local address leave the host */
+	if (d.here && (skb->ifindex == LOOPBACK_IFINDEX || out != OUT_RELAY))
+		return SENT;
 	if (exit_of(out))
 		return leaves_by_exit(out, ifindex) ? SENT : REFUSED;
-	if (!proxy(out))
+	if (!ends_here(out))
 		return out == OUT_REJECT ? REFUSED : SENT;
 	if (!bpf_map_lookup_elem(&uplinks, &ifindex)) {
 		count(STAT_NO_RULE);
@@ -295,24 +336,25 @@ int host_egress(struct __sk_buff *skb)
 	bool tcp, inside = ifindex == LOOPBACK_IFINDEX;
 	struct bpf_sock *sk = skb->sk;
 	struct sock_info *info;
-	struct endpoint to = {};
 	struct pkt p;
 
-	sk = sk ? bpf_sk_fullsock(sk) : NULL;
+	if (!sk)
+		return SENT;
+	sk = bpf_sk_fullsock(sk);
 	if (!sk)
 		return SENT;
 	if (sk->protocol == IPPROTO_ICMP || sk->protocol == IPPROTO_ICMPV6)
 		return !inside && tells_of_proxy(skb) ? REFUSED : SENT;
 	tcp = sk->protocol == IPPROTO_TCP;
-	if (!tcp && sk->protocol != IPPROTO_UDP)
-		return SENT;
 	if (tcp && inside && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-	if (!inside && info && info->remote && answer_astray(skb)) {
+	if (!inside && info && answer_astray(skb, info)) {
 		count(STAT_RP_FILTER);
 		return REFUSED;
 	}
+	if (!tcp && sk->protocol != IPPROTO_UDP)
+		return SENT;
 	if (tcp && !inside && info && strays(info, ifindex))
 		return REFUSED;
 	if (tcp && sk->state != BPF_TCP_SYN_SENT)
@@ -323,21 +365,11 @@ int host_egress(struct __sk_buff *skb)
 	if (!info || info->kind == SOCK_NETNS_OTHER)
 		return SENT;
 	if (tcp && !inside)
-		return !info->hijacked && goes_to_peer(skb, sk) ? SENT :
-								  REFUSED;
+		return goes_to_peer(skb, sk) ? SENT : REFUSED;
 	if (parse(skb, 0, &p) != PKT_WHOLE) {
 		count(STAT_MALFORMED);
 		return REFUSED;
 	}
-	to.ip = p.key.daddr;
-	to.port = p.key.dport;
-	if (info->hijacked && same_addr(&to, &info->relay))
-		return inside && to.port == bpf_htons(cfg.relay_port) ?
-			       query_egress(skb, &p, info) :
-			       REFUSED;
-	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port) &&
-	    addr_is_local(&to.ip))
-		return REFUSED;
 	return tcp ? syn_egress(skb, &p, info) : datagram_egress(skb, &p, info);
 }
 
@@ -377,8 +409,7 @@ tell_inbound(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
 {
 	struct flow_event *event;
 
-	if (p->key.dport == bpf_htons(cfg.relay_port) ||
-	    !bpf_map_lookup_elem(&local_addrs, &p->key.daddr))
+	if (!bpf_map_lookup_elem(&local_addrs, &p->key.daddr))
 		return;
 	event = event_reserve(EVENT_INBOUND);
 	if (!event)
@@ -390,33 +421,16 @@ tell_inbound(struct __sk_buff *skb, const struct pkt *p, struct sock_info *info)
 	event_submit(event);
 }
 
-/* Record flows started by the other side, so that replies take the same path.
- * Flows started by this host keep their decision until they expire.
- */
-SEC("cgroup_skb/ingress")
-int host_ingress(struct __sk_buff *skb)
+static __always_inline int datagram_ingress(struct __sk_buff *skb,
+					    const struct pkt *p,
+					    struct sock_info *info)
 {
-	struct bpf_sock *sk = skb->sk;
 	struct flow nf = {}, *entry;
-	struct sock_info *info;
 	__u32 now = seconds();
 	struct flow_key key;
-	struct pkt p;
 	int noted;
 
-	if (!sk || skb->ifindex == LOOPBACK_IFINDEX)
-		return 1;
-	sk = bpf_sk_fullsock(sk);
-	if (!sk || sk->protocol != IPPROTO_UDP)
-		return 1;
-	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-	if (!info)
-		return 1;
-	if (info->kind == SOCK_NETNS_OTHER)
-		return 1;
-	if (parse(skb, 0, &p) != PKT_WHOLE || p.key.proto != IPPROTO_UDP)
-		return 1;
-	flow_reverse(&key, &p.key);
+	flow_reverse(&key, &p->key);
 	entry = flow_find(&host_flows, &key);
 	if (entry && entry->kind == FLOW_INBOUND && !flow_idle(entry, now)) {
 		noted_change(&entry->noted, now, 0);
@@ -428,13 +442,53 @@ int host_ingress(struct __sk_buff *skb)
 		if (noted == FLOW_LOST)
 			return 0;
 		if (noted == FLOW_BEGUN)
-			tell_inbound(skb, &p, info);
+			tell_inbound(skb, p, info);
 	} else {
 		return 1;
 	}
 	if (cfg.exits)
 		note_peer(skb, &key, now);
 	return 1;
+}
+
+/* Tell the relay which flow a query belongs to. */
+static __always_inline int query_ingress(struct __sk_buff *skb,
+					 const struct pkt *p)
+{
+	struct flow_key key = p->key;
+	struct flow *entry = flow_arrived(&key, skb->ifindex);
+
+	if (!entry || entry->out != OUT_RELAY)
+		return 0;
+	skb->priority = entry->number;
+	return 1;
+}
+
+/* Record flows started by the other side, so that replies take the same path.
+ * Flows started by this host keep their decision until they expire.
+ */
+SEC("cgroup_skb/ingress")
+int host_ingress(struct __sk_buff *skb)
+{
+	bool inside = skb->ifindex == LOOPBACK_IFINDEX;
+	struct bpf_sock *sk = skb->sk;
+	struct sock_info *info;
+	struct pkt p;
+
+	/* only queries are of interest there */
+	if (!sk || (inside && !cfg.ndns))
+		return 1;
+	sk = bpf_sk_fullsock(sk);
+	if (!sk || sk->protocol != IPPROTO_UDP)
+		return 1;
+	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	if (!info ||
+	    (!info->relay && (inside || info->kind == SOCK_NETNS_OTHER)))
+		return 1;
+	if (parse(skb, 0, &p) != PKT_WHOLE || p.key.proto != IPPROTO_UDP)
+		return !info->relay;
+	return info->relay ? query_ingress(skb, &p) :
+			     datagram_ingress(skb, &p, info);
 }
 
 /* outbound whose interface has the source address of the packet */

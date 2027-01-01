@@ -3,15 +3,15 @@
 #ifndef DNS_H
 #define DNS_H
 
-#include <linux/types.h>
+/* descriptors of the maps of the same names in maps.h */
+struct dns_maps {
+	int sock_info;
+	int dns_query_src;
+	int flushes;
+	int proxy_socks;
+};
 
-/* Start the relay on port before, or on any port if it is 0. Returns the port.
- * sock_info, dns_query_src and flushes are descriptors of the maps of the same
- * name. release() is called in child processes to drop what they do not need.
- */
-__u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes,
-		void (*release)(void));
-/* Call after the programs are attached, see dns.c. */
-void dns_share_port(void);
+/* release() is called in child processes to drop what they do not need. */
+void dns_start(const struct dns_maps *maps, void (*release)(void));
 
 #endif

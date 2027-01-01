@@ -85,6 +85,7 @@ struct lpm4_page {
 	__u8 class[256];
 };
 
+/* ndns: 0 if no rule of the dns section is hijack */
 struct config {
 	__u64 netns;
 	__u64 tcp_bits;
@@ -97,14 +98,12 @@ struct config {
 	__u32 id;
 	__u32 mark_tproxy;
 	__u32 mark_direct;
-	__u32 mark_hijack;
 	__u32 server_uid;
 	__u32 client_uid;
-	__u16 relay_port;
 	__u16 nroutes;
 	__u16 ndns;
 	__u16 monitor;
-	__u32 exits;
+	__u16 exits;
 	__u32 pad;
 };
 
@@ -123,7 +122,6 @@ struct route_query {
 enum {
 	NOTED_HOST_FLOWS,
 	NOTED_LAN_FLOWS,
-	NOTED_DNS_NAT,
 	NOTED_UDP_LOCAL,
 	NOTED_FRAGS,
 	NOTED_QUERIES,

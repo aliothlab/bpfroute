@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* DNS relay. Receives the queries redirected by the programs, forwards them to
- * the resolvers of the outbound selected by the rules, and records the
- * addresses in the responses for domain(). It does no recursive resolution.
+/* DNS relay. Receives the hijacked queries, forwards them to the resolvers of
+ * the outbound selected by the rules, and records the addresses in the
+ * responses for domain(). It does no recursive resolution.
+ *
+ * Like a proxy, it receives packets with their original destination, which the
+ * responses are sent from.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "dns: " __VA_ARGS__
@@ -13,6 +16,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <bpf/bpf.h>
+#include "address.h"
 #include "answers.h"
 #include "cache.h"
 #include "conf.h"
@@ -20,6 +24,7 @@
 #include "domain.h"
 #include "entry.h"
 #include "message.h"
+#include "rawip.h"
 #include "records.h"
 #include "stats.h"
 #include "upstream.h"
@@ -33,10 +38,10 @@
 #define MAX_PENDING 256
 #define LAN_PENDING (MAX_PENDING / 2)
 
-/* client address, and the local address the query was sent to */
+/* Address of a client, and the address of the server that it asked. */
 struct asker {
-	struct sockaddr_in6 at;
-	struct in6_pktinfo local;
+	struct endpoint at;
+	struct endpoint asked;
 	struct dns_query_src query;
 };
 
@@ -51,54 +56,44 @@ struct pending {
 static void on_query(struct watch *src, uint32_t events);
 static void on_connection(struct watch *src, uint32_t events);
 
-static int sock_info_fd;
-static int dns_query_src_fd;
-static int flushes_fd;
+static struct dns_maps maps;
 static __u32 flushes_seen;
 static struct watch udp = { .fd = -1, .ready = on_query };
 static struct watch tcp = { .fd = -1, .ready = on_connection };
+static struct rawip answers;
 static struct pending pendings[MAX_PENDING];
 static int nlan_pending;
 static __u8 msg[65535];
 
-static bool asked_by(const struct dns_query_key *key,
-		     struct dns_query_src *query)
+/* number: see struct flow */
+static bool asked_by(__u32 number, struct dns_query_src *query)
 {
-	if (key->number && noted_take(dns_query_src_fd, key, query))
+	if (noted_read(maps.dns_query_src, &number, query))
 		return true;
 	stats_count(STAT_RELAY_UNKNOWN);
 	return false;
 }
 
-/* Record the response, then send it. */
+/* Record the response, then send it. If it is too large, the client repeats the
+ * query over TCP.
+ */
 static void answer(const struct asker *to, __u8 *m, size_t n, __u8 out,
 		   bool cached)
 {
-	char control[CMSG_SPACE(sizeof(struct in6_pktinfo))] = {};
-	struct iovec iov = { m, n };
-	struct msghdr mh = { .msg_name = (void *)&to->at,
-			     .msg_namelen = sizeof(to->at),
-			     .msg_iov = &iov,
-			     .msg_iovlen = 1,
-			     .msg_control = control,
-			     .msg_controllen = sizeof(control) };
-	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-	struct in6_pktinfo info = { .ipi6_addr = to->local.ipi6_addr };
+	const __u32 ifindex = to->query.ifindex ?: to->query.bound;
+	char name[DNS_NAME];
+	struct iovec data;
 	struct answer a;
-	struct ip client;
 
-	memcpy(&client, &to->at.sin6_addr, sizeof(client));
 	if (answer_read(m, n, out, cached, &a))
-		answer_record(&client, &to->query, &a);
-
-	/* link-local addresses are only unique per link */
-	if (IN6_IS_ADDR_LINKLOCAL(&info.ipi6_addr))
-		info.ipi6_ifindex = to->local.ipi6_ifindex;
-	cm->cmsg_level = IPPROTO_IPV6;
-	cm->cmsg_type = IPV6_PKTINFO;
-	cm->cmsg_len = CMSG_LEN(sizeof(info));
-	memcpy(CMSG_DATA(cm), &info, sizeof(info));
-	sendmsg(udp.fd, &mh, MSG_DONTWAIT);
+		answer_record(&to->at.ip, &to->query, &a);
+	data = (struct iovec){ m, n };
+	if (rawip_send_datagram(&answers, &to->asked, &to->at, &data,
+				ifindex) ||
+	    errno != EMSGSIZE)
+		return;
+	data.iov_len = message_truncate(m, message_question(m, n, name));
+	rawip_send_datagram(&answers, &to->asked, &to->at, &data, ifindex);
 }
 
 /* Clock of the cache, includes time spent in suspend. */
@@ -115,7 +110,7 @@ static void forget_if_told(void)
 {
 	__u32 zero = 0, n = flushes_seen;
 
-	bpf_map_lookup_elem(flushes_fd, &zero, &n);
+	bpf_map_lookup_elem(maps.flushes, &zero, &n);
 	if (n != flushes_seen)
 		cache_clear();
 	flushes_seen = n;
@@ -147,38 +142,62 @@ static struct pending *free_place(bool lan)
 	return NULL;
 }
 
+static struct endpoint endpoint_of(const struct sockaddr_in6 *a)
+{
+	struct endpoint e = { .port = a->sin6_port };
+
+	memcpy(&e.ip, &a->sin6_addr, sizeof(e.ip));
+	return e;
+}
+
+static void read_control(struct msghdr *mh, struct asker *asker, __u32 *number)
+{
+	struct sockaddr_in6 to6;
+	struct sockaddr_in to4;
+	struct cmsghdr *cm;
+
+	for (cm = CMSG_FIRSTHDR(mh); cm; cm = CMSG_NXTHDR(mh, cm)) {
+		if (cm->cmsg_level == IPPROTO_IPV6 &&
+		    cm->cmsg_type == IPV6_ORIGDSTADDR) {
+			memcpy(&to6, CMSG_DATA(cm), sizeof(to6));
+			asker->asked = endpoint_of(&to6);
+		} else if (cm->cmsg_level == IPPROTO_IP &&
+			   cm->cmsg_type == IP_ORIGDSTADDR) {
+			memcpy(&to4, CMSG_DATA(cm), sizeof(to4));
+			asker->asked = (struct endpoint){
+				.ip = { { 0, 0, MAPPED, to4.sin_addr.s_addr } },
+				.port = to4.sin_port,
+			};
+		} else if (cm->cmsg_level == SOL_SOCKET &&
+			   cm->cmsg_type == SO_PRIORITY) {
+			memcpy(number, CMSG_DATA(cm), sizeof(*number));
+		}
+	}
+}
+
 /* Read the next query into msg. Returns 0 if there is none or its sender is
  * unknown.
  */
 static size_t receive(struct asker *asker)
 {
-	char control[CMSG_SPACE(sizeof(struct in6_pktinfo)) +
+	char control[CMSG_SPACE(sizeof(struct sockaddr_in6)) +
 		     CMSG_SPACE(sizeof(__u32))];
 	struct iovec iov = { msg, sizeof(msg) };
-	struct msghdr mh = { .msg_name = &asker->at,
-			     .msg_namelen = sizeof(asker->at),
+	struct sockaddr_in6 from;
+	struct msghdr mh = { .msg_name = &from,
+			     .msg_namelen = sizeof(from),
 			     .msg_iov = &iov,
 			     .msg_iovlen = 1,
 			     .msg_control = control,
 			     .msg_controllen = sizeof(control) };
-	struct dns_query_key asked = { .proto = IPPROTO_UDP };
 	ssize_t n = recvmsg(udp.fd, &mh, MSG_DONTWAIT);
-	struct cmsghdr *cm;
+	__u32 number = 0;
 
-	if (n < MESSAGE_HEAD || mh.msg_namelen != sizeof(asker->at) ||
-	    msg[2] & 0x80)
+	if (n < MESSAGE_HEAD || mh.msg_namelen != sizeof(from) || msg[2] & 0x80)
 		return 0;
-	for (cm = CMSG_FIRSTHDR(&mh); cm; cm = CMSG_NXTHDR(&mh, cm)) {
-		if (cm->cmsg_level == IPPROTO_IPV6 &&
-		    cm->cmsg_type == IPV6_PKTINFO)
-			memcpy(&asker->local, CMSG_DATA(cm),
-			       sizeof(asker->local));
-		else if (cm->cmsg_level == SOL_SOCKET &&
-			 cm->cmsg_type == SO_PRIORITY)
-			memcpy(&asked.number, CMSG_DATA(cm),
-			       sizeof(asked.number));
-	}
-	return asked_by(&asked, &asker->query) ? n : 0;
+	asker->at = endpoint_of(&from);
+	read_control(&mh, asker, &number);
+	return asked_by(number, &asker->query) ? n : 0;
 }
 
 static void on_query(struct watch *src, uint32_t events)
@@ -225,51 +244,24 @@ static void on_query(struct watch *src, uint32_t events)
 	nlan_pending += lan && p->waits;
 }
 
-/* addresses and initial sequence number of a connection */
-static bool connected_by(int client, struct dns_query_key *key)
-{
-	struct sockaddr_in6 peer, local;
-	socklen_t len = sizeof(peer), local_len = sizeof(local);
-	struct sock_info info;
-
-	if (getpeername(client, (struct sockaddr *)&peer, &len) ||
-	    getsockname(client, (struct sockaddr *)&local, &local_len) ||
-	    bpf_map_lookup_elem(sock_info_fd, &client, &info))
-		return false;
-	*key = (struct dns_query_key){ .port = peer.sin6_port,
-				       .proto = IPPROTO_TCP,
-				       .number = info.isn };
-	memcpy(&key->from, &peer.sin6_addr, sizeof(key->from));
-	memcpy(&key->to, &local.sin6_addr, sizeof(key->to));
-	return true;
-}
-
 static void on_connection(struct watch *src, uint32_t events)
 {
-	int client = accept4(src->fd, NULL, NULL, SOCK_CLOEXEC);
-	struct dns_query_key key;
+	struct sockaddr_in6 from = {};
+	socklen_t len = sizeof(from);
+	int client =
+		accept4(src->fd, (struct sockaddr *)&from, &len, SOCK_CLOEXEC);
 	struct dns_query_src query;
+	struct sock_info info;
+	struct endpoint at;
 
 	(void)events;
 	if (client < 0)
 		return;
-	if (connected_by(client, &key) && asked_by(&key, &query))
-		worker_start(client, &key.from, &query);
+	at = endpoint_of(&from);
+	if (!bpf_map_lookup_elem(maps.sock_info, &client, &info) &&
+	    asked_by(info.number, &query))
+		worker_start(client, &at.ip, &query);
 	close(client);
-}
-
-/* A proxy sends its replies from the original destination address. If that uses
- * the port of the relay, the bind only succeeds if the relay allows it with
- * SO_REUSEADDR. The programs prevent other processes from using this, so they
- * must be attached first.
- */
-void dns_share_port(void)
-{
-	int on = 1;
-
-	if (udp.fd >= 0 &&
-	    setsockopt(udp.fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)))
-		die("relay: %s", strerror(errno));
 }
 
 static bool set_option(int fd, int level, int name, int value)
@@ -277,72 +269,72 @@ static bool set_option(int fd, int level, int name, int value)
 	return !setsockopt(fd, level, name, &value, sizeof(value));
 }
 
-static void open_sockets(void)
+/* Let the programs recognize a socket of the relay. remote: it sends packets
+ * from addresses of other hosts.
+ */
+static void mark_socket(int fd, bool remote)
 {
-	udp.fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	tcp.fd =
-		socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-	if (udp.fd < 0 || tcp.fd < 0 ||
-	    !set_option(udp.fd, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
-	    !set_option(tcp.fd, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
-	    !set_option(udp.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1) ||
-	    !set_option(udp.fd, SOL_SOCKET, SO_RCVPRIORITY, 1) ||
-	    !set_option(tcp.fd, SOL_SOCKET, SO_REUSEADDR, 1))
-		die("relay: %s", strerror(errno));
+	const struct sock_info info = { .kind = SOCK_NETNS_OTHER,
+					.relay = 1,
+					.remote = remote };
+
+	if (bpf_map_update_elem(maps.sock_info, &fd, &info, BPF_ANY))
+		die("map sock_info: %s", strerror(errno));
 }
 
-/* Open both sockets on the given port, or a random one for 0. Returns the port,
- * or 0 on failure.
+/* The sockets are bound to a loopback address, because the programs deliver the
+ * packets regardless of it, and proxies must be able to bind to any port of
+ * another host. An IPv6 address would exclude IPv4.
  */
-static __u16 listen_on(__u16 port)
+static int open_socket(int type)
 {
 	struct sockaddr_in6 a = { .sin6_family = AF_INET6,
-				  .sin6_port = htons(port) };
-	socklen_t len = sizeof(a);
+				  .sin6_addr.s6_addr32 = {
+					  [2] = MAPPED,
+					  [3] = htonl(INADDR_LOOPBACK) } };
+	int fd = socket(AF_INET6, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 
-	if (bind(udp.fd, (struct sockaddr *)&a, sizeof(a)) ||
-	    getsockname(udp.fd, (struct sockaddr *)&a, &len) ||
-	    bind(tcp.fd, (struct sockaddr *)&a, sizeof(a)) ||
-	    listen(tcp.fd, 64))
-		return 0;
-	return ntohs(a.sin6_port);
+	if (fd < 0 || !set_option(fd, IPPROTO_IPV6, IPV6_V6ONLY, 0) ||
+	    !set_option(fd, IPPROTO_IPV6, IPV6_TRANSPARENT, 1) ||
+	    bind(fd, (struct sockaddr *)&a, sizeof(a)))
+		die("relay: %s", strerror(errno));
+	mark_socket(fd, false);
+	return fd;
 }
 
-/* Reuse the previous port, so that connected sockets keep working, or choose a
- * free one. Only packets redirected by the programs are accepted on it. UDP
- * queries are answered from the cache if enabled.
- */
-__u16 dns_start(__u16 before, int sock_info, int dns_query_src, int flushes,
-		void (*release)(void))
+/* Deliver flows to the socket. */
+static void register_socket(int fd, bool is_udp)
 {
-	int tries;
-	__u16 port;
+	const __u32 place = OUT_RELAY * 2 + is_udp;
+	const __u64 value = fd;
 
-	sock_info_fd = sock_info;
-	dns_query_src_fd = dns_query_src;
-	flushes_fd = flushes;
+	if (bpf_map_update_elem(maps.proxy_socks, &place, &value, BPF_ANY))
+		die("map proxy_socks: %s", strerror(errno));
+}
+
+void dns_start(const struct dns_maps *m, void (*release)(void))
+{
+	maps = *m;
 	if (conf->dns_cache) {
 		cache_init(conf->dns_cache);
-		bpf_map_lookup_elem(flushes_fd, &(__u32){ 0 }, &flushes_seen);
+		bpf_map_lookup_elem(maps.flushes, &(__u32){ 0 }, &flushes_seen);
 	}
 	answers_init();
-	upstream_init(sock_info);
-	workers_init(sock_info, release);
-	for (tries = 0; tries < 16; tries++) {
-		open_sockets();
-		if (before && !tries)
-			dns_share_port();
-		port = listen_on(tries ? 0 : before);
-		if (port) {
-			if (!watch_set(&udp, EPOLLIN) ||
-			    !watch_set(&tcp, EPOLLIN))
-				die("relay: %s", strerror(errno));
-			pr_info("listening on port %u, UDP and TCP, cache size %u",
-				port, conf->dns_cache);
-			return port;
-		}
-		close(udp.fd);
-		close(tcp.fd);
-	}
-	die("relay: no port available for both UDP and TCP");
+	upstream_init(maps.sock_info);
+	workers_init(maps.sock_info, release);
+	rawip_open(&answers);
+	mark_socket(answers.v4, true);
+	if (answers.v6 >= 0)
+		mark_socket(answers.v6, true);
+	udp.fd = open_socket(SOCK_DGRAM);
+	tcp.fd = open_socket(SOCK_STREAM);
+	if (!set_option(udp.fd, IPPROTO_IP, IP_RECVORIGDSTADDR, 1) ||
+	    !set_option(udp.fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, 1) ||
+	    !set_option(udp.fd, SOL_SOCKET, SO_RCVPRIORITY, 1) ||
+	    listen(tcp.fd, 64) || !watch_set(&udp, EPOLLIN) ||
+	    !watch_set(&tcp, EPOLLIN))
+		die("relay: %s", strerror(errno));
+	register_socket(udp.fd, true);
+	register_socket(tcp.fd, false);
+	pr_info("relay started, cache size %u", conf->dns_cache);
 }

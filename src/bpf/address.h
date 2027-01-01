@@ -72,16 +72,12 @@ static __always_inline bool loopback(const struct ip *ip)
 	return !ip->a[0] && !ip->a[1] && !ip->a[2] && ip->a[3] == bpf_htonl(1);
 }
 
-static __always_inline void set_loopback(struct ip *ip)
+/* multicast or 255.255.255.255 */
+static __always_inline bool is_multicast(const struct ip *ip)
 {
-	if (is_v4(ip)) {
-		ip->a[3] = bpf_htonl(0x7f000001);
-	} else {
-		ip->a[0] = 0;
-		ip->a[1] = 0;
-		ip->a[2] = 0;
-		ip->a[3] = bpf_htonl(1);
-	}
+	if (is_v4(ip))
+		return bpf_ntohl(ip->a[3]) >> 28 == 14 || !~ip->a[3];
+	return bpf_ntohl(ip->a[0]) >> 24 == 0xff;
 }
 
 #endif

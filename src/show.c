@@ -76,6 +76,12 @@ static bool is_current(__u8 out, __u32 gen)
 	return !bpf_map_lookup_elem(outbounds, &i, &o) && o.gen == gen;
 }
 
+/* queries to the relay, and datagrams within this host */
+static bool is_internal(__u8 out)
+{
+	return out == OUT_RELAY || out == OUT_LOCAL;
+}
+
 static const char *out_name(int names, __u8 out)
 {
 	static char name[OUT_NAME + 1];
@@ -217,8 +223,8 @@ static void each_flow(void *ctx, const void *k, const void *value)
 	char **at;
 
 	if (memcmp(&key->daddr, s->dst, sizeof(*s->dst)) ||
-	    f->kind != FLOW_DECIDED || !is_current(f->out, f->gen) ||
-	    (bits & FLOW_OVER) == FLOW_OVER ||
+	    f->kind != FLOW_DECIDED || is_internal(f->out) ||
+	    !is_current(f->out, f->gen) || (bits & FLOW_OVER) == FLOW_OVER ||
 	    bits & (NOTED_GONE | FLOW_SILENT) ||
 	    (key->proto == IPPROTO_UDP && idle > UDP_IDLE) ||
 	    (key->ifindex && !if_indextoname(key->ifindex, dev)))

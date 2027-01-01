@@ -64,13 +64,11 @@ static const struct {
 			       sizeof(struct flow), false },
 	[NOTED_LAN_FLOWS] = { "lan_flows", sizeof(struct flow_key),
 			      sizeof(struct flow), false },
-	[NOTED_DNS_NAT] = { "dns_nat", sizeof(struct flow_key),
-			    sizeof(struct flow), false },
 	[NOTED_UDP_LOCAL] = { "udp_local_addrs", sizeof(struct udp_local_key),
 			      sizeof(struct udp_local_addr), false },
 	[NOTED_FRAGS] = { "frag_verdicts", sizeof(struct frag_key),
 			  sizeof(struct verdict), true },
-	[NOTED_QUERIES] = { "dns_query_src", sizeof(struct dns_query_key),
+	[NOTED_QUERIES] = { "dns_query_src", sizeof(__u32),
 			    sizeof(struct dns_query_src), true },
 };
 
@@ -171,6 +169,8 @@ static bool has_own_path(const struct flow *f)
 	__u32 out = f->out;
 	struct outbound o;
 
+	if (out == OUT_RELAY)
+		return true;
 	if (out >= OUT_MAX)
 		return false;
 	return bpf_map_lookup_elem(outbounds, &out, &o) || o.gen != f->gen ||

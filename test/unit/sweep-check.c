@@ -64,7 +64,7 @@ static int fake_close(int fd)
 static __u32 asked;
 static bool reading;
 
-/* Addresses of this host start with LOCAL. Not inlined, because the size of value
+/* The second word of an address of this host is LOCAL. Not inlined, because the size of value
  * depends on fd, which the compiler does not know.
  */
 static noinline int fake_lookup(int fd, const void *key, void *value)
@@ -80,7 +80,7 @@ static noinline int fake_lookup(int fd, const void *key, void *value)
 	case LAN:
 		return *index == WLAN ? 0 : -1;
 	case ADDRS:
-		return *(const __be32 *)key == htonl(LOCAL) ? 0 : -1;
+		return ((const __be32 *)key)[1] == htonl(LOCAL) ? 0 : -1;
 	default:
 		abort();
 	}
@@ -88,7 +88,7 @@ static noinline int fake_lookup(int fd, const void *key, void *value)
 
 int nl_close_socket(int family, int protocol, const struct inet_diag_sockid *id)
 {
-	int i = ntohl(id->idiag_dst[1]);
+	int i = ntohl(id->idiag_dst[0]);
 
 	if (family != AF_INET6 || protocol != 6 ||
 	    id->idiag_src[0] != htonl(REMOTE))
@@ -99,7 +99,7 @@ int nl_close_socket(int family, int protocol, const struct inet_diag_sockid *id)
 
 void conntrack_forget(const struct flow_key *key)
 {
-	int i = ntohl(key->saddr.a[1]);
+	int i = ntohl(key->saddr.a[0]);
 
 	if (reading || filled != NOTED_LAN_FLOWS || rows[i].forgotten)
 		abort();
@@ -122,7 +122,7 @@ static int fake_silence(struct bpf_test_run_opts *opts)
 	    opts->data_size_out != opts->data_size_in)
 		abort();
 	for (k = 0; k < n; k++) {
-		i = ntohl(query[k].key.saddr.a[1]);
+		i = ntohl(query[k].key.saddr.a[0]);
 		if (filled != NOTED_LAN_FLOWS || rows[i].gone ||
 		    rows[i].flow.noted.state != query[k].state)
 			abort();
@@ -146,6 +146,7 @@ static int fake_run(int fd, struct bpf_test_run_opts *opts)
 {
 	const struct expire_query *query = opts->data_in;
 	__u32 n = opts->data_size_in / sizeof(*query);
+	__be32 index;
 	int i;
 
 	if (fd == SILENCE)
@@ -154,7 +155,8 @@ static int fake_run(int fd, struct bpf_test_run_opts *opts)
 		abort();
 	opts->retval = n;
 	for (; n; n--, query++) {
-		i = ntohl(((const struct flow_key *)query->key)->saddr.a[1]);
+		memcpy(&index, query->key, sizeof(index));
+		i = ntohl(index);
 		if (query->table != filled || rows[i].gone ||
 		    rows[i].flow.noted.state != query->state)
 			abort();
@@ -255,8 +257,9 @@ static int add(__u64 source, __u32 idle, __u8 proto, __u32 bits)
 {
 	int i = nentries++;
 
-	rows[i].key.saddr.a[0] = htonl(LOCAL);
-	rows[i].key.saddr.a[1] = htonl(i);
+	/* some tables only have a number as key */
+	rows[i].key.saddr.a[0] = htonl(i);
+	rows[i].key.saddr.a[1] = htonl(LOCAL);
 	rows[i].key.daddr.a[0] = htonl(REMOTE);
 	rows[i].key.proto = proto;
 	rows[i].key.ifindex = WLAN;
@@ -287,10 +290,9 @@ static void test_lifetimes(void)
 	} t[] = {
 		{ "a datagram of this host", NOTED_HOST_FLOWS, 17, 0, 120 },
 		{ "a datagram of a LAN device", NOTED_LAN_FLOWS, 17, 0, 120 },
-		{ "return path of a query", NOTED_DNS_NAT, 6, 0, 120 },
 		{ "address queried by a LAN device", NOTED_UDP_LOCAL, 0, 0,
 		  120 },
-		{ "a query not read by the relay", NOTED_QUERIES, 0, 0, 120 },
+		{ "sender of a flow to the relay", NOTED_QUERIES, 0, 0, 120 },
 		{ "the first fragment of a packet", NOTED_FRAGS, 0, 0, 60 },
 		{ "a connection after its SYN", NOTED_LAN_FLOWS, 6, 0, 120 },
 		{ "a connection closed by both ends", NOTED_LAN_FLOWS, 6,
@@ -353,8 +355,6 @@ static void test_silent(void)
 		  FLOW_ANSWERED, -1, false },
 		{ "a datagram of a LAN device", NOTED_LAN_FLOWS, 17, 0, 100,
 		  false },
-		{ "return path of a query", NOTED_DNS_NAT, 6, FLOW_ANSWERED,
-		  100, false },
 	};
 	int once = 0, k;
 	size_t i;
@@ -469,7 +469,7 @@ static void test_full(void)
 		add(5, 60, 17, 0);
 	while (nentries < NOTED_MAX) {
 		i = add(100 + nentries, 1, 17, 0);
-		rows[i].key.saddr.a[0] = htonl(LOCAL + 1);
+		rows[i].key.saddr.a[1] = htonl(LOCAL + 1);
 	}
 	sweep(true);
 	check("traffic of proxies to LAN devices counts as one source, regardless of the sockets",

@@ -113,59 +113,77 @@ static __always_inline bool flow_moved(const struct flow_key *key)
 	return !bpf_ringbuf_output(&moved_flows, (void *)key, sizeof(*key), 0);
 }
 
-/* info: state of the sending socket, NULL for LAN hosts */
+/* Flow of a packet that is delivered to this host, or NULL. Sets key->ifindex to
+ * that of the flow. Datagrams of this host always arrive on lo. The packets of
+ * a connection that is bound to an interface are delivered as if they had
+ * arrived there.
+ */
+static __always_inline struct flow *flow_arrived(struct flow_key *key,
+						 __u32 ifindex)
+{
+	struct flow *f = NULL;
+
+	key->ifindex = 0;
+	if (key->proto == IPPROTO_TCP || ifindex == LOOPBACK_IFINDEX)
+		f = flow_lookup(&host_flows, key);
+	if (f || !bpf_map_lookup_elem(&by_iif, &ifindex))
+		return f;
+	key->ifindex = ifindex;
+	return flow_lookup(&lan_flows, key);
+}
+
+/* info: state of the sending socket, NULL for LAN hosts. bound: interface that
+ * the socket is bound to.
+ */
 struct asker {
 	__u64 bits;
 	__u64 who;
 	const struct sock_info *info;
+	__u32 ifindex;
+	__u32 bound;
 };
 
-static __always_inline __u32 query_number(void)
-{
-	__u32 zero = 0, *last = bpf_map_lookup_elem(&last_query, &zero), n;
-
-	if (!last)
-		return 0;
-	n = __sync_fetch_and_add(last, 1) + 1;
-	return n ? n : __sync_fetch_and_add(last, 1) + 1;
-}
-
-/* Record a hijacked query. to is the address of the relay. For connections,
- * only the first packet is recorded. Returns whether the relay will be able to
- * identify the sender.
+/* Number a new flow to the relay and record its sender, which the relay looks
+ * up by this number. The number is not reused for a later flow with the same
+ * addresses, whose queries may arrive before the relay has read the previous
+ * ones.
  */
-static __noinline __maybe_unused bool note_query(struct __sk_buff *skb,
-						 const struct pkt *p,
-						 const struct ip *to,
-						 const struct asker *asker)
+static __noinline __maybe_unused bool flow_number(struct flow *f,
+						  const struct asker *asker)
 {
-	struct dns_query_key key = { .proto = p->key.proto };
 	struct dns_query_src query = {
 		.noted.state = NOTED_STATE(0, seconds()),
 		.noted.source = asker->who,
 		.bits = asker->bits,
-		.ifindex = p->key.ifindex,
+		.ifindex = asker->ifindex,
+		.bound = asker->bound,
 	};
-	long err;
 
 	if (asker->info) {
 		/* also copies origin, which shares the union */
 		query.program = asker->info->program;
 		query.device = asker->info->device;
 	}
-	if (key.proto == IPPROTO_UDP) {
-		key.number = query_number();
-		skb->priority = key.number;
-	} else {
-		if (!opens_connection(skb, p))
-			return true;
-		key.number = tcp_seq(skb, p);
-		key.from = p->key.saddr;
-		key.port = p->key.sport;
-		key.to = *to;
-	}
-	err = noted_add(&dns_query_src, &key, &query);
-	return !err || err == -EEXIST;
+	f->number = __sync_fetch_and_add(&last_number, 1) + 1;
+	return !noted_add(&dns_query_src, &f->number, &query);
+}
+
+/* Whether the sender of a flow to the relay is still recorded. The record is
+ * kept as long as the flow is used.
+ */
+static __always_inline bool flow_has_asker(const struct flow *f, __u32 now)
+{
+	struct dns_query_src *query = noted_find(&dns_query_src, &f->number);
+
+	return query && !(noted_change(&query->noted, now, 0) & NOTED_GONE);
+}
+
+/* whether the decision still applies to packets from source */
+static __always_inline bool flow_stands(const struct flow *f, __u64 source,
+					__u32 now)
+{
+	return f->noted.source == source && flow_valid(f->out, f->gen) &&
+	       (f->out != OUT_RELAY || flow_has_asker(f, now));
 }
 
 #endif

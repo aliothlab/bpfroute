@@ -22,6 +22,7 @@ extern __u64 class_bits[256];
 extern __u16 lpm4_top[1 << 16];
 extern __u64 full_told;
 extern __u32 wanted;
+extern __u32 last_number;
 
 struct {
 	__uint(type, BPF_MAP_TYPE_SK_STORAGE);
@@ -30,15 +31,6 @@ struct {
 	__type(key, int);
 	__type(value, struct sock_info);
 } sock_info __weak SEC(".maps");
-
-/* number of the last UDP query, see struct dns_query_key */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __u32);
-	__type(value, __u32);
-} last_query __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -113,7 +105,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, NOTED_MAX);
-	__type(key, struct dns_query_key);
+	__type(key, __u32);
 	__type(value, struct dns_query_src);
 } dns_query_src __weak SEC(".maps");
 
@@ -136,9 +128,10 @@ struct {
 	__type(value, __u64);
 } relay_stats __weak SEC(".maps");
 
+/* TCP and UDP socket of each proxy and of the relay */
 struct {
 	__uint(type, BPF_MAP_TYPE_SOCKMAP);
-	__uint(max_entries, OUT_MAX * 2);
+	__uint(max_entries, (OUT_MAX + 1) * 2);
 	__type(key, __u32);
 	__type(value, __u64);
 } proxy_socks __weak SEC(".maps");
@@ -154,30 +147,9 @@ struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__uint(max_entries, NOTED_MAX);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, struct redirect_key);
-	__type(value, struct endpoint);
-} tcp_redirects __weak SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_RHASH);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
-	__uint(max_entries, NOTED_MAX);
 	__type(key, struct frag_key);
 	__type(value, struct verdict);
 } frag_verdicts __weak SEC(".maps");
-
-/* For a hijacked query of a LAN host, keyed by the redirected addresses: the
- * original destination, used as the source of the response.
- */
-struct {
-	__uint(type, BPF_MAP_TYPE_RHASH);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
-	__uint(max_entries, NOTED_MAX);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, struct flow_key);
-	__type(value, struct flow);
-} dns_nat __weak SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
@@ -316,7 +288,7 @@ struct {
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);
-	__uint(max_entries, OUT_MAX);
+	__uint(max_entries, OUT_MAX + 1);
 	__type(key, __u16);
 	__type(value, __u8);
 } proxy_ports __weak SEC(".maps");
@@ -358,14 +330,6 @@ struct {
 	__type(key, __u32);
 	__type(value, __u32);
 } uplinks __weak SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_RHASH);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
-	__uint(max_entries, 256);
-	__type(key, __u32);
-	__type(value, PUBLISHED(struct dev_addrs));
-} dev_addrs __weak SEC(".maps");
 
 /* class of each /24 within a /16; lpm4_top holds the page of each /16 */
 struct {

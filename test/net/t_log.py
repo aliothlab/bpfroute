@@ -46,7 +46,7 @@ BESIDE = [("info", "shadowsocks: client ready: main, hk"), ("info", "shadowsocks
 
 
 def taken():
-    return ("info", "dns: listening on port \\d+, UDP and TCP, cache size 4096")
+    return ("info", "dns: relay started, cache size 4096")
 
 
 def said(what, log, want, exact=(), quiet=0.5, beside=()):

@@ -123,7 +123,7 @@ test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
 test/unit/sweep-check: src/sweep.c src/address.c
 test/unit/child-check: src/child.c
-test/unit/handshake-check: src/handshake.c src/rawip.c src/bpfroute.skel.h
+test/unit/handshake-check: src/handshake.c src/rawip.c src/address.c src/bpfroute.skel.h
 test/unit/handshake-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)

@@ -40,7 +40,6 @@ global {
 	mark {
 		tproxy = 1
 		direct = 2
-		hijack = 4
 	}
 	rule {
 		priority = 900
@@ -64,21 +63,20 @@ global {
 | `rule` | bpfroute 添加的策略路由：`priority` 为优先级，`table` 为路由表编号 | 无 |
 | `monitor` | [监控页面](operation.md#监控页面)。`address` 只能是回环地址，`geoip` 为 GeoIP 数据库的绝对路径或相对于 `/var/lib/bpfroute/` 的路径，可省略 | 不启用 |
 
-使用代理出站时，`mark.tproxy`、`rule.priority` 和 `rule.table` 必填。使用[指定网卡](#指定网卡)时，`rule.priority` 必填。
+使用代理出站或接管 DNS 查询时，`mark.tproxy`、`rule.priority` 和 `rule.table` 必填。使用[指定网卡](#指定网卡)时，`rule.priority` 必填。
 
 `lan` 中的接口名可以用 `*` 结尾，匹配所有以此开头的接口，包括之后新增的接口。通配符不能匹配外网接口，否则外部发往本机 53 端口的查询也会被接管。例如 `ve*` 还会匹配 Docker 的 `veth…`，应写为 `ve-*`。
 
 ### 防火墙标记
 
-bpfroute 为经过它的流量设置标记，供防火墙规则使用。三个标记的值不能相同。
+bpfroute 为经过它的流量设置标记，供防火墙规则使用。两个标记的值不能相同。
 
 | 标记 | 流量 |
 | --- | --- |
-| `mark.tproxy` | 交给代理的流量 |
+| `mark.tproxy` | 交给代理的流量，以及被接管的 DNS 查询 |
 | `mark.direct` | 局域网设备的直连流量，省略时不标记 |
-| `mark.hijack` | 局域网设备被接管的 DNS 查询，省略时不标记 |
 
-如果防火墙的 `input` 链默认丢弃，需要放行 `mark.tproxy` 和 `mark.hijack`。以下规则还限制局域网设备只能转发由 bpfroute 判定为直连的流量：
+如果防火墙的 `input` 链默认丢弃，需要放行 `mark.tproxy`。以下规则还限制局域网设备只能转发由 bpfroute 判定为直连的流量：
 
 ```
 table inet filter {
@@ -86,7 +84,7 @@ table inet filter {
 		type filter hook input priority filter; policy drop;
 		ct state established,related accept
 		iif lo accept
-		meta mark { 1, 4 } accept
+		meta mark 1 accept
 	}
 	chain forward {
 		type filter hook forward priority filter; policy drop;

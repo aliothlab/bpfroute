@@ -85,12 +85,10 @@
 
 | 编号 | 情况 | 预期 | 依据 |
 | --- | --- | --- | --- |
-| DNSL-01 | 查询外部解析器和网关，使用 TCP 和 UDP | 目的地址改为 DNS 转发在该接口的地址和端口，校验和正确，设置 `mark.hijack`；DNS 转发可以查到来源设备；响应的来源恢复为原来的地址和 53 端口 | R5 R4 |
-| DNSL-02 | 分片的查询；本机在该接口上没有对应地址族的地址 | 丢弃，不转发 | R7 |
-| DNSL-03 | 流记录中是 DNS 转发以前的端口 | 重新处理，改为当前端口 | R5 |
-| DNSL-04 | UDP 校验和为 0 的 IPv4 查询 | 改写后仍为 0 | RFC 768；`Documentation/bpf/helpers.rst` 的 `BPF_F_MARK_MANGLED_0` |
-| DNSL-05 | 网卡提供整个包的校验和（CHECKSUM_COMPLETE） | 改写后仍与内容一致，否则协议栈会丢弃该包 | `net/bpf/test_run.c:bpf_prog_test_run_skb` 按 `BPF_F_TEST_SKB_CHECKSUM_COMPLETE` 核对 |
-| DNSL-06 | 两台设备先后使用相同的地址和端口查询 | 查询编号不同，可以分别查到来源设备 | R3 W13 |
+| DNSL-01 | 查询外部解析器和网关，使用 TCP 和 UDP | 包的内容不变，设置 `mark.tproxy`，流的出站为 DNS 转发；用流的编号可以查到来源设备 | R5 R4 |
+| DNSL-02 | 分片的查询 | 所有分片都设置 `mark.tproxy`，由协议栈重组后送达 | R5；`net/ipv4/ip_input.c:ip_local_deliver` |
+| DNSL-03 | 流记录还在，来源的记录已经删除 | 重新处理，分配新的编号 | R5 |
+| DNSL-04 | 两台设备先后使用相同的地址和端口查询 | 流的编号不同，可以分别查到来源设备 | R3 W13 |
 
 ### 分片
 
@@ -150,7 +148,7 @@
 | --- | --- | --- | --- |
 | SKL-01 | 使用代理的流到达协议栈：来自本机和设备，目的端口为普通端口，或与 DNS 转发、代理的端口相同 | 送达该出站已登记的套接字，协议正确。本机的 TCP 流绑定了接口时，内核视为从该接口到达，结果相同 | R6；`Documentation/bpf/prog_sk_lookup.rst`；`net/ipv4/inet_hashtables.c:inet_lookup_run_sk_lookup` |
 | SKL-02 | 没有流记录的包；出站已不存在；被拒绝的包；来自其他接口的包，来源是或不是本机地址 | 前三种和来源是本机地址的丢弃；最后一种不处理，正常查找套接字 | R7 W3 |
-| SKL-03 | 从外部和局域网直接访问 DNS 转发的端口；设备的查询改写目的地址之后 | 前者丢弃，后者送达 | R7 |
+| SKL-03 | 设备的查询，发往外部解析器和网关 | 送达 DNS 转发的套接字 | R5 |
 | SKL-04 | 直接访问代理的端口：本机 TCP、本机 UDP、互联网和设备 | 全部丢弃。代理只接受有流记录的包 | R7 |
 | SKL-05 | 代理退出，其他程序监听它的端口 | 套接字关闭时自动从 sockmap 移除；其他程序收不到发往代理的流 | `net/core/sock_map.c:sock_map_close`、`net/core/sock_map.c:sock_map_unhash`；R7 |
 
@@ -411,7 +409,6 @@
 | MPTCP-03 | 使用 MPTCP 监听的服务，客户端使用 TCP 和 MPTCP | 监控显示正确的服务进程，客户端关闭后产生 `end` | `net/mptcp/protocol.c:mptcp_listen`：实际监听的是内核创建的套接字；`net/ipv4/af_inet.c:__inet_listen_sk` 在调用 `listen()` 的进程中触发 `BPF_SOCK_OPS_TCP_LISTEN_CB` |
 | PORT-01 | 对方的端口与 DNS 转发的端口相同：本机、容器、指定了出站的用户组 | 与其他端口相同，可以收到响应 | R6；代理响应时需要绑定对方的地址和端口：`net/ipv4/af_inet.c:__inet_bind` |
 | PORT-02 | 对方的端口与某个代理的端口相同 | 同 PORT-01 | R6 |
-| PORT-03 | 普通用户在本机地址上绑定 DNS 转发的端口，守护进程运行和未运行时；之后重启守护进程 | 都无法绑定；守护进程使用原来的端口 | R7；`net/ipv4/af_inet.c:__inet_bind` 的 `POST_BIND` 程序 |
 
 ### ICMP 错误、路径 MTU 和地址变化
 

@@ -148,18 +148,14 @@ static struct ip address_value(void)
 static const struct key mark_keys[] = {
 	KEY("tproxy", read_mark, struct conf, mark_tproxy),
 	KEY("direct", read_mark, struct conf, mark_direct),
-	KEY("hijack", read_mark, struct conf, mark_hijack),
 };
 
 static void read_marks(void *to)
 {
-	const __u32 *a = &into->mark_tproxy, *b = &into->mark_direct,
-		    *c = &into->mark_hijack;
-
 	lex_next();
 	lex_open_block();
 	lex_read_keys("mark", mark_keys, ARRAY_SIZE(mark_keys), to);
-	if ((*a && (*a == *b || *a == *c)) || (*b && *b == *c))
+	if (into->mark_tproxy && into->mark_tproxy == into->mark_direct)
 		lex_fail("the marks must differ");
 	lex_close_block();
 }
@@ -614,8 +610,7 @@ static void check_oifname(const struct conf_out *o)
 		lex_fail(
 			"outbound %s: oifname requires a priority below %d, not %u",
 			o->name, RULE_MAIN - 1, into->rule_priority);
-	if (o->mark == into->mark_tproxy || o->mark == into->mark_direct ||
-	    o->mark == into->mark_hijack)
+	if (o->mark == into->mark_tproxy || o->mark == into->mark_direct)
 		lex_fail("outbound %s: mark %u is already used in global",
 			 o->name, o->mark);
 	if (o->table == into->rule_table)

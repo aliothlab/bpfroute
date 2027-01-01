@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 860" role="img" aria-labelledby="t d">
 <title id="t">bpfroute 在内核网络栈中的位置</title>
-<desc id="d">左侧是本机程序的发送路径：cgroup/sock_create、cgroup/connect 和 sendmsg、TCP/UDP 和路由、netfilter output 和 postrouting、cgroup_skb/egress、tcx/egress、外网接口。右侧是局域网设备的接收路径：局域网接口、tcx/ingress、netfilter prerouting、路由。直连流量经 netfilter forward 从外网接口发出。代理流量经 lo 或策略路由送往本机，由 sk_lookup 交给代理。DNS 查询由守护进程转发，得到的域名映射写入 BPF map。</desc>
+<desc id="d">左侧是本机程序的发送路径：cgroup/sock_create、cgroup/connect、TCP/UDP 和路由、netfilter output 和 postrouting、cgroup_skb/egress、tcx/egress、外网接口。右侧是局域网设备的接收路径：局域网接口、tcx/ingress、netfilter prerouting、路由。直连流量经 netfilter forward 从外网接口发出。代理流量和 DNS 查询经 lo 或策略路由送往本机，由 sk_lookup 交给代理或 DNS 转发。DNS 转发将域名对应的地址写入 BPF map。</desc>
 <style>
 text { font-family: system-ui, -apple-system, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; fill: #1f2328; text-anchor: middle }
 .hook-title { font-weight: 600; fill: #0550ae }
@@ -45,8 +45,8 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <text class="hook-title" x="255" y="176">cgroup/sock_create</text>
 <text class="small" x="255" y="196">记录套接字所属的程序、用户和单元</text>
 <rect class="hook" x="110" y="238" width="290" height="58" rx="6"/>
-<text class="hook-title" x="255" y="262">cgroup/connect、sendmsg</text>
-<text class="small" x="255" y="282">TCP 匹配规则；标记代理流量，改写 DNS 的地址</text>
+<text class="hook-title" x="255" y="262">cgroup/connect</text>
+<text class="small" x="255" y="282">TCP 匹配规则；标记代理流量和 DNS 查询</text>
 <rect class="kbox" x="110" y="324" width="290" height="40" rx="6"/>
 <text class="title" x="255" y="349">TCP / UDP、路由</text>
 <rect class="nf" x="110" y="392" width="290" height="36" rx="6"/>
@@ -55,7 +55,7 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <text class="title" x="255" y="479">netfilter postrouting</text>
 <rect class="hook" x="110" y="526" width="290" height="58" rx="6"/>
 <text class="hook-title" x="255" y="550">cgroup_skb/egress</text>
-<text class="small" x="255" y="570">UDP 匹配规则；走代理时设置标记</text>
+<text class="small" x="255" y="570">UDP 匹配规则；标记代理流量和 DNS 查询</text>
 <rect class="hook" x="110" y="668" width="290" height="58" rx="6"/>
 <text class="hook-title" x="255" y="692">tcx/egress</text>
 <text class="small" x="255" y="712">带代理标记的包重定向到 lo</text>
@@ -75,7 +75,7 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <text class="title" x="835" y="373">netfilter input</text>
 <rect class="hook" x="690" y="238" width="290" height="58" rx="6"/>
 <text class="hook-title" x="835" y="262">sk_lookup</text>
-<text class="small" x="835" y="282">按出站选择代理的套接字</text>
+<text class="small" x="835" y="282">按出站选择代理或 DNS 转发的套接字</text>
 <rect class="nf" x="470" y="456" width="150" height="36" rx="6"/>
 <text class="title" x="545" y="479">netfilter forward</text>
 <rect class="kbox" x="500" y="677" width="90" height="40" rx="6"/>
@@ -106,10 +106,8 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <text class="proxy-text" x="535" y="546" text-anchor="end">TCP</text>
 <text class="direct-text" x="656" y="465" text-anchor="middle">直连</text>
 <text class="direct-text" x="265.0" y="760" text-anchor="start">直连</text>
-<path class="line dns" d="M400 267H420V73H438"/>
 <path class="line dns" d="M690 267H670V73H652"/>
 <path class="line dns" d="M545 100V236"/>
-<text class="dns-text" x="428" y="180" text-anchor="start">DNS 查询</text>
 <text class="dns-text" x="662" y="180" text-anchor="end">DNS 查询</text>
 <text class="dns-text" x="553" y="180" text-anchor="start">写入</text>
 </svg>

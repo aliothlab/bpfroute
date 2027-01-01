@@ -381,6 +381,8 @@ void shadowsocks_init(void)
 		watch_hosts();
 		role_prepare(&roles[1], conf->client_uid);
 	}
+	if (conf->hijacks)
+		unused &= ~CAP(CAP_NET_RAW);
 	/* also needed to start the monitor */
 	if (conf->monitor.port)
 		unused &= ~CAPS_USER;

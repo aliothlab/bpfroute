@@ -326,17 +326,6 @@ def tests_ports():
                     reach(who, src, CN[v], rig.relay, "direct")
     finally:
         server.kill(); server.wait()
-    case("PORT-03")
-    for proto in ("udp", "tcp", "mptcp"):
-        got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
-        check(f"an unprivileged process binds the relay port over {proto}: refused", got.startswith("ERR"), got)
-    leave()
-    for proto in ("udp", "tcp", "mptcp"):
-        got = at(HOST_DEFAULT, takes_port, proto, rig.relay)
-        check(f"also while bpfroute is stopped, over {proto}", got.startswith("ERR"), got)
-    was = rig.relay
-    back()
-    check("the relay uses its port again", rig.relay == was, (was, rig.relay))
     case("PORT-02")
     server = world_at(34685)
     try:

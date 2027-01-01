@@ -11,11 +11,13 @@
 #include <linux/const.h>
 #include "origin.h"
 
-#define ABI 26
+#define ABI 27
 
 #define LOOPBACK_IFINDEX 1
 
 #define OUT_MAX 32
+/* the DNS relay */
+#define OUT_RELAY OUT_MAX
 #define OUT_REJECT 0xfe
 #define OUT_LOCAL 0xff
 
@@ -31,7 +33,7 @@ enum { SOCK_UNSET, SOCK_NETNS_SELF, SOCK_NETNS_OTHER };
 /* FLOW_ASKED: decided at connect() or sendmsg(), before the kernel has chosen a
  * source address. Recorded without a source.
  */
-enum { FLOW_DECIDED, FLOW_NAT, FLOW_INBOUND, FLOW_ASKED };
+enum { FLOW_DECIDED, FLOW_INBOUND, FLOW_ASKED };
 /* Flags of a flow or fragment entry. FLOW_FIN_*: the direction is closed; an
  * RST closes both. FLOW_ANSWERED: the LAN host has sent more than its SYN.
  * FLOW_SILENT: the connection is considered dead until the LAN host sends
@@ -101,7 +103,7 @@ struct program {
 
 /* Decision made by connect(), and the destination it applies to. A connected
  * socket keeps it. For TCP, only set when the connection has to take the path of
- * a proxy or of an outbound with its own interface.
+ * a proxy, of the relay or of an outbound with its own interface.
  */
 struct held {
 	struct endpoint to;
@@ -117,10 +119,8 @@ struct held {
  * conditions matched under configuration number config; egress evaluates them
  * again.
  *
- * peer: destination passed to connect(), when relayed is set.
- * asked: original destination of the last hijacked query.
- * relay: address the queries were redirected to.
- * isn: initial sequence number of a connection to the relay.
+ * relay: a socket of the DNS relay. number: flow of the accepted connection, see
+ * struct flow.
  * remote: bound to a non-local address, as a proxy's reply socket is.
  * device: owned by a Shadowsocks server and carrying the traffic of the device
  * in origin. process then holds the device number.
@@ -138,17 +138,12 @@ struct sock_info {
 	__u8 kind;
 	__u8 forced;
 	__u8 connecting;
-	__u8 relayed;
-	__u8 hijacked;
+	__u8 relay;
 	__u8 watched;
 	__u8 subflow;
 	__u8 remote;
 	__u8 device;
-	__u8 pad[3];
-	__u32 isn;
-	struct endpoint peer;
-	struct endpoint asked;
-	struct endpoint relay;
+	__u32 number;
 	struct held held;
 	__u32 marked;
 	__u32 mark_was;
@@ -180,12 +175,6 @@ struct noted {
 #define NOTED_STATE(bits, seen) ((__u64)(bits) << 32 | (__u32)(seen))
 #define NOTED_BITS(state) ((__u32)((state) >> 32))
 #define NOTED_SEEN(state) ((__u32)(state))
-
-struct dev_addrs {
-	struct ip v4;
-	struct ip v6;
-	struct ip link;
-};
 
 /* Padded to more than 8 bytes, because addresses of one vendor differ only in
  * the last bytes. See string_key().
@@ -287,7 +276,7 @@ struct flow_key {
 };
 
 /* Only noted.state is modified in place. Changing the outbound requires a new
- * entry.
+ * entry. number: key in dns_query_src if out is OUT_RELAY.
  */
 struct flow {
 	struct noted noted;
@@ -296,7 +285,7 @@ struct flow {
 	__u8 out;
 	__u8 kind;
 	__u16 rule;
-	__u8 pad[4];
+	__u32 number;
 };
 
 /* proto: next header after the fragment header, before any extension header */
@@ -317,36 +306,19 @@ struct verdict {
 	__u32 refused;
 };
 
-struct redirect_key {
-	struct ip ip;
-	__be16 port;
-	__u16 proxy_port;
-};
-
-/* Identifies a query to the relay. The source port may have been reused by the
- * time the relay reads the query, so a datagram is identified by a unique
- * number carried in skb->priority, and a connection by its addresses and
- * initial sequence number.
- */
-struct dns_query_key {
-	struct ip from;
-	struct ip to;
-	__be16 port;
-	__u8 proto;
-	__u8 pad;
-	__u32 number;
-};
-
-/* Sender of a hijacked query. For local programs, noted.source is the process;
- * for LAN hosts it is the MAC address and ifindex is the ingress interface.
- * device: the query came from the device in origin through an inbound.
+/* Sender of the queries of a flow. For local programs, noted.source is the
+ * process; for LAN hosts it is the MAC address and ifindex is the ingress
+ * interface. bound: interface that the socket of a local program is bound to, or
+ * 0. device: the query came from the device in origin through an inbound.
  */
 struct dns_query_src {
 	struct noted noted;
 	__u64 bits;
 	DECLARE_PROGRAM_OR_DEVICE();
 	__u32 ifindex;
+	__u32 bound;
 	__u32 device;
+	__u32 pad;
 };
 
 #endif

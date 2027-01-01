@@ -38,9 +38,7 @@ struct routing {
  */
 struct state {
 	__u32 abi;
-	__u16 relay_port;
-	__u8 accept_local;
-	__u8 pad;
+	__u32 accept_local;
 	__u64 digest;
 	char config[PATH_MAX];
 	struct routing now, before;

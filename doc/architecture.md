@@ -77,7 +77,7 @@
 | `socket.bpf.c` | 本机套接字：进程信息、`connect()`、`sendmsg()` |
 | `host.bpf.c` | 本机发出和收到的包 |
 | `lan.bpf.c` | 局域网设备的包 |
-| `proxy.bpf.c` | 登记和选择代理的套接字 |
+| `proxy.bpf.c` | 登记代理的套接字，将流交给代理或 DNS 转发 |
 | `older.bpf.c` | 启动前已有的套接字 |
 | `unix.bpf.c`、`unit.bpf.c` | `unix()` 和 `unit()` 条件 |
 | `query.bpf.c` | `bpfroute route` 使用的查询，以及过期记录的清理 |
@@ -96,7 +96,7 @@
 | `flow.h`、`entry.h`、`publish.h` | 流；访问 eBPF 程序写入的表；访问守护进程写入的表 |
 | `identity.h` | 套接字的进程信息 |
 | `exit.h` | 指定网卡的出站 |
-| `takeover.h`、`reject.h`、`report.h` | 接管 DNS 查询；拒绝响应；监控事件 |
+| `reject.h`、`report.h` | 拒绝响应；监控事件 |
 | `announce.h` | 将 SYN 交给守护进程，等待代理就绪 |
 | `stats.h`、`stats_list.h`、`count.h` | 错误统计 |
 

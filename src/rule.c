@@ -780,6 +780,8 @@ static __u8 target(bool dns)
 		out = lex_is("hijack") ? DNS_HIJACK :
 		      lex_is("reject") ? DNS_REJECT :
 					 DNS_PASS;
+		if (out == DNS_HIJACK && !into->mark_tproxy)
+			lex_fail("hijack requires mark { tproxy } in global");
 		into->hijacks |= out == DNS_HIJACK;
 	} else if (lex_is("reject")) {
 		out = OUT_REJECT;

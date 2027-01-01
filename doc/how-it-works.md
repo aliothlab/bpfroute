@@ -9,11 +9,11 @@ bpfroute 将 [eBPF](https://docs.kernel.org/bpf/) 程序挂载到内核网络栈
 | 挂载点 | 处理的流量 | 作用 |
 | --- | --- | --- |
 | `cgroup/sock_create` | 本机 | 记录创建套接字的程序、用户和 systemd 单元 |
-| `cgroup/connect`、`cgroup/sendmsg` | 本机 | 为 TCP 匹配规则，标记代理流量，将 DNS 查询改到本机的监听端口 |
-| `cgroup_skb/egress` | 本机 | 为 UDP 匹配规则，标记代理流量 |
+| `cgroup/connect` | 本机 | 为 TCP 匹配规则，标记代理流量和 DNS 查询 |
+| `cgroup_skb/egress` | 本机 | 为 UDP 匹配规则，标记代理流量和 DNS 查询 |
 | `tcx/egress`（外网接口） | 本机 | 将标记的包重定向到 `lo` |
 | `tcx/ingress`（局域网接口） | 局域网设备 | 匹配规则，标记或拒绝 |
-| `sk_lookup` | 代理流量 | 将包交给对应代理的套接字 |
+| `sk_lookup` | 代理流量、DNS 查询 | 将包交给对应代理或 DNS 转发的套接字 |
 
 本机的 TCP 和 UDP 在不同位置匹配：TCP 在 `connect()` 时目的地址已经确定；一个 UDP 套接字可以向多个地址发送，因此在发包时匹配。
 
@@ -44,12 +44,12 @@ bpfroute 将 [eBPF](https://docs.kernel.org/bpf/) 程序挂载到内核网络栈
 
 IP 包中没有域名，bpfroute 从 DNS 响应中获得域名和 IP 地址的对应关系：
 
-1. 程序或设备发出 DNS 查询，eBPF 程序将目的地址改为守护进程的监听端口。
+1. 程序或设备发出 DNS 查询，eBPF 程序用与代理流量相同的方式将它交给守护进程的 DNS 转发。
 2. 守护进程按 `route` 为查询的域名选择出站，并通过该出站向其 `dns` 指定的服务器查询。
 3. 守护进程先将响应中的 IP 地址、查询来源和域名满足的条件写入 BPF map，再返回响应。
 4. 程序或设备连接该 IP 地址时，eBPF 程序从 map 中查到对应的域名条件。
 
-返回给程序的响应，来源地址恢复为原来的 DNS 服务器，程序无需修改配置。
+响应以原来的 DNS 服务器为来源地址，程序无需修改配置。
 
 不经过 bpfroute 的查询（如浏览器内置的 DoH）没有对应记录，这些连接不能按域名匹配，见[域名匹配](configuration.md#域名匹配)。
 

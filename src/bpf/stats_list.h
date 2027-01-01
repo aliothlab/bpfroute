@@ -31,8 +31,6 @@ KERNEL_STAT(OIF_DOWN, "oif_down",
 	    "connections through an unavailable interface")
 KERNEL_STAT(OIF_WRONG, "oif_wrong",
 	    "packets leaving through the wrong interface")
-KERNEL_STAT(QUERY_DROPPED, "query_dropped",
-	    "DNS queries that could not be redirected")
 KERNEL_STAT(EVENT_LOST, "event_lost",
 	    "connection events not delivered to the monitor")
 

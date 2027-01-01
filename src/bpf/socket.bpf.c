@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Sockets of this host: their owners, the decisions at connect() and sendmsg(),
- * and the addresses reported to the programs.
+/* Sockets of this host: their owners, and the decisions at connect() and
+ * sendmsg().
  */
 #include "kernel.h"
 #include "abi.h"
@@ -16,7 +16,6 @@
 #include "policy.h"
 #include "publish.h"
 #include "report.h"
-#include "takeover.h"
 
 SEC("cgroup/sock_create")
 int sock_create(struct bpf_sock *sk)
@@ -159,45 +158,6 @@ static __always_inline int refuse(void)
 	return 0;
 }
 
-/* scope ID of the address passed to connect() or sendmsg() */
-static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
-{
-	struct bpf_sock_addr_kern *kern = (void *)ctx;
-	__u64 to;
-	__u32 id;
-
-	if (bpf_probe_read_kernel(&to, sizeof(to), &kern->uaddr) ||
-	    bpf_probe_read_kernel(&id, sizeof(id),
-				  (void *)to + offsetof(struct sockaddr_in6,
-							sin6_scope_id)))
-		return 0;
-	return id;
-}
-
-/* Redirect to the relay on loopback. A socket bound to a device cannot reach
- * loopback, so the address of the device is used, on which the relay listens as
- * well. The same applies to link-local destinations, because the kernel binds
- * the socket to that link.
- */
-static __noinline bool to_relay(struct bpf_sock_addr *ctx, struct endpoint *dst)
-{
-	__u32 ifindex = ctx->sk ? ctx->sk->bound_dev_if : 0;
-	bool link = !is_v4(&dst->ip) && link_local(&dst->ip);
-	struct dev_addrs dev;
-
-	dst->port = bpf_htons(cfg.relay_port);
-	if (link && !ifindex)
-		ifindex = scope_of(ctx);
-	if (!ifindex) {
-		set_loopback(&dst->ip);
-		return true;
-	}
-	if (!published(&dev_addrs, &ifindex, &dev))
-		return false;
-	dst->ip = is_v4(&dst->ip) ? dev.v4 : link ? dev.link : dev.v6;
-	return !is_zero(&dst->ip);
-}
-
 /* Result of a decision. The source address for a datagram, zero if any is
  * allowed; alone: it is the only one allowed. undecided: call datagrams() with
  * matched.
@@ -304,6 +264,19 @@ static __always_inline void hold_decision(struct sock_info *info,
 	info->held.there = 1;
 }
 
+/* outbound of a new flow to another host */
+static __always_inline __u8 choose(const struct sock_info *info, __u64 matched,
+				   __u16 *rule)
+{
+	*rule = RULE_MAX;
+	if (info->forced)
+		return info->forced - 1;
+	if (hijacks(matched))
+		return OUT_RELAY;
+	*rule = rule_of(matched);
+	return out_of(*rule);
+}
+
 /* UDP is normally decided on egress, when the source address is known. If any
  * outbound has its own interface, the source depends on the outbound, so the
  * decision is made here and saved for host_egress.
@@ -338,8 +311,7 @@ static __noinline int datagrams(struct bpf_sock_addr *ctx,
 		noted_change(&there->noted, now, 0);
 		copy_aligned(&nf, there, sizeof(nf), 8);
 	} else {
-		nf.rule = info->forced ? RULE_MAX : rule_of(from->matched);
-		nf.out = info->forced ? info->forced - 1 : out_of(nf.rule);
+		nf.out = choose(info, from->matched, &nf.rule);
 		nf.gen = gen_of(nf.out);
 		if (!connecting &&
 		    flow_write(&host_flows, &any, &nf, now, there) == FLOW_LOST)
@@ -438,56 +410,32 @@ static __always_inline struct sock_info *asking(struct bpf_sock_addr *ctx,
 static __always_inline bool may_connect(struct sock_info *info,
 					struct bpf_sock *sk)
 {
-	if (!is_proxy(info->uid) && !sock_bound_here(sk))
-		return false;
-	info->relayed = 0;
-	return true;
+	return is_proxy(info->uid) || sock_bound_here(sk);
 }
 
-/* Redirect the query to the relay. */
-static __always_inline int hijack(struct bpf_sock_addr *ctx,
-				  struct sock_info *info, struct endpoint *dst,
-				  bool connecting)
-{
-	struct endpoint via = *dst;
-
-	if (!to_relay(ctx, &via)) {
-		count(STAT_QUERY_DROPPED);
-		return refuse();
-	}
-	if (connecting && !give_back(ctx, info))
-		return refuse();
-	info->asked = *dst;
-	info->relay = via;
-	info->hijacked = 1;
-	if (connecting) {
-		info->peer = *dst;
-		info->relayed = 1;
-	}
-	*dst = via;
-	return 1;
-}
-
-/* Decide a TCP connection. The mark of a proxied one selects the route that
- * delivers it to the proxy, see proxy_sk_lookup().
+/* Decide a TCP connection. The mark of one that ends here, at a proxy or the
+ * relay, selects the route that delivers it, see proxy_sk_lookup(). here: it is
+ * to an address of this host, so only queries are of interest.
  */
 static __always_inline int connection(struct bpf_sock_addr *ctx,
 				      struct sock_info *info,
 				      const struct endpoint *dst,
-				      struct source *from)
+				      struct source *from, bool here)
 {
-	__u32 rule = info->forced ? RULE_MAX : rule_of(from->matched);
-	__u8 out = info->forced ? info->forced - 1 : out_of(rule);
-	const struct flow f = { .rule = rule, .out = out, .gen = gen_of(out) };
-	bool proxied = proxy(out);
+	struct flow f = {};
 
-	tell_connection(ctx, info, dst, rule, out);
-	if (!proxied && !exit_of(out))
-		return give_back(ctx, info) && out < OUT_MAX ? 1 : refuse();
+	f.out = choose(info, from->matched, &f.rule);
+	if (here && f.out != OUT_RELAY)
+		return 1;
+	f.gen = gen_of(f.out);
+	if (f.out != OUT_RELAY)
+		tell_connection(ctx, info, dst, f.rule, f.out);
+	if (!ends_here(f.out) && !exit_of(f.out))
+		return give_back(ctx, info) && f.out < OUT_MAX ? 1 : refuse();
 	hold_decision(info, dst, &f);
-	if (!proxied)
-		return by_exit(ctx, info, out, is_v4(&dst->ip), from);
-	if (!listening(out)) {
+	if (exit_of(f.out))
+		return by_exit(ctx, info, f.out, is_v4(&dst->ip), from);
+	if (!listening(f.out)) {
 		count(STAT_NO_PROXY);
 		return refuse();
 	}
@@ -517,32 +465,18 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	if (connecting && !may_connect(info, sk))
 		return refuse();
 
-	/* For IPv6 sockets connected to an IPv4 address, udpv6_sendmsg() in
-	 * net/ipv6/udp.c calls the program for every datagram.
-	 */
-	if (!connecting && info->relayed && same_addr(dst, &info->relay)) {
-		info->asked = info->peer;
-		return 1;
-	}
 	here = addr_is_local(&dst->ip);
-	if (here && cfg.relay_port && dst->port == bpf_htons(cfg.relay_port))
-		return refuse();
 	if (here && connecting && !give_back(ctx, info))
 		return refuse();
 	from->matched = info->bits | dst_bits(&dst->ip, dst->port,
 					      ctx->protocol, info->process,
 					      asking_program(info));
-	if (!info->forced && hijacks(from->matched))
-		return hijack(ctx, info, dst, connecting);
-	if (tcp)
-		info->hijacked = 0;
-	if (here && info->device && !loopback(&dst->ip))
+	if (here && info->device && !loopback(&dst->ip) &&
+	    !hijacks(from->matched))
 		return device_to_here(ctx, info, dst, from->matched);
-	if (here)
-		return 1;
 	if (tcp)
-		return connection(ctx, info, dst, from);
-	from->undecided = cfg.exits;
+		return connection(ctx, info, dst, from, here);
+	from->undecided = cfg.exits && !here;
 	return 1;
 }
 
@@ -558,20 +492,6 @@ static __always_inline void get6(struct bpf_sock_addr *ctx, struct endpoint *a)
 	ctx_load_ip6(a->ip.a, ctx->user_ip6);
 	a->port = (__force __be16)ctx->user_port;
 	a->pad = 0;
-}
-
-static __always_inline void put4(struct bpf_sock_addr *ctx,
-				 const struct endpoint *a)
-{
-	ctx->user_ip4 = (__force __u32)a->ip.a[3];
-	ctx->user_port = (__force __u16)a->port;
-}
-
-static __always_inline void put6(struct bpf_sock_addr *ctx,
-				 const struct endpoint *a)
-{
-	ctx_store_ip6(ctx->user_ip6, a->ip.a);
-	ctx->user_port = (__force __u16)a->port;
 }
 
 /* Local address that the peer sent to, if known. */
@@ -607,7 +527,6 @@ static __always_inline int outgoing4(struct bpf_sock_addr *ctx,
 	if (!outgoing(ctx, &dst, from) ||
 	    (from->undecided && !datagrams(ctx, &dst, from)))
 		return 0;
-	put4(ctx, &dst);
 	return 1;
 }
 
@@ -620,7 +539,6 @@ static __always_inline int outgoing6(struct bpf_sock_addr *ctx,
 	if (!outgoing(ctx, &dst, from) ||
 	    (from->undecided && !datagrams(ctx, &dst, from)))
 		return 0;
-	put6(ctx, &dst);
 	return 1;
 }
 
@@ -640,20 +558,6 @@ int connect6(struct bpf_sock_addr *ctx)
 	return outgoing6(ctx, &from);
 }
 
-/* connect() chose the loopback address as source because queries are redirected
- * to the relay. Packets from it cannot leave this host.
- */
-static __always_inline bool stuck_on_loopback(struct bpf_sock_addr *ctx,
-					      const struct ip *from,
-					      const struct endpoint *to)
-{
-	struct sock_info *info =
-		bpf_sk_storage_get(&sock_info, ctx->sk, NULL, 0);
-
-	return info && info->relayed && to->port && loopback(from) &&
-	       !loopback(&to->ip);
-}
-
 SEC("cgroup/sendmsg4")
 int sendmsg4(struct bpf_sock_addr *ctx)
 {
@@ -668,8 +572,6 @@ int sendmsg4(struct bpf_sock_addr *ctx)
 		map4(&from, (__force __be32)ctx->msg_src_ip4);
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
-		if (stuck_on_loopback(ctx, &from, &to))
-			ctx->msg_src_ip4 = 0;
 		return 1;
 	}
 	if (!is_zero(&chosen.ip)) {
@@ -695,9 +597,7 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 	if (!is_zero(&from)) {
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
-		if (!stuck_on_loopback(ctx, &from, &to))
-			return 1;
-		__builtin_memset(&from, 0, sizeof(from));
+		return 1;
 	} else if (!is_zero(&chosen.ip)) {
 		from = chosen.ip;
 	} else {
@@ -705,101 +605,6 @@ int sendmsg6(struct bpf_sock_addr *ctx)
 			return 1;
 	}
 	ctx_store_ip6(ctx->msg_src_ip6, from.a);
-	return 1;
-}
-
-static __always_inline const struct endpoint *
-answered(struct bpf_sock_addr *ctx, const struct endpoint *from)
-{
-	struct sock_info *info =
-		ctx->sk ? bpf_sk_storage_get(&sock_info, ctx->sk, NULL, 0) :
-			  NULL;
-
-	return info && info->hijacked && same_addr(from, &info->relay) ?
-		       &info->asked :
-		       NULL;
-}
-
-SEC("cgroup/recvmsg4")
-int recvmsg4(struct bpf_sock_addr *ctx)
-{
-	const struct endpoint *asked;
-	struct endpoint from;
-
-	get4(ctx, &from);
-	asked = answered(ctx, &from);
-	if (asked)
-		put4(ctx, asked);
-	return 1;
-}
-
-SEC("cgroup/recvmsg6")
-int recvmsg6(struct bpf_sock_addr *ctx)
-{
-	const struct endpoint *asked;
-	struct endpoint from;
-
-	get6(ctx, &from);
-	asked = answered(ctx, &from);
-	if (asked)
-		put6(ctx, asked);
-	return 1;
-}
-
-/* For MPTCP, connect() is only called for the first subflow, which is a kernel
- * socket with the same addresses.
- */
-static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
-					 const struct endpoint *peer,
-					 struct endpoint *to)
-{
-	struct redirect_key key = {};
-	struct bpf_sock *sk = ctx->sk;
-	struct sock_info *info;
-	struct endpoint *asked;
-
-	if (!sk)
-		return false;
-	if (sk->protocol != IPPROTO_MPTCP) {
-		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-		if (!info || !info->relayed)
-			return false;
-		*to = info->peer;
-		return true;
-	}
-	if (bpf_get_netns_cookie(ctx) != cfg.netns)
-		return false;
-	ctx_load_ip6(key.ip.a, sk->src_ip6);
-	if (is_v4(&peer->ip))
-		map4(&key.ip, (__force __be32)sk->src_ip4);
-	key.port = bpf_htons(sk->src_port);
-	key.proxy_port = bpf_ntohs(peer->port);
-	asked = bpf_map_lookup_elem(&tcp_redirects, &key);
-	if (!asked || !addr_is_local(&peer->ip))
-		return false;
-	*to = *asked;
-	return true;
-}
-
-SEC("cgroup/getpeername4")
-int getpeername4(struct bpf_sock_addr *ctx)
-{
-	struct endpoint peer, to;
-
-	get4(ctx, &peer);
-	if (connected_to(ctx, &peer, &to))
-		put4(ctx, &to);
-	return 1;
-}
-
-SEC("cgroup/getpeername6")
-int getpeername6(struct bpf_sock_addr *ctx)
-{
-	struct endpoint peer, to;
-
-	get6(ctx, &peer);
-	if (connected_to(ctx, &peer, &to))
-		put6(ctx, &to);
 	return 1;
 }
 
@@ -835,21 +640,7 @@ subflow_listens(struct bpf_sock_ops *ops, struct bpf_sock *sk)
 	return info;
 }
 
-static __always_inline void redirect_key(struct bpf_sock_ops *ops,
-					 struct redirect_key *key)
-{
-	__be32 v4 = (__force __be32)ops->local_ip4;
-
-	ctx_load_ip6(key->ip.a, ops->local_ip6);
-	if (ops->family == AF_INET ||
-	    (!ops->remote_ip6[0] && !ops->remote_ip6[1] &&
-	     (__force __be32)ops->remote_ip6[2] == MAPPED))
-		map4(&key->ip, v4);
-	key->port = bpf_htons(ops->local_port);
-	key->proxy_port = bpf_ntohl((__force __be32)ops->remote_port);
-}
-
-/* Flow of an outgoing connection. */
+/* addresses of a connection from the side of this socket */
 static __always_inline void flow_key_of(struct bpf_sock_ops *ops,
 					struct flow_key *key)
 {
@@ -867,20 +658,30 @@ static __always_inline void flow_key_of(struct bpf_sock_ops *ops,
 	key->proto = IPPROTO_TCP;
 }
 
-/* Record a proxied connection before its SYN is sent. An entry that is still
- * there belongs to a socket that was closed while no program was attached.
+/* Record a connection to a proxy or the relay before its SYN is sent. An entry
+ * that is still there belongs to a socket that was closed while no program was
+ * attached.
  */
 static __noinline int note_connection(struct bpf_sock_ops *ops,
-				      const struct held *held)
+				      struct bpf_sock *sk,
+				      struct sock_info *info)
 {
+	const struct asker asker = {
+		.bits = info->bits,
+		.who = info->process,
+		.info = info,
+		.bound = sk->bound_dev_if,
+	};
 	struct flow_key key = {};
 	struct flow f = {
 		.noted.source = bpf_get_socket_cookie(ops),
-		.gen = held->gen,
-		.rule = held->rule,
-		.out = held->out,
+		.gen = info->held.gen,
+		.rule = info->held.rule,
+		.out = info->held.out,
 	};
 
+	if (f.out == OUT_RELAY && !flow_number(&f, &asker))
+		return 0;
 	flow_key_of(ops, &key);
 	flow_write(&host_flows, &key, &f, seconds(),
 		   flow_find(&host_flows, &key));
@@ -945,14 +746,14 @@ static __always_inline void on_listen(struct bpf_sock_ops *ops,
 /* Report an incoming connection to the monitor. */
 static __always_inline void tell_accepted(struct bpf_sock_ops *ops,
 					  struct bpf_sock *sk,
-					  struct flow_key *peer)
+					  const struct flow_key *key)
 {
 	/* connections within this host are not reported */
 	__u32 ifindex = came_in_on(sk);
 	struct flow_event *event;
 	struct sock_info *info;
 
-	if (!bpf_map_lookup_elem(&local_addrs, &peer->daddr) ||
+	if (!bpf_map_lookup_elem(&local_addrs, &key->daddr) ||
 	    ifindex == LOOPBACK_IFINDEX)
 		return;
 	info = info_create(sk);
@@ -961,75 +762,59 @@ static __always_inline void tell_accepted(struct bpf_sock_ops *ops,
 		return;
 	info->watched = 1;
 	end_with_state(ops, info);
-	peer->sport = bpf_htons(bpf_ntohl((__force __be32)ops->remote_port));
-	peer->dport = bpf_htons(ops->local_port);
-	peer->proto = IPPROTO_TCP;
 	event->cookie = bpf_get_socket_cookie(ops);
-	event->key = *peer;
+	event->key = *key;
 	event_set_interface(event, ifindex);
 	event_submit(event);
 }
 
+/* A socket accepted by the relay has a copy of the listener's state. */
 static __always_inline void on_accepted(struct bpf_sock_ops *ops,
 					struct bpf_sock *sk)
 {
-	__u16 port = ops->local_port;
-	struct flow_key peer = {};
-	struct sock_info *info;
+	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	struct flow_key own = {}, key;
+	struct flow *f;
 
-	if (port == cfg.relay_port) {
-		info = info_create(sk);
-		if (info)
-			info->isn = ops->rcv_nxt - 1;
+	flow_key_of(ops, &own);
+	flow_reverse(&key, &own);
+	if (info && info->relay) {
+		f = flow_arrived(&key, came_in_on(sk));
+		info->number = f ? f->number : 0;
+		info->remote = 1;
 		return;
 	}
-	local_of(&peer.daddr, ops);
-	if (bpf_get_netns_cookie(ops) == cfg.netns &&
-	    (!bound_here(&peer.daddr) ||
-	     bpf_map_lookup_elem(&proxy_ports, &port))) {
+	if (bpf_get_netns_cookie(ops) == cfg.netns && !bound_here(&key.daddr)) {
 		info = info_create(sk);
 		if (info)
 			info->remote = 1;
 		return;
 	}
-	if (!cfg.monitor)
-		return;
-	ctx_load_ip6(peer.saddr.a, ops->remote_ip6);
-	if (ops->family == AF_INET)
-		map4(&peer.saddr, (__force __be32)ops->remote_ip4);
-	tell_accepted(ops, sk, &peer);
+	if (cfg.monitor)
+		tell_accepted(ops, sk, &key);
 }
 
 static __always_inline void on_connect(struct bpf_sock_ops *ops,
 				       struct bpf_sock *sk)
 {
 	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-	struct redirect_key key = {};
 
 	if (!info)
 		return;
 	end_with_state(ops, info);
-	if (info->relayed) {
-		redirect_key(ops, &key);
-		noted_add(&tcp_redirects, &key, &info->peer);
-	} else if (info->held.there && proxy(info->held.out)) {
-		note_connection(ops, &info->held);
-	} else {
+	if (!info->held.there || !ends_here(info->held.out))
 		return;
-	}
+	note_connection(ops, sk, info);
 	bpf_sock_ops_cb_flags_set(ops, BPF_SOCK_OPS_STATE_CB_FLAG);
 }
 
 static __always_inline void on_closed(struct bpf_sock_ops *ops,
 				      struct bpf_sock *sk)
 {
-	struct redirect_key key = {};
 	struct flow_event *event;
 	struct sock_info *info;
 
 	/* before the port can be reused */
-	redirect_key(ops, &key);
-	bpf_map_delete_elem(&tcp_redirects, &key);
 	forget_connection(ops);
 	/* MPTCP subflows are not closed by a process */
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
@@ -1069,9 +854,9 @@ int tcp_sockops(struct bpf_sock_ops *ops)
 	return 1;
 }
 
-/* Reserve the port of the relay for root on local addresses, and the ports of
- * the inbounds for the servers, even while they are not running. Reply sockets
- * of a proxy may still use these ports on remote addresses.
+/* Reserve the ports of the inbounds for the servers on local addresses, even
+ * while they are not running. Reply sockets of a proxy may still use these
+ * ports on remote addresses.
  *
  * A UDP socket that is being connected may not be bound to a remote address,
  * because connect() reads the address before it takes the socket lock.
@@ -1093,8 +878,6 @@ static __always_inline int check_bound(struct bpf_sock *sk, bool v6)
 		ctx_load_ip6(ip.a, sk->src_ip6);
 	else
 		map4(&ip, (__force __be32)sk->src_ip4);
-	if (uid && cfg.relay_port && port == cfg.relay_port && bound_here(&ip))
-		return 0;
 	if (cfg.server_uid && uid != cfg.server_uid &&
 	    bpf_map_lookup_elem(&server_ports, &port) && bound_here(&ip))
 		return 0;

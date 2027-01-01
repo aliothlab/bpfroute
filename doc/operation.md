@@ -36,7 +36,7 @@ bpfroute 启动时进行以下改动，停止时还原：
 
 | 改动 | 条件 |
 | --- | --- |
-| 策略路由规则 `fwmark <mark.tproxy> lookup <rule.table>` | 使用代理出站 |
+| 策略路由规则 `fwmark <mark.tproxy> lookup <rule.table>` | 使用代理出站，或接管 DNS 查询 |
 | 路由 `local default dev <接口> table <rule.table>`，`lo` 和每个有地址的接口各一条 | 同上 |
 | 每个出站的策略路由规则和路由表 | 出站设置了 `oifname` |
 | `net.ipv4.conf.lo.accept_local = 1` | 同上 |

@@ -17,7 +17,6 @@
 #include "child.h"
 #include "conf.h"
 #include "disconnect.h"
-#include "dns.h"
 #include "handshake.h"
 #include "load.h"
 #include "map.h"
@@ -142,7 +141,6 @@ static void __noreturn run(const char *config)
 	loop_tick();
 	sockets_watch();
 	prog_attach_all();
-	dns_share_port();
 	/* Not earlier: until now the previous rules are active, and a port may
 	 * have belonged to another outbound.
 	 */

@@ -19,12 +19,6 @@ bool noted_read(int fd, const void *key, void *value)
 	return !bpf_map_lookup_elem(fd, key, value) && is_there(value);
 }
 
-bool noted_take(int fd, const void *key, void *value)
-{
-	return !bpf_map_lookup_and_delete_elem(fd, key, value) &&
-	       is_there(value);
-}
-
 /* bpf_map_get_next_key() continues after the previous key. If that has been
  * deleted, iteration starts from the beginning.
  */

@@ -7,8 +7,10 @@
 
 struct config cfg;
 struct rule routes[RULE_MAX];
+struct rule dns_rules[RULE_MAX];
 __u64 full_told;
 __u32 wanted;
+__u32 last_number;
 
 #define ROUNDS 16384
 #define OTHERS 1024

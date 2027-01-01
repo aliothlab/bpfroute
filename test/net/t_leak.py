@@ -3,7 +3,7 @@ from lib import *
 from t_monitor import Stream, page
 from t_shadowsocks import USERS, Tunnels
 
-TABLES = ("host_flows", "lan_flows", "dns_nat", "dns_query_src", "udp_local_addrs", "frag_verdicts")
+TABLES = ("host_flows", "lan_flows", "dns_query_src", "udp_local_addrs", "frag_verdicts")
 
 
 def ask_many(server, first, n, suffix="baidu.com"):

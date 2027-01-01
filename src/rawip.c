@@ -3,12 +3,18 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/udp.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include "address.h"
 #include "rawip.h"
 #include "lib/log.h"
+
+#define DONT_FRAGMENT 0x4000
+#define TTL 64
 
 __u32 rawip_sum(const void *data, size_t len, __u32 sum)
 {
@@ -90,4 +96,55 @@ bool rawip_send(const struct rawip *r, const struct iovec *parts, int n,
 	if (mark)
 		add_control(&m, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
 	return sendmsg(ip->version == 4 ? r->v4 : r->v6, &m, MSG_DONTWAIT) >= 0;
+}
+
+static __be16 datagram_check(const struct udphdr *udp,
+			     const struct endpoint *from,
+			     const struct endpoint *to,
+			     const struct iovec *data)
+{
+	__u32 sum = IPPROTO_UDP + sizeof(*udp) + data->iov_len;
+	__u16 check;
+
+	/* The IPv4 prefix ::ffff does not change the sum. */
+	sum = rawip_sum(&from->ip, sizeof(from->ip), sum);
+	sum = rawip_sum(&to->ip, sizeof(to->ip), sum);
+	sum = rawip_sum(udp, sizeof(*udp), sum);
+	check = ~rawip_fold(rawip_sum(data->iov_base, data->iov_len, sum));
+	/* 0 means no checksum, RFC 768 */
+	return htons(check ?: 0xffff);
+}
+
+bool rawip_send_datagram(const struct rawip *r, const struct endpoint *from,
+			 const struct endpoint *to, const struct iovec *data,
+			 __u32 ifindex)
+{
+	struct udphdr udp = { .source = from->port,
+			      .dest = to->port,
+			      .len = htons(sizeof(udp) + data->iov_len) };
+	/* the kernel completes the length, the ID and the checksum */
+	struct iphdr ip4 = { .version = 4,
+			     .ihl = sizeof(ip4) / 4,
+			     .frag_off = htons(DONT_FRAGMENT),
+			     .ttl = TTL,
+			     .protocol = IPPROTO_UDP,
+			     .saddr = from->ip.a[3],
+			     .daddr = to->ip.a[3] };
+	struct ipv6hdr ip6 = { .version = 6,
+			       .payload_len = udp.len,
+			       .nexthdr = IPPROTO_UDP,
+			       .hop_limit = TTL };
+	const bool v4 = is_v4(&to->ip);
+	const struct iovec parts[] = {
+		{ v4 ? (void *)&ip4 : (void *)&ip6,
+		  v4 ? sizeof(ip4) : sizeof(ip6) },
+		{ &udp, sizeof(udp) },
+		*data,
+	};
+	const __be16 check = datagram_check(&udp, from, to, data);
+
+	memcpy(&ip6.saddr, &from->ip, sizeof(ip6.saddr));
+	memcpy(&ip6.daddr, &to->ip, sizeof(ip6.daddr));
+	memcpy(&udp.check, &check, sizeof(udp.check));
+	return rawip_send(r, parts, 3, ifindex, 0);
 }

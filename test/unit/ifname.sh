@@ -9,9 +9,13 @@ bad=0
 config() { # LAN OIFNAME IIFNAME
 	cat <<-C
 	global {
+		mark {
+			tproxy = 1
+		}
 		lan = $1
 		rule {
 			priority = 900
+			table    = 100
 		}
 	}
 	outbound {

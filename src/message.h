@@ -22,7 +22,11 @@ size_t message_skip_name(const __u8 *m, size_t n, size_t at);
  * HTTPS queries may include the addresses of the target, RFC 9460 4.2.
  */
 int message_addresses(const __u8 *m, size_t n, struct ip *ips, int max);
-/* Turn a query into a REFUSED response. Returns its length. */
+/* Turn a query whose question ends at end into a REFUSED response. Returns its
+ * length.
+ */
 size_t message_refuse(__u8 *m, size_t end);
+/* Reduce a response to its question and mark it as truncated. */
+size_t message_truncate(__u8 *m, size_t end);
 
 #endif

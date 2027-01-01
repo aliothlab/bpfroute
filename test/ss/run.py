@@ -2032,7 +2032,6 @@ global {{
 	mark {{
 		tproxy = 1
 		direct = 2
-		hijack = 4
 	}}
 	rule {{
 		priority = 900

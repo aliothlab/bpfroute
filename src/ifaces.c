@@ -8,7 +8,6 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <bpf/libbpf.h>
-#include "address.h"
 #include "conf.h"
 #include "ifaces.h"
 #include "link.h"
@@ -34,7 +33,6 @@ enum {
 struct iface {
 	__u32 index;
 	char name[IF_NAMESIZE];
-	struct dev_addrs addrs;
 };
 
 /* warnings already logged about an interface that is not used */
@@ -103,7 +101,6 @@ static void forget_iface(struct iface *ifc)
 {
 	unpublish(bpf_map__fd(skel->maps.uplinks), &ifc->index);
 	unpublish(bpf_map__fd(skel->maps.by_iif), &ifc->index);
-	unpublish(bpf_map__fd(skel->maps.dev_addrs), &ifc->index);
 	memset(ifc, 0, sizeof(*ifc));
 }
 
@@ -158,37 +155,6 @@ static bool usable(const struct net_link *l)
 	return how;
 }
 
-/* The field for an address, NULL for 169.254.0.0/16. */
-static struct ip *kind_of(struct dev_addrs *addrs, const struct ip *ip)
-{
-	if (!is_v4(ip))
-		return (ntohl(ip->a[0]) >> 22) == 0x3fa ? &addrs->link :
-							  &addrs->v6;
-	return (ntohl(ip->a[3]) >> 16) == 0xa9fe ? NULL : &addrs->v4;
-}
-
-/* Publish the first address of each kind. */
-static bool publish_addrs(struct iface *ifc, const struct netstate *now,
-			  bool added)
-{
-	struct dev_addrs is = {};
-	const struct net_addr *a = now->addrs;
-	struct ip *own;
-	size_t i;
-
-	for (i = 0; i < now->naddrs; i++, a++) {
-		own = a->index == ifc->index ? kind_of(&is, &a->ip) : NULL;
-		if (own && is_zero(own))
-			*own = a->ip;
-	}
-	if (!added && !memcmp(&is, &ifc->addrs, sizeof(is)))
-		return true;
-	if (!map_publish(skel->maps.dev_addrs, &ifc->index, &is))
-		return false;
-	ifc->addrs = is;
-	return true;
-}
-
 static bool attach_lan(const struct iface *ifc)
 {
 	__u64 bits = conf_ifname_bits(conf, ifc->name);
@@ -228,14 +194,13 @@ static bool attach_iface(struct iface *ifc, const struct net_link *l)
 /* Keep the entries of a renamed interface until they are updated, otherwise
  * packets of LAN hosts would pass unchecked.
  */
-static bool use_link(const struct net_link *l, const struct netstate *now)
+static bool use_link(const struct net_link *l)
 {
 	struct iface *ifc = find_iface(l->index);
-	const bool added = !ifc;
 	int err;
 
 	if (ifc && !strcmp(l->name, ifc->name))
-		return publish_addrs(ifc, now, false);
+		return true;
 	if (ifc)
 		iface_log(LOG_INFO, l->name, "renamed from %s", ifc->name);
 	if (!usable(l))
@@ -250,7 +215,7 @@ static bool use_link(const struct net_link *l, const struct netstate *now)
 	}
 	ifc->index = l->index;
 	memcpy(ifc->name, l->name, sizeof(ifc->name));
-	if (publish_addrs(ifc, now, added) && attach_iface(ifc, l)) {
+	if (attach_iface(ifc, l)) {
 		clear_warned(l->index);
 		return true;
 	}
@@ -271,7 +236,7 @@ bool ifaces_attach(const struct netstate *now)
 		if (ifaces[i].index && !netstate_link(now, ifaces[i].index))
 			ifaces_forget(ifaces[i].index);
 	for (i = 0; i < now->nlinks; i++)
-		ok &= use_link(&now->links[i], now);
+		ok &= use_link(&now->links[i]);
 	return ok;
 }
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Registration of the proxies' sockets, and delivery of flows to them. */
+/* Registration of the proxies' sockets, and delivery of flows to them and to the
+ * DNS relay.
+ */
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
@@ -74,7 +76,7 @@ int tcp_sockets(struct bpf_iter__tcp *ctx)
 	return 0;
 }
 
-/* Assign a flow only to a registered socket of the proxy user. */
+/* Assign a flow only to a registered socket. */
 static __always_inline int to_registered(struct bpf_sk_lookup *ctx, __u8 out)
 {
 	__u32 idx = out * 2 + (ctx->protocol == IPPROTO_UDP);
@@ -109,76 +111,35 @@ static __always_inline void lookup_key(const struct bpf_sk_lookup *ctx,
 	key->proto = ctx->protocol;
 }
 
-/* host_egress already blocks all other local packets to the relay. */
-static __always_inline int to_relay(const struct bpf_sk_lookup *ctx,
-				    const struct flow_key *key, bool lan)
-{
-	if (lan && bpf_map_lookup_elem(&dns_nat, key))
-		return SK_PASS;
-	/* for link-local addresses, ifindex is that of the link rather than lo
-	 */
-	if (link_local(&key->daddr))
-		return bpf_map_lookup_elem(&local_addrs, &key->saddr) ?
-			       SK_PASS :
-			       SK_DROP;
-	return !lan && ctx->ingress_ifindex == LOOPBACK_IFINDEX ? SK_PASS :
-								  SK_DROP;
-}
-
-/* Flow of this host. Datagrams always arrive on lo. The packets of a connection
- * that is bound to an interface are delivered as if they had arrived there.
- */
-static __always_inline struct flow *host_flow(const struct bpf_sk_lookup *ctx,
-					      const struct flow_key *key)
-{
-	if (ctx->protocol != IPPROTO_TCP &&
-	    ctx->ingress_ifindex != LOOPBACK_IFINDEX)
-		return NULL;
-	return flow_lookup(&host_flows, key);
-}
-
 SEC("sk_lookup")
 int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 {
 	__u32 ifindex = ctx->ingress_ifindex;
 	__u16 port = ctx->local_port;
 	struct flow_key key = {}, back;
-	struct flow *entry = NULL;
-	bool lan;
+	struct flow *entry;
 
 	lookup_key(ctx, &key);
-	lan = bpf_map_lookup_elem(&by_iif, &ifindex);
-	entry = host_flow(ctx, &key);
-	if (lan) {
-		key.ifindex = ifindex;
-		entry = entry ?: flow_lookup(&lan_flows, &key);
-	}
-	if (entry) {
-		if (entry->out == OUT_REJECT)
-			return SK_DROP;
-		if (!proxy(entry->out))
-			return SK_PASS;
+	entry = flow_arrived(&key, ifindex);
+	if (entry && ends_here(entry->out))
 		return to_registered(ctx, entry->out);
-	}
-	if ((lan || ifindex == LOOPBACK_IFINDEX ||
+	if (entry && entry->out != OUT_LOCAL)
+		return entry->out == OUT_REJECT ? SK_DROP : SK_PASS;
+	if ((key.ifindex || ifindex == LOOPBACK_IFINDEX ||
 	     bpf_map_lookup_elem(&local_addrs, &key.saddr)) &&
 	    !addr_is_local(&key.daddr)) {
 		/* NAT that was set up before the flow used a proxy has changed
 		 * the source to an address of this host. Other sources are from
 		 * lookups by programs, see tells_of_proxy().
 		 */
-		if (lan && addr_is_local(&key.saddr)) {
+		if (key.ifindex && addr_is_local(&key.saddr)) {
 			flow_reverse(&back, &key);
 			flow_moved(&back);
 		}
 		count(STAT_NO_FLOW);
 		return SK_DROP;
 	}
-
-	if (cfg.relay_port && port == cfg.relay_port)
-		return to_relay(ctx, &key, lan);
-
-	/* A proxy only accepts flows. */
+	/* proxies only accept flows */
 	return bpf_map_lookup_elem(&proxy_ports, &port) ? SK_DROP : SK_PASS;
 }
 

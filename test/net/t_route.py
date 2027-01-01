@@ -254,7 +254,7 @@ def tests_domain():
     case("DOM-12")
     daemon = int(sh(f"systemctl show -P MainPID {rig.daemon}"))
     for proto in ("udp", "tcp"):
-        for then, now, outs_then, out_now in ((ruled, plain, {"udp": "proton", "tcp": "main"}, "main"), (plain, ruled, {"udp": "main", "tcp": "main"}, "proton")):
+        for then, now, out_then, out_now in ((ruled, plain, "proton", "main"), (plain, ruled, "main", "proton")):
             sh(rig.flush); next_ = Process(b)
             os.kill(daemon, signal.SIGSTOP)
             try:
@@ -265,7 +265,7 @@ def tests_domain():
             got.append(next_.calls.recv()); next_.close()
             check(f"{proto}: two cgroups send queries from one port in succession, before the first response", got == ["sent", "answered"], got)
             time.sleep(1)
-            reach(f"{proto}, first user of the port, resolved {then}:", a, LEARNED[4], 80, outs_then[proto], ("tcp",))
+            reach(f"{proto}, first user of the port, resolved {then}:", a, LEARNED[4], 80, out_then, ("tcp",))
             reach(f"{proto}, second user of the port, resolved {now}:", b, LEARNED[4], 80, out_now, ("tcp",))
     for _, path in (a, b, c):
         os.rmdir(path)

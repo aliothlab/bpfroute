@@ -16,5 +16,7 @@ __u64 event_woken;
 __u64 full_told;
 /* Pending work of the daemon, WAKE_*. Cleared when the daemon reads it. */
 __u32 wanted;
+/* of a flow to the DNS relay */
+__u32 last_number;
 
 char LICENSE[] SEC("license") = "GPL";

@@ -364,7 +364,7 @@ def tests_nspawn():
     section("39  lan: systemd-nspawn containers with their own interfaces")
     case("LAN-12")
     kept = reconfigured(lan_is("ve-*", "\tiifname(ve-*) && dport(80) -> hk\n"))
-    sh("""nft insert rule inet KILLSWITCH input iifname '"ve-*"' meta mark '{ 1, 4 }' accept
+    sh("""nft insert rule inet KILLSWITCH input iifname '"ve-*"' meta mark 1 accept
         nft insert rule inet KILLSWITCH forward iifname '"ve-*"' meta mark 2 accept""")
     there = {}
     for name in ("web", "bpfroute-test", "web"):

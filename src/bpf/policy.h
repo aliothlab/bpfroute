@@ -139,6 +139,20 @@ __weak __noinline __u32 rule_of(__u64 matched)
 	return RULE_MAX;
 }
 
+/* Whether the first matching rule of the dns section is hijack. */
+__weak __noinline bool hijacks(__u64 matched)
+{
+	__u32 i;
+
+	for (i = 0; i < RULE_MAX; i++) {
+		if (i >= cfg.ndns)
+			break;
+		if ((matched & dns_rules[i].match) == dns_rules[i].match)
+			return dns_rules[i].out == DNS_HIJACK;
+	}
+	return false;
+}
+
 static __always_inline __u8 out_of(__u32 rule)
 {
 	return rule < RULE_MAX ? routes[rule].out : OUT_REJECT;
@@ -161,6 +175,12 @@ static __always_inline struct outbound *proxy(__u8 out)
 	return o && o->port ? o : NULL;
 }
 
+/* whether flows of an outbound end at a socket of this host */
+static __always_inline bool ends_here(__u8 out)
+{
+	return out == OUT_RELAY || proxy(out);
+}
+
 /* whether the proxy of an outbound accepts TCP connections */
 static __always_inline bool listening(__u8 out)
 {
@@ -173,12 +193,16 @@ static __always_inline bool listening(__u8 out)
 	return true;
 }
 
-/* Entries recorded for a previous outbound in the same slot are invalid. */
+/* Entries recorded for a previous outbound in the same slot are invalid, and for
+ * the relay those of another configuration.
+ */
 static __always_inline bool flow_valid(__u8 out, __u32 gen)
 {
 	__u32 i = out;
 	struct outbound *o;
 
+	if (out == OUT_RELAY)
+		return gen == cfg.id;
 	if (out >= OUT_MAX)
 		return true;
 	o = bpf_map_lookup_elem(&outbounds, &i);
@@ -190,6 +214,8 @@ static __always_inline __u32 gen_of(__u8 out)
 	__u32 i = out;
 	struct outbound *o;
 
+	if (out == OUT_RELAY)
+		return cfg.id;
 	o = out < OUT_MAX ? bpf_map_lookup_elem(&outbounds, &i) : NULL;
 	return o ? o->gen : 0;
 }

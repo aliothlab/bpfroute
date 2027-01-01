@@ -245,12 +245,11 @@ static void fill_config(struct config *cfg)
 	cfg->daddr_mask = conf->daddr_mask;
 	cfg->mark_tproxy = conf->mark_tproxy;
 	cfg->mark_direct = conf->mark_direct;
-	cfg->mark_hijack = conf->mark_hijack;
 	cfg->server_uid = conf->server_uid;
 	cfg->client_uid = conf->client_uid;
 	cfg->monitor = conf->monitor.port != 0;
 	cfg->nroutes = conf->nroutes;
-	cfg->ndns = conf->ndns;
+	cfg->ndns = conf->hijacks ? conf->ndns : 0;
 	while (!cfg->id)
 		if (getrandom(&cfg->id, sizeof(cfg->id), 0) < 0)
 			die("getrandom: %s", strerror(errno));
@@ -280,12 +279,11 @@ static void fill_outbounds(struct config *cfg)
 }
 
 /* Save the state for the next start. */
-static void note_state(const char *config, __u16 relay_port)
+static void note_state(const char *config)
 {
 	if (conf->mark_tproxy)
 		state.accept_local = accept_local();
 	state.abi = ABI;
-	state.relay_port = relay_port;
 	state.digest = conf->digest;
 	if (!realpath(config, state.config))
 		die("%s: %s", config, strerror(errno));
@@ -294,8 +292,6 @@ static void note_state(const char *config, __u16 relay_port)
 void prog_load(struct conf *c, const char *config)
 {
 	LIBBPF_OPTS(bpf_object_open_opts, opts, .pin_root_path = PIN_DIR);
-	bool attached = !access(LINK_DIR "/host_egress", F_OK) &&
-			state_holds(&state);
 	struct config *cfg;
 
 	skel = bpfroute_bpf__open_opts(&opts);
@@ -319,15 +315,18 @@ void prog_load(struct conf *c, const char *config)
 	fault_maps(bpf_map__fd(skel->maps.outbounds),
 		   bpf_map__fd(skel->maps.proxy_socks),
 		   bpf_map__fd(skel->maps.exits));
-	if (conf->hijacks) {
-		cfg->relay_port = dns_start(
-			attached ? state.relay_port : 0,
-			bpf_map__fd(skel->maps.sock_info),
-			bpf_map__fd(skel->maps.dns_query_src),
-			bpf_map__fd(skel->maps.flushes), prog_release);
-	}
-
-	note_state(config, cfg->relay_port);
+	if (conf->hijacks)
+		dns_start(
+			&(struct dns_maps){
+				.sock_info = bpf_map__fd(skel->maps.sock_info),
+				.dns_query_src =
+					bpf_map__fd(skel->maps.dns_query_src),
+				.flushes = bpf_map__fd(skel->maps.flushes),
+				.proxy_socks =
+					bpf_map__fd(skel->maps.proxy_socks),
+			},
+			prog_release);
+	note_state(config);
 	exchange_maps();
 	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs),
 			bpf_map__fd(skel->maps.by_iif)))

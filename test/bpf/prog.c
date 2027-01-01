@@ -55,7 +55,6 @@
 #define TH_ACK 0x10
 #define MARK_TPROXY 1
 #define MARK_DIRECT 2
-#define MARK_HIJACK 4
 #define MARK_EXIT 8
 #define RELAY 5300
 #define CGROUP "/sys/fs/cgroup"
@@ -496,7 +495,6 @@ static void forget_flows(void)
 {
 	empty(skel->maps.lan_flows);
 	empty(skel->maps.host_flows);
-	empty(skel->maps.dns_nat);
 	empty(skel->maps.dns_query_src);
 	empty(skel->maps.frag_verdicts);
 }
@@ -674,8 +672,6 @@ static void write_policy(void)
 				.id = 1,
 				.mark_tproxy = MARK_TPROXY,
 				.mark_direct = MARK_DIRECT,
-				.mark_hijack = MARK_HIJACK,
-				.relay_port = RELAY,
 				.ndns = 1,
 				.monitor = 1 };
 	rule(&skel->bss->dns_rules[0], B_DNS, DNS_HIJACK);
@@ -699,8 +695,6 @@ static void write_policy(void)
 	put(skel->maps.by_mac, &(struct mac){ .a = { 2, 0, 0, 0, 0, 2 } },
 	    &(__u64){ B_MAC2 });
 	put(skel->maps.by_iif, &lan, &(__u64){ B_LAN });
-	put_data(skel->maps.dev_addrs, &lan,
-		 &(struct dev_addrs){ ip("192.168.50.1"), ip("fd50::1") });
 	put(skel->maps.local_addrs, &(struct ip[]){ ip("192.168.50.1") },
 	    &(__u8){ 1 });
 	put(skel->maps.local_addrs, &(struct ip[]){ ip("fd50::1") },
@@ -1387,11 +1381,19 @@ static void test_refused(void)
 	}
 }
 
+static bool asker_of(const struct flow *f, struct dns_query_src *query)
+{
+	return f && f->out == OUT_RELAY && f->number &&
+	       noted_read(bpf_map__fd(skel->maps.dns_query_src), &f->number,
+			  query);
+}
+
 static void test_hijacked(void)
 {
-	struct result r, back;
+	struct dns_query_src query;
+	struct result r;
 	struct flow *f;
-	struct ip a, b;
+	__u32 number;
 
 	for_each_side(s) {
 		const struct {
@@ -1401,54 +1403,31 @@ static void test_hijacked(void)
 			  { s->foreign, 6 },
 			  { s->gate, 17 },
 			  { s->gate, 6 } };
+		struct pkt again = { s->src, s->foreign, 17,
+				     4700,   53,	 .size = 16 };
 
-		begin("[DNSL-01] %s: a query of a LAN device is redirected to the relay, the response has the original address",
+		begin("[DNSL-01] %s: a query of a LAN device is delivered to the relay, which can look up the device",
 		      s->name);
 		forget_flows();
 		for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
 			struct pkt p = { s->src, t[i].dst, t[i].proto, 4500 + i,
 					 53,	 TH_SYN,   20 };
-			struct pkt ans = { s->gate, s->src,   t[i].proto,
-					   RELAY,   4500 + i, TH_SYN | TH_ACK,
-					   40 };
-			struct dns_query_key who = { .proto = t[i].proto };
-			struct dns_query_src query = {};
-			const __u8 *l4;
+			__u8 sent[4096];
+			size_t n = build(sent, &p);
 
 			r = from_lan(&p);
-			who.number = r.priority;
-			if (p.proto == IPPROTO_TCP) {
-				who.from = ip(s->src);
-				who.to = ip(s->gate);
-				who.port = htons(p.sport);
-				who.number = 1000;
-			}
-			l4 = r.f + ETH_HLEN + (s == sides ? 20 : 40);
-			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
+			check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
 			      "%zu: %d %u", i, r.verdict, r.mark);
-			check(sums_hold(&r, &a, &b) && same(&a, s->src) &&
-				      same(&b, s->gate) &&
-				      (l4[2] << 8 | l4[3]) == RELAY,
-			      "%zu: wrong address or port", i);
-			f = lan_flow(&p);
-			check(f && f->kind == FLOW_NAT && f->out == OUT_LOCAL,
-			      "%zu: wrong NAT entry", i);
-			check(noted_read(bpf_map__fd(skel->maps.dns_query_src),
-					 &who, &query) &&
+			check(r.n == n && !memcmp(r.f, sent, n),
+			      "%zu: packet changed", i);
+			check(asker_of(lan_flow(&p), &query) &&
 				      query.bits & B_LAN &&
 				      query.ifindex == lan &&
 				      query.noted.source == mac_id(mac1),
 			      "%zu: client not known to the relay", i);
-			back = run(skel->progs.lan_egress, &ans, lan);
-			l4 = back.f + ETH_HLEN + (s == sides ? 20 : 40);
-			check(back.verdict == TCX_NEXT &&
-				      sums_hold(&back, &a, &b) &&
-				      same(&a, t[i].dst) && same(&b, s->src) &&
-				      (l4[0] << 8 | l4[1]) == 53,
-			      "%zu: response", i);
 		}
 
-		begin("[DNSL-02] %s: a fragmented query, or one without a local address to redirect to, is dropped",
+		begin("[DNSL-02] %s: all fragments of a query are delivered to the relay",
 		      s->name);
 		{
 			struct pkt p = { s->src,       s->foreign,
@@ -1456,99 +1435,45 @@ static void test_hijacked(void)
 					 53,	       .size = 16,
 					 .more = true, .fragment = true,
 					 .id = 77 };
-			struct dev_addrs none = {}, had = { ip("192.168.50.1"),
-							    ip("fd50::1") };
 
 			r = from_lan(&p);
-			check(r.verdict == TCX_DROP, "first fragment: %d",
-			      r.verdict);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+			      "first: %d %u", r.verdict, r.mark);
 			p.frag = 3;
 			p.more = false;
 			r = from_lan(&p);
-			check(r.verdict == TCX_DROP, "later fragment: %d",
-			      r.verdict);
-			put_data(skel->maps.dev_addrs, &lan, &none);
-			r = from_lan(&(struct pkt){ s->src, s->foreign, 17,
-						    4601, 53, .size = 16 });
-			check(r.verdict != TCX_NEXT && !r.mark,
-			      "no local address: %d", r.verdict);
-			put_data(skel->maps.dev_addrs, &lan, &had);
+			check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
+			      "later: %d %u", r.verdict, r.mark);
 		}
 
-		begin("[DNSL-06] %s: two LAN devices with the same source address and port are distinguished",
+		begin("[DNSL-03] %s: a flow whose sender is no longer recorded is matched again",
 		      s->name);
-		{
-			struct pkt p = { s->src, s->foreign, 17,
-					 4650,	 53,	     .size = 16 };
-			struct dns_query_key first = { .proto = 17 },
-					     second = first;
-			struct dns_query_src query = {};
-			int fd = bpf_map__fd(skel->maps.dns_query_src);
+		from_lan(&again);
+		f = lan_flow(&again);
+		number = f ? f->number : 0;
+		from_lan(&again);
+		f = lan_flow(&again);
+		check(f && f->number == number, "number changed");
+		empty(skel->maps.dns_query_src);
+		r = from_lan(&again);
+		f = lan_flow(&again);
+		check(r.mark == MARK_TPROXY && asker_of(f, &query) &&
+			      f->number != number,
+		      "%d %u", r.verdict, r.mark);
 
-			first.number = from_lan(&p).priority;
-			p.smac = mac2;
-			second.number = from_lan(&p).priority;
-			check(first.number && second.number &&
-				      first.number != second.number,
-			      "%u %u", first.number, second.number);
-			check(noted_read(fd, &first, &query) &&
-				      query.noted.source == mac_id(mac1),
-			      "first: %llx", query.noted.source);
-			check(noted_read(fd, &second, &query) &&
-				      query.noted.source == mac_id(mac2),
-			      "second: %llx", query.noted.source);
-		}
-
-		begin("[DNSL-03] %s: a flow to the previous port of the relay is matched again",
+		begin("[DNSL-04] %s: two LAN devices with the same source address and port are distinguished",
 		      s->name);
-		{
-			struct pkt p = { s->src, s->foreign, 17,
-					 4700,	 53,	     .size = 16 };
-			struct flow old = {
-				.noted.source = mac_id(mac1),
-				.noted.state = NOTED_STATE(0, seconds()),
-				.out = OUT_LOCAL,
-				.kind = FLOW_NAT,
-				.to = { ip(s->gate), htons(5299), 0 }
-			};
-
-			put_flow(skel->maps.lan_flows, &p, lan, old);
-			r = from_lan(&p);
-			f = lan_flow(&p);
-			check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK &&
-				      f && f->to.port == htons(RELAY),
-			      "%d %u", r.verdict, r.mark);
-		}
-	}
-	begin("[DNSL-04] a datagram without a checksum is redirected without one");
-	{
-		struct pkt p = { "192.168.50.10", "8.8.8.8", 17, 4800, 53,
-				 .size = 20 };
-		__u8 frame[4096];
-		size_t n = build(frame, &p);
-
-		frame[ETH_HLEN + 26] = 0;
-		frame[ETH_HLEN + 27] = 0;
-		r = run_frame(skel->progs.lan_ingress, frame, n, lan, 0, 0, 0);
-		check(r.verdict == TCX_NEXT && !r.f[ETH_HLEN + 26] &&
-			      !r.f[ETH_HLEN + 27],
-		      "%d %02x%02x", r.verdict, r.f[ETH_HLEN + 26],
-		      r.f[ETH_HLEN + 27]);
-	}
-	begin("[DNSL-05] CHECKSUM_COMPLETE is updated correctly");
-	for_each_side(s) {
-		for (int proto = 6; proto <= 17; proto += 11) {
-			struct pkt p = { s->src, s->foreign, proto, 4900,
-					 53,	 TH_SYN,     21 };
-			__u8 frame[4096];
-			size_t n = build(frame, &p);
-
-			r = run_frame(skel->progs.lan_ingress, frame, n, lan, 0,
-				      0, BPF_F_TEST_SKB_CHECKSUM_COMPLETE);
-			check(!r.err && r.mark == MARK_HIJACK,
-			      "%s proto %d: %s", s->name, proto,
-			      strerror(-r.err));
-		}
+		number = f ? f->number : 0;
+		again.smac = mac2;
+		from_lan(&again);
+		f = lan_flow(&again);
+		check(asker_of(f, &query) && f->number != number &&
+			      query.noted.source == mac_id(mac2),
+		      "second: %llx", query.noted.source);
+		check(noted_read(bpf_map__fd(skel->maps.dns_query_src), &number,
+				 &query) &&
+			      query.noted.source == mac_id(mac1),
+		      "first: %llx", query.noted.source);
 	}
 }
 
@@ -1693,7 +1618,7 @@ static void test_headers(void)
 		      r.verdict);
 		p.dport = 53;
 		r = from_lan(&p);
-		check(r.verdict == TCX_NEXT && r.mark == MARK_HIJACK,
+		check(r.verdict == TCX_NEXT && r.mark == MARK_TPROXY,
 		      "chain %zu query: %d %u", i, r.verdict, r.mark);
 	}
 	begin("[HDR-02] v6: a packet with more than eight extension headers, or a truncated one, is dropped");
@@ -2568,7 +2493,7 @@ static void test_announced(void)
 
 static void test_delivered(void)
 {
-	int fds[4], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
+	int fds[4], relay[2], r, i, ns = open("/proc/self/ns/net", O_RDONLY);
 	struct bpf_link *lookup =
 		bpf_program__attach_netns(skel->progs.proxy_sk_lookup, ns);
 	struct bpf_link *in =
@@ -2667,32 +2592,27 @@ static void test_delivered(void)
 			      i, r);
 		}
 
-		begin("[SKL-03] %s: the relay receives only redirected packets",
-		      s->name);
-		for (i = 6; i <= 17; i += 11) {
-			struct pkt p = { s->src, s->gate, i,
-					 7100,	 RELAY,	  .size = 1 };
-			struct flow nat = {};
-			__u64 cookie;
-			int fd[2];
+		begin("[SKL-03] %s: the relay receives queries", s->name);
+		for (i = 0; i < 2; i++) {
+			struct pkt p = { s->src, s->foreign, i ? 17 : 6, 7100,
+					 53,	 TH_SYN,     20 };
 
-			fd[0] = listener(SOCK_STREAM | SOCK_NONBLOCK, RELAY,
-					 &cookie);
-			fd[1] = listener(SOCK_DGRAM | SOCK_NONBLOCK, RELAY,
-					 &cookie);
-			r = look(i, s->src, 7100, s->gate, RELAY, &got);
-			check(r == SK_DROP, "proto %d, from the internet: %d",
-			      i, r);
-			if (i == 17) {
-				r = arrives(&p, true, fd, 2);
-				check(r < 0, "not redirected: %d", r);
-				put_flow(skel->maps.dns_nat, &p, lan, nat);
-				r = arrives(&p, true, fd, 2);
-				check(r == 1, "redirected: %d", r);
-			}
-			close(fd[0]);
-			close(fd[1]);
+			relay[i] = listener((i ? SOCK_DGRAM : SOCK_STREAM) |
+						    SOCK_NONBLOCK,
+					    RELAY, &got);
+			put(skel->maps.proxy_socks,
+			    &(__u32){ OUT_RELAY * 2 + i },
+			    &(__u64){ relay[i] });
+			if (p.proto == IPPROTO_TCP)
+				continue;
+			r = arrives(&p, true, relay, 2);
+			check(r == 1, "query: %d", r);
+			p.dst = s->gate;
+			r = arrives(&p, true, relay, 2);
+			check(r == 1, "query to this host: %d", r);
 		}
+		close(relay[0]);
+		close(relay[1]);
 
 		begin("[SKL-04] %s: the port of a proxy only accepts flows",
 		      s->name);
@@ -2993,9 +2913,6 @@ static void test_counted(void)
 	};
 	struct pkt frag = { "192.168.50.10", "8.8.8.8", 17,
 			    .size = 16,	     .frag = 3, .id = 8100 };
-	struct pkt query = { "192.168.50.10", "8.8.8.8",    17,	       8101, 53,
-			     .size = 16,      .more = true, .id = 8101 };
-	struct dev_addrs none = {}, had = { ip("192.168.50.1"), ip("fd50::1") };
 	struct ring_buffer *ring = ring_buffer__new(
 		bpf_map__fd(skel->maps.flow_events), on_seen, NULL, NULL);
 	int i, sent = EVENT_RING / sizeof(struct flow_event) + 100;
@@ -3033,14 +2950,6 @@ static void test_counted(void)
 	raised("truncated packet", STAT_MALFORMED, 1);
 	from_lan(&frag);
 	raised("fragment without a first one", STAT_FRAG_NO_FIRST, 1);
-	from_lan(&query);
-	raised("fragmented query", STAT_QUERY_DROPPED, 1);
-	put_data(skel->maps.dev_addrs, &lan, &none);
-	query.more = false;
-	query.sport++;
-	from_lan(&query);
-	put_data(skel->maps.dev_addrs, &lan, &had);
-	raised("query without a local address", STAT_QUERY_DROPPED, 1);
 	n = build(f, &udp);
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan, 0);
 	raised("packet of a LAN device with the mark of a proxy", STAT_NO_RULE,
@@ -3415,7 +3324,6 @@ static void test_expired(void)
 		__u32 table;
 	} t[] = { { skel->maps.host_flows, NOTED_HOST_FLOWS },
 		  { skel->maps.lan_flows, NOTED_LAN_FLOWS },
-		  { skel->maps.dns_nat, NOTED_DNS_NAT },
 		  { skel->maps.udp_local_addrs, NOTED_UDP_LOCAL },
 		  { skel->maps.frag_verdicts, NOTED_FRAGS },
 		  { skel->maps.dns_query_src, NOTED_QUERIES } };

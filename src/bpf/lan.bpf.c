@@ -15,10 +15,8 @@
 #include "maps.h"
 #include "packet.h"
 #include "policy.h"
-#include "publish.h"
 #include "reject.h"
 #include "report.h"
-#include "takeover.h"
 
 #define VLAN_VID_MASK 0x0fff
 
@@ -26,48 +24,6 @@ static __always_inline int drop(__u32 why)
 {
 	count(why);
 	return TCX_DROP;
-}
-
-__noinline int rewrite(struct __sk_buff *skb, const struct pkt *p __arg_nonnull,
-		       bool source, const struct ip *ip __arg_nonnull,
-		       __be16 port)
-{
-	const struct ip *old_ip = source ? &p->key.saddr : &p->key.daddr;
-	__be16 old_port = source ? p->key.sport : p->key.dport;
-	bool udp = p->key.proto == IPPROTO_UDP;
-	__u32 sum = p->l4 + (udp ? 6 : 16);
-	__u64 zero0 = udp ? BPF_F_MARK_MANGLED_0 : 0;
-	__u32 from, to;
-	__s64 diff;
-
-	if (p->v6) {
-		diff = bpf_csum_diff((void *)old_ip, 16, (void *)ip, 16, 0);
-		if (diff < 0 ||
-		    bpf_l4_csum_replace(skb, sum, 0, diff,
-					BPF_F_PSEUDO_HDR | BPF_F_IPV6 |
-						zero0) ||
-		    bpf_skb_store_bytes(skb, p->l3 + (source ? 8 : 24), ip, 16,
-					0))
-			return -1;
-	} else if (old_ip->a[3] != ip->a[3]) {
-		from = (__force __u32)old_ip->a[3];
-		to = (__force __u32)ip->a[3];
-		if (bpf_l4_csum_replace(skb, sum, from, to,
-					BPF_F_PSEUDO_HDR | zero0 | 4) ||
-		    bpf_l3_csum_replace(skb, p->l3 + 10, from, to, 4) ||
-		    bpf_skb_store_bytes(skb, p->l3 + (source ? 12 : 16),
-					&ip->a[3], 4, 0))
-			return -1;
-	}
-	if (old_port != port) {
-		from = (__force __u16)old_port;
-		to = (__force __u16)port;
-		if (bpf_l4_csum_replace(skb, sum, from, to, zero0 | 2) ||
-		    bpf_skb_store_bytes(skb, p->l4 + (source ? 0 : 2), &port, 2,
-					0))
-			return -1;
-	}
-	return 0;
 }
 
 static __always_inline void frag_key(struct frag_key *k, const struct pkt *p,
@@ -183,51 +139,6 @@ static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
 	noted_add(&udp_local_addrs, &key, &at);
 }
 
-/* Hijack a query: redirect it to the address of this host on the ingress
- * interface, where the relay listens.
- */
-static __noinline void send_to_relay(struct flow *nf, const struct pkt *p)
-{
-	__u32 ifindex = p->key.ifindex;
-	struct dev_addrs dev;
-
-	nf->out = OUT_REJECT;
-	if (published(&dev_addrs, &ifindex, &dev))
-		nf->to.ip = p->v6 ? dev.v6 : dev.v4;
-	if (is_zero(&nf->to.ip)) {
-		count(STAT_QUERY_DROPPED);
-		return;
-	}
-	nf->to.port = bpf_htons(cfg.relay_port);
-	nf->out = OUT_LOCAL;
-	nf->kind = FLOW_NAT;
-}
-
-/* Record the original destination, used as the source of the response. to is
- * the address of the relay.
- */
-static __noinline bool note_nat(const struct pkt *p, const struct endpoint *to,
-				__u64 who, __u32 now)
-{
-	struct flow_key key = p->key;
-	struct flow back = {
-		.noted.source = who,
-		.to.ip = p->key.daddr,
-		.to.port = p->key.dport,
-		.out = OUT_LOCAL,
-		.kind = FLOW_NAT,
-	}, *there;
-
-	key.daddr = to->ip;
-	key.dport = to->port;
-	there = flow_find(&dns_nat, &key);
-	if (there && there->noted.source == who &&
-	    same_addr(&there->to, &back.to) &&
-	    !(noted_change(&there->noted, now, 0) & NOTED_GONE))
-		return true;
-	return flow_write(&dns_nat, &key, &back, now, there) != FLOW_LOST;
-}
-
 static __noinline void note_verdict(const struct pkt *p, int kind,
 				    const struct mac *mac,
 				    struct verdict *verdict)
@@ -277,31 +188,8 @@ static __always_inline bool flow_holds(const struct flow *f,
 				       const struct pkt *p, __u64 who, bool syn,
 				       __u32 now)
 {
-	return !syn && flow_valid(f->out, f->gen) && f->noted.source == who &&
-	       !(p->key.proto == IPPROTO_UDP && flow_idle(f, now)) &&
-	       !(f->kind == FLOW_NAT &&
-		 f->to.port != bpf_htons(cfg.relay_port));
-}
-
-/* Redirect the query to the relay and record its sender. */
-__noinline bool take_over(struct __sk_buff *skb,
-			  const struct pkt *p __arg_nonnull,
-			  const struct mac *mac __arg_nonnull,
-			  const struct endpoint *to __arg_nonnull, __u32 now)
-{
-	struct asker asker = {
-		.bits = lan_bits(p->key.ifindex, mac, p),
-		.who = sender(mac),
-	};
-
-	if (!note_nat(p, to, asker.who, now) ||
-	    !note_query(skb, p, &to->ip, &asker))
-		return false;
-	if (rewrite(skb, p, false, &to->ip, to->port)) {
-		count(STAT_QUERY_DROPPED);
-		return false;
-	}
-	return true;
+	return !syn && !(p->key.proto == IPPROTO_UDP && flow_idle(f, now)) &&
+	       flow_stands(f, who, now);
 }
 
 /* ICMP errors follow the flow they refer to. Errors for proxied flows are
@@ -322,7 +210,7 @@ static __noinline int about_flow(struct __sk_buff *skb, const struct pkt *p)
 	f = flow_find(&lan_flows, &key);
 	if (!f)
 		return drop(STAT_NO_FLOW);
-	if (f->out >= OUT_MAX || proxy(f->out))
+	if (f->out == OUT_REJECT || ends_here(f->out))
 		return TCX_DROP;
 	o = exit_of(f->out);
 	if (o)
@@ -335,7 +223,7 @@ static __always_inline __u32 mark_of(__u8 out)
 {
 	struct outbound *o = exit_of(out);
 
-	return o ? o->mark : proxy(out) ? cfg.mark_tproxy : cfg.mark_direct;
+	return o ? o->mark : ends_here(out) ? cfg.mark_tproxy : cfg.mark_direct;
 }
 
 /* a packet of a LAN host and its context */
@@ -346,6 +234,7 @@ struct arrival {
 	__u32 now;
 	__u64 who;
 	__u64 from;
+	bool hijacked;
 };
 
 /* VLAN ID other than 0, which belongs to another interface */
@@ -382,7 +271,7 @@ static __always_inline void lan_flow_begun(const struct arrival *in,
 	/* the routing table of the outbound returns unreachable */
 	if (exit_of(f->out) && !exit_ifindex(f->out))
 		count(STAT_OIF_DOWN);
-	if (f->kind != FLOW_NAT)
+	if (f->out != OUT_RELAY)
 		tell_lan_flow(in, f, rule);
 }
 
@@ -392,19 +281,25 @@ static __always_inline bool lan_flow_begin(struct __sk_buff *skb,
 					   __u64 matched, struct flow *there,
 					   struct flow *f)
 {
+	const struct asker asker = {
+		.bits = in->from,
+		.who = in->who,
+		.ifindex = in->p->key.ifindex,
+	};
 	__u32 rule = RULE_MAX;
 	bool moved;
 	int noted;
 
-	if (hijacks(matched)) {
-		send_to_relay(f, in->p);
+	if (in->hijacked) {
+		f->out = OUT_RELAY;
 	} else {
 		rule = rule_of(matched | content_bits(skb, in->p));
 		f->out = out_of(rule);
-		f->gen = gen_of(f->out);
 	}
+	f->gen = gen_of(f->out);
 	moved = there && (there->out != f->out || there->gen != f->gen);
-	if (moved && !flow_moved(&in->p->key))
+	if ((moved && !flow_moved(&in->p->key)) ||
+	    (in->hijacked && !flow_number(f, &asker)))
 		return false;
 	f->noted.source = in->who;
 	noted = flow_write(&lan_flows, &in->p->key, f, in->now, there);
@@ -425,17 +320,10 @@ static __always_inline int lan_verdict(struct __sk_buff *skb,
 {
 	struct verdict verdict = {};
 
-	if (f->kind == FLOW_NAT) {
-		if (in->kind != PKT_WHOLE)
-			return drop(STAT_QUERY_DROPPED);
-		if (!take_over(skb, in->p, in->mac, &f->to, in->now))
-			return TCX_DROP;
-		verdict.mark = cfg.mark_hijack;
-	} else if (f->out >= OUT_MAX) {
+	if (f->out == OUT_REJECT)
 		verdict.refused = 1;
-	} else {
+	else
 		verdict.mark = mark_of(f->out);
-	}
 	note_verdict(in->p, in->kind, in->mac, &verdict);
 	/* at most one response per second and flow */
 	if (verdict.refused)
@@ -461,7 +349,8 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 {
 	const struct pkt *p = in->p;
 	bool tcp = p->key.proto == IPPROTO_TCP;
-	bool syn = opens_connection(skb, p), quiet = false, here;
+	bool syn = opens_connection(skb, p), quiet = false;
+	bool here;
 	bool ready = syn && was_announced(skb);
 	struct flow f = {}, *entry = flow_find(&lan_flows, &p->key);
 	struct verdict pass = {};
@@ -486,7 +375,8 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 	in->from = lan_bits(p->key.ifindex, in->mac, p);
 	matched = in->from | dst_bits(&p->key.daddr, p->key.dport, p->key.proto,
 				      in->who, NULL);
-	if (here && !hijacks(matched)) {
+	in->hijacked = skb->pkt_type == PACKET_HOST && hijacks(matched);
+	if (here && !in->hijacked) {
 		note_udp_local(&p->key, in->who);
 		note_verdict(p, in->kind, in->mac, &pass);
 		return TCX_NEXT;
@@ -542,7 +432,6 @@ SEC("tcx/egress")
 int lan_egress(struct __sk_buff *skb)
 {
 	struct flow_key key;
-	struct endpoint to;
 	struct flow *f;
 	struct pkt p;
 	__u8 done;
@@ -551,16 +440,6 @@ int lan_egress(struct __sk_buff *skb)
 		return TCX_NEXT;
 	flow_reverse(&key, &p.key);
 	key.ifindex = skb->ifindex;
-	if (cfg.relay_port && p.key.sport == bpf_htons(cfg.relay_port)) {
-		f = flow_find(&dns_nat, &key);
-		if (f) {
-			to = f->to;
-			if (rewrite(skb, &p, true, &to.ip, to.port))
-				return TCX_DROP;
-			key.daddr = to.ip;
-			key.dport = to.port;
-		}
-	}
 	done = closing(skb, &p, FLOW_FIN_REPLY);
 	f = done ? flow_lookup(&lan_flows, &key) : NULL;
 	if (f)

@@ -49,6 +49,8 @@ static void write_conf(const char *path)
 	if (!f)
 		abort();
 	fprintf(f,
+		"global {\n\tmark {\n\t\ttproxy = 1\n\t}\n"
+		"\trule {\n\t\tpriority = 900\n\t\ttable = 100\n\t}\n}\n"
 		"outbound {\n\tone {\n\t\ttype = direct\n\t\tdns = 192.0.2.1\n\t}\n"
 		"\ttwo {\n\t\ttype = direct\n\t\tdns = 192.0.2.2\n\t}\n}\nset {\n");
 	for (s = 0; s < SETS; s++) {
