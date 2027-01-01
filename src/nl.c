@@ -35,6 +35,30 @@ void nl_put(struct nl_req *req, int type, const void *data, size_t len)
 	req->h.nlmsg_len = at + RTA_ALIGN(a->rta_len);
 }
 
+void nl_put_ip(struct nl_req *req, int type, const struct ip *ip)
+{
+	if (is_v4(ip))
+		nl_put(req, type, &ip->a[3], sizeof(ip->a[3]));
+	else
+		nl_put(req, type, ip, sizeof(*ip));
+}
+
+void nl_copy_ip(struct ip *ip, int family, const void *data)
+{
+	*ip = (struct ip){};
+	if (family == AF_INET) {
+		ip->a[2] = MAPPED;
+		memcpy(&ip->a[3], data, sizeof(ip->a[3]));
+	} else {
+		memcpy(ip, data, sizeof(*ip));
+	}
+}
+
+void nl_read_ip(struct ip *ip, int family, const struct rtattr *a)
+{
+	nl_copy_ip(ip, family, RTA_DATA(a));
+}
+
 size_t nl_nest(struct nl_req *req, int type)
 {
 	size_t at = NLMSG_ALIGN(req->h.nlmsg_len);
@@ -156,10 +180,7 @@ void nl_ask_neighbour(const struct neighbour *who)
 			   .ndm_flags = NTF_USE },
 	};
 
-	if (is_v4(&who->ip))
-		nl_put(&req, NDA_DST, &who->ip.a[3], 4);
-	else
-		nl_put(&req, NDA_DST, &who->ip, sizeof(who->ip));
+	nl_put_ip(&req, NDA_DST, &who->ip);
 	nl_request(NETLINK_ROUTE, &req.h);
 }
 

@@ -722,7 +722,7 @@
 | LOG-07 | 接口的 tcx 上已有 64 个其他程序；之后移除 | 一行 `warning`，之后两次重试不再记录；移除后 6 秒内挂载，记录一行 `info` | `kernel/bpf/mprog.c:bpf_mprog_attach`；`include/linux/bpf_mprog.h` |
 | LOG-08 | 配置错误；内核拒绝加载程序；修正后启动 | 最后一行为 `err`，包含文件和行号，或内核的错误信息；`bpfroute check` 的信息相同；再次启动时先说明本机仍被限制，之后解除 | W10 R7 |
 | LOG-09 | 强制结束监控进程；短时间内再次强制结束 | 第一次记录 `warning`，约 5 秒后恢复（4 到 7 秒：最多等待 6 秒，启动不超过 1 秒）；第二次记录 `err`，不再启动 | W5 W10 |
-| LOG-10 | `log-level = debug`；设备通过内置服务端访问被拒绝的地址，设置前后各一次；`bpfroute check` | 每个挂载点、已有的策略路由规则和路由、内置服务端无法连接的地址各增加一行；未设置时没有 `debug` 日志；命令没有额外输出 | W10；`systemd.exec(5)` 的 `LogLevelMax=`：单元中不设置，避免 journald 再次过滤 |
+| LOG-10 | `log-level = debug`；设备通过内置服务端访问被拒绝的地址，设置前后各一次；`bpfroute check` | 每个挂载点、内置服务端无法连接的地址各增加一行，已有的策略路由规则和路由不修改也不记录；未设置时没有 `debug` 日志；命令没有额外输出 | W10；`systemd.exec(5)` 的 `LogLevelMax=`：单元中不设置，避免 journald 再次过滤 |
 | LOG-11 | 启用 `debug`，本机、容器和热点设备向直连、代理和被拒绝的目的地发送 TCP、UDP 和 DNS 查询 | 没有日志 | W10 |
 | LOG-12 | `check`、`stat`、`flush`、`route` 执行成功；在终端中运行守护进程 | 命令不写入标准错误；守护进程的输出与日志相同，没有级别，内置服务端和客户端各增加一行 `shadowsocks: server ready: …` | W10 |
 | LOG-13 | `systemctl stop` | 记录收到的信号、移除的 link 数量、删除的每条策略路由规则和路由，以及 `accept_local` 恢复为 0 | R8 W10 |

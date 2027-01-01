@@ -21,13 +21,8 @@ static void put_tuple(struct nl_req *req, const struct flow_key *key)
 	size_t tuple = nl_nest(req, CTA_TUPLE_ORIG), part;
 
 	part = nl_nest(req, CTA_TUPLE_IP);
-	if (v4) {
-		nl_put(req, CTA_IP_V4_SRC, &key->saddr.a[3], 4);
-		nl_put(req, CTA_IP_V4_DST, &key->daddr.a[3], 4);
-	} else {
-		nl_put(req, CTA_IP_V6_SRC, &key->saddr, sizeof(key->saddr));
-		nl_put(req, CTA_IP_V6_DST, &key->daddr, sizeof(key->daddr));
-	}
+	nl_put_ip(req, v4 ? CTA_IP_V4_SRC : CTA_IP_V6_SRC, &key->saddr);
+	nl_put_ip(req, v4 ? CTA_IP_V4_DST : CTA_IP_V6_DST, &key->daddr);
 	nl_nest_end(req, part);
 	part = nl_nest(req, CTA_TUPLE_PROTO);
 	nl_put(req, CTA_PROTO_NUM, &key->proto, sizeof(key->proto));

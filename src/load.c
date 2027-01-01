@@ -19,7 +19,6 @@
 #include <bpf/libbpf.h>
 #include "conf.h"
 #include "dns.h"
-#include "exits.h"
 #include "fault.h"
 #include "fill.h"
 #include "link.h"
@@ -96,60 +95,48 @@ static void exchange_maps(void)
 	pin_remove_dir(NEXT_DIR);
 }
 
-static bool same_routing(const struct routing *a, const struct routing *b)
+static struct routing configured_routing(void)
 {
-	return a->mark == b->mark && a->priority == b->priority &&
-	       a->table == b->table;
+	struct routing r = {};
+	__u32 i;
+
+	for (i = 0; i < OUT_MAX; i++) {
+		r.paths[i] = place_path(&conf->outs[i]);
+		if (r.paths[i].mark)
+			r.paths[i].gen = outs[i].gen;
+	}
+	if (conf->rule_table)
+		r.paths[PROXY_PATH] =
+			(struct path){ .mark = conf->mark_tproxy,
+				       .table = conf->rule_table };
+	for (i = 0; i <= OUT_MAX; i++)
+		if (r.paths[i].mark)
+			r.priority = conf->rule_priority;
+	return r;
 }
 
-/* The policy routing rule of the attached programs is removed after they are
+/* The policy routing of the attached programs is removed after they are
  * detached. If the previous start did not get this far, they belong to the
  * start before.
  */
-static void note_routing(void)
+static void start_net(void)
 {
-	struct routing was = state.now, now = { .mark = conf->mark_tproxy,
-						.priority = conf->rule_priority,
-						.table = conf->rule_table };
+	const struct routing was = state.now;
+	const bool failed = state.before.priority;
 
-	net_set_routing(&now);
-	if (!state.before.table)
+	state.now = configured_routing();
+	if (!failed)
 		state.before = was;
-	else if (!same_routing(&was, &state.before) &&
-		 !same_routing(&was, &now))
-		net_remove_routing(&was);
-	if (same_routing(&state.before, &now))
-		state.before.table = 0;
-	state.now = now;
-}
-
-/* the same for the outbounds with an interface */
-static void note_exits(void)
-{
-	struct exit_routing was[OUT_MAX];
-	bool any = false;
-	__u32 i;
-
-	memcpy(was, state.exits, sizeof(was));
-	for (i = 0; i < OUT_MAX; i++) {
-		any |= state.exits_before[i].mark;
-		state.exits[i] = exit_routing(&conf->outs[i]);
-		if (state.exits[i].mark)
-			state.exits[i].gen = outs[i].gen;
-	}
-	if (!any)
-		memcpy(state.exits_before, was, sizeof(was));
-	exits_set(state.exits, state.exits_before);
-	if (any)
-		exits_forget(was);
+	state_write(&state);
+	net_start(&state.now, &state.before);
+	if (failed)
+		net_forget(&was);
 }
 
 static void drop_routing_before(void)
 {
-	net_remove_routing(&state.before);
-	exits_replaced();
+	net_replaced();
 	state.before = (struct routing){};
-	memset(state.exits_before, 0, sizeof(state.exits_before));
 	state_write(&state);
 }
 
@@ -297,14 +284,11 @@ static void note_state(const char *config, __u16 relay_port)
 {
 	if (conf->mark_tproxy)
 		state.accept_local = accept_local();
-	note_routing();
-	note_exits();
 	state.abi = ABI;
 	state.relay_port = relay_port;
 	state.digest = conf->digest;
 	if (!realpath(config, state.config))
 		die("%s: %s", config, strerror(errno));
-	state_write(&state);
 }
 
 void prog_load(struct conf *c, const char *config)
@@ -318,7 +302,7 @@ void prog_load(struct conf *c, const char *config)
 	if (!skel)
 		die("failed to load object: %s", strerror(errno));
 	drop_stale_pins();
-	place_outbounds(c, state.exits, outs);
+	place_outbounds(c, &state.now, outs);
 	fill_load(c);
 	records_init(&(struct record_maps){
 		.domains = bpf_map__fd(skel->maps.domains),
@@ -348,6 +332,7 @@ void prog_load(struct conf *c, const char *config)
 	if (!sweep_open(bpf_map__fd(skel->maps.local_addrs),
 			bpf_map__fd(skel->maps.by_iif)))
 		die("map host_flows: %s", strerror(errno));
+	start_net();
 }
 
 void prog_attach_all(void)
@@ -359,7 +344,6 @@ void prog_attach_all(void)
 
 	if (cgroup < 0 || ns < 0)
 		die(CGROUP ": %s", strerror(errno));
-	net_addrs();
 	/* The cgroups have to be known before sockets are identified. New
 	 * sockets are identified once sock_create is attached, so the iterators
 	 * find the remaining ones. They run again after all programs are
@@ -369,7 +353,7 @@ void prog_attach_all(void)
 		units_find(cgroup);
 	link_attach(skel->progs.sock_create, AT_CGROUP, cgroup, "sock_create");
 	sockets_find();
-	net_links();
+	net_attach();
 	bpf_object__for_each_program(prog, skel->obj) {
 		if (prog == skel->progs.sock_create ||
 		    !bpf_program__autoload(prog))
@@ -405,8 +389,7 @@ void prog_unload(void)
 	char path[300];
 	unsigned int i, n = 0;
 
-	/* while the programs still block traffic without a route */
-	exits_remove();
+	net_stop(&state.now, &state.before);
 	while (dir && (e = readdir(dir))) {
 		snprintf(path, sizeof(path), LINK_DIR "/%s", e->d_name);
 		if (e->d_type != DT_REG)
@@ -422,9 +405,6 @@ void prog_unload(void)
 		pin_clear(dirs[i]);
 		rmdir(dirs[i]);
 	}
-	net_set_routing(&(struct routing){});
-	net_remove_routing(&state.now);
-	net_remove_routing(&state.before);
 	if (state.accept_local == LOCAL_WAS_OFF)
 		write_accept_local('0');
 	state_remove();

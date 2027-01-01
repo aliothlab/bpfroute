@@ -70,8 +70,7 @@ net: eth9: failed to attach: Numerical result out of range, retrying every 5 s
 | `info` | `dns: listening on port 42306, UDP and TCP, cache size 4096` | DNS 转发已启动 |
 | `info` | `load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 1` | 已修改系统设置，停止时还原 |
 | `info` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: added` | 已添加策略路由规则或路由。删除时为 `removed` |
-| `debug` | `net: IPv6 route local default dev lo table 100: File exists` | 规则或路由已存在 |
-| `debug` | `net: IPv4 route any/0 router none metric 0 table 101: added` | 已添加指定网卡出站的路由 |
+| `debug` | `net: IPv4 route default dev wg0 table 101: added` | 已添加指定网卡出站的路由 |
 | `info` | `units: found 2 cgroups of 3 units` | `unit()` 已匹配到运行中的单元 |
 | `debug` | `units: /sys/fs/cgroup/system.slice/nginx.service` | 匹配的每个 cgroup |
 | `debug` | `load: /run/bpfroute/bpf/links/connect4: attached` | 内核程序已挂载 |
@@ -124,12 +123,11 @@ config: /etc/bpfroute/bpfroute.conf:25: unknown type 'x', expected direct, tprox
 | --- | --- | --- |
 | `notice` | `net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored` | 规则或路由被其他程序删除，已恢复 |
 | `warning` | `net: IPv6 route local default dev lo table 100: failed to add: Network is down, retrying every 5 s` | 无法添加规则或路由 |
+| `warning` | `net: failed to read interfaces: Cannot allocate memory, retrying every 5 s` | 无法读取接口和地址 |
+| `warning` | `net: failed to read routes: Cannot allocate memory, retrying every 5 s` | 无法读取策略路由规则和路由 |
 | `notice` | `net: netlink receive buffer overrun, reading everything again` | 网络变化过于频繁，已重新读取全部状态 |
-| `warning` | `net: IPv4 route any/0 router none metric 0 table 101: failed to remove: Device or resource busy` | 无法删除规则或路由 |
+| `warning` | `net: IPv4 route default dev wg0 table 101: failed to remove: Device or resource busy` | 无法删除规则或路由 |
 | `warning` | `net: more than 4096 local addresses, ignoring the rest` | 本机 IP 地址数量超过上限 |
-| `warning` | `net: more than 64 networks in lan, ignoring the rest` | `lan` 接口的网段数量超过上限，超出的网段无法访问指定网卡的地址 |
-| `warning` | `net: more than 512 routing rules, ignoring the rest` | 策略路由规则数量超过上限 |
-| `warning` | `net: more than 256 routes of an outbound, ignoring the rest` | 经指定网卡的路由数量超过上限 |
 | `notice` | `sweep: map lan_flows: full, evicted 32768 oldest entries` | 表已满，已淘汰占用最多的程序或设备的最旧记录 |
 | `warning` | `sweep: map lan_flows: failed to read: Operation not permitted, retrying in 60 s` | 无法读取表 |
 | `warning` | `sweep: map lan_flows: failed to delete entries: Operation not permitted, retrying in 60 s` | 无法删除表中的记录 |

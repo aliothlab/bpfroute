@@ -11,13 +11,13 @@
 #include "state.h"
 
 /* Reorder the outbounds of c by slot and update all references to them. outs is
- * filled for the programs. were are the interfaces of the previous
+ * filled for the programs. before is the policy routing of the previous
  * configuration.
  */
-void place_outbounds(struct conf *c, const struct exit_routing *were,
+void place_outbounds(struct conf *c, const struct routing *before,
 		     struct outbound *outs);
 
-/* routing of an outbound with an interface, all zeros for others */
-struct exit_routing exit_routing(const struct conf_out *o);
+/* mark and table of an outbound with an interface, all zeros for others */
+struct path place_path(const struct conf_out *o);
 
 #endif

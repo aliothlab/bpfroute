@@ -45,10 +45,8 @@ struct state state_read(void)
 
 	if (fd < 0)
 		return s;
-	if (fstat(fd, &st) ||
-	    (st.st_size != sizeof(s) &&
-	     st.st_size != offsetof(struct state, exits)) ||
-	    read(fd, &s, sizeof(s)) != st.st_size)
+	if (fstat(fd, &st) || st.st_size != sizeof(s) ||
+	    read(fd, &s, sizeof(s)) != sizeof(s))
 		s = (struct state){};
 	close(fd);
 	return s;

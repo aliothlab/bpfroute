@@ -433,7 +433,7 @@ static void show_fault(__u32 out, bool v4, int indent)
 	char text[FAULT_TEXT];
 
 	if (out < OUT_MAX &&
-	    fault_find(text, out, v4, state.exits[out].oifname))
+	    fault_find(text, out, v4, state.now.paths[out].oifname))
 		printf("%*sunreachable: %s\n", indent, "", text);
 }
 

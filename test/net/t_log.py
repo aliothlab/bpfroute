@@ -20,8 +20,8 @@ def attached():
 
 
 def routing(what, level="info", families=("IPv4", "IPv6")):
-    return [(level, f"net: {f} {r}: {what}") for f in families
-            for r in ("rule priority 900 fwmark 0x1 lookup 100", "route local default dev lo table 100")]
+    return [(level, f"net: {f} {r}: {what}") for r in ("route local default dev lo table 100", "rule priority 900 fwmark 0x1 lookup 100")
+            for f in families]
 
 
 def begins():
@@ -108,7 +108,7 @@ def tests_log():
     case("LOG-13")
     stop()
     said("stop: changes that are reverted", log,
-         [("info", "received SIGINT, shutting down"), ("info", f"load: detached {links} links"), None, ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
+         [("info", "received SIGINT, shutting down"), None, ("info", f"load: detached {links} links"), ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
          [routing("removed")])
     afresh()
 
@@ -158,9 +158,10 @@ def tests_log():
     open(CONF, "w").write(kept); afresh()
 
     case("LOG-06")
+    restored = ("notice", "net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored")
     sh("ip rule del priority 900; ip -6 route del local default dev lo table 100")
     said("a rule and a route are deleted externally", log, [None],
-         [[routing("was removed, restored", "notice")[0], routing("was removed, restored", "notice")[3]]])
+         [[("notice", "net: IPv6 route local default dev lo table 100: was removed, restored"), restored]])
     # wait for a failed attempt before bringing lo up, otherwise nothing is
     # logged. The daemon retries every five seconds.
     sh("ip link set lo down"); log.until(lambda got: any("failed to add" in m for _, m in got)); sh("ip link set lo up")
@@ -174,8 +175,7 @@ def tests_log():
     time.sleep(31)
     for _ in range(12):
         sh("ip rule del priority 900"); until(lambda: "lookup 100" in sh("ip rule show priority 900"), True, 5)
-    again = routing("was removed, restored", "notice")[0]
-    said("the rule is deleted continuously: three messages", log, [None], [[again] * 3])
+    said("the rule is deleted continuously: three messages", log, [None], [[restored] * 3])
     check("the rule is restored", "lookup 100" in sh("ip rule show priority 900"), "")
     time.sleep(31); sh("ip rule del priority 900")
     said("later: number of suppressed messages", log, [("notice", re.escape(again[1]) + r", \d similar messages suppressed")])
@@ -245,7 +245,7 @@ def tests_log():
     check("log-level = debug: no additional messages from the Shadowsocks processes at start", sorted(others) == BESIDE, others)
     check("log-level = debug: every attachment",
           len([g for g in got if g[0] == "debug" and g[1].startswith(f"load: {LINKS}/")]) == len(os.listdir(LINKS)), got)
-    check("existing objects", [g for g in got if "File exists" in g[1]] == routing("File exists", "debug"), got)
+    check("existing rules and routes are not changed", not [g for g in got if g[1].startswith("net: IPv")], got)
 
     got = refused_to_phone(unreachable)
     check("the server uses the same level: failed connections", got == ([], unreachable), got)

@@ -10,28 +10,27 @@
 #include "place.h"
 #include "lib/strscpy.h"
 
-struct exit_routing exit_routing(const struct conf_out *o)
+struct path place_path(const struct conf_out *o)
 {
-	struct exit_routing e = {};
+	struct path p = {};
 
 	if (!o->mark)
-		return e;
-	memcpy(e.name, o->name, sizeof(e.name));
-	strscpy(e.oifname, o->oifname, sizeof(e.oifname));
-	e.priority = conf->rule_priority;
-	e.mark = o->mark;
-	e.table = o->table;
-	return e;
+		return p;
+	memcpy(p.name, o->name, sizeof(p.name));
+	strscpy(p.oifname, o->oifname, sizeof(p.oifname));
+	p.mark = o->mark;
+	p.table = o->table;
+	return p;
 }
 
 /* The programs do not store the interface and table of an outbound. */
-static bool same_exit(const struct exit_routing *were, const struct conf_out *o)
+static bool same_exit(const struct routing *was, const struct conf_out *o)
 {
-	const struct exit_routing is = exit_routing(o);
+	const struct path is = place_path(o);
 	__u32 i;
 
 	for (i = 0; i < OUT_MAX; i++)
-		if (exits_same(&were[i], &is))
+		if (exits_same(&was->paths[i], &is))
 			return true;
 	return !o->mark;
 }
@@ -40,7 +39,7 @@ static bool same_exit(const struct exit_routing *were, const struct conf_out *o)
 struct present {
 	char names[OUT_MAX][OUT_NAME];
 	struct outbound outs[OUT_MAX];
-	const struct exit_routing *exits;
+	const struct routing *routing;
 };
 
 static void read_present(struct present *was)
@@ -70,16 +69,16 @@ static __u32 find_place(const struct present *was, const struct conf_out *o)
 		if (!strncmp(was->names[i], o->name, OUT_NAME) &&
 		    w->port == o->port && w->owned == o->owned &&
 		    w->owner == o->owner && w->mark == o->mark &&
-		    same_exit(was->exits, o))
+		    same_exit(was->routing, o))
 			break;
 	}
 	return i;
 }
 
-void place_outbounds(struct conf *c, const struct exit_routing *were,
+void place_outbounds(struct conf *c, const struct routing *before,
 		     struct outbound *outs)
 {
-	struct present was = { .exits = were };
+	struct present was = { .routing = before };
 	struct conf_out placed[OUT_MAX] = {};
 	bool new_place[OUT_MAX] = {};
 	__u8 to[OUT_MAX];

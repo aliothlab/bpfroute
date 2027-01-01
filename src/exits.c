@@ -5,42 +5,23 @@
  * never continues with the main table. Packets that already have the address of
  * the interface use the same table, or the main table if they are sent to a
  * LAN.
- *
- * Notifications are not processed individually. Any relevant change causes the
- * complete state to be read again and compared with the desired one, so lost or
- * reordered notifications do no harm.
  */
 #define pr_fmt(...) "net: " __VA_ARGS__
-#include <errno.h>
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
 #include <sys/socket.h>
-#include <linux/fib_rules.h>
-#include <linux/inet_diag.h>
 #include <linux/rtnetlink.h>
-#include <linux/sock_diag.h>
-#include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include "address.h"
 #include "conf.h"
 #include "exits.h"
 #include "map.h"
-#include "nl.h"
 #include "publish.h"
-#include "lib/log.h"
 #include "lib/loop.h"
 
-#define LANS_MAX 256
-#define PREFIXES_MAX 64
-#define RULES_MAX 512
-#define ROUTES_MAX 256
-#define METRICS_MAX 128
 #define LAST_METRIC 0xffffffffu
 /* default metric of IPv6 routes */
 #define V6_METRIC 1024
@@ -51,62 +32,18 @@
 
 static const int families[] = { AF_INET, AF_INET6 };
 
-struct prefix {
-	struct ip ip;
-	__u32 len;
-	__u32 family;
-};
-
-/* A policy routing rule: source, destination and mark. Zero matches anything.
- */
-struct selector {
-	__u32 family;
-	__u32 priority;
-	__u32 mark;
-	__u32 table;
-	struct prefix from;
-	struct prefix to;
-};
-
-/* a route in the table of an outbound */
-struct way {
-	__u32 family;
-	__u32 type;
-	__u32 scope;
-	__u32 metric;
-	__u32 onlink;
-	__u32 index;
-	__u32 via; /* address family of the gateway, or 0 */
-	struct prefix to;
-	struct ip router;
-	struct ip from;
-	__u32 nmetrics;
-	__u8 metrics[METRICS_MAX];
-};
-
-struct ways {
-	struct way list[ROUTES_MAX];
-	size_t n;
-};
-
-struct selectors {
-	struct selector list[RULES_MAX];
-	size_t n;
-};
-
 enum { NEVER_SEEN, IN_USE, MISSED };
 
-/* State of the interface of an outbound. linked and held: the interface index
- * and addresses currently stored in the maps. told and said: what was last
- * logged. no_router: since when an Ethernet interface has had no default route,
- * by family.
+/* State of the interface of an outbound. is: what the programs should know.
+ * linked, held and published: the interface index, its addresses and is, as
+ * currently stored in the maps. told and said: what was last logged. no_router:
+ * since when an Ethernet interface has had no default route, by family.
  */
-struct link {
+struct exit_state {
 	__u32 index;
 	bool up;
 	bool ether;
-	struct ip addrs[ADDRS_OF_EXIT];
-	__u32 naddrs;
+	struct exit is;
 	__u32 linked;
 	struct ip held[ADDRS_OF_EXIT];
 	__u32 nheld;
@@ -118,146 +55,29 @@ struct link {
 	bool told_router[2];
 };
 
-static struct exit_routing exits[OUT_MAX], before[OUT_MAX];
-static struct link links[OUT_MAX];
-static __u32 lan_links[LANS_MAX];
-static size_t nlan_links;
-/* all local addresses, with the index of their interface */
-static struct owned {
-	struct ip ip;
-	__u32 index;
-} addrs[ADDRS_MAX];
-static size_t naddrs;
-static struct prefix lans[PREFIXES_MAX];
-static size_t nlans;
-static void exits_changed(struct timer *t);
+static struct path exits[OUT_MAX];
+static __u32 priority;
+static struct exit_state states[OUT_MAX];
 static void no_router(struct timer *t);
-/* runs once after all pending notifications have been read */
-static struct timers changed = { .ms = 0, .fire = exits_changed };
-static struct timers retries = { .ms = NET_RETRY * 1000,
-				 .fire = exits_changed };
 /* delay before a missing default route is reported */
 static struct timers routers = { .ms = ROUTER_DELAY * 1000, .fire = no_router };
-static struct timer change, retrying;
-/* a failure has been logged and is not repeated on every retry */
-static bool failed;
-/* whether the previous programs are gone, before that nothing they may need is
- * removed
- */
-static bool replaced;
-
-static int family_of(const struct ip *ip)
-{
-	return is_v4(ip) ? AF_INET : AF_INET6;
-}
 
 static __u32 bits_of(int family)
 {
 	return family == AF_INET ? 32 : 128;
 }
 
-static const char *name_of(int family)
+/* whether the interface has an address that other hosts can use */
+static bool has_address(const struct exit_state *e, int family)
 {
-	return family == AF_INET ? "IPv4" : "IPv6";
+	return !is_zero(family == AF_INET ? &e->is.v4 : &e->is.v6);
 }
 
-static void read_ip(struct ip *ip, int family, const void *data)
-{
-	*ip = (struct ip){};
-	if (family == AF_INET) {
-		ip->a[2] = MAPPED;
-		memcpy(&ip->a[3], data, 4);
-	} else {
-		memcpy(ip, data, sizeof(*ip));
-	}
-}
-
-static void put_ip(struct nl_req *req, int type, int family,
-		   const struct ip *ip)
-{
-	if (family == AF_INET)
-		nl_put(req, type, &ip->a[3], 4);
-	else
-		nl_put(req, type, ip, sizeof(*ip));
-}
-
-static bool in_lans(__u32 index)
-{
-	size_t i;
-
-	for (i = 0; i < nlan_links && lan_links[i] != index; i++)
-		;
-	return i < nlan_links;
-}
-
-static __u32 number(const struct rtattr *a)
-{
-	__u32 n = 0;
-
-	memcpy(&n, RTA_DATA(a), RTA_PAYLOAD(a) < 4 ? RTA_PAYLOAD(a) : 4);
-	return n;
-}
-
-/* Interfaces, by name, and whether they are up. */
-
-static void begin_links(void *ctx)
-{
-	struct link *l = ctx;
-
-	for (; l < (struct link *)ctx + OUT_MAX; l++) {
-		l->index = 0;
-		l->up = false;
-	}
-	nlan_links = 0;
-}
-
-static void on_link(void *ctx, struct nlmsghdr *h)
-{
-	struct ifinfomsg *m = NLMSG_DATA(h);
-	const unsigned int carries = IFF_UP | IFF_RUNNING;
-	int len = IFLA_PAYLOAD(h);
-	struct link *l = ctx;
-	struct rtattr *a;
-	int i;
-
-	for (a = IFLA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type != IFLA_IFNAME)
-			continue;
-		if (m->ifi_type == ARPHRD_ETHER && nlan_links < LANS_MAX &&
-		    conf_in_lan(conf, RTA_DATA(a)))
-			lan_links[nlan_links++] = m->ifi_index;
-		for (i = 0; i < OUT_MAX; i++) {
-			if (!exits[i].mark ||
-			    strcmp(exits[i].oifname, RTA_DATA(a)))
-				continue;
-			l[i].index = m->ifi_index;
-			l[i].up = (m->ifi_flags & carries) == carries;
-			l[i].ether = m->ifi_type == ARPHRD_ETHER;
-		}
-	}
-}
-
-/* Addresses of the interfaces, and prefixes of the LANs. */
-
-static void begin_addrs(void *ctx)
-{
-	struct link *l = ctx;
-
-	for (; l < (struct link *)ctx + OUT_MAX; l++)
-		l->naddrs = 0;
-	naddrs = 0;
-	nlans = 0;
-}
-
-static bool link_local(const struct ip *ip)
-{
-	return is_v4(ip) ? ntohl(ip->a[3]) >> 16 == 0xa9fe :
-			   ntohl(ip->a[0]) >> 22 == 0x3fa;
-}
+/* Policy */
 
 static struct prefix prefix_of(const struct ip *ip, __u32 len)
 {
-	struct prefix p = { *ip, len, family_of(ip) };
+	struct prefix p = { *ip, len, ip_family(ip) };
 	__u32 i, first = p.family == AF_INET ? 96 : 0;
 
 	for (i = first + len; i < 128; i++)
@@ -265,622 +85,52 @@ static struct prefix prefix_of(const struct ip *ip, __u32 len)
 	return p;
 }
 
-static void add_lan(const struct prefix *p)
+static bool is_lan(const struct netstate *now, __u32 index)
 {
-	size_t i;
+	const struct net_link *l = netstate_link(now, index);
 
-	for (i = 0; i < nlans; i++)
-		if (!memcmp(&lans[i], p, sizeof(*p)))
-			return;
-	if (nlans < PREFIXES_MAX)
-		lans[nlans++] = *p;
-	else
-		pr_ratelimited(
-			LOG_WARNING,
-			"more than %d networks in lan, ignoring the rest",
-			PREFIXES_MAX);
+	return l && l->type == ARPHRD_ETHER && conf_in_lan(conf, l->name);
 }
 
-static void on_addr(void *ctx, struct nlmsghdr *h)
-{
-	struct ifaddrmsg *m = NLMSG_DATA(h);
-	void *address = NULL, *local = NULL;
-	int len = IFA_PAYLOAD(h), i;
-	struct link *l = ctx;
-	struct prefix p;
-	struct rtattr *a;
-	struct ip ip;
-
-	if ((m->ifa_family != AF_INET && m->ifa_family != AF_INET6) ||
-	    (m->ifa_flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC)) ==
-		    IFA_F_TENTATIVE)
-		return;
-	for (a = IFA_RTA(m); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type == IFA_ADDRESS)
-			address = RTA_DATA(a);
-		else if (a->rta_type == IFA_LOCAL)
-			local = RTA_DATA(a);
-	}
-	if (!address)
-		return;
-	read_ip(&ip, m->ifa_family, address);
-	if (link_local(&ip))
-		return;
-	if (in_lans(m->ifa_index)) {
-		p = prefix_of(&ip, m->ifa_prefixlen);
-		add_lan(&p);
-	}
-	if (local)
-		read_ip(&ip, m->ifa_family, local);
-	if (naddrs < ADDRS_MAX)
-		addrs[naddrs++] = (struct owned){ ip, m->ifa_index };
-	for (i = 0; i < OUT_MAX; i++)
-		if (l[i].index == m->ifa_index && l[i].naddrs < ADDRS_OF_EXIT)
-			l[i].addrs[l[i].naddrs++] = ip;
-}
-
-/* Keep the current address as long as it exists. */
-static struct ip address_of(const struct link *l, int family,
-			    const struct ip *used)
-{
-	const struct ip *first = NULL;
-	__u32 i;
-
-	for (i = 0; i < l->naddrs; i++) {
-		if (family_of(&l->addrs[i]) != family)
-			continue;
-		if (!memcmp(&l->addrs[i], used, sizeof(*used)))
-			return *used;
-		first = first ?: &l->addrs[i];
-	}
-	return first ? *first : (struct ip){};
-}
-
-/* Policy routing rules. As in net.c, they use protocol kernel. */
-
-static int change_rule(int type, const struct selector *s, bool again)
-{
-	struct nl_req req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.rule)),
-		       .nlmsg_type = type },
-		.rule = { .family = s->family,
-			  .action = FR_ACT_TO_TBL,
-			  .src_len = s->from.len,
-			  .dst_len = s->to.len },
-	};
-	__u8 protocol = RTPROT_KERNEL;
-
-	if (type == RTM_NEWRULE)
-		req.h.nlmsg_flags = NLM_F_CREATE | (again ? 0 : NLM_F_EXCL);
-	nl_put(&req, FRA_PRIORITY, &s->priority, sizeof(__u32));
-	nl_put(&req, FRA_TABLE, &s->table, sizeof(__u32));
-	nl_put(&req, FRA_PROTOCOL, &protocol, sizeof(protocol));
-	if (s->mark)
-		nl_put(&req, FRA_FWMARK, &s->mark, sizeof(__u32));
-	if (s->from.len)
-		put_ip(&req, FRA_SRC, s->family, &s->from.ip);
-	if (s->to.len)
-		put_ip(&req, FRA_DST, s->family, &s->to.ip);
-	return nl_request(NETLINK_ROUTE, &req.h);
-}
-
-static void begin_rules(void *ctx)
-{
-	((struct selectors *)ctx)->n = 0;
-}
-
-static bool add_rule(struct selectors *all, const struct selector *s)
-{
-	if (all->n == RULES_MAX) {
-		pr_ratelimited(LOG_WARNING,
-			       "more than %d routing rules, ignoring the rest",
-			       RULES_MAX);
-		return false;
-	}
-	all->list[all->n++] = *s;
-	return true;
-}
-
-static void on_rule(void *ctx, struct nlmsghdr *h)
-{
-	struct fib_rule_hdr *r = NLMSG_DATA(h);
-	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(*r));
-	struct rtattr *a = (void *)((char *)r + NLMSG_ALIGN(sizeof(*r)));
-	struct selector s = { .family = r->family, .table = r->table };
-	__u32 protocol = 0;
-
-	for (; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		switch (a->rta_type) {
-		case FRA_PRIORITY:
-			s.priority = number(a);
-			break;
-		case FRA_FWMARK:
-			s.mark = number(a);
-			break;
-		case FRA_TABLE:
-			s.table = number(a);
-			break;
-		case FRA_PROTOCOL:
-			protocol = number(a);
-			break;
-		case FRA_SRC:
-			read_ip(&s.from.ip, r->family, RTA_DATA(a));
-			s.from.len = r->src_len;
-			s.from.family = r->family;
-			break;
-		case FRA_DST:
-			read_ip(&s.to.ip, r->family, RTA_DATA(a));
-			s.to.len = r->dst_len;
-			s.to.family = r->family;
-			break;
-		default:
-			break;
-		}
-	}
-	if (protocol == RTPROT_KERNEL && r->action == FR_ACT_TO_TBL)
-		add_rule(ctx, &s);
-}
-
-static bool read_rules(struct selectors *there)
-{
-	struct {
-		struct nlmsghdr h;
-		struct fib_rule_hdr r;
-	} req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.r)),
-		       .nlmsg_type = RTM_GETRULE },
-	};
-
-	return nl_walk(NETLINK_ROUTE, &req.h,
-		       &(struct nl_walker){ begin_rules, on_rule, there });
-}
-
-static bool find_rule(const struct selectors *all, const struct selector *s)
-{
-	size_t i;
-
-	for (i = 0; i < all->n; i++)
-		if (!memcmp(&all->list[i], s, sizeof(*s)))
-			return true;
-	return false;
-}
-
-static struct selector by_mark(const struct exit_routing *e, int family)
-{
-	return (struct selector){ .family = family,
-				  .priority = e->priority,
-				  .mark = e->mark,
-				  .table = e->table };
-}
-
-static bool is_by_source(const struct selector *s, const struct exit_routing *e)
-{
-	return s->priority == e->priority + 1 && s->from.len &&
-	       (s->table == e->table || s->table == RT_TABLE_MAIN);
-}
-
-/* The rules for LANs are added first. All of these rules have the same
- * priority, and the kernel uses the one added first.
+/* Use the main table for packets to a LAN, and the table of the outbound for
+ * all others. All of these rules have the same priority, and the kernel uses
+ * the one added first.
  */
-static void rules_from(struct selectors *want, const struct ip *ip,
-		       const struct exit_routing *e)
+static void add_rules_from(struct policy *want, const struct netstate *now,
+			   const struct path *e, const struct ip *ip)
 {
-	struct selector s = {
-		.family = family_of(ip),
-		.priority = e->priority + 1,
+	const int family = ip_family(ip);
+	struct ip_rule r = {
+		.family = family,
+		.priority = priority + 1,
 		.table = RT_TABLE_MAIN,
-		.from.ip = *ip,
+		.from = { *ip, bits_of(family), family },
 	};
+	const struct net_addr *a;
+	size_t i;
+
+	for (i = 0; i < now->naddrs; i++) {
+		a = &now->addrs[i];
+		if (ip_family(&a->to) != family || is_link_local(&a->to) ||
+		    !a->len || !is_lan(now, a->index))
+			continue;
+		r.to = prefix_of(&a->to, a->len);
+		if (!policy_has_rule(want, &r))
+			policy_add_rule(want, &r);
+	}
+	r.to = (struct prefix){};
+	r.table = e->table;
+	policy_add_rule(want, &r);
+}
+
+static void add_rules(struct policy *want, const struct netstate *now, int i)
+{
 	size_t n;
 
-	s.from.family = s.family;
-	s.from.len = bits_of(s.family);
-	for (n = 0; n < nlans; n++) {
-		s.to = lans[n];
-		if (s.to.family == s.family && s.to.len && !find_rule(want, &s))
-			add_rule(want, &s);
-	}
-	s.to = (struct prefix){};
-	s.table = e->table;
-	add_rule(want, &s);
-}
-
-static void rules_by_source(struct selectors *want)
-{
-	const struct link *l;
-	__u32 i, k;
-
-	for (i = 0; i < OUT_MAX; i++) {
-		l = &links[i];
-		for (k = 0; exits[i].mark && l->index && k < l->naddrs; k++)
-			rules_from(want, &l->addrs[k], &exits[i]);
-	}
-}
-
-static bool log_changed(const char *what, int err, int family, bool add,
-			int level)
-{
-	const char *ip = name_of(family);
-
-	if (nl_absent(err, family))
-		return true;
-	if (err && add) {
-		log_line(
-			failed ? LOG_DEBUG : LOG_WARNING,
-			pr_fmt("%s %s: failed to add: %s, retrying every %d s"),
-			ip, what, strerror(err), NET_RETRY);
-		return false;
-	}
-	if (err) {
-		log_line(failed ? LOG_DEBUG : LOG_WARNING,
-			 pr_fmt("%s %s: failed to remove: %s"), ip, what,
-			 strerror(err));
-		return false;
-	}
-	if (level == LOG_NOTICE)
-		pr_ratelimited(LOG_NOTICE, "%s %s: was removed, restored", ip,
-			       what);
-	else
-		log_line(level, pr_fmt("%s %s: %s"), ip, what,
-			 add ? "added" : "removed");
-	return true;
-}
-
-static bool do_rule(int type, const struct selector *s, bool again)
-{
-	bool add = type == RTM_NEWRULE;
-	char from[INET6_ADDRSTRLEN], what[160];
-
-	if (s->mark) {
-		snprintf(what, sizeof(what),
-			 "rule priority %u fwmark %#x lookup %u", s->priority,
-			 s->mark, s->table);
-		return log_changed(what, change_rule(type, s, again), s->family,
-				   add,
-				   starting || !add ? LOG_INFO : LOG_NOTICE);
-	}
-	snprintf(from, sizeof(from), "%s", ip_str(&s->from.ip));
-	snprintf(what, sizeof(what),
-		 "rule priority %u from %s to %s/%u lookup %u", s->priority,
-		 from, s->to.len ? ip_str(&s->to.ip) : "any", s->to.len,
-		 s->table);
-	return log_changed(what, change_rule(type, s, again), s->family, add,
-			   LOG_DEBUG);
-}
-
-/* Rules for LANs must precede the others. If a new one is added, add the
- * existing other rules again and delete the first copy of each.
- */
-static bool move_behind(const struct selectors *there, int family)
-{
-	const struct selector *s;
-	bool ok = true;
-	size_t i;
-	int e;
-
-	for (s = there->list, i = 0; i < there->n; i++, s++) {
-		for (e = 0; e < OUT_MAX; e++)
-			if (exits[e].mark && s->family == (__u32)family &&
-			    is_by_source(s, &exits[e]) && !s->to.len)
-				break;
-		if (e < OUT_MAX)
-			ok &= do_rule(RTM_NEWRULE, s, true) &&
-			      do_rule(RTM_DELRULE, s, true);
-	}
-	return ok;
-}
-
-static bool update_rules(void)
-{
-	static struct selectors there, want;
-	bool ok = true, lan[2] = {}, owned;
-	struct selector s;
-	size_t i;
-	int e, f;
-
-	if (!read_rules(&there))
-		return false;
-	want.n = 0;
-	for (e = 0; e < OUT_MAX; e++) {
-		for (f = 0; exits[e].mark && f < 2; f++) {
-			s = by_mark(&exits[e], families[f]);
-			add_rule(&want, &s);
-		}
-	}
-	rules_by_source(&want);
-	for (i = 0; i < want.n; i++) {
-		if (find_rule(&there, &want.list[i]))
-			continue;
-		ok &= do_rule(RTM_NEWRULE, &want.list[i], false);
-		lan[want.list[i].family == AF_INET6] |= want.list[i].to.len;
-	}
-	for (f = 0; f < 2; f++)
-		if (lan[f])
-			ok &= move_behind(&there, families[f]);
-	for (i = 0; i < there.n; i++) {
-		owned = false;
-		for (e = 0; e < OUT_MAX; e++)
-			owned |= exits[e].mark &&
-				 is_by_source(&there.list[i], &exits[e]);
-		if (owned && replaced && !find_rule(&want, &there.list[i]))
-			ok &= do_rule(RTM_DELRULE, &there.list[i], false);
-	}
-	return ok;
-}
-
-/* Routes. */
-
-static int change_route(int type, __u32 table, const struct way *w)
-{
-	struct nl_req req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
-		       .nlmsg_type = type },
-		.route = { .rtm_family = w->family,
-			   .rtm_dst_len = w->to.len,
-			   .rtm_protocol = RTPROT_KERNEL,
-			   .rtm_scope = w->scope,
-			   .rtm_type = w->type,
-			   .rtm_flags = w->onlink ? RTNH_F_ONLINK : 0 },
-	};
-	struct {
-		__u16 family;
-		__u8 ip[16];
-	} via = { .family = AF_INET6 };
-
-	if (type == RTM_NEWROUTE)
-		req.h.nlmsg_flags = NLM_F_CREATE | NLM_F_EXCL;
-	nl_put(&req, RTA_TABLE, &table, sizeof(table));
-	nl_put(&req, RTA_PRIORITY, &w->metric, sizeof(w->metric));
-	if (w->to.len)
-		put_ip(&req, RTA_DST, w->family, &w->to.ip);
-	if (w->type == RTN_UNICAST)
-		nl_put(&req, RTA_OIF, &w->index, sizeof(w->index));
-	if (w->via == w->family) {
-		put_ip(&req, RTA_GATEWAY, w->family, &w->router);
-	} else if (w->via) {
-		memcpy(via.ip, &w->router, sizeof(via.ip));
-		nl_put(&req, RTA_VIA, &via, sizeof(via));
-	}
-	if (!is_zero(&w->from))
-		put_ip(&req, RTA_PREFSRC, w->family, &w->from);
-	if (w->nmetrics)
-		nl_put(&req, RTA_METRICS, w->metrics, w->nmetrics);
-	return nl_request(NETLINK_ROUTE, &req.h);
-}
-
-static void begin_ways(void *ctx)
-{
-	((struct ways *)ctx)->n = 0;
-}
-
-static bool add_way(struct ways *all, const struct way *w)
-{
-	if (all->n == ROUTES_MAX) {
-		pr_ratelimited(
-			LOG_WARNING,
-			"more than %d routes of an outbound, ignoring the rest",
-			ROUTES_MAX);
-		return false;
-	}
-	all->list[all->n++] = *w;
-	return true;
-}
-
-static void read_router(struct way *w, const struct rtattr *a)
-{
-	const struct rtvia *via = RTA_DATA(a);
-
-	if (a->rta_type == RTA_GATEWAY) {
-		w->via = w->family;
-		read_ip(&w->router, w->family, RTA_DATA(a));
-	} else if (a->rta_type == RTA_VIA) {
-		w->via = via->rtvia_family;
-		read_ip(&w->router, w->via, via->rtvia_addr);
-	}
-}
-
-/* Use the nexthop of a multipath route that belongs to this interface. */
-static bool read_nexthops(struct way *w, struct rtattr *list, __u32 index)
-{
-	struct rtnexthop *n = RTA_DATA(list);
-	int left = RTA_PAYLOAD(list), len;
-	struct rtattr *a;
-
-	for (; RTNH_OK(n, left);
-	     left -= RTNH_ALIGN(n->rtnh_len), n = RTNH_NEXT(n)) {
-		if ((__u32)n->rtnh_ifindex != index)
-			continue;
-		w->onlink = n->rtnh_flags & RTNH_F_ONLINK;
-		len = n->rtnh_len - RTNH_LENGTH(0);
-		for (a = RTNH_DATA(n); RTA_OK(a, len); a = RTA_NEXT(a, len))
-			read_router(w, a);
-		return true;
-	}
-	return false;
-}
-
-/* selects the routes in a table by interface or by protocol kernel */
-struct wanted {
-	struct ways *ways;
-	__u32 table;
-	__u32 index;
-	bool own;
-};
-
-static void begin_wanted(void *ctx)
-{
-	begin_ways(((struct wanted *)ctx)->ways);
-}
-
-static void read_way(struct way *w, struct rtattr *a, const struct wanted *want)
-{
-	switch (a->rta_type) {
-	case RTA_OIF:
-		if (w->type == RTN_UNICAST)
-			w->index = number(a);
-		break;
-	case RTA_PRIORITY:
-		w->metric = number(a);
-		break;
-	case RTA_DST:
-		read_ip(&w->to.ip, w->family, RTA_DATA(a));
-		w->to.family = w->family;
-		break;
-	case RTA_PREFSRC:
-		read_ip(&w->from, w->family, RTA_DATA(a));
-		break;
-	case RTA_METRICS:
-		w->nmetrics = RTA_PAYLOAD(a);
-		if (w->nmetrics > METRICS_MAX)
-			w->nmetrics = 0;
-		memcpy(w->metrics, RTA_DATA(a), w->nmetrics);
-		break;
-	case RTA_MULTIPATH:
-		if (read_nexthops(w, a, want->index))
-			w->index = want->index;
-		break;
-	default:
-		read_router(w, a);
-	}
-}
-
-static void on_route(void *ctx, struct nlmsghdr *h)
-{
-	const struct wanted *want = ctx;
-	struct rtmsg *r = NLMSG_DATA(h);
-	int len = RTM_PAYLOAD(h);
-	struct way w = { .family = r->rtm_family,
-			 .type = r->rtm_type,
-			 .scope = r->rtm_scope,
-			 .onlink = r->rtm_flags & RTNH_F_ONLINK,
-			 .to = { .len = r->rtm_dst_len } };
-	__u32 table = r->rtm_table;
-	struct rtattr *a;
-
-	if (r->rtm_flags & RTM_F_CLONED ||
-	    (want->own && r->rtm_protocol != RTPROT_KERNEL) ||
-	    (!want->own && r->rtm_type != RTN_UNICAST))
-		return;
-	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type == RTA_TABLE)
-			table = number(a);
-		else
-			read_way(&w, a, want);
-	}
-	if (table == want->table && (want->own || w.index == want->index))
-		add_way(want->ways, &w);
-}
-
-static bool read_ways(struct ways *ways, int family, __u32 table, __u32 index,
-		      bool own)
-{
-	struct nl_req req = {
-		.h = { .nlmsg_len = NLMSG_LENGTH(sizeof(req.route)),
-		       .nlmsg_type = RTM_GETROUTE },
-		.route = { .rtm_family = family },
-	};
-	struct wanted want = { ways, table, index, own };
-
-	nl_put(&req, RTA_TABLE, &table, sizeof(table));
-	if (!own)
-		nl_put(&req, RTA_OIF, &index, sizeof(index));
-	/* the kernel creates a table when the first route is added */
-	if (nl_walk(NETLINK_ROUTE, &req.h,
-		    &(struct nl_walker){ begin_wanted, on_route, &want }))
-		return true;
-	return errno == ENOENT || nl_absent(errno, family);
-}
-
-/* taken: set if a different route already exists in its place */
-static bool do_route(int type, __u32 table, const struct way *w, bool *taken)
-{
-	char what[160], router[INET6_ADDRSTRLEN];
-	int err = change_route(type, table, w);
-
-	snprintf(router, sizeof(router), "%s",
-		 w->via ? ip_str(&w->router) : "none");
-	snprintf(what, sizeof(what),
-		 "route %s%s/%u router %s metric %u table %u",
-		 w->type == RTN_UNREACHABLE ? "unreachable " : "",
-		 w->to.len ? ip_str(&w->to.ip) : "any", w->to.len, router,
-		 w->metric, table);
-	*taken = type == RTM_NEWROUTE && err == EEXIST;
-	/* the interface has just gone down, a notification will follow */
-	if (type == RTM_NEWROUTE && (err == ENETDOWN || err == ENODEV))
-		return true;
-	return log_changed(what, err, w->family, type == RTM_NEWROUTE,
-			   LOG_DEBUG);
-}
-
-static bool find_way(const struct ways *all, const struct way *w)
-{
-	size_t i;
-
-	for (i = 0; i < all->n; i++)
-		if (!memcmp(&all->list[i], w, sizeof(*w)))
-			return true;
-	return false;
-}
-
-static bool has_address(const struct link *l, int family)
-{
-	__u32 i;
-
-	for (i = 0; i < l->naddrs; i++)
-		if (family_of(&l->addrs[i]) == family)
-			return true;
-	return false;
-}
-
-/* Without an address of the family, no routes are added, because the kernel
- * would choose a source address from another interface.
- */
-static bool want_ways(struct ways *want, struct link *l, int family)
-{
-	bool ok = true;
-
-	want->n = 0;
-	if (l->up && has_address(l, family)) {
-		if (l->ether)
-			ok = read_ways(want, family, RT_TABLE_MAIN, l->index,
-				       false);
-		else
-			add_way(want,
-				&(struct way){
-					.family = family,
-					.type = RTN_UNICAST,
-					.index = l->index,
-					.scope = family == AF_INET ?
-							 RT_SCOPE_LINK :
-							 RT_SCOPE_UNIVERSE,
-					.metric = family == AF_INET6 ?
-							  V6_METRIC :
-							  0 });
-	}
-	if (want->n == ROUTES_MAX)
-		want->n--;
-	add_way(want, &(struct way){ .family = family,
-				     .type = RTN_UNREACHABLE,
-				     .metric = LAST_METRIC });
-	return ok;
-}
-
-static void look_for_router(int i, int family, const struct ways *want)
-{
-	struct link *l = &links[i];
-	int f = family == AF_INET6;
-	size_t n;
-
-	for (n = 0; n < want->n &&
-		    (want->list[n].type != RTN_UNICAST || want->list[n].to.len);
-	     n++)
-		;
-	if (n < want->n || !l->up || !has_address(l, family)) {
-		timer_stop(&routers, &l->no_router[f]);
-		l->told_router[f] = false;
-	} else if (!l->told_router[f] && !l->no_router[f].at) {
-		timer_set(&routers, &l->no_router[f]);
-	}
+	for (n = 0; n < now->naddrs; n++)
+		if (states[i].index && now->addrs[n].index == states[i].index &&
+		    !is_link_local(&now->addrs[n].ip))
+			add_rules_from(want, now, &exits[i], &now->addrs[n].ip);
 }
 
 static void no_router(struct timer *t)
@@ -889,61 +139,95 @@ static void no_router(struct timer *t)
 
 	for (i = 0; i < OUT_MAX; i++)
 		for (f = 0; f < 2; f++) {
-			if (t != &links[i].no_router[f])
+			if (t != &states[i].no_router[f])
 				continue;
-			links[i].told_router[f] = true;
+			states[i].told_router[f] = true;
 			outbound_log(LOG_WARNING, exits[i].name,
 				     "no %s default route through %s",
-				     name_of(families[f]), exits[i].oifname);
+				     family_name(families[f]),
+				     exits[i].oifname);
 		}
 }
 
-/* The gateway must be reachable before routes can use it. */
-static bool update_routes(int i, int family)
+static void look_for_router(struct exit_state *e, int f, bool found)
 {
-	static struct ways there, want;
-	struct link *l = &links[i];
-	__u32 table = exits[i].table;
-	bool ok = want_ways(&want, l, family), onward, taken, any = false;
-	size_t n;
-
-	if (!read_ways(&there, family, table, l->index, true))
-		return false;
-	for (onward = false;; onward = true) {
-		for (n = 0; n < want.n; n++) {
-			if (!want.list[n].via == onward ||
-			    find_way(&there, &want.list[n]))
-				continue;
-			ok &= do_route(RTM_NEWROUTE, table, &want.list[n],
-				       &taken);
-			any |= taken;
-		}
-		if (onward)
-			break;
+	if (found || !e->up || !has_address(e, families[f])) {
+		timer_stop(&routers, &e->no_router[f]);
+		e->told_router[f] = false;
+	} else if (!e->told_router[f] && !e->no_router[f].at) {
+		timer_set(&routers, &e->no_router[f]);
 	}
-	for (n = 0; replaced && n < there.n; n++)
-		if (!find_way(&want, &there.list[n]))
-			ok &= do_route(RTM_DELROUTE, table, &there.list[n],
-				       &taken);
-	for (n = 0; replaced && any && n < want.n; n++)
-		if (!find_way(&there, &want.list[n]))
-			ok &= do_route(RTM_NEWROUTE, table, &want.list[n],
-				       &taken);
-	look_for_router(i, family, &want);
+}
+
+/* Without an address of the family, no routes are added, because the kernel
+ * would choose a source address from another interface. Routes of an Ethernet
+ * interface are copied from the main table.
+ */
+static bool add_routes(struct policy *want, int i, int f)
+{
+	struct exit_state *e = &states[i];
+	const int family = families[f];
+	const __u32 table = exits[i].table;
+	size_t n = want->nroutes;
+	bool ok = true, found = false;
+
+	if (e->up && e->ether && has_address(e, family))
+		ok = routing_read(want, family, RT_TABLE_MAIN, e->index);
+	else if (e->up && has_address(e, family))
+		policy_add_route(
+			want,
+			&(struct ip_route){
+				.family = family,
+				.type = RTN_UNICAST,
+				.index = e->index,
+				.scope = family == AF_INET ? RT_SCOPE_LINK :
+							     RT_SCOPE_UNIVERSE,
+				.metric = family == AF_INET6 ? V6_METRIC : 0 });
+	for (; n < want->nroutes; n++) {
+		want->routes[n].table = table;
+		found |= !want->routes[n].to.len;
+	}
+	look_for_router(e, f, found);
+	policy_add_route(want, &(struct ip_route){ .table = table,
+						   .family = family,
+						   .type = RTN_UNREACHABLE,
+						   .metric = LAST_METRIC });
 	return ok;
 }
 
-/* Update the maps of the programs. */
-
-static bool publish_exit(__u32 i, const struct exit *e)
+bool exits_add_policy(struct policy *want, const struct netstate *now)
 {
-	struct link *l = &links[i];
+	bool ok = true;
+	int i, f;
 
-	if (!memcmp(&l->published, e, sizeof(*e)))
+	for (i = 0; i < OUT_MAX; i++) {
+		if (!exits[i].mark)
+			continue;
+		for (f = 0; f < 2; f++) {
+			policy_add_rule(
+				want,
+				&(struct ip_rule){ .family = families[f],
+						   .priority = priority,
+						   .mark = exits[i].mark,
+						   .table = exits[i].table });
+			ok &= add_routes(want, i, f);
+		}
+		add_rules(want, now, i);
+	}
+	return ok;
+}
+
+/* Maps of the programs */
+
+static bool publish_exit(__u32 i, const struct exit *is)
+{
+	struct exit_state *e = &states[i];
+
+	if (!memcmp(&e->published, is, sizeof(*is)))
 		return true;
-	if (!map_publish(skel->maps.exits, &i, e))
+	if (!map_publish(skel->maps.exits, &i, is))
 		return false;
-	l->published = *e;
+	e->published = *is;
 	return true;
 }
 
@@ -961,59 +245,72 @@ static bool stands_for_link(int i)
 
 static bool publish_link(int i)
 {
-	struct link *l = &links[i];
+	struct exit_state *e = &states[i];
 	__u8 out = i;
 
-	if (!stands_for_link(i))
+	if (!stands_for_link(i) || e->linked == e->index)
 		return true;
-	if (l->linked == l->index)
-		return true;
-	if (l->linked)
-		unpublish(bpf_map__fd(skel->maps.exit_links), &l->linked);
-	l->linked = 0;
-	if (l->index && !map_set(skel->maps.exit_links, &l->index, &out))
+	if (e->linked)
+		unpublish(bpf_map__fd(skel->maps.exit_links), &e->linked);
+	e->linked = 0;
+	if (e->index && !map_set(skel->maps.exit_links, &e->index, &out))
 		return false;
-	l->linked = l->index;
+	e->linked = e->index;
 	return true;
 }
 
-static bool is_among(const struct ip *ip, const struct ip *list, __u32 n)
+/* whether an interface has this address, or another one if other is set */
+static bool has_ip(const struct netstate *now, const struct ip *ip, __u32 index,
+		   bool other)
 {
-	__u32 i;
-
-	for (i = 0; i < n && memcmp(&list[i], ip, sizeof(*ip)); i++)
-		;
-	return i < n;
-}
-
-/* whether another interface has this address */
-static bool on_another_link(const struct ip *ip, __u32 index)
-{
+	const struct net_addr *a = now->addrs;
 	size_t i;
 
-	for (i = 0; i < naddrs; i++)
-		if (addrs[i].index != index &&
-		    !memcmp(&addrs[i].ip, ip, sizeof(*ip)))
+	bool same;
+
+	for (i = 0; i < now->naddrs; i++, a++) {
+		same = a->index == index;
+		if (same != other && !memcmp(&a->ip, ip, sizeof(*ip)))
+			return true;
+	}
+	return false;
+}
+
+static bool is_held(const struct exit_state *e, const struct ip *ip)
+{
+	__u32 n;
+
+	for (n = 0; n < e->nheld; n++)
+		if (!memcmp(&e->held[n], ip, sizeof(*ip)))
 			return true;
 	return false;
 }
 
-static void drop_held(int fd, struct link *l, __u32 n)
+static void drop_held(struct exit_state *e, __u32 n)
 {
-	unpublish(fd, &l->held[n]);
-	l->held[n] = l->held[--l->nheld];
+	unpublish(bpf_map__fd(skel->maps.exit_addrs), &e->held[n]);
+	e->held[n] = e->held[--e->nheld];
 }
 
-/* Remove the first obsolete address if the list is full. */
-static void make_room(int fd, struct link *l)
+/* Add an address. If the list is full, one that no longer exists is removed.
+ */
+static bool hold(const struct netstate *now, int i, const struct ip *ip)
 {
+	struct exit_state *e = &states[i];
+	const __u8 out = i;
 	__u32 n;
 
-	if (l->nheld < ADDRS_OF_EXIT)
-		return;
-	for (n = 0; is_among(&l->held[n], l->addrs, l->naddrs); n++)
-		;
-	drop_held(fd, l, n);
+	if (is_held(e, ip) || has_ip(now, ip, e->index, true))
+		return true;
+	for (n = 0; e->nheld == ADDRS_OF_EXIT && n < e->nheld; n++)
+		if (!has_ip(now, &e->held[n], e->index, false))
+			drop_held(e, n);
+	if (e->nheld == ADDRS_OF_EXIT)
+		return true;
+	if (!map_set(skel->maps.exit_addrs, ip, &out))
+		return false;
+	e->held[e->nheld++] = *ip;
+	return true;
 }
 
 /* Packets from an address of the interface may only leave through it. An
@@ -1021,38 +318,25 @@ static void make_room(int fd, struct link *l)
  * it. When it returns, the kernel may reply to packets of old connections
  * before the daemon has processed the notification.
  */
-static bool publish_addrs(void)
+static bool publish_addrs(const struct netstate *now)
 {
-	int fd = bpf_map__fd(skel->maps.exit_addrs);
-	struct link *l;
+	struct exit_state *e;
 	bool ok = true;
-	__u32 n;
-	__u8 i;
+	size_t n;
+	int i;
 
 	/* an address may have moved from one interface to another */
+	for (e = states; e < states + OUT_MAX; e++)
+		for (n = e->nheld; n-- > 0;)
+			if (has_ip(now, &e->held[n], e->index, true))
+				drop_held(e, n);
 	for (i = 0; i < OUT_MAX; i++) {
-		l = &links[i];
-		for (n = 0; n < l->nheld;) {
-			if (on_another_link(&l->held[n], l->index))
-				drop_held(fd, l, n);
-			else
-				n++;
-		}
-	}
-	for (i = 0; i < OUT_MAX; i++) {
-		l = &links[i];
-		if (!exits[i].mark || !stands_for_link(i))
+		if (!exits[i].mark || !states[i].index || !stands_for_link(i))
 			continue;
-		for (n = 0; n < l->naddrs; n++) {
-			if (is_among(&l->addrs[n], l->held, l->nheld) ||
-			    on_another_link(&l->addrs[n], l->index))
-				continue;
-			make_room(fd, l);
-			if (map_set(skel->maps.exit_addrs, &l->addrs[n], &i))
-				l->held[l->nheld++] = l->addrs[n];
-			else
-				ok = false;
-		}
+		for (n = 0; n < now->naddrs; n++)
+			if (now->addrs[n].index == states[i].index &&
+			    !is_link_local(&now->addrs[n].ip))
+				ok &= hold(now, i, &now->addrs[n].ip);
 	}
 	return ok;
 }
@@ -1081,394 +365,156 @@ static bool strict_filter(const char *name)
 	return strict;
 }
 
+static void log_down(int i)
+{
+	struct exit_state *e = &states[i];
+
+	if (e->told == IN_USE || (starting && e->index && e->told != MISSED)) {
+		outbound_log(LOG_WARNING, exits[i].name,
+			     "%s is down, rejecting connections",
+			     exits[i].oifname);
+		e->told = MISSED;
+	}
+	e->said = e->published;
+	e->told_filter = false;
+}
+
 static void log_exit(int i)
 {
-	const struct exit_routing *e = &exits[i];
-	struct link *l = &links[i];
-	const struct exit *is = &l->published;
+	struct exit_state *e = &states[i];
+	const struct exit *is = &e->published;
 	char v4[INET6_ADDRSTRLEN], v6[INET6_ADDRSTRLEN];
 
 	if (!is->ifindex) {
-		if (l->told == IN_USE || (starting && l->index)) {
-			if (l->told != MISSED)
-				outbound_log(
-					LOG_WARNING, e->name,
-					"%s is down, rejecting connections",
-					e->oifname);
-			l->told = MISSED;
-		}
-		l->said = *is;
-		l->told_filter = false;
+		log_down(i);
 		return;
 	}
 	/* the interface is up but has no addresses yet */
-	if (l->told != IN_USE && is_zero(&is->v4) && is_zero(&is->v6))
+	if (e->told != IN_USE && is_zero(&is->v4) && is_zero(&is->v6))
 		return;
-	if (memcmp(&l->said, is, sizeof(*is))) {
-		snprintf(v4, sizeof(v4), "%s",
-			 is_zero(&is->v4) ? "no IPv4 address" :
-					    ip_str(&is->v4));
-		snprintf(v6, sizeof(v6), "%s",
-			 is_zero(&is->v6) ? "no IPv6 address" :
-					    ip_str(&is->v6));
-		outbound_log(LOG_INFO, e->name, "using %s, %s, %s", e->oifname,
-			     v4, v6);
-	}
-	l->said = *is;
-	l->told = IN_USE;
-	if (conf->nlans && !l->told_filter && strict_filter(e->oifname)) {
+	if (memcmp(&e->said, is, sizeof(*is)))
+		outbound_log(LOG_INFO, exits[i].name, "using %s, %s, %s",
+			     exits[i].oifname,
+			     is_zero(&is->v4) ? "no IPv4 address" :
+						ip_text(v4, &is->v4),
+			     is_zero(&is->v6) ? "no IPv6 address" :
+						ip_text(v6, &is->v6));
+	e->said = *is;
+	e->told = IN_USE;
+	if (conf->nlans && !e->told_filter && strict_filter(exits[i].oifname)) {
 		outbound_log(
-			LOG_WARNING, e->name,
+			LOG_WARNING, exits[i].name,
 			"rp_filter of %s is 1, replies to LAN hosts will be dropped",
-			e->oifname);
-		l->told_filter = true;
+			exits[i].oifname);
+		e->told_filter = true;
 	}
 }
 
-static bool list_links(void)
+/* Keep the current address as long as it exists. */
+static struct ip choose_address(const struct netstate *now, __u32 index,
+				int family, const struct ip *used)
 {
-	struct {
-		struct nlmsghdr h;
-		struct ifinfomsg m;
-	} get_links = {
-		.h = { .nlmsg_len = sizeof(get_links),
-		       .nlmsg_type = RTM_GETLINK },
-	};
-	struct {
-		struct nlmsghdr h;
-		struct ifaddrmsg m;
-	} get_addrs = {
-		.h = { .nlmsg_len = sizeof(get_addrs),
-		       .nlmsg_type = RTM_GETADDR },
-	};
-
-	return nl_walk(NETLINK_ROUTE, &get_links.h,
-		       &(struct nl_walker){ begin_links, on_link, links }) &&
-	       nl_walk(NETLINK_ROUTE, &get_addrs.h,
-		       &(struct nl_walker){ begin_addrs, on_addr, links });
+	if (!is_zero(used) && has_ip(now, used, index, false))
+		return *used;
+	return netstate_address(now, index, family);
 }
 
-static bool update_exits(void)
+static void find_interface(const struct netstate *now, int i)
 {
-	struct exit is[OUT_MAX] = {};
-	struct link *l;
+	const __u32 carries = IFF_UP | IFF_RUNNING;
+	const struct net_link *l = netstate_link_named(now, exits[i].oifname);
+	struct exit_state *e = &states[i];
+
+	e->index = l ? l->index : 0;
+	e->up = l && (l->flags & carries) == carries;
+	e->ether = l && l->type == ARPHRD_ETHER;
+	e->is = (struct exit){};
+	if (e->up)
+		e->is = (struct exit){
+			.ifindex = l->index,
+			.v4 = choose_address(now, l->index, AF_INET,
+					     &e->published.v4),
+			.v6 = choose_address(now, l->index, AF_INET6,
+					     &e->published.v6),
+		};
+}
+
+bool exits_update(const struct netstate *now)
+{
 	bool ok;
-	int i, f;
+	int i;
 
-	if (!list_links())
-		return false;
-	ok = publish_addrs();
+	for (i = 0; i < OUT_MAX; i++)
+		if (exits[i].mark)
+			find_interface(now, i);
+	ok = publish_addrs(now);
 	for (i = 0; i < OUT_MAX; i++) {
-		l = &links[i];
 		if (!exits[i].mark)
 			continue;
-		if (l->up)
-			is[i] = (struct exit){
-				.ifindex = l->index,
-				.v4 = address_of(l, AF_INET, &l->published.v4),
-				.v6 = address_of(l, AF_INET6, &l->published.v6),
-			};
-		/* disable an interface before, and enable it after, updating
-		 * the rest
-		 */
 		ok &= publish_link(i);
-		if (l->published.ifindex != is[i].ifindex)
+		if (states[i].published.ifindex != states[i].is.ifindex)
 			ok &= publish_exit(i, &(struct exit){});
-		for (f = 0; f < 2; f++)
-			ok &= update_routes(i, families[f]);
 	}
-	ok &= update_rules();
+	return ok;
+}
+
+bool exits_publish(void)
+{
+	bool ok = true;
+	int i;
+
 	for (i = 0; i < OUT_MAX; i++) {
 		if (!exits[i].mark)
 			continue;
-		ok &= publish_exit(i, &is[i]);
+		ok &= publish_exit(i, &states[i].is);
 		log_exit(i);
 	}
 	return ok;
 }
 
-bool exits_any(void)
-{
-	int i;
-
-	for (i = 0; i < OUT_MAX; i++)
-		if (exits[i].mark)
-			return true;
-	return false;
-}
-
-static void exits_changed(struct timer *t)
-{
-	(void)t;
-	timer_stop(&changed, &change);
-	timer_stop(&retries, &retrying);
-	failed = exits_any() && !update_exits();
-	if (failed)
-		timer_set(&retries, &retrying);
-}
-
-void exits_start(void)
-{
-	timers_add(&changed);
-	timers_add(&retries);
-	timers_add(&routers);
-	exits_changed(NULL);
-}
-
-void exits_lost(void)
-{
-	timer_set(&changed, &change);
-}
-
-static bool link_concerns_exits(struct nlmsghdr *h)
-{
-	struct ifinfomsg *link = NLMSG_DATA(h);
-	int i, len = IFLA_PAYLOAD(h);
-	bool concerns = false;
-	struct rtattr *a;
-
-	for (i = 0; i < OUT_MAX; i++)
-		concerns |= exits[i].mark &&
-			    links[i].index == (__u32)link->ifi_index;
-	for (a = IFLA_RTA(link); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type != IFLA_IFNAME)
-			continue;
-		concerns |= conf_in_lan(conf, RTA_DATA(a)) !=
-			    in_lans(link->ifi_index);
-		for (i = 0; i < OUT_MAX; i++)
-			concerns |= exits[i].mark &&
-				    !strcmp(exits[i].oifname, RTA_DATA(a));
-	}
-	return concerns;
-}
-
-static bool route_concerns_exits(struct nlmsghdr *h)
+bool exits_use_route(struct nlmsghdr *h)
 {
 	struct rtmsg *r = NLMSG_DATA(h);
-	bool several = false, concerns = false;
-	__u32 table = r->rtm_table, index = 0;
 	int i, len = RTM_PAYLOAD(h);
+	bool several = false;
 	struct rtattr *a;
+	__u32 index = 0;
 
+	if (r->rtm_table != RT_TABLE_MAIN)
+		return false;
 	for (a = RTM_RTA(r); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-		if (a->rta_type == RTA_TABLE)
-			table = number(a);
-		else if (a->rta_type == RTA_OIF)
-			index = number(a);
+		if (a->rta_type == RTA_OIF)
+			memcpy(&index, RTA_DATA(a), sizeof(index));
 		else if (a->rta_type == RTA_MULTIPATH)
 			several = true;
 	}
-	for (i = 0; i < OUT_MAX; i++) {
-		if (!exits[i].mark)
-			continue;
-		concerns |= h->nlmsg_type == RTM_DELROUTE &&
-			    table == exits[i].table;
-		concerns |= table == RT_TABLE_MAIN && links[i].ether &&
-			    (several || index == links[i].index);
-	}
-	return concerns;
-}
-
-/* Whether a notification may affect one of the interfaces. */
-static bool concerns_exits(struct nlmsghdr *h)
-{
-	switch (h->nlmsg_type) {
-	case RTM_NEWLINK:
-	case RTM_DELLINK:
-		return link_concerns_exits(h);
-	case RTM_NEWADDR:
-	case RTM_DELADDR:
-		/* the name may have been used by one of the interfaces */
-	case RTM_DELRULE:
-		return true;
-	case RTM_NEWROUTE:
-	case RTM_DELROUTE:
-		return route_concerns_exits(h);
-	default:
-		return false;
-	}
-}
-
-void exits_noted(struct nlmsghdr *h)
-{
-	if (concerns_exits(h))
-		exits_lost();
-}
-
-/* Removal of the previous configuration. */
-
-static bool is_kept(const struct exit_routing *e, const struct exit_routing *a,
-		    const struct exit_routing *b,
-		    bool (*same)(const struct exit_routing *x,
-				 const struct exit_routing *y))
-{
-	int i;
-
 	for (i = 0; i < OUT_MAX; i++)
-		if ((a && a[i].mark && same(&a[i], e)) ||
-		    (b && b[i].mark && same(&b[i], e)))
+		if (exits[i].mark && states[i].ether &&
+		    (several || index == states[i].index))
 			return true;
 	return false;
 }
 
-static bool same_rule(const struct exit_routing *x,
-		      const struct exit_routing *y)
-{
-	return x->priority == y->priority && x->mark == y->mark &&
-	       x->table == y->table;
-}
-
-static bool same_table(const struct exit_routing *x,
-		       const struct exit_routing *y)
-{
-	return x->table == y->table;
-}
-
-static bool same_priority(const struct exit_routing *x,
-			  const struct exit_routing *y)
-{
-	return x->priority == y->priority;
-}
-
-/* Keep whatever is still used by another outbound. */
-static void take_away(const struct exit_routing *gone,
-		      const struct exit_routing *a,
-		      const struct exit_routing *b)
-{
-	static struct selectors there;
-	static struct ways ways;
-	const struct exit_routing *e;
-	struct selector s;
-	bool table, priority, taken;
-	size_t n;
-	int f;
-
-	for (e = gone; e < gone + OUT_MAX; e++) {
-		if (!e->mark)
-			continue;
-		table = !is_kept(e, a, b, same_table);
-		priority = !is_kept(e, a, b, same_priority);
-		for (f = 0; f < 2; f++) {
-			s = by_mark(e, families[f]);
-			if (!is_kept(e, a, b, same_rule))
-				do_rule(RTM_DELRULE, &s, false);
-		}
-		read_rules(&there);
-		for (n = 0; n < there.n; n++)
-			if (is_by_source(&there.list[n], e) &&
-			    (there.list[n].table == e->table ? table :
-							       priority))
-				do_rule(RTM_DELRULE, &there.list[n], false);
-		for (f = 0; table && f < 2; f++) {
-			read_ways(&ways, families[f], e->table, 0, true);
-			for (n = 0; n < ways.n; n++)
-				do_route(RTM_DELROUTE, e->table, &ways.list[n],
-					 &taken);
-		}
-	}
-}
-
-/* Close all sockets with a mark. */
-
-struct doomed {
-	int protocol;
-	int closed;
-};
-
-static void on_socket(void *ctx, struct nlmsghdr *h)
-{
-	const struct inet_diag_msg *m = NLMSG_DATA(h);
-	struct doomed *d = ctx;
-
-	d->closed += !nl_close_socket(m->idiag_family, d->protocol, &m->id);
-}
-
-static void close_sockets(const struct exit_routing *e)
-{
-	static const int protocols[] = { IPPROTO_TCP, IPPROTO_UDP };
-	struct {
-		struct nlmsghdr h;
-		struct inet_diag_req_v2 r;
-		struct rtattr a;
-		struct inet_diag_bc_op op;
-		struct inet_diag_markcond cond;
-	} req = {
-		.h = { .nlmsg_len = sizeof(req),
-		       .nlmsg_type = SOCK_DIAG_BY_FAMILY },
-		/* sockets in TIME_WAIT do not send */
-		.r = { .idiag_states = ~(1U << TCP_TIME_WAIT) },
-		.a = { .rta_len = RTA_LENGTH(sizeof(req.op) + sizeof(req.cond)),
-		       .rta_type = INET_DIAG_REQ_BYTECODE },
-		.op = { .code = INET_DIAG_BC_MARK_COND,
-			.yes = sizeof(req.op) + sizeof(req.cond),
-			.no = sizeof(req.op) + sizeof(req.cond) + 4 },
-		.cond = { .mark = e->mark, .mask = ~0U },
-	};
-	struct doomed d = {};
-	unsigned int i;
-
-	for (i = 0; i < 4; i++) {
-		req.r.sdiag_family = families[i / 2];
-		d.protocol = protocols[i % 2];
-		req.r.sdiag_protocol = d.protocol;
-		if (!nl_walk(NETLINK_SOCK_DIAG, &req.h,
-			     &(struct nl_walker){ NULL, on_socket, &d }))
-			outbound_log(LOG_WARNING, e->name,
-				     "failed to list sockets: %s",
-				     strerror(errno));
-	}
-	if (d.closed)
-		outbound_log(LOG_INFO, e->name, "closed %d connection%s",
-			     d.closed, d.closed == 1 ? "" : "s");
-}
-
 /* whether two configurations route packets identically */
-bool exits_same(const struct exit_routing *a, const struct exit_routing *b)
+bool exits_same(const struct path *a, const struct path *b)
 {
 	return a->mark == b->mark && a->table == b->table &&
 	       !memcmp(a->name, b->name, sizeof(a->name)) &&
 	       !strcmp(a->oifname, b->oifname);
 }
 
-void exits_set(const struct exit_routing *are, const struct exit_routing *were)
-{
-	memcpy(exits, are, sizeof(exits));
-	memcpy(before, were, sizeof(before));
-}
-
-void exits_replaced(void)
+void exits_withdraw(void)
 {
 	int i;
 
-	/* The sockets can no longer send, because their gen is invalid. */
 	for (i = 0; i < OUT_MAX; i++)
-		if (before[i].mark && (!exits_same(&before[i], &exits[i]) ||
-				       before[i].gen != exits[i].gen))
-			close_sockets(&before[i]);
-	take_away(before, exits, NULL);
-	memset(before, 0, sizeof(before));
-	replaced = true;
-	exits_lost();
+		if (exits[i].mark)
+			publish_exit(i, &(struct exit){});
 }
 
-void exits_forget(const struct exit_routing *were)
+void exits_set(const struct routing *now)
 {
-	take_away(were, exits, before);
-}
-
-void exits_remove(void)
-{
-	struct exit_routing was[OUT_MAX];
-	__u32 i;
-
-	for (i = 0; i < OUT_MAX; i++) {
-		if (!exits[i].mark)
-			continue;
-		publish_exit(i, &(struct exit){});
-		close_sockets(&exits[i]);
-	}
-	memcpy(was, exits, sizeof(was));
-	memset(exits, 0, sizeof(exits));
-	take_away(was, NULL, NULL);
-	take_away(before, NULL, NULL);
+	timers_add(&routers);
+	memcpy(exits, now->paths, sizeof(exits));
+	priority = now->priority;
 }

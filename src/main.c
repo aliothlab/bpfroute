@@ -22,7 +22,6 @@
 #include "load.h"
 #include "map.h"
 #include "monitor.h"
-#include "net.h"
 #include "parse.h"
 #include "shadowsocks.h"
 #include "show.h"
@@ -141,7 +140,6 @@ static void __noreturn run(const char *config)
 	if (conf->client_uid)
 		handshake_init();
 	loop_tick();
-	net_watch();
 	sockets_watch();
 	prog_attach_all();
 	dns_share_port();

@@ -14,6 +14,17 @@ bool is_zero(const struct ip *ip)
 	return !ip->a[0] && !ip->a[1] && !ip->a[2] && !ip->a[3];
 }
 
+bool is_link_local(const struct ip *ip)
+{
+	return is_v4(ip) ? ntohl(ip->a[3]) >> 16 == 0xa9fe :
+			   ntohl(ip->a[0]) >> 22 == 0x3fa;
+}
+
+int ip_family(const struct ip *ip)
+{
+	return is_v4(ip) ? AF_INET : AF_INET6;
+}
+
 bool ip_parse(const char *s, struct ip *ip)
 {
 	struct in_addr v4;

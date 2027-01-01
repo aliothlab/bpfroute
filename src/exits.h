@@ -3,29 +3,27 @@
 #ifndef EXITS_H
 #define EXITS_H
 
+#include <stdbool.h>
 #include <linux/netlink.h>
+#include "netstate.h"
+#include "routing.h"
 #include "state.h"
 
-/* Set the interfaces of the current configuration, indexed by outbound, and
- * those of the previous one, whose programs are still attached.
- */
-void exits_set(const struct exit_routing *now, const struct exit_routing *was);
-/* The previous programs are detached. Removes their interfaces and closes the
- * sockets using their marks.
- */
-void exits_replaced(void);
-/* remove everything */
-void exits_remove(void);
-/* remove the remains of a start that failed before attaching the programs */
-void exits_forget(const struct exit_routing *was);
+/* Set the outbounds of the current configuration. */
+void exits_set(const struct routing *now);
 
-bool exits_any(void);
-bool exits_same(const struct exit_routing *a, const struct exit_routing *b);
-/* Apply the current state and keep it up to date. */
-void exits_start(void);
-/* handle an rtnetlink notification */
-void exits_noted(struct nlmsghdr *h);
-/* resynchronise after lost rtnetlink notifications */
-void exits_lost(void);
+/* Update the state of the interfaces. Those that are gone or have changed are
+ * withdrawn from the programs. Returns false if it has to be tried again.
+ */
+bool exits_update(const struct netstate *now);
+/* add the rules and routes of the outbounds */
+bool exits_add_policy(struct policy *want, const struct netstate *now);
+/* announce the interfaces to the programs, after the policy has been applied */
+bool exits_publish(void);
+/* whether a notification concerns a route that is copied from the main table */
+bool exits_use_route(struct nlmsghdr *h);
+
+bool exits_same(const struct path *a, const struct path *b);
+void exits_withdraw(void);
 
 #endif

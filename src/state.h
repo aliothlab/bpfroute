@@ -10,40 +10,40 @@
 
 enum { LOCAL_UNTOUCHED, LOCAL_WAS_OFF, LOCAL_WAS_ON };
 
-/* policy routing rule and routes of a configuration, unused if table is 0 */
-struct routing {
-	__u32 mark;
-	__u32 priority;
-	__u32 table;
-};
-
-/* Interface of an outbound, with the policy routing rule and table for it. The
- * next priority is used as well. Unused if mark is 0. gen: see struct outbound.
+/* A mark and the routing table that it selects. oifname: the only interface the
+ * table leads to, empty for the one that delivers packets to the proxies. gen:
+ * see struct outbound. Unused if mark is 0.
  */
-struct exit_routing {
+struct path {
 	char name[OUT_NAME];
 	char oifname[IF_NAMESIZE];
-	__u32 priority;
 	__u32 mark;
 	__u32 table;
 	__u32 gen;
 };
 
-/* State left by a previous run of any version. now belongs to the attached
- * programs; before still has to be removed after the previous programs are
- * detached. digest: see struct conf.
+/* Policy routing of a configuration. The rules use priority and, for outbounds
+ * with an interface, the next one.
+ */
+#define PROXY_PATH OUT_MAX
+
+struct routing {
+	__u32 priority;
+	struct path paths[OUT_MAX + 1];
+};
+
+/* State left by a previous run. now belongs to the attached programs; before
+ * still has to be removed after the previous programs are detached. digest: see
+ * struct conf.
  */
 struct state {
 	__u32 abi;
-	struct routing now, before;
 	__u16 relay_port;
 	__u8 accept_local;
 	__u8 pad;
 	__u64 digest;
 	char config[PATH_MAX];
-	/* same as now and before; older versions wrote the file without these
-	 */
-	struct exit_routing exits[OUT_MAX], exits_before[OUT_MAX];
+	struct routing now, before;
 };
 
 /* all zeros if there is none or it cannot be read by this version */

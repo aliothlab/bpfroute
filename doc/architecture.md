@@ -31,8 +31,8 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
-| 5 | `units` `state` `exits` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `handshake` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`exits` → `state`；`place` → `exits` `state`；`net` → `exits` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
-| 4 | `map` `pin` `link` `hooks` `nl` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、错误统计、出站状态和子进程 | `link` → `map` `pin` |
+| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `worker` `dns` `shadowsocks` `handshake` `conntrack` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`worker` → `answers` `records` `upstream`；`dns` → `answers` `records` `upstream` `worker`；`monitor` → `answers` `records` `units` |
+| 4 | `map` `pin` `link` `hooks` `nl` `netstate` `stats` `fault` `child` | 访问 BPF map、固定的对象、挂载点、netlink、接口和地址、错误统计、出站状态和子进程 | `link` → `map` `pin`；`netstate` → `nl` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
 | 2 | `conf` | 解析后的配置 | |
@@ -50,7 +50,9 @@
 | 文件 | 内容 |
 | --- | --- |
 | `place.c`、`fill.c` | 出站的编号；将配置写入 BPF map |
-| `net.c`、`exits.c` | 接口、地址和策略路由；指定网卡的出站 |
+| `net.c` | 接口、地址和策略路由：有变化时读取完整的状态，与应有的状态比较后修正 |
+| `addrs.c`、`ifaces.c`、`exits.c`、`marked.c` | 本机地址；挂载到接口；指定网卡的出站；断开使用某个标记的连接 |
+| `routing.c` | 策略路由规则和路由表 |
 | `sockets.c`、`units.c` | 启动前已有的套接字；`unit()` 对应的 cgroup |
 | `state.c` | 跨重启保存的状态：固定的表、修改过的系统设置 |
 | `sweep.c` | 清理过期记录，表满时淘汰记录 |

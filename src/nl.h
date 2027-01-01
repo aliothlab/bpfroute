@@ -31,6 +31,10 @@ struct nl_req {
 
 int nl_open(int protocol, __u32 groups);
 void nl_put(struct nl_req *req, int type, const void *data, size_t len);
+/* an address in the size of its family */
+void nl_put_ip(struct nl_req *req, int type, const struct ip *ip);
+void nl_copy_ip(struct ip *ip, int family, const void *data);
+void nl_read_ip(struct ip *ip, int family, const struct rtattr *a);
 /* Begin an attribute that contains the following ones. nl_nest_end() takes the
  * return value.
  */

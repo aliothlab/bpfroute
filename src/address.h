@@ -12,6 +12,9 @@
 
 bool is_v4(const struct ip *ip);
 bool is_zero(const struct ip *ip);
+bool is_link_local(const struct ip *ip);
+/* AF_INET or AF_INET6 */
+int ip_family(const struct ip *ip);
 
 /* returns false if it is neither an IPv4 nor an IPv6 address */
 bool ip_parse(const char *s, struct ip *ip);
