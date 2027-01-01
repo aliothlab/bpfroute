@@ -130,11 +130,12 @@ class Ui(
 		leaving = answer
 		try {
 			if (!answer.await()) return false
+			// Closing the dialog now would interfere with the animation that opens the system settings.
+			visit(Intent(Settings.ACTION_VPN_SETTINGS))
+			return true
 		} finally {
 			leaving = null
 		}
-		visit(Intent(Settings.ACTION_VPN_SETTINGS))
-		return true
 	}
 
 	/**

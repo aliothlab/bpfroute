@@ -236,7 +236,15 @@ private fun Confirm(ui: Ui, overlay: Overlay.Confirm) {
 @Composable
 private fun LeaveVpn(answer: CompletableDeferred<Boolean>) = AlertDialog(
 	{ answer.complete(false) },
-	confirmButton = { TextButton({ answer.complete(true) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) } },
+	confirmButton = {
+		val window = dialogWindow()
+		fun open() {
+			// The dialog is closed when the user returns, without an animation of its own.
+			window?.setWindowAnimations(0)
+			answer.complete(true)
+		}
+		TextButton(::open, ButtonDefaults.shapes()) { Text(stringResource(R.string.open_settings)) }
+	},
 	dismissButton = { TextButton({ answer.complete(false) }, ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) } },
 	title = { Text(stringResource(R.string.leave_vpn_title)) },
 	text = { Text(stringResource(R.string.leave_vpn_body)) },
