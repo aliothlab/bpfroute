@@ -30,6 +30,8 @@ const CONNECTIONS: usize = 8192;
 const ASKED: usize = 64;
 /// Queue length of a connection in packets. The window is smaller.
 const QUEUE: usize = 256;
+/// Maximum number of concurrent owner lookups. The others wait in the order of their packets.
+const LOOKUPS: usize = 8;
 /// Delays between attempts to look up the owner of a socket.
 const AGAIN: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(200)];
 /// Time to wait for another packet of a socket without an owner, which shows that the socket still
@@ -57,6 +59,7 @@ pub struct Engine {
 	pub journal: Arc<Journal>,
 	pub world: watch::Sender<World>,
 	pub dns: Dns,
+	lookups: Arc<Semaphore>,
 	/// Dropping it closes everything that belongs to the interface.
 	running: Mutex<Option<watch::Sender<()>>>,
 }
@@ -99,6 +102,7 @@ impl Engine {
 			journal: Journal::new(),
 			world: watch::Sender::new(World { policy: Arc::new(Policy::closed()), server: None, remote: SocketAddr::new(Ipv4Addr::new(1, 1, 1, 1).into(), 53), network: Network::default() }),
 			dns: Dns::default(),
+			lookups: Arc::new(Semaphore::new(LOOKUPS)),
 			running: Mutex::default(),
 		})
 	}
@@ -168,7 +172,13 @@ impl Engine {
 
 	async fn ask(&self, tcp: bool, src: SocketAddr, dst: SocketAddr) -> i32 {
 		let host = self.host.clone();
-		tokio::task::spawn_blocking(move || host.owner(tcp, src, dst)).await.unwrap_or(-1)
+		let permit = self.lookups.clone().acquire_owned().await;
+		let lookup = move || {
+			// a lookup continues if nobody waits for it anymore
+			let _permit = permit;
+			host.owner(tcp, src, dst)
+		};
+		tokio::task::spawn_blocking(lookup).await.unwrap_or(-1)
 	}
 
 	/// Tests whether the server responds.

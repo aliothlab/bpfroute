@@ -19,7 +19,7 @@ use std::mem::{size_of, zeroed};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
@@ -63,8 +63,12 @@ struct Ports;
 /// Number of failed attempts to find the owner of [`LATE`].
 static NOT_YET: AtomicUsize = AtomicUsize::new(0);
 
+/// Duration of an owner lookup. The system handles one at a time.
+static LOOKUP: Mutex<Duration> = Mutex::new(Duration::ZERO);
+
 impl Host for Ports {
 	fn owner(&self, _: bool, src: SocketAddr, _: SocketAddr) -> i32 {
+		sleep(*LOOKUP.lock().unwrap());
 		match src.port() / 1000 {
 			NOBODY => -1,
 			LATE if NOT_YET.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() => -1,
@@ -778,6 +782,23 @@ fn the_remote_resolver_can_be_changed(t: &Test) {
 	assert_eq!(answer(PROXIED, "remote.example.com").unwrap(), [192, 0, 2, 1]);
 }
 
+fn dns_recovers_from_too_many_queries(t: &Test) {
+	*LOOKUP.lock().unwrap() = Duration::from_millis(20);
+	let s = udp(BLOCKED, RESOLVER);
+	for id in 0..2000 {
+		s.send(&query(id, "example.com")).unwrap();
+		if id % 100 == 99 {
+			// limited by the queue of the interface
+			sleep(Duration::from_millis(5));
+		}
+	}
+	// the system sends a query again after this time
+	sleep(Duration::from_secs(5));
+	let answer = t.ask(PROXIED, "example.com");
+	*LOOKUP.lock().unwrap() = Duration::ZERO;
+	assert!(answer.is_some());
+}
+
 fn dns_over_tls_is_only_rejected_at_the_resolver(_: &Test) {
 	assert_eq!(tcp(PROXIED, (RESOLVER.ip(), 853).into()).unwrap_err().kind(), ErrorKind::ConnectionRefused);
 }
@@ -1153,6 +1174,7 @@ fn main() {
 				long_dns_responses_use_tcp,
 				dns_works_without_udp_support_of_the_server,
 				the_remote_resolver_can_be_changed,
+				dns_recovers_from_too_many_queries,
 				dns_over_tls_is_only_rejected_at_the_resolver,
 				other_protocols_are_rejected_and_recorded,
 				the_local_network_uses_the_route_of_the_app,

@@ -23,6 +23,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 /// ports.
 const IDLE: Duration = Duration::from_secs(120);
 const DATAGRAM: usize = 65536;
+/// A query is dropped if its owner is not found within this time. The system sends it again after 5
+/// seconds.
+const STALE: Duration = Duration::from_secs(2);
 /// A QUIC connection without a response is considered failed if the app has sent another packet
 /// after this time.
 const AGAIN: Duration = Duration::from_secs(2);
@@ -330,7 +333,8 @@ pub async fn query(tun: Arc<Tun>, head: Head, p: Bytes) {
 	if message::question(q).is_none() {
 		return;
 	}
-	let uid = tun.engine.owner(false, head.src, head.dst).await;
+	// Otherwise queries that arrive faster than their owners are found would wait longer and longer.
+	let Ok(uid) = timeout(STALE, tun.engine.owner(false, head.src, head.dst)).await else { return };
 	if let Some(a) = tun.engine.dns.answer(&tun.engine, uid, q, false).await {
 		tun.write(&packet::datagram(head.dst, head.src, &a));
 	}
