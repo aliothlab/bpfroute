@@ -9,9 +9,7 @@
 #include "kernel.h"
 #include "abi.h"
 #include "address.h"
-#include "maps.h"
 #include "packet.h"
-#include "publish.h"
 
 #define IP_DF 0x4000
 #define TTL 64
@@ -32,6 +30,7 @@ struct icmp {
 /* taken: in use by another packet on this CPU */
 struct answer {
 	__u32 taken;
+	struct bpf_fib_lookup fib;
 	__u8 b[sizeof(struct ipv6hdr) + sizeof(struct icmp) + QUOTE6 + 4];
 };
 
@@ -212,6 +211,34 @@ static __always_inline bool unreachable_header(struct icmp *icmp,
 	return true;
 }
 
+/* Address of this host that the kernel would use to reach the sender. */
+static __always_inline bool own_address(struct __sk_buff *skb,
+					const struct pkt *p,
+					struct bpf_fib_lookup *fib,
+					struct ip *own)
+{
+	__builtin_memset(fib, 0, sizeof(*fib));
+	fib->ifindex = skb->ifindex;
+	/* otherwise the length of skb is checked against the MTU */
+	fib->tot_len = 1;
+	if (p->v6) {
+		fib->family = AF_INET6;
+		__builtin_memcpy(fib->ipv6_dst, &p->key.saddr, 16);
+	} else {
+		fib->family = AF_INET;
+		fib->ipv4_dst = p->key.saddr.a[3];
+	}
+	if (bpf_fib_lookup(skb, fib, sizeof(*fib),
+			   BPF_FIB_LOOKUP_OUTPUT | BPF_FIB_LOOKUP_SKIP_NEIGH |
+				   BPF_FIB_LOOKUP_SRC))
+		return false;
+	if (p->v6)
+		ctx_load_ip6(own->a, fib->ipv6_src);
+	else
+		map4(own, fib->ipv4_src);
+	return true;
+}
+
 /* Send port unreachable from the address of this host on the interface. The
  * packet is first trimmed to its IP header. This drops CHECKSUM_PARTIAL, which
  * would otherwise modify the quoted packet later.
@@ -221,16 +248,12 @@ static __always_inline int write_unreachable(struct __sk_buff *skb,
 					     const struct mac *mac,
 					     struct answer *a)
 {
-	__u32 ifindex = skb->ifindex, head, quote, whole;
-	struct dev_addrs dev;
-	const struct ip *own;
+	__u32 head, quote, whole;
 	struct icmp *icmp;
+	struct ip own;
 	__be16 len;
 
-	if (!published(&dev_addrs, &ifindex, &dev))
-		return TCX_DROP;
-	own = p->v6 ? &dev.v6 : &dev.v4;
-	if (is_zero(own) ||
+	if (!own_address(skb, p, &a->fib, &own) ||
 	    bpf_skb_load_bytes(skb, p->l3 + (p->v6 ? 4 : 2), &len, sizeof(len)))
 		return TCX_DROP;
 	whole = bpf_ntohs(len) + (p->v6 ? sizeof(struct ipv6hdr) : 0);
@@ -248,11 +271,11 @@ static __always_inline int write_unreachable(struct __sk_buff *skb,
 	if (bpf_skb_load_bytes(skb, p->l3, a->b + head, quote) ||
 	    bpf_skb_change_tail(skb, p->l4, 0) ||
 	    bpf_skb_change_tail(skb, ETH_HLEN + head + quote, 0) ||
-	    ip_header(a->b, p, own, p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP,
+	    ip_header(a->b, p, &own, p->v6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP,
 		      sizeof(*icmp) + quote) < 0)
 		return TCX_DROP;
 	__builtin_memset(a->b + head + quote, 0, 4);
-	if (!unreachable_header(icmp, p, own, quote) ||
+	if (!unreachable_header(icmp, p, &own, quote) ||
 	    bpf_skb_store_bytes(skb, ETH_HLEN, a->b, head + quote, 0))
 		return TCX_DROP;
 	return send_back(skb, mac);
