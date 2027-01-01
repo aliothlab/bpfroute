@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Monitor: serves a web page and a stream of events on a loopback port, as
- * described in doc/monitor.md. Runs as a child of the daemon. It only keeps the
- * ring buffer and the pipes from its parent, and drops all privileges and
- * access to the file system before accepting connections.
+/* Monitor: reports flows and DNS queries to a web page, as described in
+ * doc/monitor.md. Runs as a child of the daemon. It only keeps the ring buffer
+ * and the pipe from its parent, and drops all privileges and access to the file
+ * system before accepting connections.
  */
 #define _GNU_SOURCE
 #define pr_fmt(...) "monitor: " __VA_ARGS__
@@ -10,7 +10,6 @@
 #include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +28,7 @@
 #include "domain.h"
 #include "entry.h"
 #include "geoip.h"
+#include "history.h"
 #include "json.h"
 #include "machines.h"
 #include "monitor.h"
@@ -50,250 +50,18 @@
 
 #define VERSION_OF_EVENTS 2
 
-enum dir { DIR_OUT, DIR_IN, DIR_LAN };
-static const char *const dir_name[] = { "out", "in", "lan" };
-
-static double now_s(void)
-{
-	struct timespec t;
-
-	clock_gettime(CLOCK_REALTIME, &t);
-	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
+/* A flow that is open. dir: as tracked by the kernel. silent: reported as ended,
+ * but may become active again.
+ */
 struct row {
-	uint64_t cookie;
-	uint32_t id;
-	uint8_t dir, proto;
-	/* reported as ended, but may become active again */
+	__u64 cookie;
+	struct event *event;
+	__u8 dir;
 	bool silent;
-	char *line;
 };
 
-/* Recent events. When a line is evicted while its flow is still open, it is
- * moved to the row of the flow, so that new pages still receive it.
- */
-struct past {
-	char *line;
-	struct row *row;
-	uint32_t id;
-};
-
-#define PAST_MAX 8000
-#define PAST_BYTES (1024u * 1024)
-static struct past past[PAST_MAX];
-static int oldest, npast;
-static size_t past_bytes;
-static void forget_oldest(void)
-{
-	struct past *p = &past[oldest];
-
-	past_bytes -= strlen(p->line);
-	if (p->row && p->row->id == p->id)
-		p->row->line = p->line;
-	else
-		free(p->line);
-	oldest = (oldest + 1) % PAST_MAX;
-	npast--;
-}
-
-/* Common substrings. In stored lines they are replaced by a single byte,
- * similar to kernel/kallsyms.c. JSON contains no bytes below 0x20. If one
- * string is a prefix of another, the longer one comes first.
- */
-static const char *const words[] = {
-	"data: {\"t\":\"begin\",\"id\":",
-	"data: {\"t\":\"end\",\"id\":",
-	"data: {\"t\":\"dns\",\"ts\":",
-	",\"ts\":",
-	",\"dir\":\"out\",\"proto\":\"tcp\",\"src\":null,\"sport\":null,\"dst\":\"",
-	",\"dir\":\"out\",\"proto\":\"udp\",\"src\":\"",
-	",\"dir\":\"lan\",\"proto\":\"tcp\",\"src\":\"",
-	",\"dir\":\"lan\",\"proto\":\"udp\",\"src\":\"",
-	"\",\"sport\":",
-	",\"dst\":\"",
-	"\",\"dport\":",
-	",\"proc\":",
-	",\"pid\":",
-	",\"unit\":",
-	".service\"",
-	",\"if\":null,\"if_lan\":null,\"mac\":null,\"device\":null,\"inbound\":null,\"machine\":null",
-	",\"if\":\"",
-	"\",\"if_lan\":true,\"mac\":\"",
-	"\",\"inbound\":null,\"machine\":",
-	",\"out\":",
-	",\"rule\":\"",
-	",\"name\":",
-	",\"proxy\":false,\"relay\":false,\"resolver\":false,\"src_geo\":null,\"dst_geo\":",
-	",\"proxy\":true,\"relay\":false,\"resolver\":false,\"src_geo\":null,\"dst_geo\":",
-	"{\"org\":\"",
-	"\",\"asn\":\"AS",
-	"\",\"cc\":\"",
-	",\"rcode\":0,\"ips\":[\"",
-	"null",
-	"\"}}\n\n",
-	"}\n\n",
-};
-
-static_assert(ARRAY_SIZE(words) < ' ', "JSON may have the byte itself");
-
-static size_t word_at(const char *s)
-{
-	size_t i;
-
-	for (i = 0; i < ARRAY_SIZE(words); i++)
-		if (*s == *words[i] && !strncmp(s, words[i], strlen(words[i])))
-			return i + 1;
-	return 0;
-}
-
-static void pack_line(char *line)
-{
-	const char *from = line;
-	size_t word;
-
-	while (*from) {
-		word = word_at(from);
-		if (word) {
-			*line++ = (char)word;
-			from += strlen(words[word - 1]);
-		} else {
-			*line++ = *from++;
-		}
-	}
-	*line = '\0';
-}
-
-static void send_text(struct page *page, const char *s, size_t n)
-{
-	if (page)
-		page_send(page, s, n);
-	else
-		pages_send(s, n);
-}
-
-/* page: NULL for all pages that receive events */
-static void send_packed(struct page *page, const char *line)
-{
-	const char *word;
-	size_t n;
-
-	while (*line) {
-		for (n = 0; (unsigned char)line[n] >= ' '; n++)
-			;
-		send_text(page, line, n);
-		line += n;
-		if (!*line)
-			break;
-		word = words[*line++ - 1];
-		send_text(page, word, strlen(word));
-	}
-}
-
-/* takes ownership of line, which is compressed */
-static void remember_event(char *line, struct row *row)
-{
-	struct past *p;
-
-	if (!line)
-		exit(1);
-	past_bytes += strlen(line);
-	while (npast == PAST_MAX || (npast && past_bytes > PAST_BYTES))
-		forget_oldest();
-	p = &past[(oldest + npast++) % PAST_MAX];
-	p->line = line;
-	p->row = row;
-	p->id = row ? row->id : 0;
-}
-
-static void send_event(struct js *j, struct row *row)
-{
-	char text[sizeof(j->b) + 16];
-	int n;
-
-	if (j->cut)
-		return;
-	n = snprintf(text, sizeof(text), "data: %s}\n\n", j->b);
-	pages_send(text, (size_t)n);
-	pack_line(text);
-	remember_event(strdup(text), row);
-}
-
-/* ---- the fields ---- */
-static void jbegin(struct js *j, const char *type)
-{
-	jraw(j, "{\"t\":\"%s\"", type);
-}
-
-static void jnow(struct js *j)
-{
-	jraw(j, ",\"ts\":%.3f", now_s());
-}
-
-static void jaddr(struct js *j, const char *key, const struct ip *ip)
-{
-	bool unset = is_zero(ip) || (is_v4(ip) && !ip->a[3]);
-
-	jtext(j, key, unset ? NULL : ip_str(ip));
-}
-
-static void jgeo(struct js *j, const char *key, const struct ip *ip)
-{
-	struct geo geo;
-
-	if (!geoip_find(ip, &geo)) {
-		jtext(j, key, NULL);
-		return;
-	}
-	jraw(j, ",\"%s\":{\"org\":", key);
-	jstr(j, geo.org);
-	jtext(j, "asn", geo.asn);
-	jtext(j, "cc", geo.cc);
-	jraw(j, "}");
-}
-
-static const char *proto_name(int proto, char *buf, size_t n)
-{
-	switch (proto) {
-	case IPPROTO_TCP:
-		return "tcp";
-	case IPPROTO_UDP:
-		return "udp";
-	case IPPROTO_ICMP:
-		return "icmp";
-	case IPPROTO_ICMPV6:
-		return "icmpv6";
-	case IPPROTO_IGMP:
-		return "igmp";
-	case IPPROTO_SCTP:
-		return "sctp";
-	case IPPROTO_DCCP:
-		return "dccp";
-	case IPPROTO_GRE:
-		return "gre";
-	case IPPROTO_UDPLITE:
-		return "udplite";
-	default:
-		snprintf(buf, n, "ip/%d", proto);
-		return buf;
-	}
-}
-
-/* ---- what is shown ---- */
 struct listener {
-	uint32_t pid, sockets;
-	struct program program;
-};
-
-/* A process, or a device identified by number. inbound: set if the device is
- * connected through one. ifindex: ingress interface; lan: whether it belongs to
- * lan.
- */
-struct who {
-	uint32_t pid, ifindex;
-	bool lan;
-	uint64_t device;
-	char inbound[INBOUND_NAME];
+	__u32 pid, sockets;
 	struct program program;
 };
 
@@ -302,7 +70,7 @@ static int notes = -1, host_flows = -1, lan_flows = -1;
 static struct record_maps maps;
 static int stats = -1, relay_stats = -1;
 static struct tab by_cookie, by_flow, udp_socks, listeners, listening;
-static uint32_t next_id = 1;
+static __u32 next_id = 1;
 
 /* Name used by the rule: the one with must if the rule has it, otherwise the
  * most recent.
@@ -355,36 +123,34 @@ static const char *name_of(const struct flow_event *s)
 	return find_name(&key, s->rule, &a) ? a.name : NULL;
 }
 
-static bool has_ports(int proto)
+/* src must be set for machine, and flags for if_lan. */
+static void set_interface(struct shown *s, __u32 ifindex,
+			  char name[IF_NAMESIZE])
 {
-	return proto == IPPROTO_TCP || proto == IPPROTO_UDP ||
-	       proto == IPPROTO_SCTP || proto == IPPROTO_DCCP ||
-	       proto == IPPROTO_UDPLITE;
+	/* empty if the interface no longer exists */
+	name[0] = '\0';
+	if (ifindex)
+		if_indextoname(ifindex, name);
+	s->texts[TEXT_IF] = name;
+	if (s->facts.flags & EVENT_FROM_LAN)
+		s->texts[TEXT_MACHINE] = machine_of(&s->facts.src);
 }
 
-/* Write the fields of the local process or the device. */
-static void jwho(struct js *j, enum dir side, const struct who *w,
-		 const struct ip *src)
+static void set_program(struct shown *s, __u32 pid, const struct program *p)
 {
-	bool mac = w->device && DEVICE_IS_MAC(w->device);
-	char dev[IF_NAMESIZE] = "";
-	bool lan = side == DIR_LAN;
+	s->facts.pid = pid;
+	s->texts[TEXT_PROC] = p->proc;
+	s->texts[TEXT_UNIT] = service_of(p->cgroup);
+}
 
-	/* empty if the interface no longer exists */
-	if (w->ifindex)
-		if_indextoname(w->ifindex, dev);
-	jtext(j, "proc", lan ? NULL : w->program.proc);
-	jnum(j, "pid", !lan && w->pid, w->pid);
-	jtext(j, "unit", lan ? NULL : service_of(w->program.cgroup));
-	jtext(j, "if", dev);
-	if (dev[0])
-		jbool(j, "if_lan", w->lan);
-	else
-		jtext(j, "if_lan", NULL);
-	jtext(j, "mac", mac ? device_str(w->device) : NULL);
-	jtext(j, "device", w->device ? device_str(w->device) : NULL);
-	jtext(j, "inbound", w->inbound);
-	jtext(j, "machine", w->lan ? machine_of(src) : NULL);
+/* A device behind an inbound. name: for the name of the inbound */
+static void set_origin(struct shown *s, const struct origin *o,
+		       char name[INBOUND_NAME + 1])
+{
+	memcpy(&s->facts.src, o->addr, sizeof(s->facts.src));
+	memcpy(name, o->inbound, INBOUND_NAME);
+	name[INBOUND_NAME] = '\0';
+	s->texts[TEXT_INBOUND] = name;
 }
 
 static void count(struct tab *t, const void *key, int by)
@@ -400,16 +166,6 @@ static void count(struct tab *t, const void *key, int by)
 		tab_del(t, key);
 }
 
-static void tell_end(uint32_t id)
-{
-	struct js j = { .n = 0 };
-
-	jbegin(&j, "end");
-	jnum(&j, "id", true, id);
-	jnow(&j);
-	send_event(&j, NULL);
-}
-
 static void end_row(struct tab *t, const void *key)
 {
 	struct row *r = tab_get(t, key);
@@ -417,10 +173,10 @@ static void end_row(struct tab *t, const void *key)
 	if (!r)
 		return;
 	if (!r->silent)
-		tell_end(r->id);
+		event_show_end(event_id(r->event));
 	if (t == &by_flow && r->cookie)
 		count(&udp_socks, &r->cookie, -1);
-	free(r->line);
+	event_put(r->event);
 	memset(r, 0, sizeof(*r));
 	tab_del(t, key);
 }
@@ -428,7 +184,7 @@ static void end_row(struct tab *t, const void *key)
 /* Outgoing TCP connections are identified by their socket, all others by their
  * flow.
  */
-static struct row *begin_row(const struct flow_event *s, enum dir dir)
+static struct row *begin_row(const struct flow_event *s, enum direction dir)
 {
 	bool socket = s->key.proto == IPPROTO_TCP && dir != DIR_LAN;
 	struct tab *t = socket ? &by_cookie : &by_flow;
@@ -445,10 +201,8 @@ static struct row *begin_row(const struct flow_event *s, enum dir dir)
 		end_row(t, &old);
 	}
 	r = tab_put(t, key);
-	r->id = next_id++;
 	r->cookie = s->cookie;
-	r->dir = (uint8_t)dir;
-	r->proto = s->key.proto;
+	r->dir = dir;
 	if (!socket && s->cookie)
 		count(&udp_socks, &s->cookie, 1);
 	return r;
@@ -481,64 +235,48 @@ static bool resolver(const struct flow_event *s)
 	return false;
 }
 
-/* Connections of devices behind an inbound are sent from local sockets and end
+/* Show a flow. who: the program of an incoming connection, or NULL if unknown.
+ * Connections of devices behind an inbound are sent from local sockets and end
  * when the socket does. Only the event attributes them to the device.
  */
-static void send_begin(const struct flow_event *s, enum dir dir,
-		       const struct who *who)
+static void begin(const struct flow_event *e, enum direction dir,
+		  const struct listener *who)
 {
-	bool in = dir == DIR_IN, device = !in && s->flags & EVENT_DEVICE;
-	struct ip src = s->key.saddr;
-	__be16 sport = device ? s->origin.port : s->key.sport;
-	bool ports = has_ports(s->key.proto);
-	struct row *row = !in && s->out >= OUT_MAX ? NULL : begin_row(s, dir);
-	uint32_t id = row ? row->id : next_id++;
-	struct js j = { .n = 0 };
-	char proto[16];
+	bool in = dir == DIR_IN, device = !in && e->flags & EVENT_DEVICE;
+	char ifname[IF_NAMESIZE], inbound[INBOUND_NAME + 1];
+	struct shown s = { .facts = { .src = e->key.saddr,
+				      .ndst = 1,
+				      .sport = e->key.sport,
+				      .dport = e->key.dport,
+				      .proto = e->key.proto,
+				      .dir = device ? DIR_LAN : dir,
+				      .out = e->out,
+				      .rule = e->rule,
+				      .flags = e->flags,
+				      .resolver = !in && resolver(e) },
+			   .dst = { e->key.daddr } };
+	struct row *row;
 
-	if (device)
-		memcpy(&src, s->origin.addr, sizeof(src));
-	jbegin(&j, "begin");
-	jnum(&j, "id", true, id);
-	jnow(&j);
-	dir = device ? DIR_LAN : dir;
-	jtext(&j, "dir", dir_name[dir]);
-	jtext(&j, "proto", proto_name(s->key.proto, proto, sizeof(proto)));
-	jaddr(&j, "src", &src);
-	jnum(&j, "sport", ports && sport, ntohs(sport));
-	jaddr(&j, "dst", &s->key.daddr);
-	jnum(&j, "dport", ports, ntohs(s->key.dport));
-	jwho(&j, dir, who, &src);
-	jnum(&j, "out", !in, s->out);
-	jtext(&j, "rule",
-	      !in && s->rule < conf->nroutes ? conf->route_text[s->rule] :
-					       NULL);
-	jtext(&j, "name", in ? NULL : name_of(s));
-	jbool(&j, "proxy", s->flags & EVENT_PROXY);
-	jbool(&j, "relay", s->flags & EVENT_FORCED);
-	jbool(&j, "resolver", !in && resolver(s));
-	jgeo(&j, "src_geo", &src);
-	jgeo(&j, "dst_geo", &s->key.daddr);
-	send_event(&j, row);
-	/* rejected */
-	if (!row)
-		tell_end(id);
-}
-
-static struct who who_of(const struct flow_event *s)
-{
-	struct who who = { .ifindex = s->key.ifindex, .lan = s->key.ifindex };
-
-	if (s->flags & EVENT_DEVICE) {
-		who.device = s->process;
-		memcpy(who.inbound, s->origin.inbound, INBOUND_NAME - 1);
-	} else if (who.ifindex) {
-		memcpy(&who.device, s->mac.a, sizeof(s->mac.a));
-	} else {
-		who.pid = s->pid;
-		who.program = s->program;
+	if (device) {
+		set_origin(&s, &e->origin, inbound);
+		s.facts.sport = e->origin.port;
+		s.facts.device = e->process;
+	} else if (dir == DIR_LAN) {
+		memcpy(&s.facts.device, e->mac.a, sizeof(e->mac.a));
+		s.facts.flags |= EVENT_FROM_LAN;
+	} else if (who) {
+		set_program(&s, who->pid, &who->program);
 	}
-	return who;
+	set_interface(&s, in ? e->ifindex : e->key.ifindex, ifname);
+	s.texts[TEXT_NAME] = in ? NULL : name_of(e);
+	if (!in && e->out >= OUT_MAX) {
+		/* rejected */
+		event_put(event_show(SHOWN_BEGIN, next_id, &s));
+		event_show_end(next_id++);
+		return;
+	}
+	row = begin_row(e, dir);
+	row->event = event_show(SHOWN_BEGIN, next_id++, &s);
 }
 
 /* Find the listener for a connection, with the priorities of the kernel: a
@@ -589,58 +327,54 @@ static void end_listening(uint64_t cookie)
  * the socket was created for a device behind an inbound, which never contacted
  * this peer.
  */
-static void inbound(const struct flow_event *s)
+static void begin_inbound(const struct flow_event *e)
 {
-	const struct listener *l;
-	struct who who = {};
+	const struct listener datagram = { .pid = e->pid,
+					   .program = e->program };
 
-	if (s->key.proto == IPPROTO_TCP) {
-		l = listener_of(&s->key);
-		if (l) {
-			who.pid = l->pid;
-			who.program = l->program;
-		}
-	} else if (!(s->flags & EVENT_DEVICE)) {
-		who.pid = s->pid;
-		who.program = s->program;
+	if (e->key.proto == IPPROTO_TCP)
+		begin(e, DIR_IN, listener_of(&e->key));
+	else
+		begin(e, DIR_IN, e->flags & EVENT_DEVICE ? NULL : &datagram);
+}
+
+static void end(const struct flow_event *e)
+{
+	if (e->cookie) {
+		end_listening(e->cookie);
+		end_socket(e->cookie);
+	} else {
+		end_row(&by_flow, &e->key);
 	}
-	who.ifindex = s->ifindex;
-	who.lan = s->flags & EVENT_FROM_LAN;
-	send_begin(s, DIR_IN, &who);
 }
 
 static int on_event(void *ctx, void *data, size_t size)
 {
-	struct flow_event copy, *s = &copy;
-	struct who who;
+	struct listener who;
+	struct flow_event e;
 
 	(void)ctx;
-	if (size < sizeof(copy))
+	if (size < sizeof(e))
 		return 0;
-	memcpy(&copy, data, sizeof(copy));
-	if (!(copy.flags & EVENT_DEVICE))
-		copy.program.proc[PROC_NAME - 1] = '\0';
-	who = who_of(s);
-	switch (s->what) {
+	memcpy(&e, data, sizeof(e));
+	if (!(e.flags & EVENT_DEVICE))
+		e.program.proc[PROC_NAME - 1] = '\0';
+	switch (e.what) {
 	case EVENT_HOST:
-		send_begin(s, DIR_OUT, &who);
+		who = (struct listener){ .pid = e.pid, .program = e.program };
+		begin(&e, DIR_OUT, &who);
 		break;
 	case EVENT_LAN:
-		send_begin(s, DIR_LAN, &who);
+		begin(&e, DIR_LAN, NULL);
 		break;
 	case EVENT_INBOUND:
-		inbound(s);
+		begin_inbound(&e);
 		break;
 	case EVENT_CLOSED:
-		if (s->cookie) {
-			end_listening(s->cookie);
-			end_socket(s->cookie);
-		} else {
-			end_row(&by_flow, &s->key);
-		}
+		end(&e);
 		break;
 	case EVENT_LISTEN:
-		begin_listening(s);
+		begin_listening(&e);
 		break;
 	default:
 		break;
@@ -648,87 +382,47 @@ static int on_event(void *ctx, void *data, size_t size)
 	return 0;
 }
 
-/* Handle a response of the relay. */
+/* Show a response of the relay. */
 static void on_note(struct dns_note *n)
 {
-	static const struct ip none;
-	struct who who = { .ifindex = n->query.ifindex,
-			   .lan = n->query.ifindex };
+	char ifname[IF_NAMESIZE], inbound[INBOUND_NAME + 1];
 	bool lan = from_device(&n->query);
-	struct js j = { .n = 0 };
+	struct shown s = {
+		.facts = { .src = n->client,
+			   .dir = lan ? DIR_LAN : DIR_OUT,
+			   .out = n->out,
+			   .ndst = n->nips,
+			   .qtype = n->qtype,
+			   .rcode = n->rcode,
+			   .cached = n->cached,
+			   .flags = n->query.ifindex ? EVENT_FROM_LAN : 0 },
+		.texts[TEXT_NAME] = n->name[0] ? n->name : "."
+	};
 
-	n->name[sizeof(n->name) - 1] = '\0';
-	if (n->nips > DNS_NOTE_IPS)
-		n->nips = DNS_NOTE_IPS;
+	memcpy(s.dst, n->ips, sizeof(s.dst));
 	if (lan)
-		who.device = n->query.noted.source;
-	if (n->query.device) {
-		memcpy(who.inbound, n->query.origin.inbound, INBOUND_NAME - 1);
-		memcpy(&n->client, n->query.origin.addr, sizeof(n->client));
-	} else if (!lan) {
-		who.pid = PROCESS_PID(n->query.noted.source);
-		who.program = n->query.program;
-		who.program.proc[PROC_NAME - 1] = '\0';
-	}
-	jbegin(&j, "dns");
-	jnow(&j);
-	jtext(&j, "dir", dir_name[lan ? DIR_LAN : DIR_OUT]);
-	jaddr(&j, "src", &n->client);
-	jwho(&j, lan ? DIR_LAN : DIR_OUT, &who, &n->client);
-	jtext(&j, "name", n->name[0] ? n->name : ".");
-	jnum(&j, "qtype", true, n->qtype);
-	jnum(&j, "rcode", true, n->rcode);
-	jraw(&j, ",\"ips\":[");
-	for (int i = 0; i < n->nips; i++) {
-		jraw(&j, i ? "," : "");
-		jstr(&j, ip_str(&n->ips[i]));
-	}
-	jraw(&j, "]");
-	jgeo(&j, "geo", n->nips ? n->ips : &none);
-	jnum(&j, "out", true, n->out);
-	jbool(&j, "cached", n->cached);
-	send_event(&j, NULL);
+		s.facts.device = n->query.noted.source;
+	if (n->query.device)
+		set_origin(&s, &n->query.origin, inbound);
+	else if (!lan)
+		set_program(&s, PROCESS_PID(n->query.noted.source),
+			    &n->query.program);
+	set_interface(&s, n->query.ifindex, ifname);
+	event_put(event_show(SHOWN_QUERY, 0, &s));
 }
 
-/* the event that started the flow */
-static const char *line_of(const struct row *r)
+/* A flow that is active again gets a new id. */
+static void set_silent(struct row *r, bool silent)
 {
-	const struct past *p;
+	struct event *was = r->event;
 
-	if (r->line)
-		return r->line;
-	for (int i = npast; i-- > 0;) {
-		p = &past[(oldest + i) % PAST_MAX];
-		if (p->row == r && p->id == r->id)
-			return p->line;
-	}
-	return NULL;
-}
-
-static void fall_silent(struct row *r)
-{
-	tell_end(r->id);
-	r->silent = true;
-}
-
-/* Report a flow that is active again, with a new id. */
-static void go_on(struct row *r)
-{
-	const char *was = line_of(r);
-	char *line;
-
-	if (!was)
+	r->silent = silent;
+	if (silent) {
+		event_show_end(event_id(was));
 		return;
-	/* the first byte replaces everything before the id */
-	if (asprintf(&line, "%c%u%s", *was, next_id,
-		     was + 1 + strspn(was + 1, "0123456789")) < 0)
-		exit(1);
-	free(r->line);
-	r->line = NULL;
-	r->id = next_id++;
-	r->silent = false;
-	send_packed(NULL, line);
-	remember_event(line, r);
+	}
+	r->event = event_show_again(was, next_id++);
+	event_put(was);
 }
 
 /* End flows that have no socket: those removed from the map, closed by both
@@ -762,15 +456,13 @@ static void expire(void)
 		bits = over ? 0 : NOTED_BITS(f.noted.state);
 		over = over || (r->dir == DIR_IN) != (f.kind == FLOW_INBOUND) ||
 		       (bits & FLOW_OVER) == FLOW_OVER ||
-		       (r->proto == IPPROTO_UDP &&
+		       (key.proto == IPPROTO_UDP &&
 			(int32_t)((uint32_t)t.tv_sec -
 				  NOTED_SEEN(f.noted.state)) > UDP_IDLE);
 		if (over)
 			end_row(&by_flow, &key);
-		else if (bits & FLOW_SILENT && !r->silent)
-			fall_silent(r);
-		else if (!(bits & FLOW_SILENT) && r->silent)
-			go_on(r);
+		else if (!!(bits & FLOW_SILENT) != r->silent)
+			set_silent(r, !r->silent);
 	}
 }
 
@@ -787,7 +479,7 @@ static size_t lost_line(char *line, size_t size)
 {
 	return (size_t)snprintf(
 		line, size, "data: {\"t\":\"lost\",\"ts\":%.3f,\"n\":%llu}\n\n",
-		now_s(), lost);
+		time_of_day(), lost);
 }
 
 static void tell_lost(void)
@@ -804,11 +496,12 @@ static void tell_lost(void)
 static void send_open(struct page *p, const struct tab *t)
 {
 	const struct row *r;
+	unsigned int i;
 
-	for (unsigned int i = 0; i < t->cap; i++) {
+	for (i = 0; i < t->cap; i++) {
 		r = tab_val(t, i);
-		if (t->used[i] && r->line && !r->silent)
-			send_packed(p, r->line);
+		if (t->used[i] && !r->silent && !event_in_history(r->event))
+			event_send(p, r->event);
 	}
 }
 
@@ -818,8 +511,7 @@ static void send_hello(struct page *p)
 	struct js j = { .n = 0 };
 
 	gethostname(host, sizeof(host) - 1);
-	jraw(&j, "data: ");
-	jbegin(&j, "hello");
+	jraw(&j, "data: {\"t\":\"hello\"");
 	jnum(&j, "v", true, VERSION_OF_EVENTS);
 	jtext(&j, "version", VERSION);
 	jtext(&j, "host", host);
@@ -845,13 +537,11 @@ static void on_open(struct page *p)
 	send_hello(p);
 	send_open(p, &by_cookie);
 	send_open(p, &by_flow);
-	for (int i = 0; i < npast; i++)
-		send_packed(p, past[(oldest + i) % PAST_MAX].line);
+	history_send(p);
 	if (lost)
 		page_send(p, line, lost_line(line, sizeof(line)));
 }
 
-/* ---- the child ---- */
 /* The system bus grants root all requests, including starting services, without
  * requiring any capability.
  */

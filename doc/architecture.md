@@ -32,7 +32,7 @@
 | --- | --- | --- | --- |
 | 7 | `main` | 命令行、信号、启动顺序 | |
 | 6 | `load` `show` `disconnect` | 加载过程；`stat`、`route`、`flush` 和 `disconnect` 命令 | |
-| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `relay` `dns` `shadowsocks` `handshake` `conntrack` `services` `pages` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`relay` → `answers` `records` `upstream`；`dns` → `relay`；`services` → `units`；`monitor` → `answers` `pages` `records` `services` `units` |
+| 5 | `units` `state` `routing` `marked` `exits` `addrs` `ifaces` `place` `fill` `net` `sockets` `sweep` `records` `upstream` `answers` `relay` `dns` `shadowsocks` `handshake` `conntrack` `services` `pages` `history` `monitor` | 各项功能，见下表 | `state` → `units`；`routing` → `state`；`marked` → `state`；`exits` → `routing` `state`；`place` → `exits` `state`；`net` → `addrs` `exits` `ifaces` `marked` `routing` `state`；`sockets` → `conntrack` `sweep`；`sweep` → `conntrack`；`handshake` → `shadowsocks`；`answers` → `records`；`relay` → `answers` `records` `upstream`；`dns` → `relay`；`services` → `units`；`history` → `answers` `pages`；`monitor` → `answers` `history` `pages` `records` `services` `units` |
 | 4 | `map` `pin` `link` `hooks` `nl` `netstate` `rawip` `stats` `fault` `child` `privileges` `machines` | 访问 BPF map、固定的对象、挂载点、netlink、接口和地址、原始套接字、错误统计、出站状态、子进程及其用户和权限、容器名称 | `link` → `map` `pin`；`netstate` → `nl` |
 | 3 | `table` | 将 IP 集合转换为内核中的表 | |
 | 3 | `parse` `rule` `domain` `value` `lex` | 解析配置文件 | `parse` → `lex` `rule` `value`；`rule` → `domain` `lex` `value`；`domain` → `lex`；`value` → `lex` |
@@ -62,7 +62,7 @@
 | `answers.c`、`records.c` | 处理 DNS 响应；域名映射 |
 | `shadowsocks.c` | 启动内置服务端和客户端 |
 | `handshake.c` | 等待客户端连上服务器的连接 |
-| `monitor.c` | 监控进程 |
+| `monitor.c`、`history.c` | 监控进程：打开的连接；最近的事件 |
 | `pages.c`、`monitor.html` | HTTP 服务和页面 |
 | `services.c` | cgroup 所属的 systemd 服务 |
 
@@ -122,11 +122,9 @@
 | 常驻子进程 | `struct supervised`：名称、启动函数和重启间隔 | |
 | 向 DNS 服务器查询的方式 | `upstream.c` 的 `upstream_ask()` | |
 | 监听描述符或定时执行 | 模块自己的 `struct watch` 或 `struct timer` | |
-| 监控字段 | `event.h` 和 `monitor.c` | [监控接口](monitor.md)和 `test/events.py` |
+| 监控字段 | `event.h`、`monitor.c` 和 `history.c` | [监控接口](monitor.md)和 `test/events.py` |
 | 源文件 | `src/` | 上文的分层表 |
 | 测试 | [测试矩阵](test-plan.md) | 相同编号的测试 |
-
-`monitor.c` 压缩历史事件时，用小于空格的字节表示 `words[]` 中的字符串，因此最多 31 项，在编译时检查。增加监控字段时不必修改该表。
 
 ## 单一来源
 
@@ -139,7 +137,7 @@
 | 拒绝请求的原因 | `src/ss/refusal_list.h` | 枚举、日志 | [日志参考](log.md) |
 | 日志级别 | `log_levels[]` | 两个程序的配置解析 | |
 | 模块依赖 | 本文的分层表 | | `#include` |
-| 监控字段 | [监控接口](monitor.md) | | `monitor.c`、`test/events.py` |
+| 监控字段 | [监控接口](monitor.md) | | `history.c`、`test/events.py` |
 | 测试用例 | [测试矩阵](test-plan.md) | | 每个编号都有测试 |
 
 ## ABI
