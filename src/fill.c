@@ -81,8 +81,15 @@ static void size_tables(const struct table *t, __u32 nports)
  */
 static void choose_programs(void)
 {
+	bool exits = false;
+	int i;
+
+	for (i = 0; i < conf->nouts; i++)
+		exits |= conf->outs[i].oifname[0];
 	bpf_program__set_autoload(skel->progs.sock_release, conf->monitor.port);
 	bpf_program__set_autoload(skel->progs.unix_connect, conf->nunixes);
+	bpf_program__set_autoload(skel->progs.sendmsg4, exits);
+	bpf_program__set_autoload(skel->progs.sendmsg6, exits);
 	bpf_program__set_autoload(skel->progs.take_option,
 				  conf->nins || conf->resolves);
 	bpf_program__set_autoload(skel->progs.cgroup_mkdir, conf->nunits);

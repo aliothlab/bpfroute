@@ -87,7 +87,10 @@ static __always_inline void decide(struct __sk_buff *skb,
 	if (!info->forced && hijacks(matched)) {
 		nf->out = OUT_RELAY;
 	} else if (d->here) {
-		nf->out = OUT_LOCAL;
+		nf->out =
+			info->device && !may_visit(&d->p->key.daddr, matched) ?
+				OUT_REJECT :
+				OUT_LOCAL;
 	} else if (info->forced) {
 		nf->out = info->forced - 1;
 	} else {
@@ -287,15 +290,16 @@ static __always_inline int datagram_egress(struct __sk_buff *skb,
 		return SENT;
 	}
 	d.here = (inside || !entry) && addr_is_local(&p->key.daddr);
-	/* Only queries may be hijacked there. */
-	if (d.here && (!cfg.ndns || is_multicast(&p->key.daddr)))
+	/* Only queries and the traffic of devices are of interest there. */
+	if (d.here &&
+	    ((!cfg.ndns && !info->device) || is_multicast(&p->key.daddr)))
 		return SENT;
 	out = datagram_out(skb, &d, entry);
 	if (out == OUT_LOST)
 		return LOST;
 	/* queries to a neighbour's link-local address leave the host */
 	if (d.here && (skb->ifindex == LOOPBACK_IFINDEX || out != OUT_RELAY))
-		return SENT;
+		return out == OUT_REJECT ? REFUSED : SENT;
 	if (exit_of(out))
 		return leaves_by_exit(out, ifindex) ? SENT : REFUSED;
 	if (!ends_here(out))

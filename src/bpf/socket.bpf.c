@@ -353,25 +353,6 @@ static __always_inline void tell_connection(struct bpf_sock_addr *ctx,
 	event_submit(event);
 }
 
-/* Traffic of a device to a local address goes through lo, where the firewall
- * cannot distinguish it from that of local programs. It is matched against the
- * rules like any other destination, and allowed if the result is direct.
- */
-static __noinline int device_to_here(struct bpf_sock_addr *ctx,
-				     struct sock_info *info __arg_nonnull,
-				     const struct endpoint *dst __arg_nonnull,
-				     __u64 matched)
-{
-	__u32 rule = rule_of(matched);
-	__u8 out = out_of(rule);
-
-	if (out < OUT_MAX && !proxy(out) && !exit_of(out))
-		return 1;
-	if (ctx->protocol == IPPROTO_TCP)
-		tell_connection(ctx, info, dst, rule, OUT_REJECT);
-	return refuse();
-}
-
 static __always_inline struct sock_info *info_create(struct bpf_sock *sk)
 {
 	struct sock_info *info = bpf_sk_storage_get(
@@ -425,8 +406,11 @@ static __always_inline int connection(struct bpf_sock_addr *ctx,
 	struct flow f = {};
 
 	f.out = choose(info, from->matched, &f.rule);
-	if (here && f.out != OUT_RELAY)
-		return 1;
+	if (here && f.out != OUT_RELAY) {
+		if (!info->device || may_visit(&dst->ip, from->matched))
+			return 1;
+		f.out = OUT_REJECT;
+	}
 	f.gen = gen_of(f.out);
 	if (f.out != OUT_RELAY)
 		tell_connection(ctx, info, dst, f.rule, f.out);
@@ -471,9 +455,6 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 	from->matched = info->bits | dst_bits(&dst->ip, dst->port,
 					      ctx->protocol, info->process,
 					      asking_program(info));
-	if (here && info->device && !loopback(&dst->ip) &&
-	    !hijacks(from->matched))
-		return device_to_here(ctx, info, dst, from->matched);
 	if (tcp)
 		return connection(ctx, info, dst, from, here);
 	from->undecided = cfg.exits && !here;
@@ -534,6 +515,9 @@ int connect6(struct bpf_sock_addr *ctx)
 	return outgoing6(ctx, &from);
 }
 
+/* Only used with outbounds that have their own interface. Otherwise UDP is
+ * decided in host_egress.
+ */
 SEC("cgroup/sendmsg4")
 int sendmsg4(struct bpf_sock_addr *ctx)
 {

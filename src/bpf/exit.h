@@ -13,6 +13,7 @@
 #include "config.h"
 #include "count.h"
 #include "maps.h"
+#include "policy.h"
 
 /* tc_index of packets that have left through the right interface */
 #define LEAVES_RIGHT 0xb2f1
@@ -44,6 +45,23 @@ static __noinline __maybe_unused bool leaves_by_exit(__u8 out, __u32 ifindex)
 		return true;
 	count(STAT_OIF_WRONG);
 	return false;
+}
+
+/* Traffic of a device to an address of this host goes through lo, where the
+ * firewall cannot distinguish it from that of local programs. It is matched like
+ * any other, and only allowed if the result is direct.
+ */
+static __noinline __maybe_unused bool may_visit(const struct ip *ip,
+						__u64 matched)
+{
+	__u8 out;
+
+	if (!ip)
+		return false;
+	if (loopback(ip))
+		return true;
+	out = route_of(matched);
+	return out < OUT_MAX && !proxy(out) && !exit_of(out);
 }
 
 /* key for a decision made before the source address is known */
