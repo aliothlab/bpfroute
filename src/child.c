@@ -2,9 +2,12 @@
 /* Child processes, see child.h. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include "child.h"
 #include "lib/container_of.h"
@@ -33,6 +36,26 @@ pid_t child_fork(struct child *c)
 	c->next = children;
 	children = c;
 	return pid;
+}
+
+/* The new numbers may be in use, so all are copied beyond them first. */
+void child_detach(int *const fds[], int n, void (*release)(void))
+{
+	const int first = STDERR_FILENO + 1;
+	sigset_t none;
+	int i;
+
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
+	for (i = 0; i < n; i++)
+		if (*fds[i] >= 0)
+			*fds[i] = fcntl(*fds[i], F_DUPFD, first + n);
+	release();
+	for (i = 0; i < n; i++)
+		if (*fds[i] >= 0)
+			*fds[i] = dup2(*fds[i], first + i);
+	if (syscall(SYS_close_range, first + n, ~0U, 0))
+		die("close_range: %s", strerror(errno));
 }
 
 void children_reap(void)

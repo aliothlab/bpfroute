@@ -9,8 +9,9 @@
 #include "pin.h"
 #include "lib/log.h"
 
-int pin_open(const char *name)
+static int open_with(const char *name, __u32 flags)
 {
+	LIBBPF_OPTS(bpf_obj_get_opts, opts, .file_flags = flags);
 	char path[64];
 	int fd;
 
@@ -21,10 +22,20 @@ int pin_open(const char *name)
 		    geteuid() ? " (you must be root)" : "");
 	}
 	snprintf(path, sizeof(path), PIN_DIR "/%s", name);
-	fd = bpf_obj_get(path);
+	fd = bpf_obj_get_opts(path, &opts);
 	if (fd < 0)
 		die("%s: %s", path, strerror(errno));
 	return fd;
+}
+
+int pin_open(const char *name)
+{
+	return open_with(name, 0);
+}
+
+int pin_open_readonly(const char *name)
+{
+	return open_with(name, BPF_F_RDONLY);
 }
 
 int pin_clear(const char *path)

@@ -3,6 +3,7 @@
  */
 #define _GNU_SOURCE
 #include <signal.h>
+#include <stdlib.h>
 #include "../../src/child.c"
 
 static int64_t clock_ms = 1000;
@@ -39,6 +40,12 @@ void log_line(int at, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(last, sizeof(last), fmt, ap);
 	va_end(ap);
+}
+
+void log_die(const char *fmt, ...)
+{
+	(void)fmt;
+	abort();
 }
 
 bool log_ratelimited(struct ratelimit *l, int at, const char *fmt, ...)

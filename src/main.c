@@ -22,6 +22,7 @@
 #include "map.h"
 #include "monitor.h"
 #include "parse.h"
+#include "privileges.h"
 #include "shadowsocks.h"
 #include "show.h"
 #include "sockets.h"
@@ -146,6 +147,8 @@ static void __noreturn run(const char *config)
 	 */
 	loop_tick();
 	shadowsocks_run();
+	privileges_keep(shadowsocks_caps() |
+			(conf->monitor.port ? CAPS_USER : 0));
 	malloc_trim(0);
 	starting = false;
 	pr_info("ready");

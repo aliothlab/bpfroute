@@ -8,19 +8,15 @@
 #define pr_fmt(...) "shadowsocks: " __VA_ARGS__
 #include <errno.h>
 #include <fcntl.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <grp.h>
-#include <linux/capability.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/pidfd.h>
-#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include "address.h"
@@ -29,6 +25,7 @@
 #include "hosts.h"
 #include "parse.h"
 #include "pin.h"
+#include "privileges.h"
 #include "shadowsocks.h"
 #include "lib/compiler.h"
 #include "lib/container_of.h"
@@ -37,9 +34,6 @@
 
 #define RECORD RUN_DIR "/newest-request"
 
-#define CAP(cap) (1u << (cap))
-/* only needed to start these two processes */
-#define CAPS_USER (CAP(CAP_SETUID) | CAP(CAP_SETGID))
 #define CAPS_SERVER CAP(CAP_NET_BIND_SERVICE)
 #define CAPS_CLIENT (CAP(CAP_NET_BIND_SERVICE) | CAP(CAP_NET_RAW))
 
@@ -62,7 +56,6 @@ struct role {
 	struct given given[GIVEN];
 	int ngiven;
 	uid_t uid;
-	gid_t gid;
 	struct supervised process;
 };
 
@@ -334,12 +327,7 @@ static void watch_hosts(void)
  */
 static void role_prepare(struct role *r, uid_t uid)
 {
-	struct passwd *pw = getpwuid(uid);
-
-	if (!pw)
-		die("%s: unknown user %u", r->name, uid);
 	r->uid = uid;
-	r->gid = pw->pw_gid;
 	r->conf = memfd_create(r->title, MFD_CLOEXEC | MFD_NOEXEC_SEAL);
 	if (r->conf < 0)
 		die("memfd_create: %s", strerror(errno));
@@ -366,12 +354,6 @@ static void open_record(void)
 
 void shadowsocks_init(void)
 {
-	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
-						 0 };
-	__u32 unused = CAPS_USER | CAPS_SERVER | CAPS_CLIENT;
-	struct __user_cap_data_struct caps[2];
-	struct role *r;
-
 	if (conf->server_uid) {
 		open_record();
 		role_prepare(&roles[0], conf->server_uid);
@@ -381,21 +363,17 @@ void shadowsocks_init(void)
 		watch_hosts();
 		role_prepare(&roles[1], conf->client_uid);
 	}
-	if (conf->hijacks)
-		unused &= ~CAP(CAP_NET_RAW);
-	/* also needed to start the monitor */
-	if (conf->monitor.port)
-		unused &= ~CAPS_USER;
+}
+
+__u32 shadowsocks_caps(void)
+{
+	const struct role *r;
+	__u32 caps = 0;
+
 	for (r = roles; r < end; r++)
 		if (r->uid)
-			unused &= ~(CAPS_USER | r->caps);
-	if (syscall(SYS_capget, &head, caps))
-		die("capget: %s", strerror(errno));
-	caps[0].effective &= ~unused;
-	caps[0].permitted &= ~unused;
-	caps[0].inheritable &= ~unused;
-	if (syscall(SYS_capset, &head, caps))
-		die("capset: %s", strerror(errno));
+			caps |= r->caps | CAPS_USER;
+	return caps;
 }
 
 /* The memory of the daemon contains the keys. */
@@ -408,29 +386,6 @@ static void set_limits(void)
 	files.rlim_cur = files.rlim_max;
 	if (setrlimit(RLIMIT_NOFILE, &files) || setrlimit(RLIMIT_CORE, &none))
 		die("setrlimit: %s", strerror(errno));
-}
-
-static void drop_privileges(const struct role *r)
-{
-	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
-						 0 };
-	struct __user_cap_data_struct caps[2] = { { .effective = r->caps,
-						    .permitted = r->caps,
-						    .inheritable = r->caps } };
-	__u32 cap;
-
-	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) || setgroups(0, NULL) ||
-	    setresgid(r->gid, r->gid, r->gid) ||
-	    setresuid(r->uid, r->uid, r->uid) ||
-	    syscall(SYS_capset, &head, caps) ||
-	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-		die("%s: failed to change user to %s: %s", r->name, r->title,
-		    strerror(errno));
-	for (cap = 0; cap < 32; cap++)
-		if (r->caps & CAP(cap) &&
-		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))
-			die("%s: capability %u: %s", r->name, cap,
-			    strerror(errno));
 }
 
 /* Start one of the programs. It inherits only the descriptors of its
@@ -468,7 +423,7 @@ static void __noreturn exec_role(const struct role *r, int self)
 		die("%s: failed to pass descriptors: %s", r->name,
 		    strerror(errno));
 	set_limits();
-	drop_privileges(r);
+	privileges_user(r->uid, r->caps);
 	execve(SHADOWSOCKS, (char **)argv, envp);
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }

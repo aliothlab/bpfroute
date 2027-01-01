@@ -13,6 +13,8 @@
 /* Open a pinned object, for the commands. Exits if the daemon is not running.
  */
 int pin_open(const char *name);
+/* Open a pinned map that can only be read through this descriptor. */
+int pin_open_readonly(const char *name);
 /* Unpin the objects directly inside a directory. Returns how many there were.
  */
 int pin_clear(const char *dir);

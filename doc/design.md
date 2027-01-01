@@ -461,7 +461,7 @@ eBPF 程序不写日志，只增加[错误统计](stat.md)，需要处理时唤�
 
 | 项目 | 设置 |
 | --- | --- |
-| capabilities | `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`。启用监控或内置 Shadowsocks 时，保留 `CAP_SETUID` 和 `CAP_SETGID` 用于切换用户；启用内置 Shadowsocks 时，还保留 `CAP_NET_BIND_SERVICE`；启用客户端或接管 DNS 查询时保留 `CAP_NET_RAW`，用于重新发送 SYN 和发送 DNS 响应。不需要的权限在启动后放弃 |
+| capabilities | `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`。启用监控或内置 Shadowsocks 时，保留 `CAP_SETUID` 和 `CAP_SETGID` 用于切换用户；启用内置 Shadowsocks 时，还保留 `CAP_NET_BIND_SERVICE`；启用客户端时保留 `CAP_NET_RAW`，守护进程也用它重新发送 SYN。不需要的权限在启动后放弃 |
 | 系统调用 | `@system-service` 和 `bpf`，不包括 io_uring 等不需要的组。io_uring 执行的操作不经过 seccomp |
 | 文件系统 | 只读 |
 

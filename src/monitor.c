@@ -12,13 +12,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <grp.h>
 #include <linux/landlock.h>
 #include <malloc.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -43,6 +41,7 @@
 #include "entry.h"
 #include "monitor.h"
 #include "pin.h"
+#include "privileges.h"
 #include "publish.h"
 #include "records.h"
 #include "stats.h"
@@ -1790,34 +1789,12 @@ static int http_listen(void)
 }
 
 /* ---- the child ---- */
-static int read_only(const char *name)
-{
-	LIBBPF_OPTS(bpf_obj_get_opts, opts, .file_flags = BPF_F_RDONLY);
-	char path[128];
-	int fd;
-
-	snprintf(path, sizeof(path), PIN_DIR "/%s", name);
-	fd = bpf_obj_get_opts(path, &opts);
-	if (fd < 0)
-		die("%s: %s", path, strerror(errno));
-	return fd;
-}
-
 /* The system bus grants root all requests, including starting services, without
  * requiring any capability.
  */
 static void become_user(void)
 {
-	const struct passwd *pw = getpwuid(conf->monitor_uid);
-
-	if (!pw)
-		die("unknown user %u", conf->monitor_uid);
-	if (setgroups(0, NULL) ||
-	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
-	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid))
-		die("failed to change user to " MONITOR_USER ": %s",
-		    strerror(errno));
-	endpwent();
+	privileges_user(conf->monitor_uid, 0);
 	/* cleared when the user changes */
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 }
@@ -1844,7 +1821,6 @@ static void confine(void)
 		*slash = '\0';
 		n++;
 	}
-	sandbox_no_new_privs();
 	sandbox_files(paths, n,
 		      LANDLOCK_ACCESS_NET_BIND_TCP |
 			      LANDLOCK_ACCESS_NET_CONNECT_TCP |
@@ -1853,39 +1829,17 @@ static void confine(void)
 	sandbox_no_capabilities();
 }
 
-/* descriptors of the monitor */
-enum { RING_FD = 3, NOTES_FD, NEXT_FD };
-
-/* Keep only the ring buffer and the socket to the parent, and release all other
- * mappings and descriptors of the parent before processing any input.
- */
-static void leave_parent(int seen, int parent, void (*release)(void))
-{
-	sigset_t unblocked;
-
-	sigemptyset(&unblocked);
-	sigprocmask(SIG_SETMASK, &unblocked, NULL);
-	seen = fcntl(seen, F_DUPFD, 5);
-	parent = fcntl(parent, F_DUPFD, 5);
-	release();
-	malloc_trim(0);
-	if (dup2(seen, RING_FD) < 0 || dup2(parent, NOTES_FD) < 0 ||
-	    syscall(SYS_close_range, NEXT_FD, ~0U, 0))
-		die("%s", strerror(errno));
-	notes = NOTES_FD;
-}
-
 static void open_maps(void)
 {
-	host_flows = read_only("host_flows");
-	lan_flows = read_only("lan_flows");
-	maps.domains = read_only("config/domains");
-	maps.records = read_only("records");
-	maps.strings = read_only("strings");
-	maps.programs = read_only("programs");
-	maps.flushes = read_only("flushes");
-	stats = read_only("stats");
-	relay_stats = read_only("relay_stats");
+	host_flows = pin_open_readonly("host_flows");
+	lan_flows = pin_open_readonly("lan_flows");
+	maps.domains = pin_open_readonly("config/domains");
+	maps.records = pin_open_readonly("records");
+	maps.strings = pin_open_readonly("strings");
+	maps.programs = pin_open_readonly("programs");
+	maps.flushes = pin_open_readonly("flushes");
+	stats = pin_open_readonly("stats");
+	relay_stats = pin_open_readonly("relay_stats");
 	lost_before = lost_ever();
 }
 
@@ -1903,12 +1857,12 @@ static void init_tables(void)
 /* Set up everything that is not permitted after confine(). Returns the
  * listening socket.
  */
-static int start_listening(void)
+static int start_listening(int seen)
 {
 	char at[64];
 	int fd;
 
-	ring = ring_buffer__new(RING_FD, on_event, NULL, NULL);
+	ring = ring_buffer__new(seen, on_event, NULL, NULL);
 	fd = http_listen();
 	if (!ring || fd < 0)
 		die("%s", strerror(errno));
@@ -1935,15 +1889,17 @@ static void take_notes(void)
 	}
 }
 
-static void serve(int seen, int parent, void (*release)(void))
+/* seen: the ring buffer */
+static void serve(int seen, void (*release)(void))
 {
 	struct pollfd pf[3 + NCLIENTS] = {};
 	int ls;
 
-	leave_parent(seen, parent, release);
+	child_detach((int *const[]){ &seen, &notes }, 2, release);
+	malloc_trim(0);
 	open_maps();
 	init_tables();
-	ls = start_listening();
+	ls = start_listening(seen);
 	pf[0] = (struct pollfd){ ring_buffer__epoll_fd(ring), POLLIN, 0 };
 	pf[1] = (struct pollfd){ notes, POLLIN, 0 };
 	pf[2] = (struct pollfd){ ls, POLLIN, 0 };
@@ -1981,7 +1937,8 @@ bool monitor_start(struct child *c, int seen, void (*release)(void))
 	pid = child_fork(c);
 	if (!pid) {
 		close(pair[0]);
-		serve(seen, pair[1], release);
+		notes = pair[1];
+		serve(seen, release);
 	}
 	close(pair[1]);
 	if (pid < 0) {
