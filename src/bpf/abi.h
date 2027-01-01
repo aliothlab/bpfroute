@@ -11,7 +11,7 @@
 #include <linux/const.h>
 #include "origin.h"
 
-#define ABI 27
+#define ABI 28
 
 #define LOOPBACK_IFINDEX 1
 
@@ -182,17 +182,6 @@ struct noted {
 struct mac {
 	__u8 a[6];
 	__u16 pad[3];
-};
-
-struct udp_local_key {
-	struct ip peer;
-	__be16 peer_port;
-	__be16 port;
-};
-
-struct udp_local_addr {
-	struct noted noted;
-	struct ip ip;
 };
 
 /* An address and who resolved it: a process, a program identified by its number

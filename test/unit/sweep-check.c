@@ -290,8 +290,6 @@ static void test_lifetimes(void)
 	} t[] = {
 		{ "a datagram of this host", NOTED_HOST_FLOWS, 17, 0, 120 },
 		{ "a datagram of a LAN device", NOTED_LAN_FLOWS, 17, 0, 120 },
-		{ "address queried by a LAN device", NOTED_UDP_LOCAL, 0, 0,
-		  120 },
 		{ "sender of a flow to the relay", NOTED_QUERIES, 0, 0, 120 },
 		{ "the first fragment of a packet", NOTED_FRAGS, 0, 0, 60 },
 		{ "a connection after its SYN", NOTED_LAN_FLOWS, 6, 0, 120 },

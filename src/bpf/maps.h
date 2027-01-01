@@ -310,19 +310,6 @@ struct {
 	__type(value, __u8);
 } local_addrs __weak SEC(".maps");
 
-/* Local address that a LAN host sent a datagram to. The kernel would otherwise
- * reply from the address of the outgoing interface, unless the program
- * specifies one. TCP does not need this.
- */
-struct {
-	__uint(type, BPF_MAP_TYPE_RHASH);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
-	__uint(max_entries, NOTED_MAX);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, struct udp_local_key);
-	__type(value, struct udp_local_addr);
-} udp_local_addrs __weak SEC(".maps");
-
 struct {
 	__uint(type, BPF_MAP_TYPE_RHASH);
 	__uint(map_flags, BPF_F_NO_PREALLOC);

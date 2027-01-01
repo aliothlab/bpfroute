@@ -26,7 +26,6 @@ SECTIONS = {
     "lan-nspawn": t_lan.tests_nspawn,
     "lan-kinds": t_lan.tests_kinds,
     "answer": t_route.tests_answer,
-    "service": t_route.tests_service,
     "dns": t_dns.tests_dns,
     "resolvers": t_dns.tests_resolvers,
     "unix": t_dns.tests_unix,

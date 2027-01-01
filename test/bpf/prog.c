@@ -3324,7 +3324,6 @@ static void test_expired(void)
 		__u32 table;
 	} t[] = { { skel->maps.host_flows, NOTED_HOST_FLOWS },
 		  { skel->maps.lan_flows, NOTED_LAN_FLOWS },
-		  { skel->maps.udp_local_addrs, NOTED_UDP_LOCAL },
 		  { skel->maps.frag_verdicts, NOTED_FRAGS },
 		  { skel->maps.dns_query_src, NOTED_QUERIES } };
 	char value[256], key[NOTED_KEY], beside[NOTED_KEY];

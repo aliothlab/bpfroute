@@ -97,6 +97,14 @@ def udp_clients(dst, port, n):
     return "done"
 
 
+def pong(s):
+    """Receive a datagram and respond "pong" from the address that it was sent
+    to, as services on all addresses must do."""
+    _, got, _, peer = s.recvmsg(100, 100)
+    info = [(level, kind, data[:16] + bytes(4) if level == socket.IPPROTO_IPV6 else bytes(4) + data[8:12] + bytes(4)) for level, kind, data in got]
+    s.sendmsg([b"pong"], info, 0, peer)
+
+
 def serve(port, address="::"):
     """Respond "pong" on TCP and UDP on this host, on all addresses or one."""
     t, u = socket.socket(fam(address)), socket.socket(fam(address), socket.SOCK_DGRAM)
@@ -104,12 +112,13 @@ def serve(port, address="::"):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         s.bind((address, port))
     t.listen(16)
+    u.setsockopt(*((socket.IPPROTO_IPV6, socket.IPV6_RECVPKTINFO) if ":" in address else (socket.IPPROTO_IP, socket.IP_PKTINFO)), 1)
     while True:
         for s in select.select([t, u], [], [])[0]:
             if s is t:
                 c, _ = t.accept(); c.sendall(b"pong"); c.close()
             else:
-                _, peer = u.recvfrom(100); u.sendto(b"pong", peer)
+                pong(u)
 
 
 def bound_to(dev, proto, dst, port):

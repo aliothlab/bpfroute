@@ -112,33 +112,6 @@ static __noinline __u64 lan_bits(__u32 ifindex, const struct mac *mac,
 	return bits;
 }
 
-static __noinline void note_udp_local(const struct flow_key *k, __u64 who)
-{
-	struct udp_local_key key = {
-		.peer = k->saddr,
-		.peer_port = k->sport,
-		.port = k->dport,
-	};
-	struct udp_local_addr *there, at = {
-		.noted.state = NOTED_STATE(0, seconds()),
-		.noted.source = who,
-		.ip = k->daddr,
-	};
-
-	if (k->proto != IPPROTO_UDP ||
-	    !bpf_map_lookup_elem(&local_addrs, &k->daddr))
-		return;
-	there = noted_find(&udp_local_addrs, &key);
-	if (there && same_ip(&there->ip, &k->daddr)) {
-		noted_change(&there->noted, seconds(), 0);
-		return;
-	}
-	if (there)
-		noted_remove(&udp_local_addrs, &key, &there->noted,
-			     noted_state(&there->noted));
-	noted_add(&udp_local_addrs, &key, &at);
-}
-
 static __noinline void note_verdict(const struct pkt *p, int kind,
 				    const struct mac *mac,
 				    struct verdict *verdict)
@@ -377,7 +350,6 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 				      in->who, NULL);
 	in->hijacked = skb->pkt_type == PACKET_HOST && hijacks(matched);
 	if (here && !in->hijacked) {
-		note_udp_local(&p->key, in->who);
 		note_verdict(p, in->kind, in->mac, &pass);
 		return TCX_NEXT;
 	}

@@ -599,37 +599,3 @@ def tests_answer():
     case("ANS-02")
     got = sh("nft list ruleset")
     check("no firewall rule generates the errors", "reject" not in got and "mark 0x00000003" not in got, "")
-
-
-SERVICE = r"""
-import socket, sys
-s = socket.socket(socket.AF_INET6 if sys.argv[1] == "::" else socket.AF_INET, socket.SOCK_DGRAM)
-s.bind((sys.argv[1], int(sys.argv[2])))
-while True:
-    data, peer = s.recvfrom(2000)
-    s.sendto(b"service", peer)
-"""
-
-
-def tests_service():
-    section("18  services on this host respond to LAN devices from the address queried")
-    case("SVC-01")
-    held = [subprocess.Popen([sys.executable, "-c", SERVICE, a, str(p)]) for a, p in (("::", 20123), ("0.0.0.0", 20124))]
-    until(lambda: {("udp", "20123"), ("udp", "20124")} <= heard_in(), True, 10)
-    # the firewall of the test environment only allows containers to use DNS on
-    # the host
-    sh('nft insert rule inet KILLSWITCH input iifname "vz-nspawn" udp dport { 20123, 20124 } accept')
-    try:
-        for who, src in (("c1", C1), ("hotspot", G)):
-            gw = gateways()[src[0]]
-            for port, sock in ((20123, "one socket for both"), (20124, "IPv4 socket")):
-                for v in (4, 6) if port == 20123 else (4,):
-                    for name_, dst in (("address of the uplink", HOST[v]), ("address of the gateway", gw[v])):
-                        got = at(src, udp_unconnected, [(dst, port)] * 2)
-                        check(f"{who} udp {dst}:{port}, {name_}, {sock}: responses from that address, twice",
-                              got == " | ".join([f"from={dst} service"] * 2), got)
-        got = at(HOST_DEFAULT, udp_unconnected, [("127.0.0.1", 20124), (HOST[4], 20124)])
-        check("host udp to a local service: unchanged", got == f"from=127.0.0.1 service | from={HOST[4]} service", got)
-    finally:
-        for h in held: h.kill()
-        sh("nft -f /etc/nftables.conf")

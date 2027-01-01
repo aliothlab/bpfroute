@@ -49,8 +49,6 @@ static __noinline bool take_out(struct expire_query *query)
 		return EXPIRE(&host_flows, struct flow_key);
 	case NOTED_LAN_FLOWS:
 		return EXPIRE(&lan_flows, struct flow_key);
-	case NOTED_UDP_LOCAL:
-		return EXPIRE(&udp_local_addrs, struct udp_local_key);
 	case NOTED_FRAGS:
 		return EXPIRE(&frag_verdicts, struct frag_key);
 	case NOTED_QUERIES:

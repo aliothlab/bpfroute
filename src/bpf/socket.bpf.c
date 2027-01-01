@@ -494,30 +494,6 @@ static __always_inline void get6(struct bpf_sock_addr *ctx, struct endpoint *a)
 	a->pad = 0;
 }
 
-/* Local address that the peer sent to, if known. */
-static __always_inline bool answers_from(struct bpf_sock_addr *ctx,
-					 const struct endpoint *peer,
-					 struct ip *from)
-{
-	struct udp_local_key key = {
-		.peer = peer->ip,
-		.peer_port = peer->port,
-	};
-	struct bpf_sock *sk = ctx->sk;
-	struct udp_local_addr *at;
-
-	if (!sk || ctx->protocol != IPPROTO_UDP ||
-	    bpf_get_netns_cookie(ctx) != cfg.netns)
-		return false;
-	key.port = bpf_htons(sk->src_port);
-	at = noted_find(&udp_local_addrs, &key);
-	if (!at || noted_idle(&at->noted, seconds(), UDP_IDLE))
-		return false;
-	noted_change(&at->noted, seconds(), 0);
-	*from = at->ip;
-	return bpf_map_lookup_elem(&local_addrs, from);
-}
-
 static __always_inline int outgoing4(struct bpf_sock_addr *ctx,
 				     struct source *from)
 {
@@ -562,24 +538,18 @@ SEC("cgroup/sendmsg4")
 int sendmsg4(struct bpf_sock_addr *ctx)
 {
 	struct source chosen = {};
-	struct endpoint to;
 	struct ip from;
 
 	if (!outgoing4(ctx, &chosen))
 		return 0;
-	get4(ctx, &to);
 	if (ctx->msg_src_ip4) {
 		map4(&from, (__force __be32)ctx->msg_src_ip4);
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
 		return 1;
 	}
-	if (!is_zero(&chosen.ip)) {
+	if (!is_zero(&chosen.ip))
 		ctx->msg_src_ip4 = (__force __u32)chosen.ip.a[3];
-		return 1;
-	}
-	if (answers_from(ctx, &to, &from) && is_v4(&from))
-		ctx->msg_src_ip4 = (__force __u32)from.a[3];
 	return 1;
 }
 
@@ -587,24 +557,18 @@ SEC("cgroup/sendmsg6")
 int sendmsg6(struct bpf_sock_addr *ctx)
 {
 	struct source chosen = {};
-	struct endpoint to;
 	struct ip from;
 
 	if (!outgoing6(ctx, &chosen))
 		return 0;
-	get6(ctx, &to);
 	ctx_load_ip6(from.a, ctx->msg_src_ip6);
 	if (!is_zero(&from)) {
 		if (chosen.alone && !same_ip(&from, &chosen.ip))
 			return net_unreachable();
 		return 1;
-	} else if (!is_zero(&chosen.ip)) {
-		from = chosen.ip;
-	} else {
-		if (!answers_from(ctx, &to, &from) || is_v4(&from))
-			return 1;
 	}
-	ctx_store_ip6(ctx->msg_src_ip6, from.a);
+	if (!is_zero(&chosen.ip))
+		ctx_store_ip6(ctx->msg_src_ip6, chosen.ip.a);
 	return 1;
 }
 

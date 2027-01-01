@@ -63,8 +63,6 @@ static const struct {
 			       sizeof(struct flow), false },
 	[NOTED_LAN_FLOWS] = { "lan_flows", sizeof(struct flow_key),
 			      sizeof(struct flow), false },
-	[NOTED_UDP_LOCAL] = { "udp_local_addrs", sizeof(struct udp_local_key),
-			      sizeof(struct udp_local_addr), false },
 	[NOTED_FRAGS] = { "frag_verdicts", sizeof(struct frag_key),
 			  sizeof(struct verdict), true },
 	[NOTED_QUERIES] = { "dns_query_src", sizeof(__u32),
