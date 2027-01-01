@@ -23,6 +23,7 @@
 #include "parse.h"
 #include "rule.h"
 #include "value.h"
+#include "lib/array.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 #include "lib/strscpy.h"

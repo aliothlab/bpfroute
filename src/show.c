@@ -29,6 +29,7 @@
 #include "show.h"
 #include "stats.h"
 #include "bpf/stats.h"
+#include "lib/array.h"
 #include "lib/compiler.h"
 #include "lib/log.h"
 
@@ -101,14 +102,7 @@ struct lines {
 
 static char **lines_add(struct lines *l)
 {
-	if (!(l->n & (l->n - 1))) {
-		l->cells = reallocarray(l->cells, l->n ? 2 * l->n : 1,
-					sizeof(*l->cells));
-		if (!l->cells)
-			die("out of memory");
-	}
-	memset(l->cells[l->n], 0, sizeof(*l->cells));
-	return l->cells[l->n++];
+	return memset(array_push(l->cells, l->n), 0, sizeof(*l->cells));
 }
 
 static void __printf(2, 3) cell(char **at, const char *fmt, ...)

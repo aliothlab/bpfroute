@@ -34,6 +34,7 @@
 #include "nl.h"
 #include "pin.h"
 #include "sweep.h"
+#include "lib/array.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/loop.h"
@@ -158,17 +159,6 @@ static __u32 idle_limit(const struct pass *p, const void *key,
 	return bits & FLOW_OVER ? TCP_QUIET : TCP_IDLE;
 }
 
-/* make room for one more element, doubling the capacity */
-static void *more_room(void *array, size_t n, size_t size)
-{
-	if (n & (n - 1))
-		return array;
-	array = reallocarray(array, n ? 2 * n : 1, size);
-	if (!array)
-		die("out of memory");
-	return array;
-}
-
 /* Whether packets of the flow were forwarded or delivered by a rule or route of
  * bpfroute. Rejected packets are not tracked.
  */
@@ -188,8 +178,7 @@ static void note_path(struct pass *p, const struct flow_key *key,
 {
 	if (!has_own_path(f))
 		return;
-	p->paths = more_room(p->paths, p->npaths, sizeof(*p->paths));
-	p->paths[p->npaths++] = *key;
+	*array_push(p->paths, p->npaths) = *key;
 }
 
 /* An entry that turns out to be in use again loses nothing: its next packet is
@@ -208,8 +197,7 @@ static void take_out(struct pass *p, const void *key, const struct noted *n)
 {
 	struct expire_query *query;
 
-	p->queries = more_room(p->queries, p->nqueries, sizeof(*query));
-	query = &p->queries[p->nqueries++];
+	query = array_push(p->queries, p->nqueries);
 	*query = (struct expire_query){ .table = p->table, .state = n->state };
 	memcpy(query->key, key, tables[p->table].key_size);
 	if (p->table == NOTED_LAN_FLOWS)
@@ -368,18 +356,14 @@ static void each_use(void *ctx, const void *key, const void *value)
 		take_out(p, key, n);
 		return;
 	}
-	if (may_be_silent(p, key, n)) {
-		p->silences = more_room(p->silences, p->nsilences,
-					sizeof(*p->silences));
-		p->silences[p->nsilences++] = (struct silence_query){
+	if (may_be_silent(p, key, n))
+		*array_push(p->silences, p->nsilences) = (struct silence_query){
 			.key = *(const struct flow_key *)key,
 			.state = n->state,
 		};
-	}
-	if (!p->count)
-		return;
-	p->uses = more_room(p->uses, p->n, sizeof(*p->uses));
-	p->uses[p->n++] = (struct use){ source_of(p, key, n), seen };
+	if (p->count)
+		*array_push(p->uses, p->n) =
+			(struct use){ source_of(p, key, n), seen };
 }
 
 static int by_source(const void *a, const void *b)

@@ -35,7 +35,7 @@ checkpatch src/bpf/address.h MACRO_ARG_REUSE
 checkpatch src/bpf/kernel.h MACRO_ARG_REUSE
 checkpatch src/bpf/publish.h MACRO_ARG_REUSE
 checkpatch src/bpf/query.bpf.c MACRO_ARG_REUSE
-checkpatch src/lex.h MACRO_ARG_REUSE
+checkpatch src/lib/array.h MACRO_ARG_REUSE
 checkpatch src/map.h MACRO_ARG_REUSE
 checkpatch src/publish.h MACRO_ARG_REUSE
 checkpatch src/records.c MACRO_ARG_REUSE

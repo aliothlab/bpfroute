@@ -251,16 +251,6 @@ bool parse_port(const char *s, __u16 *port)
 	return true;
 }
 
-void *array_grow(void *array, size_t n, size_t size)
-{
-	if (n & (n - 1))
-		return array;
-	array = reallocarray(array, n ? n * 2 : 1, size);
-	if (!array)
-		lex_fail("out of memory");
-	return array;
-}
-
 char *lex_strdup(const char *s)
 {
 	char *c = strdup(s);

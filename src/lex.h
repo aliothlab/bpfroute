@@ -96,13 +96,6 @@ bool parse_number(const char *s, __u32 *value);
 bool parse_port(const char *s, __u16 *port);
 bool parse_ip(const char *s, struct ip *ip);
 
-/* make room for an element at index n */
-void *array_grow(void *array, size_t n, size_t size);
-#define array_push(array, n)                                          \
-	({                                                            \
-		(array) = array_grow((array), (n), sizeof(*(array))); \
-		&(array)[(n)++];                                      \
-	})
 char *lex_strdup(const char *s);
 
 #endif

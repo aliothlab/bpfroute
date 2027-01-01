@@ -27,6 +27,7 @@
 #include "publish.h"
 #include "records.h"
 #include "vcalloc.h"
+#include "lib/array.h"
 #include "lib/container_of.h"
 #include "lib/log.h"
 #include "lib/strscpy.h"
@@ -829,11 +830,7 @@ struct left {
 
 static void left_add(struct left *l, const void *key)
 {
-	if (!(l->n & (l->n - 1))) {
-		l->keys = reallocarray(l->keys, l->n ? 2 * l->n : 1, l->size);
-		if (!l->keys)
-			die("out of memory");
-	}
+	l->keys = array_grow(l->keys, l->n, l->size);
 	memcpy((char *)l->keys + l->n++ * l->size, key, l->size);
 }
 
