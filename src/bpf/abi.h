@@ -11,7 +11,7 @@
 #include <linux/const.h>
 #include "origin.h"
 
-#define ABI 25
+#define ABI 26
 
 #define LOOPBACK_IFINDEX 1
 
@@ -100,7 +100,8 @@ struct program {
 #define PROCESS_BEGAN(id) ((id) & ((1ull << 42) - 1))
 
 /* Decision made by connect(), and the destination it applies to. A connected
- * socket keeps it. For TCP, only set when the outbound has its own interface.
+ * socket keeps it. For TCP, only set when the connection has to take the path of
+ * a proxy or of an outbound with its own interface.
  */
 struct held {
 	struct endpoint to;
@@ -116,7 +117,7 @@ struct held {
  * conditions matched under configuration number config; egress evaluates them
  * again.
  *
- * peer: destination passed to connect(), when redirected or relayed is set.
+ * peer: destination passed to connect(), when relayed is set.
  * asked: original destination of the last hijacked query.
  * relay: address the queries were redirected to.
  * isn: initial sequence number of a connection to the relay.
@@ -137,15 +138,13 @@ struct sock_info {
 	__u8 kind;
 	__u8 forced;
 	__u8 connecting;
-	__u8 redirected;
 	__u8 relayed;
 	__u8 hijacked;
-	__u8 out;
 	__u8 watched;
 	__u8 subflow;
 	__u8 remote;
 	__u8 device;
-	__u8 pad;
+	__u8 pad[3];
 	__u32 isn;
 	struct endpoint peer;
 	struct endpoint asked;
@@ -322,14 +321,6 @@ struct redirect_key {
 	struct ip ip;
 	__be16 port;
 	__u16 proxy_port;
-};
-
-/* original destination of a connection redirected to a proxy */
-struct redirect {
-	struct endpoint to;
-	__u32 gen;
-	__u8 out;
-	__u8 pad[7];
 };
 
 /* Identifies a query to the relay. The source port may have been reused by the

@@ -174,19 +174,18 @@ static __always_inline __u32 scope_of(struct bpf_sock_addr *ctx)
 	return id;
 }
 
-/* Redirect to a proxy on loopback. A socket bound to a device cannot reach
- * loopback, so the address of the device is used, on which the proxy listens as
+/* Redirect to the relay on loopback. A socket bound to a device cannot reach
+ * loopback, so the address of the device is used, on which the relay listens as
  * well. The same applies to link-local destinations, because the kernel binds
  * the socket to that link.
  */
-static __noinline bool to_proxy(struct bpf_sock_addr *ctx, struct endpoint *dst,
-				__u16 port)
+static __noinline bool to_relay(struct bpf_sock_addr *ctx, struct endpoint *dst)
 {
 	__u32 ifindex = ctx->sk ? ctx->sk->bound_dev_if : 0;
 	bool link = !is_v4(&dst->ip) && link_local(&dst->ip);
 	struct dev_addrs dev;
 
-	dst->port = bpf_htons(port);
+	dst->port = bpf_htons(cfg.relay_port);
 	if (link && !ifindex)
 		ifindex = scope_of(ctx);
 	if (!ifindex) {
@@ -197,14 +196,6 @@ static __noinline bool to_proxy(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		return false;
 	dst->ip = is_v4(&dst->ip) ? dev.v4 : link ? dev.link : dev.v6;
 	return !is_zero(&dst->ip);
-}
-
-static __always_inline bool to_proxy_port(const struct endpoint *dst)
-{
-	__u16 port = bpf_ntohs(dst->port);
-
-	return (cfg.relay_port && port == cfg.relay_port) ||
-	       bpf_map_lookup_elem(&proxy_ports, &port);
 }
 
 /* Result of a decision. The source address for a datagram, zero if any is
@@ -449,9 +440,7 @@ static __always_inline bool may_connect(struct sock_info *info,
 {
 	if (!is_proxy(info->uid) && !sock_bound_here(sk))
 		return false;
-	info->redirected = 0;
 	info->relayed = 0;
-	info->out = OUT_LOCAL;
 	return true;
 }
 
@@ -462,7 +451,7 @@ static __always_inline int hijack(struct bpf_sock_addr *ctx,
 {
 	struct endpoint via = *dst;
 
-	if (!to_proxy(ctx, &via, cfg.relay_port)) {
+	if (!to_relay(ctx, &via)) {
 		count(STAT_QUERY_DROPPED);
 		return refuse();
 	}
@@ -479,38 +468,30 @@ static __always_inline int hijack(struct bpf_sock_addr *ctx,
 	return 1;
 }
 
-/* Decide a TCP connection, and redirect it if it is proxied. */
+/* Decide a TCP connection. The mark of a proxied one selects the route that
+ * delivers it to the proxy, see proxy_sk_lookup().
+ */
 static __always_inline int connection(struct bpf_sock_addr *ctx,
 				      struct sock_info *info,
-				      struct endpoint *dst, struct source *from)
+				      const struct endpoint *dst,
+				      struct source *from)
 {
 	__u32 rule = info->forced ? RULE_MAX : rule_of(from->matched);
 	__u8 out = info->forced ? info->forced - 1 : out_of(rule);
-	struct endpoint via = *dst;
-	struct outbound *o;
+	const struct flow f = { .rule = rule, .out = out, .gen = gen_of(out) };
+	bool proxied = proxy(out);
 
-	info->out = out;
 	tell_connection(ctx, info, dst, rule, out);
-	o = exit_of(out);
-	if (o) {
-		info->held.gen = o->gen;
-		info->held.out = out;
-		info->held.there = 1;
+	if (!proxied && !exit_of(out))
+		return give_back(ctx, info) && out < OUT_MAX ? 1 : refuse();
+	hold_decision(info, dst, &f);
+	if (!proxied)
 		return by_exit(ctx, info, out, is_v4(&dst->ip), from);
-	}
-	if (!give_back(ctx, info))
-		return refuse();
-	o = proxy(out);
-	if (!o)
-		return out < OUT_MAX ? 1 : refuse();
-	if (!listening(out) || !to_proxy(ctx, &via, o->port)) {
+	if (!listening(out)) {
 		count(STAT_NO_PROXY);
 		return refuse();
 	}
-	info->peer = *dst;
-	info->redirected = 1;
-	*dst = via;
-	return 1;
+	return set_mark(ctx, info, cfg.mark_tproxy) ? 1 : refuse();
 }
 
 static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
@@ -544,7 +525,7 @@ static __noinline int outgoing(struct bpf_sock_addr *ctx, struct endpoint *dst,
 		return 1;
 	}
 	here = addr_is_local(&dst->ip);
-	if (here && to_proxy_port(dst))
+	if (here && cfg.relay_port && dst->port == bpf_htons(cfg.relay_port))
 		return refuse();
 	if (here && connecting && !give_back(ctx, info))
 		return refuse();
@@ -775,13 +756,13 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 	struct redirect_key key = {};
 	struct bpf_sock *sk = ctx->sk;
 	struct sock_info *info;
-	struct redirect *r;
+	struct endpoint *asked;
 
 	if (!sk)
 		return false;
 	if (sk->protocol != IPPROTO_MPTCP) {
 		info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
-		if (!info || (!info->redirected && !info->relayed))
+		if (!info || !info->relayed)
 			return false;
 		*to = info->peer;
 		return true;
@@ -793,10 +774,10 @@ static __always_inline bool connected_to(struct bpf_sock_addr *ctx,
 		map4(&key.ip, (__force __be32)sk->src_ip4);
 	key.port = bpf_htons(sk->src_port);
 	key.proxy_port = bpf_ntohs(peer->port);
-	r = bpf_map_lookup_elem(&tcp_redirects, &key);
-	if (!r || !addr_is_local(&peer->ip))
+	asked = bpf_map_lookup_elem(&tcp_redirects, &key);
+	if (!asked || !addr_is_local(&peer->ip))
 		return false;
-	*to = r->to;
+	*to = *asked;
 	return true;
 }
 
@@ -818,84 +799,6 @@ int getpeername6(struct bpf_sock_addr *ctx)
 
 	get6(ctx, &peer);
 	if (connected_to(ctx, &peer, &to))
-		put6(ctx, &to);
-	return 1;
-}
-
-/* getsockname() on a connection accepted by the proxy returns the original
- * destination, which is stored with the client's socket. If the client is bound
- * to a device, the socket lookup fails and the map is used instead.
- */
-static __always_inline bool wanted_by_client(struct bpf_sock_addr *ctx,
-					     struct endpoint *to)
-{
-	struct bpf_sock *sk = ctx->sk, *client;
-	struct bpf_sock_tuple t = {};
-	struct redirect_key key = {};
-	struct sock_info *info;
-	struct redirect *known;
-	bool found = false;
-	__u16 port;
-	__u32 len;
-
-	if (!sk || sk->protocol != IPPROTO_TCP)
-		return false;
-	port = sk->src_port;
-	if (!bpf_map_lookup_elem(&proxy_ports, &port) ||
-	    !is_proxy(bpf_get_current_uid_gid()) ||
-	    bpf_get_netns_cookie(ctx) != cfg.netns)
-		return false;
-	ctx_load_ip6(t.ipv6.daddr, sk->dst_ip6);
-	copy6(&key.ip, t.ipv6.daddr);
-	ctx_load_ip6(t.ipv6.saddr, sk->src_ip6);
-	t.ipv6.sport = bpf_htons(port);
-	t.ipv6.dport = sk->dst_port;
-	len = sizeof(t.ipv6);
-	if (sk->family == AF_INET || is_v4(&key.ip)) {
-		map4(&key.ip, (__force __be32)sk->dst_ip4);
-		t.ipv4.saddr = (__force __be32)sk->src_ip4;
-		t.ipv4.daddr = (__force __be32)sk->dst_ip4;
-		t.ipv4.sport = bpf_htons(port);
-		t.ipv4.dport = sk->dst_port;
-		len = sizeof(t.ipv4);
-	}
-	key.port = sk->dst_port;
-	key.proxy_port = port;
-
-	client = bpf_sk_lookup_tcp(ctx, &t, len, BPF_F_CURRENT_NETNS, 0);
-	if (client) {
-		info = bpf_sk_storage_get(&sock_info, client, NULL, 0);
-		if (info && info->redirected &&
-		    client->dst_port == bpf_htons(port)) {
-			*to = info->peer;
-			found = true;
-		}
-		bpf_sk_release(client);
-		return found;
-	}
-	known = bpf_map_lookup_elem(&tcp_redirects, &key);
-	if (!known || !flow_valid(known->out, known->gen))
-		return false;
-	*to = known->to;
-	return true;
-}
-
-SEC("cgroup/getsockname4")
-int getsockname4(struct bpf_sock_addr *ctx)
-{
-	struct endpoint to;
-
-	if (wanted_by_client(ctx, &to))
-		put4(ctx, &to);
-	return 1;
-}
-
-SEC("cgroup/getsockname6")
-int getsockname6(struct bpf_sock_addr *ctx)
-{
-	struct endpoint to;
-
-	if (wanted_by_client(ctx, &to))
 		put6(ctx, &to);
 	return 1;
 }
@@ -946,21 +849,54 @@ static __always_inline void redirect_key(struct bpf_sock_ops *ops,
 	key->proxy_port = bpf_ntohl((__force __be32)ops->remote_port);
 }
 
-/* Record the original destination of a connection redirected to a proxy or to
- * the relay.
- */
-static __noinline int note_redirect(struct bpf_sock_ops *ops,
-				    const struct sock_info *info)
+/* Flow of an outgoing connection. */
+static __always_inline void flow_key_of(struct bpf_sock_ops *ops,
+					struct flow_key *key)
 {
-	struct redirect_key key = {};
-	struct redirect client = {
-		.to = info->peer,
-		.out = info->out,
-		.gen = gen_of(info->out),
+	__be32 local4 = (__force __be32)ops->local_ip4;
+	__be32 remote4 = (__force __be32)ops->remote_ip4;
+
+	ctx_load_ip6(key->saddr.a, ops->local_ip6);
+	ctx_load_ip6(key->daddr.a, ops->remote_ip6);
+	if (ops->family == AF_INET || is_v4(&key->daddr)) {
+		map4(&key->saddr, local4);
+		map4(&key->daddr, remote4);
+	}
+	key->sport = bpf_htons(ops->local_port);
+	key->dport = bpf_htons(bpf_ntohl((__force __be32)ops->remote_port));
+	key->proto = IPPROTO_TCP;
+}
+
+/* Record a proxied connection before its SYN is sent. An entry that is still
+ * there belongs to a socket that was closed while no program was attached.
+ */
+static __noinline int note_connection(struct bpf_sock_ops *ops,
+				      const struct held *held)
+{
+	struct flow_key key = {};
+	struct flow f = {
+		.noted.source = bpf_get_socket_cookie(ops),
+		.gen = held->gen,
+		.rule = held->rule,
+		.out = held->out,
 	};
 
-	redirect_key(ops, &key);
-	noted_add(&tcp_redirects, &key, &client);
+	flow_key_of(ops, &key);
+	flow_write(&host_flows, &key, &f, seconds(),
+		   flow_find(&host_flows, &key));
+	return 0;
+}
+
+static __noinline int forget_connection(struct bpf_sock_ops *ops)
+{
+	struct flow_key key = {};
+	struct flow *f;
+
+	flow_key_of(ops, &key);
+	f = flow_find(&host_flows, &key);
+	if (f && f->noted.source == bpf_get_socket_cookie(ops))
+		noted_remove(&host_flows, &key, &f->noted,
+			     noted_state(&f->noted));
 	return 0;
 }
 
@@ -1068,14 +1004,20 @@ static __always_inline void on_connect(struct bpf_sock_ops *ops,
 				       struct bpf_sock *sk)
 {
 	struct sock_info *info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
+	struct redirect_key key = {};
 
 	if (!info)
 		return;
 	end_with_state(ops, info);
-	if (!info->redirected && !info->relayed)
+	if (info->relayed) {
+		redirect_key(ops, &key);
+		noted_add(&tcp_redirects, &key, &info->peer);
+	} else if (info->held.there && proxy(info->held.out)) {
+		note_connection(ops, &info->held);
+	} else {
 		return;
+	}
 	bpf_sock_ops_cb_flags_set(ops, BPF_SOCK_OPS_STATE_CB_FLAG);
-	note_redirect(ops, info);
 }
 
 static __always_inline void on_closed(struct bpf_sock_ops *ops,
@@ -1088,6 +1030,7 @@ static __always_inline void on_closed(struct bpf_sock_ops *ops,
 	/* before the port can be reused */
 	redirect_key(ops, &key);
 	bpf_map_delete_elem(&tcp_redirects, &key);
+	forget_connection(ops);
 	/* MPTCP subflows are not closed by a process */
 	info = bpf_sk_storage_get(&sock_info, sk, NULL, 0);
 	if (!info || !info->subflow || !info->watched)

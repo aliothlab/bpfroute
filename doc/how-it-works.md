@@ -9,7 +9,7 @@ bpfroute 将 [eBPF](https://docs.kernel.org/bpf/) 程序挂载到内核网络栈
 | 挂载点 | 处理的流量 | 作用 |
 | --- | --- | --- |
 | `cgroup/sock_create` | 本机 | 记录创建套接字的程序、用户和 systemd 单元 |
-| `cgroup/connect`、`cgroup/sendmsg` | 本机 | 为 TCP 匹配规则，将代理连接和 DNS 查询改到本机的监听端口 |
+| `cgroup/connect`、`cgroup/sendmsg` | 本机 | 为 TCP 匹配规则，标记代理流量，将 DNS 查询改到本机的监听端口 |
 | `cgroup_skb/egress` | 本机 | 为 UDP 匹配规则，标记代理流量 |
 | `tcx/egress`（外网接口） | 本机 | 将标记的包重定向到 `lo` |
 | `tcx/ingress`（局域网接口） | 局域网设备 | 匹配规则，标记或拒绝 |
@@ -57,11 +57,11 @@ IP 包中没有域名，bpfroute 从 DNS 响应中获得域名和 IP 地址的�
 
 | 流量 | 处理方式 |
 | --- | --- |
-| 本机 TCP | `connect()` 时将目的地址改为代理在本机的监听地址。连接建立后，数据包不再修改 |
+| 本机 TCP | `connect()` 时为套接字设置 `mark.tproxy` 标记，由内核按标记选择路由 |
 | 本机 UDP | 设置 `mark.tproxy` 标记，在外网接口的 `tcx/egress` 重定向到 `lo` 的接收方向，重新进入网络栈 |
 | 局域网设备的 TCP 和 UDP | 在 `tcx/ingress` 设置 `mark.tproxy` 标记 |
 
-有标记的包保留原来的目的地址，由策略路由送往本机：
+地址和端口始终不变，由策略路由送往本机：
 
 ```
 fwmark 1 lookup 100
@@ -72,7 +72,7 @@ local default dev lo table 100
 
 使用内置 Shadowsocks 客户端的 TCP 连接，在客户端连上服务器之后才建立，见[设计](design.md#等待代理的连接)。
 
-代理通过 `getsockname()`（TCP）或 `IP_RECVORIGDSTADDR`（UDP）获得原来的目的地址，与使用 TPROXY 时相同。本机 TCP 的目的地址已被改写，由 `cgroup/getsockname` 程序返回原来的地址。
+代理通过 `getsockname()`（TCP）或 `IP_RECVORIGDSTADDR`（UDP）获得原来的目的地址，与使用 TPROXY 时相同。
 
 ## 直连
 
@@ -105,6 +105,6 @@ eBPF 程序和 map 固定在 `/run/bpfroute/bpf/`，不依赖守护进程运行�
 
 - 守护进程异常退出后，eBPF 程序继续处理流量。DNS 查询在守护进程恢复后才能得到响应。
 - 重启时逐个替换挂载点上的程序，每个挂载点始终有程序运行，已有连接沿用保存的出站。
-- 正常停止时才卸载。
+- 正常停止时才卸载，本机和局域网设备通过代理的 TCP 连接随之断开。
 
 模块划分、并发和数据结构见[设计](design.md)，内置服务端和客户端见 [Shadowsocks 2022](shadowsocks.md)。

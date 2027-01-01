@@ -152,9 +152,13 @@ static __u32 idle_limit(const struct pass *p, const void *key,
 
 	if (p->table == NOTED_FRAGS)
 		return FRAG_IDLE;
-	if (p->table != NOTED_LAN_FLOWS ||
-	    ((const struct flow_key *)key)->proto != IPPROTO_TCP ||
-	    (bits & FLOW_OVER) == FLOW_OVER || !(bits & FLOW_ANSWERED))
+	if ((p->table != NOTED_LAN_FLOWS && p->table != NOTED_HOST_FLOWS) ||
+	    ((const struct flow_key *)key)->proto != IPPROTO_TCP)
+		return UDP_IDLE;
+	/* deleted when the connection is closed */
+	if (p->table == NOTED_HOST_FLOWS)
+		return INT32_MAX;
+	if ((bits & FLOW_OVER) == FLOW_OVER || !(bits & FLOW_ANSWERED))
 		return UDP_IDLE;
 	return bits & FLOW_OVER ? TCP_QUIET : TCP_IDLE;
 }

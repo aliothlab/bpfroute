@@ -267,25 +267,25 @@ static __always_inline int datagram_egress(struct __sk_buff *skb,
 	return SENT;
 }
 
-/* Whether a connection leaves through the wrong interface, or its interface no
- * longer exists.
+/* Whether a connection that leaves this host should have taken another path:
+ * that of a proxy, which ends here, or that of an interface which is not this
+ * one or no longer exists.
  */
-static __always_inline bool off_its_exit(const struct sock_info *info,
-					 __u32 ifindex)
+static __always_inline bool strays(const struct sock_info *info, __u32 ifindex)
 {
-	return info->held.there &&
-	       (!flow_valid(info->held.out, info->held.gen) ||
-		!leaves_by_exit(info->held.out, ifindex));
+	const struct held *held = &info->held;
+
+	return held->there &&
+	       (!flow_valid(held->out, held->gen) || !exit_of(held->out) ||
+		!leaves_by_exit(held->out, ifindex));
 }
 
 static __always_inline int syn_egress(struct __sk_buff *skb,
 				      const struct pkt *p,
 				      const struct sock_info *info)
 {
-	if (info->redirected &&
-	    announce(skb, p, &info->peer, info->out, skb->mark))
-		return REFUSED;
-	return SENT;
+	return info->held.there && announce(skb, p, info->held.out) ? REFUSED :
+								      SENT;
 }
 
 SEC("cgroup_skb/egress")
@@ -298,9 +298,7 @@ int host_egress(struct __sk_buff *skb)
 	struct endpoint to = {};
 	struct pkt p;
 
-	if (!sk)
-		return SENT;
-	sk = bpf_sk_fullsock(sk);
+	sk = sk ? bpf_sk_fullsock(sk) : NULL;
 	if (!sk)
 		return SENT;
 	if (sk->protocol == IPPROTO_ICMP || sk->protocol == IPPROTO_ICMPV6)
@@ -315,7 +313,7 @@ int host_egress(struct __sk_buff *skb)
 		count(STAT_RP_FILTER);
 		return REFUSED;
 	}
-	if (tcp && !inside && info && off_its_exit(info, ifindex))
+	if (tcp && !inside && info && strays(info, ifindex))
 		return REFUSED;
 	if (tcp && sk->state != BPF_TCP_SYN_SENT)
 		return SENT;
@@ -337,7 +335,8 @@ int host_egress(struct __sk_buff *skb)
 		return inside && to.port == bpf_htons(cfg.relay_port) ?
 			       query_egress(skb, &p, info) :
 			       REFUSED;
-	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port))
+	if (inside && cfg.relay_port && to.port == bpf_htons(cfg.relay_port) &&
+	    addr_is_local(&to.ip))
 		return REFUSED;
 	return tcp ? syn_egress(skb, &p, info) : datagram_egress(skb, &p, info);
 }

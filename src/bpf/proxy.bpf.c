@@ -125,6 +125,18 @@ static __always_inline int to_relay(const struct bpf_sk_lookup *ctx,
 								  SK_DROP;
 }
 
+/* Flow of this host. Datagrams always arrive on lo. The packets of a connection
+ * that is bound to an interface are delivered as if they had arrived there.
+ */
+static __always_inline struct flow *host_flow(const struct bpf_sk_lookup *ctx,
+					      const struct flow_key *key)
+{
+	if (ctx->protocol != IPPROTO_TCP &&
+	    ctx->ingress_ifindex != LOOPBACK_IFINDEX)
+		return NULL;
+	return flow_lookup(&host_flows, key);
+}
+
 SEC("sk_lookup")
 int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 {
@@ -133,15 +145,13 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	struct flow_key key = {}, back;
 	struct flow *entry = NULL;
 	bool lan;
-	__u8 *out;
 
 	lookup_key(ctx, &key);
 	lan = bpf_map_lookup_elem(&by_iif, &ifindex);
+	entry = host_flow(ctx, &key);
 	if (lan) {
 		key.ifindex = ifindex;
-		entry = flow_lookup(&lan_flows, &key);
-	} else if (ifindex == LOOPBACK_IFINDEX) {
-		entry = flow_lookup(&host_flows, &key);
+		entry = entry ?: flow_lookup(&lan_flows, &key);
 	}
 	if (entry) {
 		if (entry->out == OUT_REJECT)
@@ -150,7 +160,8 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 			return SK_PASS;
 		return to_registered(ctx, entry->out);
 	}
-	if ((lan || ifindex == LOOPBACK_IFINDEX) &&
+	if ((lan || ifindex == LOOPBACK_IFINDEX ||
+	     bpf_map_lookup_elem(&local_addrs, &key.saddr)) &&
 	    !addr_is_local(&key.daddr)) {
 		/* NAT that was set up before the flow used a proxy has changed
 		 * the source to an address of this host. Other sources are from
@@ -167,15 +178,8 @@ int proxy_sk_lookup(struct bpf_sk_lookup *ctx)
 	if (cfg.relay_port && port == cfg.relay_port)
 		return to_relay(ctx, &key, lan);
 
-	out = bpf_map_lookup_elem(&proxy_ports, &port);
-	if (lan && out)
-		return SK_DROP;
-	if (!out)
-		return SK_PASS;
-	if (ctx->protocol != IPPROTO_TCP ||
-	    !bpf_map_lookup_elem(&local_addrs, &key.saddr))
-		return SK_DROP;
-	return to_registered(ctx, *out);
+	/* A proxy only accepts flows. */
+	return bpf_map_lookup_elem(&proxy_ports, &port) ? SK_DROP : SK_PASS;
 }
 
 char LICENSE[] SEC("license") = "GPL";

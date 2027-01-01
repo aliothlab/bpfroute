@@ -445,14 +445,6 @@ static __always_inline int lan_verdict(struct __sk_buff *skb,
 	return TCX_NEXT;
 }
 
-static __always_inline bool announces(struct __sk_buff *skb,
-				      const struct pkt *p, __u8 out)
-{
-	const struct endpoint to = { .ip = p->key.daddr, .port = p->key.dport };
-
-	return announce(skb, p, &to, out, cfg.mark_tproxy);
-}
-
 /* Whether the daemon sent this SYN again, see announce(). A packet that arrives
  * on an interface has no mark yet.
  */
@@ -501,7 +493,7 @@ static __always_inline int lan_flow(struct __sk_buff *skb, struct arrival *in)
 	}
 	if (!lan_flow_begin(skb, in, matched, entry, &f))
 		return TCX_DROP;
-	if (skb->pkt_type == PACKET_HOST && announces(skb, p, f.out))
+	if (skb->pkt_type == PACKET_HOST && announce(skb, p, f.out))
 		return TCX_DROP;
 	return lan_verdict(skb, in, &f, false);
 }

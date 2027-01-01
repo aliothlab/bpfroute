@@ -156,7 +156,7 @@ struct {
 	__uint(max_entries, NOTED_MAX);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, struct redirect_key);
-	__type(value, struct redirect);
+	__type(value, struct endpoint);
 } tcp_redirects __weak SEC(".maps");
 
 struct {

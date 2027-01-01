@@ -318,6 +318,8 @@ def tests_program():
         in_time(f"{what}: missing only briefly", longest or 0, 1)
     sh("ip link set lo down; sleep 0.5"); began = time.time(); sh("ip link set lo up")
     within("lo goes down and up: rule and routes are restored", 1, rules, want, began); readdress()
+    until(lambda: local_routes() == local_routes_due(), True, 5)
+    check("each interface with an address also has a route, from its present address", local_routes() == local_routes_due(), (local_routes(), local_routes_due()))
     for v in (4, 6):
         got = wait_for(lambda: at(HOST_DEFAULT, udp, FOREIGN[v], 80))
         check(f"after that: host udp {FOREIGN[v]} -> main", via(got, "main", FOREIGN[v], 80), got)
@@ -472,8 +474,8 @@ def tests_exchange():
     open(f"{RUN}/rerouted.conf", "w").write(re.sub(r"(priority = )900(\n\t+table +=) 100", r"\g<1>901\2 101", kept, count=1))
     numbers = lambda: (sh("ip rule show prio 900; ip -6 rule show prio 900").count("lookup 100"),
                        sh("ip rule show prio 901; ip -6 rule show prio 901").count("lookup 101"),
-                       sh("ip route show table 100; ip -6 route show table 100").count("local default"),
-                       sh("ip route show table 101; ip -6 route show table 101").count("local default"))
+                       sh("ip route show table 100; ip -6 route show table 100").count("local default dev lo"),
+                       sh("ip route show table 101; ip -6 route show table 101").count("local default dev lo"))
     for _ in range(2):
         p = start_with(fifo, "rerouted"); wait_for(held)
         for who, src in through:
@@ -670,9 +672,9 @@ def tests_expire():
     for f in [*flows.values(), over]:
         f.read()
     over.close(); began = time.time()
-    got = until(lambda: (noted("host_flows"), noted("lan_flows"), noted("tcp_redirects")), (1, 3, 1), 10)
-    check("present: datagrams of this host, datagrams and connections of a LAN device, a proxied connection", got == (1, 3, 1), got)
-    flows.pop(("host", "tcp")).close(); within("closed connection of this host: no entry left", 1, lambda: noted("tcp_redirects"), 0)
+    got = until(lambda: (noted("host_flows"), noted("lan_flows")), (2, 3), 10)
+    check("present: datagrams and a proxied connection of this host, datagrams and connections of a LAN device", got == (2, 3), got)
+    flows.pop(("host", "tcp")).close(); within("closed connection of this host: no entry left", 1, lambda: noted("host_flows"), 1)
     time.sleep(max(0, began + 112 - time.time())); got = noted("host_flows"), noted("lan_flows")
     check("idle for less than two minutes: all present", got == (1, 3), got)
     got = until(lambda: (noted("host_flows"), noted("lan_flows")), (0, 1), 90)

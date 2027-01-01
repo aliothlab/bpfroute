@@ -762,7 +762,7 @@ static int connects_to(const char *dst)
 	if (bpf_map_lookup_elem(bpf_map__fd(skel->maps.sock_info), &fd, &info))
 		die("map sock_info: %s", strerror(errno));
 	close(fd);
-	return info.out;
+	return info.held.out;
 }
 
 /* Two domains with the same address: each client matches the name it resolved
@@ -2621,6 +2621,20 @@ static void test_delivered(void)
 			    true, fds, 4);
 		check(r == 3, "other LAN device: %d", r);
 
+		for (i = 0; i < 4; i += 2) {
+			struct pkt p = { s->local, s->foreign, 6, 6200 + i,
+					 443 };
+			struct flow f = { .noted.state =
+						  NOTED_STATE(0, seconds()),
+					  .gen = 1,
+					  .out = i / 2 };
+
+			put_flow(skel->maps.host_flows, &p, 0, f);
+			r = look(p.proto, p.src, p.sport, p.dst, p.dport, &got);
+			check(r == SK_PASS && got == want[i / 2][0],
+			      "this host, bound to an interface, %d: %d", i, r);
+		}
+
 		begin("[SKL-02] %s: packets without a flow are dropped, those that are not ours are passed",
 		      s->name);
 		for (i = 6; i <= 17; i += 11) {
@@ -2647,6 +2661,10 @@ static void test_delivered(void)
 			r = look(i, s->src, 7000, s->foreign, 443, &got);
 			check(r == SK_PASS && !got,
 			      "proto %d on another interface: %d", i, r);
+			r = look(i, s->local, 7000, s->foreign, 443, &got);
+			check(r == SK_DROP,
+			      "proto %d of this host on another interface: %d",
+			      i, r);
 		}
 
 		begin("[SKL-03] %s: the relay receives only redirected packets",
@@ -2676,10 +2694,10 @@ static void test_delivered(void)
 			close(fd[1]);
 		}
 
-		begin("[SKL-04] %s: the port of a proxy accepts only TCP from this host",
+		begin("[SKL-04] %s: the port of a proxy only accepts flows",
 		      s->name);
 		r = look(6, s->local, 7200, s->local, 3000, &got);
-		check(r == SK_PASS && got == want[0][0], "this host: %d", r);
+		check(r == SK_DROP, "this host: %d", r);
 		r = look(17, s->local, 7200, s->local, 3000, &got);
 		check(r == SK_DROP, "this host, UDP: %d", r);
 		r = look(6, s == sides ? "99.99.99.2" : "2a00:99::2", 7200,
@@ -3027,7 +3045,12 @@ static void test_counted(void)
 	run_frame(skel->progs.uplink_egress, f, n, uplink, MARK_TPROXY, lan, 0);
 	raised("packet of a LAN device with the mark of a proxy", STAT_NO_RULE,
 	       1);
-	check(look(6, "10.99.0.2", 8100, "10.99.0.2", 3000, &cookie) == SK_DROP,
+	put_flow(skel->maps.host_flows,
+		 &(struct pkt){ "10.99.0.2", "8.8.8.8", 6, 8100, 443 }, 0,
+		 (struct flow){ .noted.state = NOTED_STATE(0, seconds()),
+				.gen = 1,
+				.out = MAIN });
+	check(look(6, "10.99.0.2", 8100, "8.8.8.8", 443, &cookie) == SK_DROP,
 	      "delivered without a proxy");
 	raised("no proxy", STAT_NO_PROXY, 1);
 	udp.dst = "220.181.38.148";

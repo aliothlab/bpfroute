@@ -203,7 +203,6 @@ struct search {
 	struct lines *lines;
 	const struct ip *dst;
 	int names;
-	int diag;
 	__u32 now;
 };
 
@@ -229,7 +228,9 @@ static void each_flow(void *ctx, const void *k, const void *value)
 		&(struct connection){ key->proto, key->ifindex ? dev : "host",
 				      key->saddr, key->sport, key->dport,
 				      out_name(s->names, f->out) });
-	cell(&at[4], "idle %d s", idle > 0 ? idle : 0);
+	/* packets of a connection of this host are not seen */
+	if (key->ifindex || key->proto != IPPROTO_TCP)
+		cell(&at[4], "idle %d s", idle > 0 ? idle : 0);
 }
 
 static void
@@ -243,63 +244,6 @@ read_all(const char *map, size_t key_size, size_t value_size,
 	close(fd);
 }
 
-/* Whether a client connection to a proxy on loopback still exists. The socket
- * lookup also finds connections in TIME_WAIT.
- */
-static bool connected(int diag, const struct redirect_key *key)
-{
-	struct {
-		struct nlmsghdr nh;
-		struct inet_diag_req_v2 req;
-	} msg = {
-		.nh = { .nlmsg_len = sizeof(msg),
-			.nlmsg_type = SOCK_DIAG_BY_FAMILY,
-			.nlmsg_flags = NLM_F_REQUEST },
-		.req = { .sdiag_family = AF_INET6,
-			 .sdiag_protocol = IPPROTO_TCP,
-			 .idiag_states = ~0U,
-			 .id = { .idiag_sport = key->port,
-				 .idiag_dport = htons(key->proxy_port),
-				 .idiag_cookie = { INET_DIAG_NOCOOKIE,
-						   INET_DIAG_NOCOOKIE } } },
-	};
-	struct {
-		struct nlmsghdr nh;
-		struct inet_diag_msg msg;
-		char rest[512];
-	} answer;
-
-	if (is_v4(&key->ip)) {
-		msg.req.sdiag_family = AF_INET;
-		msg.req.id.idiag_src[0] = key->ip.a[3];
-		msg.req.id.idiag_dst[0] = htonl(INADDR_LOOPBACK);
-	} else {
-		memcpy(msg.req.id.idiag_src, key->ip.a, sizeof(key->ip.a));
-		msg.req.id.idiag_dst[3] = htonl(1);
-	}
-	if (send(diag, &msg, sizeof(msg), 0) < 0 ||
-	    recv(diag, &answer, sizeof(answer), 0) < (ssize_t)sizeof(answer.nh))
-		die("sock_diag: %s", strerror(errno));
-	return answer.nh.nlmsg_type == SOCK_DIAG_BY_FAMILY &&
-	       answer.nh.nlmsg_len >= NLMSG_LENGTH(sizeof(answer.msg)) &&
-	       answer.msg.idiag_timer != IDIAG_TIMER_TIMEWAIT;
-}
-
-static void each_client(void *ctx, const void *k, const void *value)
-{
-	const struct redirect_key *key = k;
-	const struct redirect *c = value;
-	struct search *s = ctx;
-
-	if (c->out < OUT_MAX && is_current(c->out, c->gen) &&
-	    !memcmp(&c->to.ip, s->dst, sizeof(*s->dst)) &&
-	    connected(s->diag, key))
-		add_connection(s->lines, &(struct connection){
-						 IPPROTO_TCP, "host", key->ip,
-						 key->port, c->to.port,
-						 out_name(s->names, c->out) });
-}
-
 static void find_connections(struct lines *l, int names, const struct ip *dst)
 {
 	struct search s = { .lines = l, .dst = dst, .names = names };
@@ -307,17 +251,10 @@ static void find_connections(struct lines *l, int names, const struct ip *dst)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	s.now = ts.tv_sec;
-	s.diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC,
-			NETLINK_SOCK_DIAG);
-	if (s.diag < 0)
-		die("sock_diag: %s", strerror(errno));
-	read_all("tcp_redirects", sizeof(struct redirect_key),
-		 sizeof(struct redirect), each_client, &s);
 	read_all("host_flows", sizeof(struct flow_key), sizeof(struct flow),
 		 each_flow, &s);
 	read_all("lan_flows", sizeof(struct flow_key), sizeof(struct flow),
 		 each_flow, &s);
-	close(s.diag);
 }
 
 static void add_name(struct lines *l, const struct domain_key *key,

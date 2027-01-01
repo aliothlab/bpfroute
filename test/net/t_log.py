@@ -109,7 +109,7 @@ def tests_log():
     stop()
     said("stop: changes that are reverted", log,
          [("info", "received SIGINT, shutting down"), None, ("info", f"load: detached {links} links"), ("info", "load: /proc/sys/net/ipv4/conf/lo/accept_local: set to 0")],
-         [routing("removed")])
+         [sorted(routing("removed"), key=lambda l: " route " in l[1])])
     afresh()
 
     case("LOG-04")
@@ -159,7 +159,7 @@ def tests_log():
 
     case("LOG-06")
     restored = ("notice", "net: IPv4 rule priority 900 fwmark 0x1 lookup 100: was removed, restored")
-    sh("ip rule del priority 900; ip -6 route del local default dev lo table 100")
+    sh("ip -6 route del local default dev lo table 100; ip rule del priority 900")
     said("a rule and a route are deleted externally", log, [None],
          [[("notice", "net: IPv6 route local default dev lo table 100: was removed, restored"), restored]])
     # wait for a failed attempt before bringing lo up, otherwise nothing is
@@ -178,7 +178,7 @@ def tests_log():
     said("the rule is deleted continuously: three messages", log, [None], [[restored] * 3])
     check("the rule is restored", "lookup 100" in sh("ip rule show priority 900"), "")
     time.sleep(31); sh("ip rule del priority 900")
-    said("later: number of suppressed messages", log, [("notice", re.escape(again[1]) + r", \d similar messages suppressed")])
+    said("later: number of suppressed messages", log, [("notice", re.escape(restored[1]) + r", \d similar messages suppressed")])
 
     case("LOG-07")
     sh("ip link add full0 type dummy")

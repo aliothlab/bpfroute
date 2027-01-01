@@ -46,7 +46,7 @@ text { fill: #f0f6fc } .small, .layer { fill: #b7bdc8 } .hook-title { fill: #79c
 <text class="small" x="255" y="196">记录套接字所属的程序、用户和单元</text>
 <rect class="hook" x="110" y="238" width="290" height="58" rx="6"/>
 <text class="hook-title" x="255" y="262">cgroup/connect、sendmsg</text>
-<text class="small" x="255" y="282">TCP 匹配规则；改写代理和 DNS 的目的地址</text>
+<text class="small" x="255" y="282">TCP 匹配规则；标记代理流量，改写 DNS 的地址</text>
 <rect class="kbox" x="110" y="324" width="290" height="40" rx="6"/>
 <text class="title" x="255" y="349">TCP / UDP、路由</text>
 <rect class="nf" x="110" y="392" width="290" height="36" rx="6"/>

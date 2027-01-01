@@ -148,10 +148,10 @@
 
 | 编号 | 情况 | 预期 | 依据 |
 | --- | --- | --- | --- |
-| SKL-01 | 使用代理的流到达协议栈：来自本机和设备，目的端口为普通端口，或与 DNS 转发、代理的端口相同 | 送达该出站已登记的套接字，协议正确 | R6；`Documentation/bpf/prog_sk_lookup.rst`；`net/ipv4/inet_hashtables.c:inet_lookup_run_sk_lookup` |
-| SKL-02 | 没有流记录的包；出站已不存在；被拒绝的包；来自其他接口的包 | 前三种丢弃；最后一种不处理，正常查找套接字 | R7 W3 |
+| SKL-01 | 使用代理的流到达协议栈：来自本机和设备，目的端口为普通端口，或与 DNS 转发、代理的端口相同 | 送达该出站已登记的套接字，协议正确。本机的 TCP 流绑定了接口时，内核视为从该接口到达，结果相同 | R6；`Documentation/bpf/prog_sk_lookup.rst`；`net/ipv4/inet_hashtables.c:inet_lookup_run_sk_lookup` |
+| SKL-02 | 没有流记录的包；出站已不存在；被拒绝的包；来自其他接口的包，来源是或不是本机地址 | 前三种和来源是本机地址的丢弃；最后一种不处理，正常查找套接字 | R7 W3 |
 | SKL-03 | 从外部和局域网直接访问 DNS 转发的端口；设备的查询改写目的地址之后 | 前者丢弃，后者送达 | R7 |
-| SKL-04 | 直接访问代理的端口：本机 TCP、本机 UDP、互联网和设备 | 只有本机 TCP 送达，并且使用已登记的套接字 | R7；`connect()` 改写后的连接就是本机 TCP |
+| SKL-04 | 直接访问代理的端口：本机 TCP、本机 UDP、互联网和设备 | 全部丢弃。代理只接受有流记录的包 | R7 |
 | SKL-05 | 代理退出，其他程序监听它的端口 | 套接字关闭时自动从 sockmap 移除；其他程序收不到发往代理的流 | `net/core/sock_map.c:sock_map_close`、`net/core/sock_map.c:sock_map_unhash`；R7 |
 
 ### 等待代理的连接
@@ -578,7 +578,7 @@
 | --- | --- | --- | --- |
 | PROC-01 | `proc()` 与端口组合；通过符号链接启动；修改 `argv[0]` | 使用可执行文件名：符号链接仍匹配，修改 `argv[0]` 不影响结果 | `mm_struct.exe_file`，与 `/proc/pid/exe` 相同：`fs/proc/base.c:proc_exe_link` |
 | CONF-02 | 用 `bpfroute check` 检查当前的配置 | 退出码为 0，没有输出 | W9 |
-| RULE-01 | 删除策略路由规则；删除路由；`networkctl reconfigure`；重启 networkd；停用并启用 `lo` | 都在 1 秒内恢复原来的规则和路由，`lo` 从启用时开始计算 | W3；`proto kernel` |
+| RULE-01 | 删除策略路由规则；删除路由；`networkctl reconfigure`；重启 networkd；停用并启用 `lo` | 都在 1 秒内恢复原来的规则和 `lo` 的路由，`lo` 从启用时开始计算；其他每个有地址的接口也有一条路由，来源为当前的地址 | W3；`proto kernel` |
 | RULE-02 | 守护进程停止时删除策略路由规则 | UDP 无法到达代理时失败，不会直连；守护进程启动后恢复 | R7 |
 | UNIT-01 | 单元在 bpfroute 之前运行；之后启动，连续十次；子进程 | 第一条连接就使用正确的出站 | R3；`kernel/cgroup/cgroup.c:cgroup_mkdir`：tracepoint 在进程能够进入 cgroup 之前触发 |
 | UNIT-02 | 不属于任何单元；其他单元；名称相同，但在容器的网络命名空间中 | 都不匹配 | R3 |

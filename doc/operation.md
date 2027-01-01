@@ -12,7 +12,7 @@
 
 | 状态 | 流量 |
 | --- | --- |
-| 正常停止 | 全部直连。局域网设备通过代理的 TCP 连接断开 |
+| 正常停止 | 全部直连。本机和局域网设备通过代理的 TCP 连接断开 |
 | 正在重启 | 继续分流，已有连接不中断。通过内置 Shadowsocks 的连接会断开，数秒后恢复 |
 | 进程崩溃，或因配置错误无法启动 | 继续分流，已有连接不中断。DNS 查询和内置 Shadowsocks 不可用，相应的连接失败。systemd 每 5 秒重试启动 |
 | 关机 | 继续分流，直到其他程序全部退出。内置服务端在网络停止前断开客户端 |
@@ -37,9 +37,9 @@ bpfroute 启动时进行以下改动，停止时还原：
 | 改动 | 条件 |
 | --- | --- |
 | 策略路由规则 `fwmark <mark.tproxy> lookup <rule.table>` | 使用代理出站 |
-| 路由 `local default dev lo table <rule.table>` | 使用代理出站 |
+| 路由 `local default dev <接口> table <rule.table>`，`lo` 和每个有地址的接口各一条 | 同上 |
 | 每个出站的策略路由规则和路由表 | 出站设置了 `oifname` |
-| `net.ipv4.conf.lo.accept_local = 1` | 使用代理出站 |
+| `net.ipv4.conf.lo.accept_local = 1` | 同上 |
 
 运行期间，被其他程序删除的规则和路由会自动恢复。运行时数据保存在 `/run/bpfroute/`。
 

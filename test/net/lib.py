@@ -1146,7 +1146,7 @@ def longest_without(fn, want, seconds):
 def noted(table, port=7):
     """The number of entries for flows to this port."""
     entries = [e["formatted"] for e in json.loads(sh(f"bpftool -j map dump name {table}") or "[]")]
-    return sum(socket.ntohs(e["key"]["dport"] if "dport" in e["key"] else e["value"]["to"]["port"]) == port for e in entries)
+    return sum(socket.ntohs(e["key"]["dport"]) == port for e in entries)
 
 
 def probe(dst, port):
@@ -1157,7 +1157,20 @@ def probe(dst, port):
 
 
 def rules():
-    return sh("ip -d rule show prio 900; ip -d -6 rule show prio 900; ip route show table 100; ip -6 route show table 100")
+    return sh("ip -d rule show prio 900; ip -d -6 rule show prio 900; ip route show table 100 dev lo; ip -6 route show table 100 dev lo")
+
+
+def local_routes():
+    """The other interfaces in the table of the proxies, with the source address
+    of IPv4 routes"""
+    return {(v, r["dev"], r.get("prefsrc")) for v in (4, 6) for r in json.loads(sh(f"ip -j -{v} route show table 100")) if r["dev"] != "lo"}
+
+
+def local_routes_due():
+    """The same according to the addresses"""
+    first = {(4 if a["family"] == "inet" else 6, l["ifname"]): a["local"] for l in json.loads(sh("ip -j addr")) if "UP" in l["flags"] and l["ifname"] != "lo"
+             for a in reversed(l["addr_info"]) if a["scope"] != "link"}
+    return {(v, dev, ip if v == 4 else None) for (v, dev), ip in first.items()}
 
 
 def cgroups_known():

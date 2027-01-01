@@ -19,9 +19,7 @@
  * (TCP Fast Open).
  */
 static __noinline __maybe_unused bool announce(struct __sk_buff *skb,
-					       const struct pkt *p,
-					       const struct endpoint *to,
-					       __u8 out, __u32 mark)
+					       const struct pkt *p, __u8 out)
 {
 	struct outbound *o = proxy(out);
 	__u32 len = skb->len - p->l3;
@@ -44,11 +42,12 @@ static __noinline __maybe_unused bool announce(struct __sk_buff *skb,
 	__builtin_memset(syn, 0, offsetof(struct syn, packet));
 	syn->from.ip = p->key.saddr;
 	syn->from.port = p->key.sport;
-	syn->to = *to;
+	syn->to.ip = p->key.daddr;
+	syn->to.port = p->key.dport;
 	syn->ifindex = skb->ifindex;
 	sk = sk ? bpf_sk_fullsock(sk) : NULL;
 	syn->bound = sk ? sk->bound_dev_if : 0;
-	syn->mark = mark;
+	syn->mark = cfg.mark_tproxy;
 	syn->port = o->port;
 	syn->len = len;
 	syn->l4 = p->l4 - p->l3;

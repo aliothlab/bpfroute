@@ -8,9 +8,11 @@
 #define pr_fmt(...) "net: " __VA_ARGS__
 #include <errno.h>
 #include <string.h>
+#include <net/if.h>
 #include <sys/socket.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include "address.h"
 #include "addrs.h"
 #include "exits.h"
 #include "ifaces.h"
@@ -31,7 +33,45 @@ static struct timers changed = { .ms = 0, .fire = update };
 static struct timers retries = { .ms = NET_RETRY * 1000, .fire = update };
 static struct timer change, again;
 
-/* Deliver marked packets locally, where sk_lookup assigns them to a proxy. */
+/* Deliver everything in the table to this host, where sk_lookup assigns it to a
+ * proxy. from is the source address for connections that have not chosen one.
+ * Without it, IPv4 would use the destination address, see
+ * ip_route_output_key_hash_rcu(). The metric distinguishes the routes, and that
+ * of lo is the lowest.
+ */
+static void add_local_route(struct policy *want, int family,
+			    const struct net_link *l, const struct ip *from)
+{
+	const bool lo = l->index == LOOPBACK_IFINDEX;
+	const struct ip any = {};
+
+	policy_add_route(want,
+			 &(struct ip_route){
+				 .table = current.paths[PROXY_PATH].table,
+				 .family = family,
+				 .type = RTN_LOCAL,
+				 .scope = family == AF_INET ? RT_SCOPE_HOST :
+							      RT_SCOPE_UNIVERSE,
+				 .metric = l->index,
+				 .index = l->index,
+				 .from = lo || is_v4(from) ? *from : any });
+}
+
+/* Connections that are bound to an interface only use routes through it. */
+static void add_local_routes(struct policy *want, int family)
+{
+	const struct net_link *l = state.links;
+	struct ip from;
+	size_t i;
+
+	for (i = 0; i < state.nlinks; i++, l++) {
+		from = netstate_address(&state, l->index, family);
+		if (l->index == LOOPBACK_IFINDEX ||
+		    (l->flags & IFF_UP && !is_zero(&from)))
+			add_local_route(want, family, l, &from);
+	}
+}
+
 static void add_proxy_policy(struct policy *want)
 {
 	static const int families[] = { AF_INET, AF_INET6 };
@@ -44,16 +84,7 @@ static void add_proxy_policy(struct policy *want)
 						   .priority = current.priority,
 						   .mark = p->mark,
 						   .table = p->table });
-		policy_add_route(
-			want,
-			&(struct ip_route){ .table = p->table,
-					    .family = families[i],
-					    .type = RTN_LOCAL,
-					    .scope = families[i] == AF_INET ?
-							     RT_SCOPE_HOST :
-							     RT_SCOPE_UNIVERSE,
-					    .metric = 1,
-					    .index = LOOPBACK_IFINDEX });
+		add_local_routes(want, families[i]);
 	}
 }
 
@@ -174,15 +205,15 @@ static int open_notifications(bool routes)
 	return fd;
 }
 
-/* Close the sockets of paths that now does not contain. The programs no longer
- * let them send.
+/* Close the sockets of paths that now does not contain. Without the rules, their
+ * packets would take the route of the main table.
  */
 static void close_sockets(const struct routing *was, const struct routing *now)
 {
 	const struct path *a = was->paths, *b = now->paths;
 	int i;
 
-	for (i = 0; i < OUT_MAX; i++)
+	for (i = 0; i <= OUT_MAX; i++)
 		if (a[i].mark &&
 		    (!exits_same(&a[i], &b[i]) || a[i].gen != b[i].gen))
 			marked_close(&a[i]);
