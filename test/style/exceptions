@@ -73,8 +73,10 @@ clang-tidy src/child.c clang-analyzer-security.ArrayBound since = loop_now
 # False positive: dirfd() cannot fail for an open directory.
 clang-tidy src/pin.c clang-analyzer-unix.StdCLibraryFunctions unlinkat
 
-# False positive: only entries of LAN devices have no program, and side is &lan then.
-clang-tidy src/records.c clang-analyzer-core.NullDereference program->number
+# False positive: a domain has at least one name, and strings have a reference for
+# each user.
+clang-tidy src/records.c clang-analyzer-security.ArrayBound latest->bits
+clang-tidy src/records.c clang-analyzer-unix.Malloc
 
 # False positive: strspn(), strsep() and strchrnul() stay within the string.
 clang-tidy src/rule.c clang-analyzer-security.ArrayBound !\*item

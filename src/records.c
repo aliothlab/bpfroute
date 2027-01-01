@@ -5,15 +5,15 @@
  * the most recent name, and those of rules with must that match any of the
  * names.
  *
- * Only the daemon writes these maps. A record is written after the strings it
+ * Only the relay writes these maps. A record is written after the strings it
  * refers to and before the derived entry, and they are deleted in the reverse
- * order. If the daemon is killed at any point, the next one finds all records
- * and derives the same result.
+ * order. If the relay is killed at any point, the next one finds all records and
+ * derives the same result.
  *
- * When the maps are full, the oldest record of the client with the most records
- * is evicted, so one client cannot displace the records of others. Local
- * programs and LAN hosts are each guaranteed half of the space, because a LAN
- * host can use any number of MAC addresses.
+ * When the maps are full, the oldest records of the clients with the most
+ * records are evicted, see lib/evict.h. Local programs and LAN hosts are each
+ * guaranteed half of the space, because a LAN host can use any number of MAC
+ * addresses.
  */
 #define pr_fmt(...) "dns: " __VA_ARGS__
 #include <errno.h>
@@ -29,8 +29,12 @@
 #include "vcalloc.h"
 #include "lib/array.h"
 #include "lib/container_of.h"
+#include "lib/evict.h"
 #include "lib/log.h"
 #include "lib/strscpy.h"
+
+/* number of records evicted at a time */
+#define EVICTED (DOMAINS_MAX / 16)
 
 struct link {
 	struct link *prev, *next;
@@ -67,17 +71,6 @@ struct text {
 	char s[];
 };
 
-/* A program or LAN host. id: see struct record. link: list of owners with the
- * same number of records.
- */
-struct owner {
-	struct object object;
-	struct link link, entries;
-	struct side *side;
-	__u64 id;
-	__u32 n;
-};
-
 /* Key used by the programs: an address and a client. names: all names, ordered
  * by age. must: those that match a rule with must.
  */
@@ -89,13 +82,11 @@ struct domain {
 	struct domain_key key;
 };
 
-/* A record, with the same index as in the kernel. link: records of its owner,
- * ordered by age.
+/* A record, with the same index as in the kernel. name is NULL if it is unused.
  */
 struct entry {
 	struct object object;
-	struct link link, in_names, in_must;
-	struct owner *owner;
+	struct link in_names, in_must;
 	struct domain *domain;
 	struct text *name, *program;
 	__u64 order;
@@ -103,16 +94,7 @@ struct entry {
 	__u32 next;
 };
 
-/* This host or the LAN. n: number of records. by_count: owners by number of
- * records.
- */
-struct side {
-	__u32 n, most;
-	struct link *by_count;
-};
-
-static struct pool entries, domains, owners, texts, numbers;
-static struct side host, lan;
+static struct pool entries, domains, texts, numbers;
 static struct record_maps maps;
 static __u32 flushed;
 static __u64 seed;
@@ -422,60 +404,6 @@ static __u32 place_of(const struct entry *e)
 	return e - (const struct entry *)entries.objects;
 }
 
-static void count_owner(struct owner *o, int by)
-{
-	struct side *side = o->side;
-
-	o->n += by;
-	side->n += by;
-	if (o->n > side->most)
-		side->most = o->n;
-	link_del(&o->link);
-	if (o->n) {
-		link_add(&o->link, &side->by_count[o->n]);
-	} else {
-		pool_del(&owners, &o->object);
-		pool_free(&owners, &o->object);
-	}
-	while (side->most && link_empty(&side->by_count[side->most]))
-		side->most--;
-}
-
-/* Move the record to the end of its owner's list. There are never more owners
- * than records.
- */
-static void set_latest(struct entry *e)
-{
-	const struct domain_key *key = &e->domain->key;
-	struct side *side = key->kind == ASKED_BY_LAN ? &lan : &host;
-	__u64 id = side == &lan ? key->who : e->program->number;
-	__u64 hash = hash_of(&id, sizeof(id), seed + (side == &lan));
-	struct owner *o;
-
-	for_each_match(o, &owners, object, hash)
-		if (o->side == side && o->id == id)
-			break;
-	if (o && o == e->owner) {
-		link_move(&e->link, &o->entries);
-		return;
-	}
-	link_del(&e->link);
-	if (e->owner)
-		count_owner(e->owner, -1);
-	if (!o) {
-		o = pool_get(&owners);
-		link_init(&o->link);
-		link_init(&o->entries);
-		o->side = side;
-		o->id = id;
-		o->n = 0;
-		pool_add(&owners, &o->object, hash);
-	}
-	link_add(&e->link, &o->entries);
-	e->owner = o;
-	count_owner(o, 1);
-}
-
 static struct domain *find_domain(const struct domain_key *key, __u64 hash)
 {
 	struct domain *d;
@@ -561,11 +489,9 @@ static void set_name(struct entry *e, const struct domain_key *key,
 		pool_add(&domains, &d->object, hash);
 	}
 	pool_add(&entries, &e->object, hash_entry(d, name));
-	link_init(&e->link);
 	link_init(&e->in_names);
 	link_init(&e->in_must);
 	link_add(&e->in_names, &d->names);
-	e->owner = NULL;
 	e->domain = d;
 	e->name = name;
 	e->program = NULL;
@@ -614,20 +540,59 @@ static void drop(struct entry *e)
 		tell(d);
 	}
 	unpublish(maps.records, &at);
-	link_del(&e->link);
-	count_owner(e->owner, -1);
 	text_put(e->program);
 	text_put(e->name);
+	e->name = NULL;
 	pool_del(&entries, &e->object);
 	pool_free(&entries, &e->object);
 }
 
-static void lose_one(struct side *side)
+static struct entry *used_entry(__u32 i)
 {
-	struct owner *o = container_of(side->by_count[side->most].next,
-				       struct owner, link);
+	struct entry *e = pool_at(&entries, i);
 
-	drop(container_of(o->entries.next, struct entry, link));
+	return i < entries.used && e->name ? e : NULL;
+}
+
+static void drop_all(void)
+{
+	struct entry *e;
+	__u32 i;
+
+	for (i = 0; i < entries.used; i++) {
+		e = used_entry(i);
+		if (e)
+			drop(e);
+	}
+}
+
+/* Make room for a record of this kind. All records are in use. */
+static void evict(int kind)
+{
+	struct claim *claims = calloc(DOMAINS_MAX, sizeof(*claims));
+	__u32 i, n, nlan = kind == ASKED_BY_LAN;
+	const struct entry *e;
+	bool lan;
+
+	if (!claims)
+		die("out of memory");
+	for (i = 0; i < DOMAINS_MAX; i++)
+		nlan += used_entry(i)->domain->key.kind == ASKED_BY_LAN;
+	for (i = 0, n = 0; i < DOMAINS_MAX; i++) {
+		e = used_entry(i);
+		lan = e->domain->key.kind == ASKED_BY_LAN;
+		if (lan != (nlan > DOMAINS_MAX / 2))
+			continue;
+		claims[n++] = (struct claim){
+			.source = lan ? e->domain->key.who : e->program->number,
+			.age = last - e->order,
+			.index = i,
+		};
+	}
+	evict_order(claims, n);
+	for (i = n - EVICTED; i < n; i++)
+		drop(used_entry(claims[i].index));
+	free(claims);
 }
 
 /* Name that contributes conditions other than bits: one with must, otherwise
@@ -653,20 +618,18 @@ static struct text *other_name(const struct domain *d, __u64 bits)
 static bool record_put(const struct domain_key *key, struct text *name,
 		       struct text *program, __u64 bits, char other[DNS_NAME])
 {
-	struct side *asking = key->kind == ASKED_BY_LAN ? &lan : &host;
-	struct side *beside = asking == &lan ? &host : &lan;
 	struct domain *d = find_domain(key, hash_of(key, sizeof(*key), seed));
 	struct entry *e = d ? find_entry(d, name) : NULL;
 	bool conflict = d && d->known.bits != bits;
 
-	/* before the record is evicted below */
+	/* before d is evicted below */
 	if (conflict)
 		strscpy(other, other_name(d, bits)->s, DNS_NAME);
 	if (e) {
 		link_move(&e->in_names, &d->names);
 	} else {
 		if (pool_full(&entries))
-			lose_one(beside->n > DOMAINS_MAX / 2 ? beside : asking);
+			evict(key->kind);
 		e = pool_get(&entries);
 		name->refs++;
 		set_name(e, key, name, bits);
@@ -676,7 +639,6 @@ static bool record_put(const struct domain_key *key, struct text *name,
 	text_put(e->program);
 	e->program = program;
 	e->order = ++last;
-	set_latest(e);
 	if (!write_record(e) || !tell(e->domain)) {
 		pr_ratelimited(LOG_WARNING, "failed to record address: %s",
 			       strerror(errno));
@@ -731,10 +693,7 @@ bool records_put(const struct dns_query_src *query, const struct ip *ip,
 	bool conflict;
 
 	if (times_flushed() != flushed) {
-		while (host.n)
-			lose_one(&host);
-		while (lan.n)
-			lose_one(&lan);
+		drop_all();
 		flushed = times_flushed();
 	}
 	name = text_get(asked, strlen(asked) + 1, false);
@@ -815,7 +774,6 @@ static void load_record(__u32 place)
 	e->program = program;
 	e->order = r.order;
 	last = r.order;
-	set_latest(e);
 	if (e->next != r.next && !write_record(e))
 		die("map records: %s", strerror(errno));
 }
@@ -869,15 +827,6 @@ static void sweep_left(int fd, size_t key_size, size_t value_size,
 	free(l.keys);
 }
 
-static void side_init(struct side *side)
-{
-	*side = (struct side){
-		.by_count = vcalloc(DOMAINS_MAX + 1, sizeof(struct link)),
-	};
-	if (!side->by_count)
-		die("out of memory");
-}
-
 /* Load the records and derive the conditions for the current configuration. The
  * previous programs keep using their own map. No other daemon is writing the
  * records at this point.
@@ -895,11 +844,8 @@ void records_init(const struct record_maps *m)
 	take_numbers();
 	pool_init(&entries, sizeof(struct entry));
 	pool_init(&domains, sizeof(struct domain));
-	pool_init(&owners, sizeof(struct owner));
 	pool_init(&texts, 0);
 	pool_init(&numbers, 0);
-	side_init(&host);
-	side_init(&lan);
 
 	all = find_used(&n);
 	for (i = 0; i < n; i++)

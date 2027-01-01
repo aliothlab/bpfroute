@@ -106,7 +106,8 @@ test/unit/message-check: src/message.c src/address.c
 test/unit/upstream-check: src/address.c src/fault.c src/frame.c src/message.c src/publish.c src/stats.c \
 			  src/lib/log.c src/lib/loop.c
 test/unit/answers-check: src/address.c src/entry.c src/message.c src/publish.c \
-			 src/records.c src/stats.c src/lib/log.c
+			 src/records.c src/stats.c src/lib/evict.c \
+			 src/lib/log.c
 test/unit/upstream-check test/unit/answers-check: LDLIBS = -lbpf
 
 # these include the source file they test
@@ -117,11 +118,11 @@ test/unit/log-check: INCLUDED = src/lib/log.c
 test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/child-check: INCLUDED = src/child.c
 test/unit/handshake-check: INCLUDED = src/handshake.c src/rawip.c
-test/unit/records-check: src/records.c
+test/unit/records-check: src/records.c src/lib/evict.c
 test/unit/upstream-check: src/upstream.c
 test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
-test/unit/sweep-check: src/sweep.c src/address.c
+test/unit/sweep-check: src/sweep.c src/lib/evict.c src/address.c
 test/unit/child-check: src/child.c
 test/unit/handshake-check: src/handshake.c src/rawip.c src/address.c src/bpfroute.skel.h
 test/unit/handshake-check: LDLIBS = -lbpf

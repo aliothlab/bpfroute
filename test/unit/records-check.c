@@ -418,7 +418,7 @@ static void fair(void)
 	}
 	check("the oldest records of the largest source are evicted",
 	      gone && oldest);
-	check("no more than necessary", names_kept() == places);
+	check("no more than necessary", names_kept() > places - EVICTED);
 }
 
 /* LAN devices with any number of names must not evict entries of local
@@ -530,7 +530,8 @@ static void pushed_out(void)
 	struct domain_key key = key_by(ASKED_BY_PROCESS, &a, 1);
 	__u32 i;
 
-	reset(256);
+	/* evicts one record at a time */
+	reset(16);
 	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&a, 1, plain);
@@ -543,7 +544,7 @@ static void pushed_out(void)
 		answer(&a, i, plain);
 	check("no names left", BY(PROCESS, &a, 1) == -1);
 
-	reset(256);
+	reset(16);
 	given.must = 3;
 	answer(&a, 1, must1);
 	check("a later name conflicts with the one with must",
@@ -553,7 +554,7 @@ static void pushed_out(void)
 	check("the one with must conflicts with the later name",
 	      conflicts(&a, 1, must1, plain));
 
-	reset(256);
+	reset(16);
 	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&a, 1, must2);
@@ -565,7 +566,7 @@ static void pushed_out(void)
 	check("one of the two is kept",
 	      BY(PROCESS, &a, 1) == 6 && must_names(&key) == 4);
 
-	reset(256);
+	reset(16);
 	given.must = 3;
 	answer(&a, 1, must1);
 	answer(&b, 1, plain);
