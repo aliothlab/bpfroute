@@ -116,14 +116,14 @@ test/unit/answers-check: INCLUDED = src/answers.c
 test/unit/log-check: INCLUDED = src/lib/log.c
 test/unit/sweep-check: INCLUDED = src/sweep.c
 test/unit/child-check: INCLUDED = src/child.c
-test/unit/handshake-check: INCLUDED = src/handshake.c
+test/unit/handshake-check: INCLUDED = src/handshake.c src/rawip.c
 test/unit/records-check: src/records.c
 test/unit/upstream-check: src/upstream.c
 test/unit/answers-check: src/answers.c
 test/unit/log-check: src/lib/log.c
 test/unit/sweep-check: src/sweep.c src/address.c
 test/unit/child-check: src/child.c
-test/unit/handshake-check: src/handshake.c src/bpfroute.skel.h
+test/unit/handshake-check: src/handshake.c src/rawip.c src/bpfroute.skel.h
 test/unit/handshake-check: LDLIBS = -lbpf
 
 $(UNIT:%=test/unit/%): %: %.c $(HEADERS)

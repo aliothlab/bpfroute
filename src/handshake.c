@@ -25,13 +25,13 @@
 #include <sys/socket.h>
 #include "handshake.h"
 #include "map.h"
+#include "rawip.h"
 #include "shadowsocks.h"
 #include "bpf/config.h"
 #include "lib/log.h"
 #include "lib/loop.h"
 #include "ss/expect.h"
 
-#define LOOPBACK_IFINDEX 1
 #define SYNS 1024
 /* option without a meaning, RFC 9293 3.2 */
 #define OPTION_NOP 1
@@ -42,29 +42,14 @@ static struct ring_buffer *ring;
  * local ones are routed again like the original: a frame with a loopback
  * address would be discarded when received, see ip_route_input_slow().
  */
-static int frames = -1, raw4 = -1, raw6 = -1;
+static int frames = -1;
+static struct rawip packets;
 static struct watch client;
 
 /* Most ports have the same parity, see __inet_hash_connect(). */
 static struct syn *slot(__be16 sport)
 {
 	return &syns[ntohs(sport) / 2 % SYNS];
-}
-
-static __u32 sum_of(const void *data, size_t len, __u32 sum)
-{
-	const __u8 *b = data;
-	size_t i;
-
-	for (i = 0; i < len; i++)
-		sum += i % 2 ? b[i] : b[i] << 8;
-	return sum;
-}
-
-static __u16 fold(__u32 sum)
-{
-	sum = (sum & 0xffff) + (sum >> 16);
-	return (sum & 0xffff) + (sum >> 16);
 }
 
 static __u32 be16_at(const __u8 *b)
@@ -106,13 +91,13 @@ static size_t segment_len(const struct syn *syn)
 
 static __u32 pseudo_sum(const struct syn *syn)
 {
-	return sum_of(syn->packet + addrs_of(syn), 2 * addr_len(syn),
-		      IPPROTO_TCP + segment_len(syn));
+	return rawip_sum(syn->packet + addrs_of(syn), 2 * addr_len(syn),
+			 IPPROTO_TCP + segment_len(syn));
 }
 
 static void put_check(struct syn *syn, __u32 sum)
 {
-	const __be16 check = htons(~fold(sum));
+	const __be16 check = htons(~rawip_fold(sum));
 
 	memcpy(syn->packet + syn->l4 + offsetof(struct tcphdr, check), &check,
 	       sizeof(check));
@@ -131,11 +116,12 @@ static bool complete(struct syn *syn)
 	if (len < sizeof(struct tcphdr) || syn->l4 + len > syn->len)
 		return false;
 	pseudo = pseudo_sum(syn);
-	if (fold(sum_of(segment, len, pseudo)) == 0xffff)
+	if (rawip_fold(rawip_sum(segment, len, pseudo)) == 0xffff)
 		return true;
-	if (be16_at(segment + offsetof(struct tcphdr, check)) != fold(pseudo))
+	if (be16_at(segment + offsetof(struct tcphdr, check)) !=
+	    rawip_fold(pseudo))
 		return false;
-	put_check(syn, sum_of(segment, len, 0));
+	put_check(syn, rawip_sum(segment, len, 0));
 	return true;
 }
 
@@ -166,7 +152,7 @@ static void make_reset(struct syn *syn)
 	memset(segment + sizeof(rst), OPTION_NOP, len - sizeof(rst));
 	swap_bytes(syn->eth, ETH_ALEN);
 	swap_bytes(syn->packet + addrs_of(syn), addr_len(syn));
-	put_check(syn, sum_of(segment, len, pseudo_sum(syn)));
+	put_check(syn, rawip_sum(segment, len, pseudo_sum(syn)));
 	syn->mark = 0;
 }
 
@@ -186,24 +172,9 @@ static bool send_frame(struct syn *syn)
 
 static bool send_packet(struct syn *syn)
 {
-	struct sockaddr_in to4 = { .sin_family = AF_INET };
-	struct sockaddr_in6 to6 = { .sin6_family = AF_INET6,
-				    .sin6_scope_id = syn->bound };
-	const __u8 *to = syn->packet + addrs_of(syn) + addr_len(syn);
-	const bool v4 = ipv4(syn);
-	const int fd = v4 ? raw4 : raw6;
+	const struct iovec whole = { syn->packet, syn->len };
 
-	if (v4)
-		memcpy(&to4.sin_addr, to, sizeof(to4.sin_addr));
-	else
-		memcpy(&to6.sin6_addr, to, sizeof(to6.sin6_addr));
-	return !setsockopt(fd, SOL_SOCKET, SO_MARK, &syn->mark,
-			   sizeof(syn->mark)) &&
-	       !setsockopt(fd, SOL_SOCKET, SO_BINDTOIFINDEX, &syn->bound,
-			   sizeof(syn->bound)) &&
-	       sendto(fd, syn->packet, syn->len, MSG_DONTWAIT,
-		      v4 ? (void *)&to4 : (void *)&to6,
-		      v4 ? sizeof(to4) : sizeof(to6)) >= 0;
+	return rawip_send(&packets, &whole, 1, syn->bound, syn->mark);
 }
 
 static int on_syn(void *ctx, void *data, size_t size)
@@ -265,25 +236,13 @@ static void on_reply(struct watch *w, uint32_t events)
 	}
 }
 
-static int raw_socket(int family, int protocol)
-{
-	int fd = socket(family, SOCK_RAW | SOCK_CLOEXEC, protocol);
-
-	/* IPv6 may be disabled in the kernel */
-	if (fd < 0 && !(family == AF_INET6 && errno == EAFNOSUPPORT))
-		die("raw socket: %s", strerror(errno));
-	return fd;
-}
-
 void handshake_init(void)
 {
 	static struct watch announced = { .fd = -1, .ready = on_syns };
 	int ends[2];
 
-	/* these protocols do not receive anything */
-	frames = raw_socket(AF_PACKET, 0);
-	raw4 = raw_socket(AF_INET, IPPROTO_RAW);
-	raw6 = raw_socket(AF_INET6, IPPROTO_RAW);
+	frames = rawip_socket(AF_PACKET, 0);
+	rawip_open(&packets);
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends))
 		die("socketpair: %s", strerror(errno));
 	client = (struct watch){ .fd = ends[0], .ready = on_reply };

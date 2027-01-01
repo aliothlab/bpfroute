@@ -8,13 +8,17 @@ static int fake_setsockopt(int fd, int level, int name, const void *value,
 			   socklen_t len);
 static ssize_t fake_sendto(int fd, const void *data, size_t len, int flags,
 			   const struct sockaddr *to, socklen_t tolen);
+static ssize_t fake_sendmsg(int fd, const struct msghdr *m, int flags);
 #define setsockopt fake_setsockopt
 #define sendto fake_sendto
+#define sendmsg fake_sendmsg
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../src/handshake.c"
+#include "../../src/rawip.c"
 #undef setsockopt
 #undef sendto
+#undef sendmsg
 
 struct bpfroute_bpf *skel;
 static __u8 sent[256];
@@ -28,7 +32,8 @@ static int fake_setsockopt(int fd, int level, int name, const void *value,
 {
 	(void)fd;
 	(void)level;
-	memcpy(name == SO_MARK ? &mark : &bound, value, len);
+	(void)name;
+	memcpy(&mark, value, len);
 	return 0;
 }
 
@@ -39,9 +44,28 @@ static ssize_t fake_sendto(int fd, const void *data, size_t len, int flags,
 	(void)to;
 	(void)tolen;
 	sent_on = fd;
-	memcpy(sent, data, len);
 	nsent = len;
+	memcpy(sent, data, len);
 	return (ssize_t)len;
+}
+
+static ssize_t fake_sendmsg(int fd, const struct msghdr *m, int flags)
+{
+	struct cmsghdr *cm = CMSG_FIRSTHDR(m);
+	const bool v4 = cm->cmsg_level == IPPROTO_IP;
+	struct in6_pktinfo at6;
+	struct in_pktinfo at4;
+
+	(void)flags;
+	memcpy(v4 ? (void *)&at4 : (void *)&at6, CMSG_DATA(cm),
+	       v4 ? sizeof(at4) : sizeof(at6));
+	bound = v4 ? (__u32)at4.ipi_ifindex : at6.ipi6_ifindex;
+	cm = CMSG_NXTHDR((struct msghdr *)m, cm);
+	mark = 0;
+	if (cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SO_MARK)
+		memcpy(&mark, CMSG_DATA(cm), sizeof(mark));
+	return fake_sendto(fd, m->msg_iov->iov_base, m->msg_iov->iov_len, flags,
+			   NULL, 0);
 }
 
 bool watch_set(struct watch *w, uint32_t events)
@@ -140,14 +164,16 @@ static void set_len(struct syn *s, bool v4, __u8 len)
 static __u32 pseudo_of(const __u8 *packet, size_t l4, size_t len)
 {
 	return packet[0] >> 4 == 4 ?
-		       sum_of(packet + 12, 8, IPPROTO_TCP + (__u32)(len - l4)) :
-		       sum_of(packet + 8, 32, IPPROTO_TCP + (__u32)(len - l4));
+		       rawip_sum(packet + 12, 8,
+				 IPPROTO_TCP + (__u32)(len - l4)) :
+		       rawip_sum(packet + 8, 32,
+				 IPPROTO_TCP + (__u32)(len - l4));
 }
 
 static bool sum_holds(const __u8 *packet, size_t l4, size_t len)
 {
-	return fold(sum_of(packet + l4, len - l4,
-			   pseudo_of(packet, l4, len))) == 0xffff;
+	return rawip_fold(rawip_sum(packet + l4, len - l4,
+				    pseudo_of(packet, l4, len))) == 0xffff;
 }
 
 /* Pass a packet, and return whether the client was asked. */
@@ -172,9 +198,9 @@ static void test_delivery(bool v4, bool local, bool partial)
 	const __u32 pseudo = pseudo_of(s.packet, s.l4, len);
 	struct expected e = {}, other;
 
-	set_check(&s,
-		  partial ? fold(pseudo) :
-			    ~fold(sum_of(s.packet + s.l4, len - s.l4, pseudo)));
+	set_check(&s, partial ? rawip_fold(pseudo) :
+				~rawip_fold(rawip_sum(s.packet + s.l4,
+						      len - s.l4, pseudo)));
 	check("the client is asked", announce(&s, &e));
 	check("addresses", e.port == 1234 && e.sport == s.from.port &&
 				   e.dport == s.to.port && !e.refused);
@@ -186,8 +212,8 @@ static void test_delivery(bool v4, bool local, bool partial)
 	reply(&e, false);
 	check("the packet is sent", nsent == l2 + s.len && mark == 5 &&
 					    sent_on == (!local ? frames :
-							v4     ? raw4 :
-								 raw6));
+							v4     ? packets.v4 :
+								 packets.v6));
 	check("same interface", !local || bound == 3);
 	check("same headers", !memcmp(sent + l2, s.packet, s.l4 + 16) &&
 				      (local || !memcmp(sent, s.eth, l2)));
@@ -205,7 +231,7 @@ static void test_refusal(bool v4, bool local)
 	struct expected e = {};
 	struct tcphdr rst;
 
-	set_check(&s, fold(pseudo_of(s.packet, s.l4, len)));
+	set_check(&s, rawip_fold(pseudo_of(s.packet, s.l4, len)));
 	announce(&s, &e);
 	reply(&e, true);
 	memcpy(&rst, sent + l2 + s.l4, sizeof(rst));
@@ -247,8 +273,8 @@ int main(void)
 	client.fd = ends[0];
 	daemon_end = ends[1];
 	frames = 100;
-	raw4 = 101;
-	raw6 = 102;
+	packets.v4 = 101;
+	packets.v6 = 102;
 	puts("TAP version 13\n1..3");
 	for (i = 0; i < 8; i++)
 		test_delivery(i & 1, i & 2, i & 4);
