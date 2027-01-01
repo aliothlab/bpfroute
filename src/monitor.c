@@ -58,49 +58,12 @@
 enum dir { DIR_OUT, DIR_IN, DIR_LAN };
 static const char *const dir_name[] = { "out", "in", "lan" };
 
-struct addr {
-	uint8_t fam, b[16];
-};
-
 static double now_s(void)
 {
 	struct timespec t;
 
 	clock_gettime(CLOCK_REALTIME, &t);
 	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
-static struct addr addr_v4(const void *p)
-{
-	struct addr a = { 4, { 0 } };
-
-	memcpy(a.b, p, 4);
-	return a;
-}
-
-static struct addr addr_v6(const void *p)
-{
-	static const uint8_t mapped[12] = { 0, 0, 0, 0, 0,    0,
-					    0, 0, 0, 0, 0xff, 0xff };
-	struct addr a = { 6, { 0 } };
-
-	if (!memcmp(p, mapped, 12))
-		return addr_v4((const uint8_t *)p + 12);
-	memcpy(a.b, p, 16);
-	return a;
-}
-
-static int addr_eq(const struct addr *x, const struct addr *y)
-{
-	return x->fam == y->fam && !memcmp(x->b, y->b, 16);
-}
-
-static const char *addr_str(const struct addr *a, char *buf)
-{
-	if (!inet_ntop(a->fam == 4 ? AF_INET : AF_INET6, a->b, buf,
-		       INET6_ADDRSTRLEN))
-		buf[0] = 0;
-	return buf;
 }
 
 /* head and next are offset by one, 0 marks the end */
@@ -216,7 +179,7 @@ static void tab_del(struct tab *t, const void *k)
 }
 
 struct machine {
-	struct addr a;
+	struct ip ip;
 	char name[64];
 };
 
@@ -251,11 +214,10 @@ static void add_machine(const char *name, int fam, const void *b, size_t sz)
 	if (nmachines >= 64)
 		return;
 	if (fam == AF_INET && sz == 4)
-		m->a = addr_v4(b);
-	else if (fam == AF_INET6 && sz == 16)
-		m->a = addr_v6(b);
-	else
+		m->ip = (struct ip){ { 0, 0, MAPPED, 0 } };
+	else if (fam != AF_INET6 || sz != 16)
 		return;
+	memcpy((char *)&m->ip + sizeof(m->ip) - sz, b, sz);
 	snprintf(m->name, sizeof(m->name), "%s", name);
 	nmachines++;
 }
@@ -302,22 +264,25 @@ out:
 	sd_bus_flush_close_unref(bus);
 }
 
-/* If a container is unknown, query again later, as it may just have started. */
-static const char *machine_of(const struct addr *a)
+static const char *find_machine(const struct ip *ip)
 {
-	double age = now_s() - last_machines;
 	int i;
 
-	for (i = 0; i < nmachines && !addr_eq(a, &machines[i].a); i++)
-		;
-	if (age <= (i < nmachines ? 20 : 5))
-		return i < nmachines ? machines[i].name : NULL;
-	machines_refresh();
-	for (i = 0; i < nmachines; i++) {
-		if (addr_eq(a, &machines[i].a))
+	for (i = 0; i < nmachines; i++)
+		if (!memcmp(&machines[i].ip, ip, sizeof(*ip)))
 			return machines[i].name;
-	}
 	return NULL;
+}
+
+/* If a container is unknown, query again later, as it may just have started. */
+static const char *machine_of(const struct ip *ip)
+{
+	const char *name = find_machine(ip);
+
+	if (now_s() - last_machines <= (name ? 20 : 5))
+		return name;
+	machines_refresh();
+	return find_machine(ip);
 }
 
 /* ---- services ---- */
@@ -615,21 +580,24 @@ static uint32_t mm_child(const struct mmdb *m, uint32_t node,
 	return (uint32_t)(r[3] >> 4) << 24 | be24(r);
 }
 
-static size_t mm_lookup(const struct mmdb *m, const struct addr *a)
+static size_t mm_lookup(const struct mmdb *m, const struct ip *ip)
 {
 	unsigned int bits = m->v6 ? 128 : 32, right;
-	uint8_t ip[16] = { 0 };
+	struct ip key = { { ip->a[3] } };
+	const uint8_t *b = (const uint8_t *)&key;
 	uint32_t node = 0;
 	size_t at;
 
-	if (!m->p || (a->fam == 6 && !m->v6))
+	if (!m->p || (!is_v4(ip) && !m->v6))
 		return 0;
-	if (a->fam == 4)
-		memcpy(ip + (m->v6 ? 12 : 0), a->b, 4);
-	else
-		memcpy(ip, a->b, 16);
+	if (m->v6) {
+		key = *ip;
+		/* IPv4 addresses are stored as ::/96 */
+		if (is_v4(ip))
+			key.a[2] = 0;
+	}
 	for (unsigned int i = 0; i < bits && node < m->nodes; i++) {
-		right = (unsigned int)ip[i / 8] >> (7 - i % 8) & 1;
+		right = (unsigned int)b[i / 8] >> (7 - i % 8) & 1;
 		node = mm_child(m, node, right);
 	}
 	at = m->tree + node - m->nodes;
@@ -915,22 +883,19 @@ static void jnow(struct js *j)
 	jraw(j, ",\"ts\":%.3f", now_s());
 }
 
-static void jaddr(struct js *j, const char *key, const struct addr *a)
+static void jaddr(struct js *j, const char *key, const struct ip *ip)
 {
-	static const struct addr none4 = { 4, { 0 } }, none6 = { 6, { 0 } };
-	char buf[INET6_ADDRSTRLEN];
+	bool unset = is_zero(ip) || (is_v4(ip) && !ip->a[3]);
 
-	jtext(j, key,
-	      addr_eq(a, &none4) || addr_eq(a, &none6) ? NULL :
-							 addr_str(a, buf));
+	jtext(j, key, unset ? NULL : ip_str(ip));
 }
 
 static struct mmdb geo;
 
-static void jgeo(struct js *j, const char *key, const struct addr *a)
+static void jgeo(struct js *j, const char *key, const struct ip *ip)
 {
 	char org[80], asn[16], cc[8];
-	size_t rec = mm_lookup(&geo, a);
+	size_t rec = mm_lookup(&geo, ip);
 
 	if (!rec) {
 		jraw(j, ",\"%s\":null", key);
@@ -1113,11 +1078,6 @@ static const char *name_of(const struct flow_event *s)
 	return find_name(&key, s->rule, &a) ? a.name : NULL;
 }
 
-static struct addr addr_of(const struct ip *ip)
-{
-	return addr_v6(ip);
-}
-
 static bool has_ports(int proto)
 {
 	return proto == IPPROTO_TCP || proto == IPPROTO_UDP ||
@@ -1127,7 +1087,7 @@ static bool has_ports(int proto)
 
 /* Write the fields of the local process or the device. */
 static void jwho(struct js *j, enum dir side, const struct who *w,
-		 const struct addr *src)
+		 const struct ip *src)
 {
 	bool mac = w->device && DEVICE_IS_MAC(w->device);
 	char dev[IF_NAMESIZE] = "";
@@ -1251,9 +1211,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 		       const struct who *who)
 {
 	bool in = dir == DIR_IN, device = !in && s->flags & EVENT_DEVICE;
-	struct addr src = device ? addr_v6(s->origin.addr) :
-				   addr_of(&s->key.saddr);
-	struct addr dst = addr_of(&s->key.daddr);
+	struct ip src = s->key.saddr;
 	__be16 sport = device ? s->origin.port : s->key.sport;
 	bool ports = has_ports(s->key.proto);
 	struct row *row = !in && s->out >= OUT_MAX ? NULL : begin_row(s, dir);
@@ -1261,6 +1219,8 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	struct js j = { .n = 0 };
 	char proto[16];
 
+	if (device)
+		memcpy(&src, s->origin.addr, sizeof(src));
 	jbegin(&j, "begin");
 	jnum(&j, "id", true, id);
 	jnow(&j);
@@ -1269,7 +1229,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jtext(&j, "proto", proto_name(s->key.proto, proto, sizeof(proto)));
 	jaddr(&j, "src", &src);
 	jnum(&j, "sport", ports && sport, ntohs(sport));
-	jaddr(&j, "dst", &dst);
+	jaddr(&j, "dst", &s->key.daddr);
 	jnum(&j, "dport", ports, ntohs(s->key.dport));
 	jwho(&j, dir, who, &src);
 	jnum(&j, "out", !in, s->out);
@@ -1281,7 +1241,7 @@ static void send_begin(const struct flow_event *s, enum dir dir,
 	jbool(&j, "relay", s->flags & EVENT_FORCED);
 	jbool(&j, "resolver", !in && resolver(s));
 	jgeo(&j, "src_geo", &src);
-	jgeo(&j, "dst_geo", &dst);
+	jgeo(&j, "dst_geo", &s->key.daddr);
 	send_event(&j, row);
 	/* rejected */
 	if (!row)
@@ -1312,8 +1272,8 @@ static const struct listener *listener_of(const struct flow_key *key)
 	struct endpoint at = { .ip = key->daddr, .port = key->dport };
 	const struct listener *l = tab_get(&listeners, &at);
 
-	if (!l && addr_of(&key->daddr).fam == 4) {
-		at.ip = (struct ip){ { 0, 0, htonl(0xffff), 0 } };
+	if (!l && is_v4(&key->daddr)) {
+		at.ip = (struct ip){ { 0, 0, MAPPED, 0 } };
 		l = tab_get(&listeners, &at);
 	}
 	if (!l) {
@@ -1414,13 +1374,11 @@ static int on_event(void *ctx, void *data, size_t size)
 /* Handle a response of the relay. */
 static void on_note(struct dns_note *n)
 {
-	struct addr client = addr_of(&n->client), first = addr_of(&n->ips[0]);
+	static const struct ip none;
 	struct who who = { .ifindex = n->query.ifindex,
 			   .lan = n->query.ifindex };
 	bool lan = from_device(&n->query);
 	struct js j = { .n = 0 };
-	char buf[INET6_ADDRSTRLEN];
-	struct addr ip;
 
 	n->name[sizeof(n->name) - 1] = '\0';
 	if (n->nips > DNS_NOTE_IPS)
@@ -1429,7 +1387,7 @@ static void on_note(struct dns_note *n)
 		who.device = n->query.noted.source;
 	if (n->query.device) {
 		memcpy(who.inbound, n->query.origin.inbound, INBOUND_NAME - 1);
-		client = addr_v6(n->query.origin.addr);
+		memcpy(&n->client, n->query.origin.addr, sizeof(n->client));
 	} else if (!lan) {
 		who.pid = PROCESS_PID(n->query.noted.source);
 		who.program = n->query.program;
@@ -1438,19 +1396,18 @@ static void on_note(struct dns_note *n)
 	jbegin(&j, "dns");
 	jnow(&j);
 	jtext(&j, "dir", dir_name[lan ? DIR_LAN : DIR_OUT]);
-	jaddr(&j, "src", &client);
-	jwho(&j, lan ? DIR_LAN : DIR_OUT, &who, &client);
+	jaddr(&j, "src", &n->client);
+	jwho(&j, lan ? DIR_LAN : DIR_OUT, &who, &n->client);
 	jtext(&j, "name", n->name[0] ? n->name : ".");
 	jnum(&j, "qtype", true, n->qtype);
 	jnum(&j, "rcode", true, n->rcode);
 	jraw(&j, ",\"ips\":[");
 	for (int i = 0; i < n->nips; i++) {
-		ip = addr_of(&n->ips[i]);
 		jraw(&j, i ? "," : "");
-		jstr(&j, addr_str(&ip, buf));
+		jstr(&j, ip_str(&n->ips[i]));
 	}
 	jraw(&j, "]");
-	jgeo(&j, "geo", &first);
+	jgeo(&j, "geo", n->nips ? n->ips : &none);
 	jnum(&j, "out", true, n->out);
 	jbool(&j, "cached", n->cached);
 	send_event(&j, NULL);
@@ -1587,26 +1544,22 @@ static void run_periodic(void)
 }
 
 /* ---- the page ---- */
-static void listen_address(char *buf, size_t n)
+static void listen_address(char buf[ENDPOINT_TEXT])
 {
-	char ip[INET6_ADDRSTRLEN];
-	struct addr a = addr_of(&conf->monitor.ip);
-
-	snprintf(buf, n, a.fam == 4 ? "%s:%u" : "[%s]:%u", addr_str(&a, ip),
-		 ntohs(conf->monitor.port));
+	endpoint_text(buf, &conf->monitor.ip, conf->monitor.port);
 }
 
 /* Protects against DNS rebinding. */
 static bool host_allowed(const char *request)
 {
 	const char *host = header(request, "\r\nHost:");
-	char want[2][64];
+	char want[2][ENDPOINT_TEXT];
 	size_t len;
 
 	if (!host)
 		return false;
 	len = strcspn(host, "\r\n");
-	listen_address(want[0], sizeof(want[0]));
+	listen_address(want[0]);
 	snprintf(want[1], sizeof(want[1]), "localhost:%u",
 		 ntohs(conf->monitor.port));
 	for (int i = 0; i < 2; i++) {
@@ -1767,23 +1720,17 @@ static bool client_alive(struct client *c, const struct pollfd *pf)
 
 static int http_listen(void)
 {
-	const struct ip *ip = &conf->monitor.ip;
-	struct sockaddr_in6 a6 = { .sin6_family = AF_INET6,
-				   .sin6_port = conf->monitor.port };
-	struct sockaddr_in a4 = { .sin_family = AF_INET,
-				  .sin_port = conf->monitor.port,
-				  .sin_addr.s_addr = ip->a[3] };
-	bool v4 = addr_of(ip).fam == 4;
-	int fd = socket(v4 ? AF_INET : AF_INET6,
-			SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-	int one = 1;
+	struct sockaddr_in6 a = { .sin6_family = AF_INET6,
+				  .sin6_port = conf->monitor.port };
+	int fd =
+		socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	const int on = 1, off = 0;
 
-	memcpy(&a6.sin6_addr, ip, sizeof(a6.sin6_addr));
+	memcpy(&a.sin6_addr, &conf->monitor.ip, sizeof(a.sin6_addr));
 	if (fd < 0 ||
-	    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ||
-	    bind(fd, v4 ? (struct sockaddr *)&a4 : (struct sockaddr *)&a6,
-		 v4 ? sizeof(a4) : sizeof(a6)) ||
-	    listen(fd, 16))
+	    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
+	    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof(off)) ||
+	    bind(fd, (struct sockaddr *)&a, sizeof(a)) || listen(fd, 16))
 		return -1;
 	return fd;
 }
@@ -1859,7 +1806,7 @@ static void init_tables(void)
  */
 static int start_listening(int seen)
 {
-	char at[64];
+	char at[ENDPOINT_TEXT];
 	int fd;
 
 	ring = ring_buffer__new(seen, on_event, NULL, NULL);
@@ -1874,7 +1821,7 @@ static int start_listening(int seen)
 				conf->geoip, strerror(errno));
 	}
 	confine();
-	listen_address(at, sizeof(at));
+	listen_address(at);
 	pr_info("listening on http://%s", at);
 	return fd;
 }
