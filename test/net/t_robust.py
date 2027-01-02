@@ -195,9 +195,14 @@ def tests_hard():
     check(f"after the hotspot client sent a packet as {FOREIGN[4]} to a socket of proton-group: its udp -> proton", via(got, "proton", FOREIGN[4], 80), got)
 
     case("DNS-05")
+    # repeated, because systemd-resolved fails the first one while it determines the features of its server
+    got = until(lambda: at(HOST_DEFAULT, dns_big, FOREIGN[4], "big.baidu.com"), "answers=120", 5)
+    check(f"host UDP response below the MTU of lo from {FOREIGN[4]} is complete", got == "answers=120", got)
     for who, src, server in (("c1", C1, FOREIGN[4]), ("hotspot", G, NETWORK_DNS))[:2 if rig.hotspot == "direct" else 1]:
         got = at(src, dns_big, server, "big.baidu.com")
-        check(f"{who} DNS response above the MTU from {server}", not got.startswith("ERR"), got)
+        check(f"{who} UDP response above the MTU from {server} is truncated", got == "truncated", got)
+        got = at(src, dns, server, "big.baidu.com", 1, "tcp")
+        check(f"{who} the same over TCP is complete", len(got.split()) == 121, got)
 
     if not rig.daemon:
         return

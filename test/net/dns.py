@@ -60,7 +60,9 @@ def answer(q, here, peer, proto):
             if qtype == 1:
                 rr = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, ttl, 4) + socket.inet_pton(socket.AF_INET, a4)
                 if name.startswith("big."):
-                    return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 120, 0, 0) + question + rr * 120
+                    # different addresses, because systemd-resolved removes duplicates
+                    near = b"".join(rr[:-2] + bytes([rr[-2] + 1, i]) for i in range(120))
+                    return q[:2] + b"\x81\x80" + struct.pack("!HHHH", 1, 120, 0, 0) + question + near
             elif qtype == 28:
                 rr = b"\xc0\x0c" + struct.pack("!HHIH", 28, 1, ttl, 16) + socket.inet_pton(socket.AF_INET6, a6)
             elif qtype == 65:
