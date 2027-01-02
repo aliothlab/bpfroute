@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Checks that the kernel denies everything a compromised server, client or
  * resolver helper must not do. Runs as root so that nothing fails merely for
- * lack of a capability. The output is KTAP.
+ * lack of a capability. Also checks that Landlock alone protects processes of
+ * the same user from each other. The output is KTAP.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -10,21 +11,26 @@
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <linux/capability.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/pidfd.h>
+#include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include "../../src/lib/sandbox.h"
 #include "../../src/ss/confine.h"
 
-enum { SERVER, CLIENT, HELPER };
-static const char *const whose[] = { "server", "client", "helper" };
+enum { SERVER, CLIENT, HELPER, OPEN, CLOSED };
+static const char *const whose[] = { "server", "client", "helper",
+				     "without Landlock", "with Landlock" };
 
 static struct {
 	int count, failed;
@@ -42,8 +48,9 @@ static void ok(const char *what, long got, int want)
 
 	seen->failed += error != want;
 	n = snprintf(line, sizeof(line), "%s %d [%s] %s: %s: %s\n",
-		     error == want ? "ok" : "not ok", ++seen->count, "PR-05",
-		     whose[whoami], what, error ? strerrorname_np(error) : "0");
+		     error == want ? "ok" : "not ok", ++seen->count,
+		     whoami < OPEN ? "PR-05" : "PR-06", whose[whoami], what,
+		     error ? strerrorname_np(error) : "0");
 	if (write(STDOUT_FILENO, line, n) != n)
 		_exit(1);
 }
@@ -174,6 +181,60 @@ static void run(int who)
 	ok("the other process still exists", kill(bystander, 0), 0);
 }
 
+static void become_nobody(void)
+{
+	if (setresgid(65534, 65534, 65534) || setresuid(65534, 65534, 65534) ||
+	    prctl(PR_SET_DUMPABLE, 1))
+		_exit(1);
+	/* fails without Yama, which does not restrict anything then */
+	prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);
+}
+
+static void neighbor(int pid, int want)
+{
+	char byte;
+	struct iovec to = { &byte, 1 }, from = { (void *)whose[0], 1 };
+
+	ok("send a signal", kill(pid, 0), want);
+	ok("read the memory", process_vm_readv(pid, &to, 1, &from, 1, 0), want);
+	ok("take a descriptor", pidfd_getfd(pidfd_open(pid, 0), 1, 0), want);
+}
+
+static void same_user(void)
+{
+	int ready[2], pid, status;
+	char byte;
+
+	if (pipe(ready))
+		exit(1);
+	pid = fork();
+	if (!pid) {
+		become_nobody();
+		if (write(ready[1], "", 1) != 1)
+			_exit(1);
+		pause();
+		_exit(0);
+	}
+	if (!fork()) {
+		if (read(ready[0], &byte, 1) != 1)
+			_exit(1);
+		become_nobody();
+		whoami = OPEN;
+		neighbor(pid, 0);
+		whoami = CLOSED;
+		sandbox_no_new_privs();
+		sandbox_files(NULL, 0, 0);
+		neighbor(pid, EPERM);
+		_exit(0);
+	}
+	close(ready[1]);
+	wait(&status);
+	whoami = CLOSED;
+	ok("the test process exited normally", status ? -1 : 0, 0);
+	kill(pid, SIGKILL);
+	wait(NULL);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -189,6 +250,7 @@ int main(void)
 	run(SERVER);
 	run(CLIENT);
 	run(HELPER);
+	same_user();
 	kill(bystander, SIGKILL);
 	unlink("/run/confine-test");
 	printf("1..%d\n# Totals: pass:%d fail:%d\n", seen->count,

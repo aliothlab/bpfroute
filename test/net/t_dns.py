@@ -264,7 +264,7 @@ def tests_hostile():
 def tests_relay():
     section("relay: privileges and restart")
     case("DNS-31")
-    pid = relay(); got, may = status(pid); who = pwd.getpwnam("bpfroute-dns")
+    pid = relay(); got, may = status(pid); who = pwd.getpwnam("bpfroute")
     check("runs as its user, without other groups", (got["Uid"].split(), got["Gid"].split(), got["Groups"].split()) == ([str(who.pw_uid)] * 4, [str(who.pw_gid)] * 4, []),
           {k: got[k] for k in ("Uid", "Gid", "Groups")})
     check("no capabilities", not any(may[k] for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")), may)

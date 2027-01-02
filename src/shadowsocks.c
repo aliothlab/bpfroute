@@ -49,13 +49,13 @@ struct given {
 
 struct role {
 	const char *name;
-	const char *title; /* process title and user name */
+	const char *title; /* of the process */
+	const char *user;
 	__u32 caps;
 	void (*put)(int fd);
 	int conf; /* memfd with the configuration, as it contains the keys */
 	struct given given[GIVEN];
 	int ngiven;
-	uid_t uid;
 	struct supervised process;
 };
 
@@ -64,12 +64,14 @@ static void put_clients(int fd);
 static bool role_start(struct supervised *s);
 
 static struct role roles[] = {
-	{ "server", SERVER_USER, CAPS_SERVER, put_servers, .conf = -1,
+	{ "server", "bpfroute-server", SERVER_USER, CAPS_SERVER, put_servers,
+	  .conf = -1,
 	  .process = { .name = "shadowsocks: server",
 		       .start = role_start,
 		       .again = 1,
 		       .early = 5 } },
-	{ "client", CLIENT_USER, CAPS_CLIENT, put_clients, .conf = -1,
+	{ "client", "bpfroute-client", MAIN_USER, CAPS_CLIENT, put_clients,
+	  .conf = -1,
 	  .process = { .name = "shadowsocks: client",
 		       .start = role_start,
 		       .again = 1,
@@ -325,9 +327,8 @@ static void watch_hosts(void)
 /* Written once, so that a restarted process uses the same configuration as the
  * programs, even if the files have changed.
  */
-static void role_prepare(struct role *r, uid_t uid)
+static void role_prepare(struct role *r)
 {
-	r->uid = uid;
 	r->conf = memfd_create(r->title, MFD_CLOEXEC | MFD_NOEXEC_SEAL);
 	if (r->conf < 0)
 		die("memfd_create: %s", strerror(errno));
@@ -356,12 +357,12 @@ void shadowsocks_init(void)
 {
 	if (conf->server_uid) {
 		open_record();
-		role_prepare(&roles[0], conf->server_uid);
+		role_prepare(&roles[0]);
 	}
 	if (conf->client_uid) {
 		note_servers();
 		watch_hosts();
-		role_prepare(&roles[1], conf->client_uid);
+		role_prepare(&roles[1]);
 	}
 }
 
@@ -371,7 +372,7 @@ __u32 shadowsocks_caps(void)
 	__u32 caps = 0;
 
 	for (r = roles; r < end; r++)
-		if (r->uid)
+		if (r->conf >= 0)
 			caps |= r->caps | CAPS_USER;
 	return caps;
 }
@@ -423,7 +424,7 @@ static void __noreturn exec_role(const struct role *r, int self)
 		die("%s: failed to pass descriptors: %s", r->name,
 		    strerror(errno));
 	set_limits();
-	privileges_user(r->uid, r->caps);
+	privileges_user(r->user, r->caps);
 	execve(SHADOWSOCKS, (char **)argv, envp);
 	die("%s: " SHADOWSOCKS ": %s", r->name, strerror(errno));
 }
@@ -453,6 +454,6 @@ void shadowsocks_run(void)
 	struct role *r;
 
 	for (r = roles; r < end; r++)
-		if (r->uid)
+		if (r->conf >= 0)
 			supervise(&r->process);
 }

@@ -442,9 +442,18 @@ eBPF 程序不写日志，只增加[错误统计](stat.md)，需要处理时唤�
 | 进程 | 不可信输入 | 限制 |
 | --- | --- | --- |
 | 守护进程 | [等待代理的连接](#等待代理的连接)的 SYN | 只有 `CAP_BPF`、`CAP_PERFMON`、`CAP_NET_ADMIN`，启动子进程时另有下文列出的权限 |
-| DNS 转发 | DNS 查询和响应 | 单独的用户，没有 capabilities，用 Landlock 禁止访问文件，用 seccomp 限制系统调用。能写入的表只有域名记录、查询的来源、套接字信息和统计。解析代码经过随机数据和内存检查测试 |
-| 监控 | HTTP 请求 | 单独的用户，没有 capabilities，用 Landlock 限制文件和网络访问 |
+| DNS 转发 | DNS 查询和响应 | 没有 capabilities，用 Landlock 禁止访问文件，用 seccomp 限制系统调用。能写入的表只有域名记录、查询的来源、套接字信息和统计。解析代码经过随机数据和内存检查测试 |
+| 监控 | HTTP 请求 | 没有 capabilities，用 Landlock 限制文件和网络访问 |
 | 内置服务端和客户端 | Shadowsocks 数据 | 见[沙箱](shadowsocks.md#沙箱) |
+
+子进程使用两个用户：
+
+| 用户 | 进程 | 原因 |
+| --- | --- | --- |
+| `bpfroute-server` | 内置服务端 | 它的流量属于入站设备，需要按 `route` 匹配。eBPF 程序按用户识别服务端：只有它能设置流量的来源、监听 `inbound` 的端口。关机时也按用户断开它的连接 |
+| `bpfroute` | 内置客户端、DNS 转发、监控 | 流量属于 bpfroute 自身，客户端始终直连，所以不能与服务端使用同一用户。不使用 root，是因为 D-Bus 按用户授权，没有 capabilities 的 root 仍能通过 systemd 执行任意程序 |
+
+同一用户的进程由 Landlock 隔离，不能调试对方、读取对方的内存和文件描述符，也不能向对方发送信号。
 
 ### 威胁和防护
 
@@ -474,7 +483,7 @@ eBPF 程序不写日志，只增加[错误统计](stat.md)，需要处理时唤�
 | 系统调用 | `@system-service` 和 `bpf`，不包括 io_uring 等不需要的组。io_uring 执行的操作不经过 seccomp |
 | 文件系统 | 只读 |
 
-监控进程只持有事件流、DNS 响应的管道，以及只读的流、地址和统计表。它绑定端口后切换到 `bpfroute-monitor` 用户，设置 `no_new_privs`，用 Landlock 限制为只读 `/run/dbus` 和 GeoIP 数据库所在的目录、列出 `/sys/fs/cgroup`，禁止绑定和连接任何端口，再放弃全部权限。需要单独的用户，是因为 D-Bus 按用户授权，没有 capabilities 的 root 仍能通过 systemd 执行任意程序。任何一步失败时退出。
+监控进程只持有事件流、DNS 响应的管道，以及只读的流、地址和统计表。它绑定端口后切换用户，设置 `no_new_privs`，用 Landlock 限制为只读 `/run/dbus` 和 GeoIP 数据库所在的目录、列出 `/sys/fs/cgroup`，禁止绑定和连接任何端口，再放弃全部权限。任何一步失败时退出。
 
 不应为服务设置 `MemoryMax=`，因为每个套接字的存储计入该服务的内存。
 

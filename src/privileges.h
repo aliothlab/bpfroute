@@ -5,7 +5,6 @@
 #ifndef PRIVILEGES_H
 #define PRIVILEGES_H
 
-#include <sys/types.h>
 #include <linux/capability.h>
 #include <linux/types.h>
 
@@ -20,6 +19,6 @@ void privileges_keep(__u32 caps);
 /* Change to another user, who has only these capabilities, also after
  * execve(2). Exits on failure.
  */
-void privileges_user(uid_t uid, __u32 caps);
+void privileges_user(const char *name, __u32 caps);
 
 #endif

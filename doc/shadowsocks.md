@@ -19,7 +19,7 @@ bpfroute 内置 Shadowsocks 2022 服务端和客户端，配置方法见 [`inbou
 | --- | --- | --- |
 | `bpfroute` | root | 见[设计](design.md#安全) |
 | `bpfroute-server` | `bpfroute-server` | 开始监听后没有特权 |
-| `bpfroute-client` | `bpfroute-client` | 开始监听后没有特权；一个不处理网络数据的辅助进程保留 `CAP_NET_RAW` 和 `CAP_NET_BIND_SERVICE` |
+| `bpfroute-client` | `bpfroute` | 开始监听后没有特权；一个不处理网络数据的辅助进程保留 `CAP_NET_RAW` 和 `CAP_NET_BIND_SERVICE` |
 
 服务端处理来自公网的数据，与守护进程和客户端隔离。即使服务端被攻破，攻击者也只能获得入站密钥，无法获得远端服务器的密钥或修改网络配置。
 

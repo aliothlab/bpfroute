@@ -30,24 +30,24 @@ void privileges_keep(__u32 caps)
 		die("capset: %s", strerror(errno));
 }
 
-void privileges_user(uid_t uid, __u32 caps)
+void privileges_user(const char *name, __u32 caps)
 {
 	struct __user_cap_header_struct head = { _LINUX_CAPABILITY_VERSION_3,
 						 0 };
 	struct __user_cap_data_struct own[2] = {
 		{ .effective = caps, .permitted = caps, .inheritable = caps }
 	};
-	const struct passwd *pw = getpwuid(uid);
+	const struct passwd *pw = getpwnam(name);
 	__u32 cap;
 
 	if (!pw)
-		die("unknown user %u", uid);
+		die("unknown user %s", name);
 	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) || setgroups(0, NULL) ||
 	    setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) ||
-	    setresuid(uid, uid, uid) || syscall(SYS_capset, &head, own) ||
+	    setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid) ||
+	    syscall(SYS_capset, &head, own) ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-		die("failed to change user to %s: %s", pw->pw_name,
-		    strerror(errno));
+		die("failed to change user to %s: %s", name, strerror(errno));
 	for (cap = 0; cap < 32; cap++)
 		if (caps & CAP(cap) &&
 		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0))

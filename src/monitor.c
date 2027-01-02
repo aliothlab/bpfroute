@@ -547,7 +547,7 @@ static void on_open(struct page *p)
  */
 static void become_user(void)
 {
-	privileges_user(conf->monitor_uid, 0);
+	privileges_user(MAIN_USER, 0);
 	/* cleared when the user changes */
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 }

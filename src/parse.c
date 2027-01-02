@@ -234,7 +234,6 @@ static void read_monitor(void *to)
 	if (!lex_has_key(seen, monitor_keys, "address") ||
 	    !lex_has_key(seen, monitor_keys, "port"))
 		lex_fail("missing address or port in monitor");
-	into->monitor_uid = user_id(MONITOR_USER);
 	lex_close_block();
 }
 
@@ -680,7 +679,7 @@ static void read_outbound(struct conf_out *o)
 				    o));
 	if (o->shadowsocks) {
 		o->owned = true;
-		into->client_uid = user_id(CLIENT_USER);
+		into->client_uid = user_id(MAIN_USER);
 		o->owner = into->client_uid;
 	}
 	lex_close_block();
@@ -946,8 +945,6 @@ static void finish(unsigned int seen)
 		}
 		alone |= into->outs[o].oifname[0];
 	}
-	if (into->hijacks)
-		into->dns_uid = user_id(DNS_USER);
 	if (into->rule_priority && !into->rule_table && !alone) {
 		lex_at(lex.path, numbers_line);
 		lex_fail("missing table in rule");

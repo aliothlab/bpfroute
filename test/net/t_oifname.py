@@ -3,7 +3,7 @@ or not at all."""
 import ctypes
 
 from lib import *
-from t_shadowsocks import CLIENT_USER, Tunnels, renew, settled
+from t_shadowsocks import SS_CLIENT, Tunnels, renew, settled
 from t_socket import fast_open, in_segments
 from t_stat import raised, stat
 
@@ -346,7 +346,7 @@ def server_asked_by(vpn):
             reach("host", HOST_DEFAULT, FOREIGN[v], 80, "main"); reach("c1", C1, FOREIGN[v], 80, "main")
         got = questions(); check("the name of the server is resolved only by the resolver of the outbound, from the address of wg0", got == [(PROTON_DNS[4], WG[4], 1), (PROTON_DNS[4], WG[4], 28)], got)
         vpn.kept_in("query for the server")
-        rig.dnslog.mark(); sh("ip link set wg0 down"); renew(CLIENT_USER)
+        rig.dnslog.mark(); sh("ip link set wg0 down"); renew(SS_CLIENT)
         got = at(HOST_DEFAULT, tcp, FOREIGN[4], 80); check("new client while wg0 is down: main fails", got.startswith("ERR"), got)
         got = questions(); check("and no other resolver is queried", not got, got)
         vpn.kept_in("wg0 down")

@@ -734,9 +734,9 @@ static void add_client_rule(void)
 		lex_fail(
 			"type shadowsocks also requires an outbound of type direct without oifname");
 	into->outs[out].used = true;
-	bit = match_bit(lex_strdup("skuid(" CLIENT_USER ")"), &known);
+	bit = match_bit(lex_strdup("skuid(" MAIN_USER ")"), &known);
 	add_id(&into->uids, &into->nuids, into->client_uid, bit);
-	if (asprintf(&text, "skuid(" CLIENT_USER ") -> %s",
+	if (asprintf(&text, "skuid(" MAIN_USER ") -> %s",
 		     into->outs[out].name) < 0)
 		lex_fail("out of memory");
 	add_rule(false, bit, out, text);

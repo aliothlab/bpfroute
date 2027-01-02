@@ -13,11 +13,12 @@
 #define CONF_DIR "/etc/bpfroute"
 #define CONF_PATH CONF_DIR "/bpfroute.conf"
 #define DATA_DIR "/var/lib/bpfroute"
-/* users of the child processes, created by systemd/bpfroute.sysusers */
-#define MONITOR_USER "bpfroute-monitor"
+/* Users of the child processes, created by systemd/bpfroute.sysusers. The
+ * server has its own, because its traffic belongs to other devices and has to
+ * match the rules, unlike that of the client.
+ */
+#define MAIN_USER "bpfroute"
 #define SERVER_USER "bpfroute-server"
-#define DNS_USER "bpfroute-dns"
-#define CLIENT_USER "bpfroute-client"
 /* length of a 32-byte key in Base64 */
 #define KEY_TEXT 44
 #define DNS_MAX 4
@@ -120,8 +121,8 @@ struct joined {
 };
 
 struct conf {
-	bool not_ready_reject;
 	int log_level;
+	bool not_ready_reject;
 	bool hijacks;
 	__u32 mark_tproxy;
 	__u32 mark_direct;
@@ -129,7 +130,6 @@ struct conf {
 	__u32 rule_table;
 	__u32 dns_cache;
 	struct endpoint monitor;
-	__u32 monitor_uid;
 	char geoip[256];
 	/* these and the names in ifs may end with * */
 	char (*lans)[IF_NAMESIZE];
@@ -140,7 +140,6 @@ struct conf {
 	struct conf_in *ins;
 	size_t nins;
 	/* users of the servers and clients, 0 if there are none */
-	__u32 dns_uid;
 	__u32 server_uid;
 	__u32 client_uid;
 	/* whether a client has to resolve the name of its server */

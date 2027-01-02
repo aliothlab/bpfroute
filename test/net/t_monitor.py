@@ -679,7 +679,7 @@ def tests_monitor():
         got = sh(f"setpriv --reuid {uid} --regid {gid} --clear-groups --bounding-set=-all --inh-caps=-all --no-new-privs "
                  "systemd-run --no-ask-password --wait touch /run/bpfroute-test-owned 2>&1; test -e /run/bpfroute-test-owned && echo done; rm -f /run/bpfroute-test-owned")
         check("the user of the child cannot start units through systemd", "Access denied" in got and "done" not in got, (uid, got))
-        check("the child has its own user and no other groups", uid == sh("id -u bpfroute-monitor 2>&1") and not re.search(r"^Groups:\s*\d", status, re.M), status)
+        check("the child runs as its user, without other groups", uid == sh("id -u bpfroute 2>&1") and not re.search(r"^Groups:\s*\d", status, re.M), status)
         time.sleep(max(0, 11 - int(sh(f"ps -o etimes= -p {kids[0]}") or 0)))
         trace = subprocess.Popen(["strace", "-f", "-qq", "-p", main_pid, "-o", "/run/bpfroute-test.strace",
                                   "-e", "trace=landlock_create_ruleset,landlock_add_rule,landlock_restrict_self,capset,prctl"])

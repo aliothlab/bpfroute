@@ -438,7 +438,7 @@ static void confine(void)
 		SYS_exit_group,
 	};
 
-	privileges_user(conf->dns_uid, 0);
+	privileges_user(MAIN_USER, 0);
 	sandbox_files(NULL, 0, 0);
 	sandbox_no_capabilities();
 	sandbox_calls(calls, ARRAY_SIZE(calls));
