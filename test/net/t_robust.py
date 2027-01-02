@@ -781,6 +781,19 @@ def tests_failure():
         for v in (4, 6):
             reach(f"configuration fixed: {who}", src, FOREIGN[v], 80, "main")
 
+    case("FAIL-07")
+    saved = "/run/bpfroute/state"
+    data = open(saved, "rb").read()
+    open(saved, "wb").write(struct.pack("I", 1) + data[4:])
+    path, kept = conf_error(lambda t: t + "nonsense\n")
+    got = sh(f"systemctl restart {unit}; systemctl is-active {unit}; bpftool prog show name not_ready")
+    check("upgrade with an invalid configuration: the previous programs stay active", "not_ready" not in got and not got.startswith("active"), got)
+    goes_on("upgrade with an invalid configuration", fails)
+    open(path, "w").write(kept); restart()
+    for who, src in (("host", HOST_DEFAULT), ("c1", C1)):
+        for v in (4, 6):
+            reach(f"configuration fixed: {who}", src, FOREIGN[v], 80, "main")
+
     case("FAIL-02")
     pid = sh(f"systemctl show -p MainPID --value {unit}")
     sh(f"kill -9 {pid}"); time.sleep(0.2)

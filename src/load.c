@@ -40,17 +40,6 @@
 static struct outbound outs[OUT_MAX];
 static struct state state;
 
-/* Discard pinned maps with a different ABI number. */
-static void drop_stale_pins(void)
-{
-	if (state_holds(&state))
-		return;
-	pin_remove_dir(CONFIG_DIR);
-	if (pin_clear(PIN_DIR))
-		pr_notice(
-			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
-}
-
 /* Replace the maps of the previous configuration atomically: anyone who opens
  * the directory sees either all of the old or all of the new ones. The programs
  * that are still attached keep using theirs.
@@ -184,6 +173,22 @@ static void block_host(void)
 	bpf_link__destroy(link);
 	close(cgroup);
 	not_ready_bpf__destroy(not_ready);
+	pr_info("rejecting outgoing connections until startup is finished");
+}
+
+/* Discard pinned maps with a different ABI number. The previous programs are
+ * replaced one by one, and the new ones do not know their flows.
+ */
+static void drop_stale_pins(void)
+{
+	if (state_holds(&state))
+		return;
+	if (conf->not_ready_reject && access(LINK_DIR "/not_ready", F_OK))
+		block_host();
+	pin_remove_dir(CONFIG_DIR);
+	if (pin_clear(PIN_DIR))
+		pr_notice(
+			"failed to reuse pinned maps: layout changed, flushing flows and addresses");
 }
 
 /* Take over the state of the previous run. Expired entries are deleted now,
@@ -200,17 +205,14 @@ void prog_recover(void)
 
 void prog_block_until_ready(const char *config)
 {
-	if (!access(LINK_DIR "/not_ready", F_OK)) {
+	if (!access(LINK_DIR "/not_ready", F_OK))
 		pr_info("still rejecting outgoing connections until startup is finished");
-	} else if (!access(LINK_DIR "/host_egress", F_OK) &&
-		   state_holds(&state)) {
+	else if (!access(LINK_DIR "/host_egress", F_OK))
 		pr_info("recovered links from previous run, programs still attached");
-	} else if (conf_not_ready_reject(config)) {
+	else if (conf_not_ready_reject(config))
 		block_host();
-		pr_info("rejecting outgoing connections until startup is finished");
-	} else {
+	else
 		pr_info("not-ready not configured, outgoing connections not routed until startup is finished");
-	}
 }
 
 void prog_release(void)
