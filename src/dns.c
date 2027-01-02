@@ -142,7 +142,7 @@ static void __noreturn run_relay(int parent)
 	};
 
 	fds.parent = parent;
-	child_detach(kept, ARRAY_SIZE(kept), release);
+	child_detach("bpfroute-dns", kept, ARRAY_SIZE(kept), release);
 	relay_run(&fds);
 }
 

@@ -9,7 +9,7 @@
 | eBPF 程序 | `src/bpf/` | 内核 | 为每条连接匹配规则。守护进程未运行时继续工作 |
 | 守护进程 | `src/*.c` | root | 读取配置，加载 eBPF 程序，维护 BPF map，启动其他进程 |
 | DNS 转发 `bpfroute-dns` | `src/relay.c` | 单独的用户，没有特权 | 将 DNS 查询转发给所选出站的 DNS 服务器，记录域名对应的地址 |
-| 监控 `bpfroute-monitor` | `src/monitor.c` | 单独的用户，没有特权 | 将内核事件转换为[监控接口](monitor.md)的格式。停止后不影响分流 |
+| 监控 `bpfroute-mon` | `src/monitor.c` | 单独的用户，没有特权 | 将内核事件转换为[监控接口](monitor.md)的格式。停止后不影响分流 |
 | `bpfroute-server`、`bpfroute-client` | `src/ss/` | 各有单独的用户，没有特权 | 内置的 Shadowsocks 服务端和客户端，不链接 libbpf 和 libsystemd |
 
 各部分只通过以下接口通信：

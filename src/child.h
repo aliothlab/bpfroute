@@ -15,12 +15,14 @@ struct child {
 
 /* Like fork(2). */
 pid_t child_fork(struct child *c);
-/* Call first in a child process that does not execve(2). Unblocks signals, and
- * closes all descriptors except stderr and below, and these, which are changed
- * to new numbers. Those that are negative are ignored. release() drops the
- * other resources of the parent.
+/* Call first in a child process that does not execve(2). Sets the name shown by
+ * ps(1), at most 15 characters, unblocks signals, and closes all descriptors
+ * except stderr and below, and these, which are changed to new numbers. Those
+ * that are negative are ignored. release() drops the other resources of the
+ * parent.
  */
-void child_detach(int *const fds[], int n, void (*release)(void));
+void child_detach(const char *name, int *const fds[], int n,
+		  void (*release)(void));
 /* Call on SIGCHLD. */
 void children_reap(void);
 

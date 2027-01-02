@@ -699,7 +699,8 @@ static void __noreturn serve(int seen, void (*release)(void))
 {
 	struct dns_note stale;
 
-	child_detach((int *const[]){ &seen, &notes }, 2, release);
+	child_detach("bpfroute-mon", (int *const[]){ &seen, &notes }, 2,
+		     release);
 	malloc_trim(0);
 	while (recv(notes, &stale, sizeof(stale), MSG_DONTWAIT) > 0)
 		;

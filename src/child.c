@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include "child.h"
@@ -39,12 +40,14 @@ pid_t child_fork(struct child *c)
 }
 
 /* The new numbers may be in use, so all are copied beyond them first. */
-void child_detach(int *const fds[], int n, void (*release)(void))
+void child_detach(const char *name, int *const fds[], int n,
+		  void (*release)(void))
 {
 	const int first = STDERR_FILENO + 1;
 	sigset_t none;
 	int i;
 
+	prctl(PR_SET_NAME, name);
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK, &none, NULL);
 	for (i = 0; i < n; i++)

@@ -926,12 +926,12 @@ def daemon():
 
 def monitors():
     """PIDs of the monitor: one or none."""
-    return children_of("monitor")
+    return children_named("bpfroute-mon")
 
 
 def relay():
     """PID of the DNS relay, or 0"""
-    return int(next(iter(children_of("dns")), 0))
+    return int(next(iter(children_named("bpfroute-dns")), 0))
 
 
 CAPS = {"SETGID": 6, "SETUID": 7, "NET_BIND_SERVICE": 10, "NET_ADMIN": 12, "NET_RAW": 13, "PERFMON": 38, "BPF": 39}
@@ -945,8 +945,8 @@ def status(pid):
     return got, may
 
 
-def children_of(user):
-    return sh(f"pgrep -P {daemon()} -u bpfroute-{user} -f '^/usr/bin/{rig.daemon}'").split()
+def children_named(name):
+    return sh(f"pgrep -P {daemon()} -x {name}").split()
 
 
 def leave(sig="TERM"):
