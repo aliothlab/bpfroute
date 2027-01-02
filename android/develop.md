@@ -160,7 +160,7 @@ git fetch --unshallow --tags
 
 ## 自动构建
 
-推送 `android` 分支时，[`android.yml`](../.github/workflows/android.yml) 编译模块和 App，运行 App 的单元测试和 lint，并生成签名的 `approuting-<版本>.apk`。文件在该次运行页面的底部下载，保留 90 天。模块的测试需要 Android 内核，由 `test/run.py` 单独运行。
+推送 `android` 分支时，[`android.yml`](../.github/workflows/android.yml) 编译模块和 App，运行 App 的单元测试和 lint，并生成签名的 `approuting-<版本>.apk`。文件在该次运行页面的底部下载，保留 90 天。Gradle 依赖有新版本时，该次运行会显示警告，但不影响编译。模块的测试需要 Android 内核，由 `test/run.py` 单独运行。
 
 编译和签名是两个独立的任务，只有签名任务可以访问签名密钥，避免依赖中的代码在编译时读取它。密钥保存在仓库的 `signing` 环境中，只允许 `android` 分支和发布标签使用。
 

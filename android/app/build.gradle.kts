@@ -58,6 +58,8 @@ android {
 		checkDependencies = true
 		// The module only supports phones.
 		disable += "ChromeOsAbiSupport"
+		// The result depends on what others release, not on the code.
+		informational += listOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
 	}
 
 	testOptions {

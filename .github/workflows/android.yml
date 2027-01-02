@@ -116,6 +116,13 @@ jobs:
           mv android/app/build/outputs/apk/release/approuting-release-unsigned.apk \
             "approuting-$(android/version.sh)-unsigned.apk"
 
+      # They do not fail the build, see lint in android/app/build.gradle.kts.
+      - name: Newer versions of dependencies
+        run: |
+          jq -r '.runs[].results[] | .locations[0].physicalLocation as $at |
+            "::warning file=android/app/\($at.artifactLocation.uri),line=\($at.region.startLine)::\(.message.text)"' \
+            android/app/build/reports/lint-results-release.sarif
+
       # A cache cannot be overwritten. If the build has failed, the downloads may be incomplete
       # and are saved with a key of this run. The next run starts with them.
       - name: Save packages
