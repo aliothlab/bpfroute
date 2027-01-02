@@ -9,7 +9,7 @@ activity = { module = "androidx.activity:activity-compose", version = "1.13.1" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose" }
 material3 = { module = "androidx.compose.material3:material3" }
 compose-test = { module = "androidx.compose.ui:ui-test-junit4" }
-robolectric = { module = "org.robolectric:robolectric", version = "4.18.1" }
+robolectric = { module = "org.robolectric:robolectric", version = "4.19" }
 junit = { module = "junit:junit", version = "4.13.2" }
 
 [plugins]
